@@ -88,17 +88,18 @@ export async function planConsolidation(memory: ReturnType<typeof createMemory>,
         const { type, title, body, dueAt } = group[0]!;
         apply({ op: "supersede", ids: group.map(e => e.id), entry: { type, title, body, ...(dueAt !== undefined && { dueAt }) } });
       }
-      const groups = stage.entries().length < 2 ? [] : await ask("索引超长。必须合并相近条目，保留各自的事实和目标期限。返回 JSON 数组，每组含 ids（至少两个旧 ID）、title、type、body，目标可有 ISO dueAt。确无可合并项时返回 []。", stage.entries());
+      const groups = stage.entries().length < 2 ? [] : await ask("索引超长。必须合并相近条目，保留各自的事实。目标只能与相同状态、期限兼容的目标合并，仍写为 goal；状态和期限由系统保留。返回 JSON 数组，每组含 ids（至少两个旧 ID）、title、type、body。确无可合并项时返回 []。", stage.entries());
       if (!merges.check(groups)) throw new Error("Invalid memory merges");
       for (const { ids, ...fields } of groups) {
         if (new Set(ids).size !== ids.length || ids.length < 2) throw new Error("Expected distinct entries to merge");
         const old = ids.map(id => stage.read(id));
         if (old.some(e => !e || e.supersededBy)) throw new Error("Unknown memory in merge");
-        const merged = entry(fields);
+        const merged: EntryInput = { type: fields.type, title: fields.title, body: fields.body };
+        if (old.some(e => (e!.type === "goal") !== (merged.type === "goal"))) throw new Error("Conflicting goal types in merge");
         if (merged.type === "goal") {
           const deadlines = new Set(old.map(e => e!.dueAt).filter(d => d !== undefined));
           if (deadlines.size > 1 || new Set(old.map(e => e!.status)).size > 1) throw new Error("Conflicting goals in merge");
-          if (merged.dueAt === undefined && deadlines.size) merged.dueAt = [...deadlines][0]!;
+          if (deadlines.size) merged.dueAt = [...deadlines][0]!;
         }
         apply({ op: "supersede", ids, entry: merged });
       }

@@ -69,6 +69,39 @@ it("merges an oversized index even when there are no new candidates", async () =
   } finally { await close(); }
 });
 
+it("keeps goal deadlines and status authoritative when a model compacts the index", async () => {
+  const memory = createMemory(undefined, () => 100, "UTC");
+  const close = await memory.start();
+  try {
+    memory.store.apply(Array.from({ length: 30 }, (_, i) => ({
+      op: "add", entry: { type: "reference", title: "资料 " + i, body: "参考资料".repeat(20) },
+    })));
+    const deadline = memory.deadline("2030-01-15");
+    const [dated, undated, noDate, active, otherDate, preference] = memory.store.apply([
+      { op: "add", entry: { type: "goal", title: "论文", body: "完成初稿", status: "done", dueAt: deadline } },
+      { op: "add", entry: { type: "goal", title: "初稿", body: "写出初稿", status: "done" } },
+      { op: "add", entry: { type: "goal", title: "写作", body: "完成写作", status: "done" } },
+      { op: "add", entry: { type: "goal", title: "投稿", body: "递交初稿" } },
+      { op: "add", entry: { type: "goal", title: "终稿", body: "完成终稿", status: "done", dueAt: memory.deadline("2030-02-15") } },
+      { op: "add", entry: { type: "preference", title: "写作习惯", body: "喜欢早起写作" } },
+    ]).map(change => change.ids[0]!);
+    const plan = (ids: string[], type: "goal" | "reference") => planConsolidation(memory, [], async () => [
+      { ids, type, title: "撰写论文", body: "完成论文初稿", ...(type === "goal" && { dueAt: "2040-01-01" }) },
+    ], 100, "UTC");
+    expect(memory.store.view().needsConsolidation).toBe(true);
+    await expect(plan([dated!, undated!], "reference")).rejects.toThrow("Conflicting goal types");
+    await expect(plan([dated!, preference!], "goal")).rejects.toThrow("Conflicting goal types");
+    await expect(plan([dated!, active!], "goal")).rejects.toThrow("Conflicting goals");
+    await expect(plan([dated!, otherDate!], "goal")).rejects.toThrow("Conflicting goals");
+    const withoutDate = await plan([undated!, noDate!], "goal");
+    expect(withoutDate.operations).toEqual([{ op: "supersede", ids: [undated, noDate],
+      entry: { type: "goal", title: "撰写论文", body: "完成论文初稿" } }]);
+    const withDate = await plan([dated!, undated!], "goal");
+    const [merge] = memory.store.apply(withDate.operations, "consolidate");
+    expect(memory.store.read(merge!.ids.at(-1)!)).toMatchObject({ type: "goal", status: "done", dueAt: deadline });
+  } finally { await close(); }
+});
+
 it("waits for both 200 user turns and 30 idle minutes and sends only own messages to a low-thinking model", async () => {
   expect(consolidationThreshold()).toBe(250);
   for (const invalid of [199, 301, 250.5]) expect(() => consolidationThreshold(invalid)).toThrow();
