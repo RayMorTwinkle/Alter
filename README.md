@@ -105,20 +105,24 @@ pnpm demo
 
 终端里会展示一次真实运行时的派单：主会话让工作会话读取本地笔记，再核对回执、任务状态和最终答复。首次安装需要访问包仓库或已有缓存；依赖就绪后可离线重复运行，无需模型、飞书或邮箱凭据。
 
-独立查看任务控制中心可运行 `pnpm -C packages/web replay`，在浏览器中拖动时间轴或批准、拒绝模拟请求。
-
-如需启动连接真实模型的 Web 应用，请先在本机副本中配置模型网关和 Web 登录密码。外部账号按需启用。
+**用模拟数据体验 Web 界面。** 在仓库根目录打开两个终端。第一个运行 `pnpm -C packages/web mock`。第二个运行以下命令，让界面连接本地模拟服务：
 
 ```sh
-cp .env.example .env
-# 编辑 .env 后，构建界面并启动服务
-pnpm build
+ALTER_API=http://127.0.0.1:4318 pnpm -C packages/web dev
+```
+
+在 PowerShell 中，先执行 `$env:ALTER_API='http://127.0.0.1:4318'`，再执行 `pnpm -C packages/web dev`。打开 Vite 输出的本机地址（默认 `http://localhost:5173`），用演示密码 `alter` 登录。输入“派一个任务”，几秒后即可在审批页批准或拒绝模拟请求。
+
+**连接自己的模型。** 在仓库根目录将 `.env.example` 复制为 `.env`。填入 `ALTER_LLM_BASE_URL`、`ALTER_LLM_API_KEY`、`ALTER_MAIN_MODEL`、`ALTER_TASK_MODEL` 和自选的 `ALTER_WEB_PASSWORD`。模型 ID 使用网关提供的 `provider/model` 格式。然后构建并启动服务：
+
+```sh
+pnpm -C packages/web build
 pnpm -C packages/server start
 ```
 
-也可以用 `pnpm -C packages/core chat` 进入终端会话。工作区测试与类型检查分别使用 `pnpm test` 和 `pnpm typecheck`。
+默认打开 `http://127.0.0.1:4317`，用 `.env` 中的 Web 密码登录。邮箱和飞书账号可按需添加。
 
-</details>
+也可以用 `pnpm -C packages/core chat` 进入终端会话。工作区测试与类型检查分别使用 `pnpm test` 和 `pnpm typecheck`。
 
 ## 📚 延伸阅读 & 许可
 
