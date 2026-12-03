@@ -24,9 +24,10 @@ const occupiedSession = /(?:session|thread)[^\n]*(?:already (?:owned|active|open
 type Settlement = Pick<TaskEnd, "status" | "report" | "reportSource">;
 type JournalBody = Parameters<Outbox["append"]>[1];
 
-async function saveLongReport(report: Report) {
+function saveLongReport(report: Report) {
   const { summary } = formatTaskReport(unescapeNewlines(report.summary), report);
-  if (summary.length > maxTaskReportLength) report.fullReportPath = await saveTaskReport(summary);
+  if (summary.length <= maxTaskReportLength) return;
+  return saveTaskReport(summary).then(path => { report.fullReportPath = path; });
 }
 
 function publishArtifactBatches(report: Report, publish: (body: JournalBody) => void) {
@@ -92,7 +93,9 @@ export class Tasks {
         } catch { /* The workspace may no longer be authorized or available. */ }
       }
       const report: Report = { summary: "节点上次退出时任务尚未结算，执行结果未知。" + suffix, refs: [], ...changes };
-      await saveLongReport(report);
+      // With no workspace scan or long report write, recovery appends the terminal entry synchronously.
+      const saving = saveLongReport(report);
+      if (saving) await saving;
       publishArtifactBatches(report, body => { this.box.append(taskId, body); });
       this.box.append(taskId, { type: "task.end", status: "failed", reportSource: "failure", cwd, report });
     }
