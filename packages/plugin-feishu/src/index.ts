@@ -108,7 +108,8 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
         outbox = outbox.then(async () => {
           // Reserve before sending: a crash after Feishu accepts the message must never replay it.
           if (!store.claimNotification(item.id)) return;
-          await transport.sendText(chatId, item.kind === "message" ? item.body ?? item.title : [item.title, item.body].filter(Boolean).join("\n"));
+          if (item.kind === "message") await transport.sendMarkdown(chatId, item.body ?? item.title);
+          else await transport.sendText(chatId, [item.title, item.body].filter(Boolean).join("\n"));
           if (!await updateNotification(app.main, item.id, { pushedAt: now() })) {
             await app.notifications.delivered([item]);
           }
