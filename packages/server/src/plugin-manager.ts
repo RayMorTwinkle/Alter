@@ -134,6 +134,10 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
         const source = plugin.watchSource;
         const ownMessages = plugin.ownMessages;
         await app.replacePlugin(id, { ...plugin,
+          fileDelivery: plugin.fileDelivery && (async (...args) => {
+            if (current !== instance) throw new Error("插件已停用或配置已更新");
+            await track(plugin.fileDelivery!(...args));
+          }),
           ownMessages: ownMessages && ((since, until) => readSource(() => ownMessages(since, until))),
           watchSource: source && {
             authorize: where => readSource(() => source.authorize(where)),

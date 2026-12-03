@@ -1,8 +1,12 @@
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Duplex } from "node:stream";
 import { ImapFlow, type ImapTransportSocket } from "imapflow";
 import { simpleParser } from "mailparser";
-import { type ExternalEvent, type ToolRegistration } from "@alter/core";
+import { maxAttachmentBytes, type ExternalEvent, type ToolRegistration } from "@alter/core";
 import { expect, it, vi } from "vitest";
+import { openAttachments } from "../../core/src/attachments.ts";
 import { mailConfigFromEnv } from "../src/index.ts";
 import { folderPath, withImap } from "../src/client.ts";
 import { mailWatchSource, watchInbox } from "../src/watch.ts";
@@ -278,4 +282,32 @@ it("collects only personally authored text from Sent for the consolidation windo
   expect(await f.plugin.ownMessages!(50, 100)).toEqual([{ id: "<mine>", text: "请用中文", at: 100 }, { id: "<reply>", text: "请用中文", at: 100 }]);
   expect(f.sessions[0]!.selected).toBe("custom/sent");
   expect(f.sessions[0]!.download).toHaveBeenCalledTimes(3);
+});
+
+it("archives new IMAP attachments and reports oversize parts without publishing message body as user input", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "alter-mail-attachments-"));
+  const root = join(dir, "workspace");
+  const at = Date.parse("2026-12-03T00:00:00Z");
+  const f = fakeMail();
+  const emit = vi.fn(async () => {});
+  const receivedAttachments = vi.fn<NonNullable<import("@alter/core").PluginHost["receivedAttachments"]>>();
+  const attachments = openAttachments({ root: () => root, timeZone: "UTC", now: () => at });
+  const stop = await watchInbox(config, f.clients, { emit, attachments, receivedAttachments });
+  try {
+    f.parts.set("2", Buffer.from("small"));
+    f.parts.set("3", Buffer.alloc(maxAttachmentBytes + 1));
+    f.inbox.set(1, { uid: 1, seq: 1, internalDate: new Date(at), envelope: { subject: "附件" },
+      bodyStructure: { type: "multipart/mixed", childNodes: [{ type: "text/plain", part: "1" },
+        { type: "text/plain", part: "2", disposition: "attachment", dispositionParameters: { filename: "小.txt" } },
+        { type: "application/octet-stream", part: "3", disposition: "attachment", dispositionParameters: { filename: "大.bin" } }] } });
+    f.sessions[0]!.emit("exists");
+    await expect.poll(() => receivedAttachments.mock.calls.length).toBe(1);
+    const [source, , files, rejected] = receivedAttachments.mock.calls[0]!;
+    expect(source).toBe("mail");
+    expect(rejected).toBe(1);
+    expect(files).toEqual([expect.objectContaining({ name: "小.txt", type: "text/plain", source: "mail", size: 5 })]);
+    expect(await readFile(files[0]!.path, "utf8")).toBe("small");
+    expect(await readdir(join(root, "inbox", "2026-12-03"))).toEqual(["小.txt"]);
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ source: "mail", untrusted: true }));
+  } finally { await stop(); await rm(dir, { recursive: true, force: true }); }
 });

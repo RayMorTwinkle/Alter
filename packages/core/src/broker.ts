@@ -273,6 +273,8 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
     const control = !remote && (call.name === "finish" || call.name === "sleep");
     const descriptor: ToolAction | undefined = remote ? { capability: remote.capability, action: call.name, effect: remote.effect }
       : control ? { capability: "task", action: call.name, effect: "write" }
+      : isMain && call.name === "send_file" && call.arguments && typeof call.arguments === "object" && "recipient" in call.arguments
+        ? { capability: "attachments", action: "send_file", effect: "write" }
       : isMain && call.name === "stay_silent" ? { capability: "notifications", action: "stay_silent", effect: "write" }
       : isMain && call.name === "digest_source" ? { capability: "notifications", action: "digest_source", effect: "read" }
       : registry.toolActions.get(call.name);

@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { dataDirectory, defineTool, reply, schema, withStrictToolArguments, type AlterPlugin } from "@alter/core";
+import { dataDirectory, defineTool, reply, schema, withStrictToolArguments, type AlterPlugin, type AttachmentStore } from "@alter/core";
 import { saveAttachment } from "./attachment.ts";
 import { append, compose, defaultClients, folderPath, withImap, type MailClients } from "./client.ts";
 import { validAddress, type MailConfig } from "./config.ts";
@@ -21,6 +21,7 @@ const ids = arr(uid, { minItems: 1, uniqueItems: true });
 const limit = opt(int({ minimum: 1, maximum: 100, description: "Default 20" }));
 const date = opt(str({ description: "YYYY-MM-DD" }));
 export function createMailPlugin(config: MailConfig, clients: MailClients = defaultClients, connection?: (ok: boolean) => void): AlterPlugin {
+  let attachments: AttachmentStore | undefined;
   return {
     capability: { id: "mail", mainLeasable: true, actions: [
       { name: "folders", effect: "read" }, { name: "search", effect: "read" }, { name: "read", effect: "read" },
@@ -28,6 +29,14 @@ export function createMailPlugin(config: MailConfig, clients: MailClients = defa
       { name: "draft", effect: "write" }, { name: "send", effect: "write" }, { name: "reply", effect: "write" },
       { name: "forward", effect: "write" }, { name: "mark", effect: "write" }, { name: "move", effect: "write" },
     ] },
+    async fileDelivery(file, recipient, api, ctx) {
+      const to = recipient ?? config.address;
+      if (!validAddress(to)) throw new Error("Expected a valid recipient email address");
+      const attempt = await toolAttempt(config, to, api, ctx);
+      await withImap(config, clients, client => send(config, clients, client, {
+        to, subject: file.name, text: "Alter 附件", attachments: [{ filename: file.name, contentType: file.type, content: file.content }],
+      }, attempt));
+    },
     async describe({ tool, arguments: args }) {
       const { to } = args;
       if (tool === "mail_reply" && typeof args.uid === "number") {
@@ -65,7 +74,7 @@ export function createMailPlugin(config: MailConfig, clients: MailClients = defa
         name: "mail_attachment", description: "Download one attachment by its 1-based index from mail_read. Returns the local path, MIME type and byte size.",
         parameters: obj({ folder, uid, index: int({ minimum: 1 }) }), replay: "safe",
         execute: args => withImap(config, clients, async client => external([await saveAttachment(client,
-          config.dataDir ?? join(dataDirectory(), "mail"), config.address, args.folder ?? "INBOX", args.uid, args.index)])),
+          config.dataDir ?? join(dataDirectory(), "mail"), config.address, args.folder ?? "INBOX", args.uid, args.index, attachments)])),
       }),
       defineTool({
         name: "mail_contacts", description: "Find correspondents by name or address in the latest 1,500 messages per folder in INBOX and Sent, most frequent first.",
@@ -119,7 +128,10 @@ export function createMailPlugin(config: MailConfig, clients: MailClients = defa
     ],
     ownMessages: (since, until) => withImap(config, clients, client => ownSent(client, config.address, since, until)),
     watchSource: mailWatchSource(config, clients),
-    start: host => watchInbox(config, clients, host, undefined, connection),
+    start(host) {
+      attachments = host.attachments;
+      return watchInbox(config, clients, host, undefined, connection);
+    },
   };
 }
 

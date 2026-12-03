@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { defaultWorkspaceRoot, isWorkspaceRoot } from "@alter/task-workspace";
+import { defaultWorkspaceRoot, isWorkspaceRoot, workspacePath } from "@alter/task-workspace";
 
+import { insideDirectory } from "./attachments.ts";
 import { conversationDoc } from "./runtime.ts";
 import type { FeedbackSettings } from "./feedback-settings.ts";
 
@@ -25,7 +26,7 @@ export function isHeartbeatSettings(value: unknown): value is HeartbeatSettings 
     time.test(start) && time.test(end) && start !== end;
 }
 
-export function openSettings(dir: string | undefined, defaults: HeartbeatSettings, feedback: () => Promise<Readonly<FeedbackSettings>>) {
+export function openSettings(dir: string | undefined, defaults: HeartbeatSettings, feedback: () => Promise<Readonly<FeedbackSettings>>, workspaceBoundary?: string) {
   const path = dir && join(dir, "settings.json");
   let saved: { approvalModel?: unknown; heartbeat?: unknown; compactAtTokens?: unknown; workspaceRoot?: unknown } = {};
   if (path) {
@@ -39,16 +40,19 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
   if (saved.compactAtTokens !== undefined && !isCompactAtTokens(saved.compactAtTokens)) throw new Error("Invalid saved compactAtTokens");
   if (saved.workspaceRoot !== undefined && !isWorkspaceRoot(saved.workspaceRoot)) throw new Error("Invalid saved workspaceRoot");
   let compactAtTokens = saved.compactAtTokens ?? defaultCompactAtTokens;
-  let workspaceRoot = saved.workspaceRoot ?? defaultWorkspaceRoot;
+  const allowsWorkspaceRoot = (value: string) => !workspaceBoundary || insideDirectory(workspaceBoundary, workspacePath(value));
+  let workspaceRoot = saved.workspaceRoot && allowsWorkspaceRoot(saved.workspaceRoot) ? saved.workspaceRoot :
+    workspaceBoundary ?? defaultWorkspaceRoot;
   let approvalModel = mode;
   let heartbeat = saved.heartbeat;
   const settings = {
-    feedback,
+    feedback, allowsWorkspaceRoot,
     get approvalModel() { return approvalModel; },
     get heartbeat() { return heartbeat ?? defaults; },
     get compactAtTokens() { return compactAtTokens; },
     get workspaceRoot() { return workspaceRoot; },
     set(value: ApprovalMode, window = heartbeat, threshold = compactAtTokens, root = workspaceRoot) {
+      if (!allowsWorkspaceRoot(root)) throw new Error("Workspace path is outside the instance workspace");
       if (path) {
         const temp = path + "." + randomUUID();
         try {

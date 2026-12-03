@@ -50,7 +50,14 @@ Web 前端（`packages/web`）与服务端（`packages/server`）之间的接口
 - `POST /api/login` `{ password }` → `204`，设置 `HttpOnly; SameSite=Strict` 的会话 Cookie；失败 `401`
 - `POST /api/logout` → `204`
 - 飞书 OAuth 的 `GET /api/feishu/oauth/callback` 通过 10 分钟内单次有效的 state 验证跨站回调。其余受保护的 API 未登录返回 `401`
-- 所有写请求要求 `Content-Type: application/json`（挡掉跨站表单提交）
+- 写请求要求 `Content-Type: application/json`。附件上传使用 `application/octet-stream`，两种类型均挡掉跨站表单提交。
+
+## 附件
+
+- 已登录的客户端通过 `POST /api/attachments?name=<文件名>&type=<MIME>&text=<附言>` 上传一个文件。请求体是文件原始字节，`Content-Type: application/octet-stream`。`name` 必填，`type` 和 `text` 可选，查询参数需 URL 编码。成功返回 `202 { id, attachment }`，同时创建一条网页用户消息，附言为消息文本。超过 25 MiB 返回 `413`。
+- 上传后的消息通过和普通 `POST /api/messages` 相同的时间线与 SSE 发送。入站附件引用包含本机路径、名称、类型、字节数、SHA-256 和来源。文件保存在当前实例的 `workspaceRoot/inbox/YYYY-MM-DD/`，日期按实例时区，重名增加数字后缀。
+- 主会话通过 `send_file` 发往网页的文件在时间线上产生独立的 `kind: "message"` 条目，`attachments` 中提供 `url`。使用同一会话请求 `GET <url>` 或 `HEAD <url>`。下载由当前实例鉴权，链接使用不可猜测的 ID，下载响应强制保存为文件。网页可以直接使用引用里的 URL，不需要传递或解析服务器路径。
+- 受管实例默认使用其数据目录下的 `workspace/`，只允许将工作区设置为该目录或其子目录。飞书机器人的文件和图片收发需要开启租户权限 `im:resource`。
 
 ## 多用户网关（v1.29）
 
@@ -77,9 +84,20 @@ type TimelineItem = {
   status?: "queued";          // 离线派发的工具结果
   taskId?: string;            // report / permission 关联的任务，或 dispatch_task 成功返回的任务 ID
   source?: string;            // user 项的渠道 ID，缺少来源的旧记录返回 web
+  attachments?: (InboundAttachment | DownloadAttachment)[];
   sourceLabel?: string;       // 非网页渠道可带消息写入时保存的显示名
   model?: string;             // assistant / thinking / message：产生该条目的模型
 };
+
+type InboundAttachment = {
+  path: string;
+  name: string;
+  type: string; // MIME 类型
+  size: number; // 字节数
+  sha256: string;
+  source: string;
+};
+type DownloadAttachment = Omit<InboundAttachment, "path"> & { url: string };
 
 type NodeRunner = { node: string; harness: "claude-code" | "codex" | "opencode" }; // node 为配对记录 ID
 

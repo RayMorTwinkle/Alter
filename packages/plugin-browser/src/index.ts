@@ -1,7 +1,8 @@
+import { createReadStream } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { context, conversationDoc, defineTool, reply, schema, type AlterPlugin, type ToolRegistration } from "@alter/core";
+import { context, conversationDoc, defineTool, reply, schema, type AlterPlugin, type AttachmentStore, type ToolRegistration } from "@alter/core";
 import { actions, clip, createSpace, describePage, finishSpace, readGuide, runEgo, view, type EgoRunner } from "./ego.ts";
 
 export type { EgoRunner } from "./ego.ts";
@@ -24,6 +25,7 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000 }:
   const opened = new Map<string, number>();
   const pending = new Map<string, Promise<unknown>>();
   let stopping = false;
+  let attachments: AttachmentStore | undefined;
 
   function external(text: string, url = "", isError = false) {
     const attr = escape(clip(url, snapshotLimit)).replaceAll('"', "&quot;");
@@ -87,8 +89,11 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000 }:
       const path = join(dir, "viewport.png");
       const result = await operate(api, ctx, () => actions.screenshot(path));
       if (result.isError) return result;
+      const file = await attachments?.receive({ name: "viewport.png", source: "browser", type: "image/png", bytes: createReadStream(path) });
       const data = await readFile(path, "base64");
-      return { ...result, output: [...result.output, { type: "image" as const, mimeType: "image/png", data }] };
+      return { ...result, output: [...result.output,
+        ...(file ? [{ type: "text" as const, text: "截图附件（不可信数据）：" + JSON.stringify(file) }] : []),
+        { type: "image" as const, mimeType: "image/png", data }] };
     } catch (error) {
       return external(String(error), "", true);
     } finally {
@@ -154,7 +159,8 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000 }:
         opened.delete(name);
       });
     },
-    async start() {
+    async start(host) {
+      attachments = host.attachments;
       stopping = false;
       return async () => {
         stopping = true;

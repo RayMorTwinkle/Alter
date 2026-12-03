@@ -1,7 +1,8 @@
 import { randomInt } from "node:crypto";
-import { Events, context, observeSurface, submitMessage, updateNotification, type AlterApp, type AlterSurface, type Notification } from "@alter/core";
+import { AttachmentTooLarge, Events, context, observeSurface, submitMessage, updateNotification, type AlterApp, type AlterSurface, type FileDelivery, type Notification } from "@alter/core";
 import { approvalCards } from "./cards.ts";
 import type { FeishuConfig } from "./config.ts";
+import { receiveResource } from "./download.ts";
 import { openState } from "./state.ts";
 import { sdkTransport, type FeishuMessage, type FeishuTransport } from "./transport.ts";
 
@@ -70,7 +71,21 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
         // Feishu has no read receipt for bots, so a reaction tells the owner this machine got the message.
         transport.react(id, "Get").catch(() => {});
         await app.watches.message(event);
-        if (message.type !== "text") await transport.sendText(owner.chatId, "目前只支持文字");
+        if ((message.type === "file" || message.type === "image") && transport.download) {
+          try {
+            const submitted = await app.main.commit(tx => tx.submissionByRequest(app.main.id, `feishu-${id}`), context);
+            if (submitted) { store.remember(id); return; }
+            const body = JSON.parse(message.content ?? "{}");
+            const key = message.type === "image" ? body.image_key : body.file_key;
+            if (typeof key !== "string" || !key) throw new Error("缺少附件标识");
+            const file = await receiveResource(app.attachments, await transport.download(id, key, message.type),
+              typeof body.file_name === "string" ? body.file_name : key, message.at);
+            await submitMessage(app.main, "", "feishu", `feishu-${id}`, undefined, [file]);
+          } catch (error) {
+            if (!(error instanceof AttachmentTooLarge)) console.warn("Alter Feishu attachment could not be received:", id, error);
+            await transport.sendText(owner.chatId, error instanceof AttachmentTooLarge ? error.message : "飞书附件接收失败，请重试。");
+          }
+        } else if (message.type !== "text") await transport.sendText(owner.chatId, "目前只支持文字、图片和文件。");
         else if (text) await submitMessage(app.main, text, "feishu", `feishu-${id}`);
       } else {
         await app.events.emit({ ...event, author: owner && openId === owner.openId && message.type === "text" ? "user" : "external" });
@@ -110,8 +125,16 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
       if (event.event === "feedback") cards.feedback(event.data);
       if (event.event === "pending") cards.update(event.data);
     });
+    const deliver: FileDelivery = async (file, recipient) => {
+      const target = recipient ?? store.value.owner?.chatId;
+      if (!ready || !target || !transport.sendFile) throw new Error("请先连接飞书机器人并完成配对。");
+      const sending = transport.sendFile(target, file.name, file.type, file.content);
+      actions.add(sending);
+      try { await sending; } finally { actions.delete(sending); }
+    };
     async function stop() {
       stopped = true;
+      if (app.attachments.deliveries.get("feishu") === deliver) app.attachments.deliveries.delete("feishu");
       observation?.detach();
       clearTimeout(timer);
       try {
@@ -138,6 +161,7 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
         },
       });
       ready = true;
+      if (transport.sendFile) app.attachments.deliveries.set("feishu", deliver);
       pushNotifications();
     } catch (error) { await stop(); throw error; }
     return stop;

@@ -1,9 +1,10 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type { ExternalEvent, PluginHost, WatchSource } from "@alter/core";
+import { AttachmentTooLarge, type Attachment, type ExternalEvent, type PluginHost, type WatchSource } from "@alter/core";
 import { imapConnection, uids, withImap, type MailClients } from "./client.ts";
 import type { MailConfig } from "./config.ts";
 import type { FetchMessageObject } from "imapflow";
-import { read, summary } from "./read.ts";
+import { receiveMailAttachment } from "./attachment.ts";
+import { parts, read, summary } from "./read.ts";
 
 function receivedAt(row: FetchMessageObject) {
   if (!row.internalDate) return;
@@ -58,6 +59,7 @@ export async function watchInbox(config: MailConfig, clients: MailClients, host:
   let connected!: () => void;
   const ready = new Promise<void>(resolve => { connected = resolve; });
   let cursor: { validity: bigint; next: number } | undefined;
+  let pending: { uid: number; nextPart: number; files: Attachment[]; rejected: number } | undefined;
 
   async function run() {
     let backoff = 1000;
@@ -77,6 +79,7 @@ export async function watchInbox(config: MailConfig, clients: MailClients, host:
         await client.connect();
         const box = await client.mailboxOpen("INBOX", { readOnly: true });
         if (!cursor || cursor.validity !== box.uidValidity) {
+          pending = undefined;
           cursor = { validity: box.uidValidity, next: box.uidNext ?? ((await uids(client, { all: true })).at(-1) ?? 0) + 1 };
         }
         if (!client.capabilities.has("IDLE")) poll = setInterval(changed, pollMs);
@@ -92,7 +95,7 @@ export async function watchInbox(config: MailConfig, clients: MailClients, host:
           const next = cursor.next;
           const ids = (await uids(client, { uid: `${next}:*` })).filter(uid => uid >= next);
           for (let offset = 0; offset < ids.length; offset += 50) {
-            const rows = await client.fetchAll(ids.slice(offset, offset + 50), { envelope: true, internalDate: true }, { uid: true });
+            const rows = await client.fetchAll(ids.slice(offset, offset + 50), { envelope: true, internalDate: true, ...(host.attachments && { bodyStructure: true }) }, { uid: true });
             for (const row of rows.sort((a, b) => a.uid - b.uid)) {
               if (signal.aborted) return;
               const event = mailEvent(row, cursor.validity, receivedAt(row) ?? Date.now());
@@ -100,8 +103,26 @@ export async function watchInbox(config: MailConfig, clients: MailClients, host:
                 try { event.text = event.summary + "\n" + (await read(client, row.uid)).text; }
                 catch { console.warn("Alter mail watch could not read body for", event.ref); }
               }
+              const ownDelivery = row.envelope?.messageId?.startsWith("<alter.") &&
+                row.envelope.from?.length === 1 && row.envelope.from[0]?.address?.toLowerCase() === config.address.toLowerCase();
+              if (host.attachments && host.receivedAttachments && !ownDelivery) {
+                if (pending?.uid !== row.uid) pending = { uid: row.uid, nextPart: 0, files: [], rejected: 0 };
+                const batch = pending;
+                for (const item of parts(row.bodyStructure).attachments.slice(batch.nextPart)) {
+                  if (signal.aborted) return;
+                  try { batch.files.push(await receiveMailAttachment(host.attachments, client, row.uid, item, event.at)); }
+                  catch (error) {
+                    if (error instanceof AttachmentTooLarge) batch.rejected++;
+                    else throw error;
+                  }
+                  batch.nextPart++;
+                }
+                if (batch.files.length || batch.rejected) await host.receivedAttachments("mail",
+                  JSON.stringify([config.address, event.ref]), batch.files, batch.rejected, event.summary);
+              }
               await host.emit(event);
               cursor.next = row.uid + 1;
+              pending = undefined;
             }
           }
           backoff = 1000;
