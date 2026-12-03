@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { contentText } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage as say, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { openAlter } from "../src/main.ts";
 import { createMemory } from "../src/memory.ts";
 import { consolidationThreshold, planConsolidation } from "../src/memory-consolidation.ts";
@@ -72,6 +72,7 @@ it("merges an oversized index even when there are no new candidates", async () =
 it("keeps goal deadlines and status authoritative when a model compacts the index", async () => {
   const memory = createMemory(undefined, () => 100, "UTC");
   const close = await memory.start();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
     memory.store.apply(Array.from({ length: 30 }, (_, i) => ({
       op: "add", entry: { type: "reference", title: "资料 " + i, body: "参考资料".repeat(20) },
@@ -89,17 +90,25 @@ it("keeps goal deadlines and status authoritative when a model compacts the inde
       { ids, type, title: "撰写论文", body: "完成论文初稿", ...(type === "goal" && { dueAt: "2040-01-01" }) },
     ], 100, "UTC");
     expect(memory.store.view().needsConsolidation).toBe(true);
-    await expect(plan([dated!, undated!], "reference")).rejects.toThrow("Conflicting goal types");
-    await expect(plan([dated!, preference!], "goal")).rejects.toThrow("Conflicting goal types");
-    await expect(plan([dated!, active!], "goal")).rejects.toThrow("Conflicting goals");
-    await expect(plan([dated!, otherDate!], "goal")).rejects.toThrow("Conflicting goals");
     const withoutDate = await plan([undated!, noDate!], "goal");
     expect(withoutDate.operations).toEqual([{ op: "supersede", ids: [undated, noDate],
       entry: { type: "goal", title: "撰写论文", body: "完成论文初稿" } }]);
-    const withDate = await plan([dated!, undated!], "goal");
+    const withDate = await planConsolidation(memory, [], async () => [
+      null,
+      { ids: [dated, dated], type: "goal", title: "重复", body: "重复" },
+      { ids: [dated, "unknown"], type: "goal", title: "未知", body: "未知" },
+      { ids: [dated, undated], type: "reference", title: "改类型", body: "改类型" },
+      { ids: [dated, preference], type: "goal", title: "混合类型", body: "混合类型" },
+      { ids: [dated, active], type: "goal", title: "状态冲突", body: "状态冲突" },
+      { ids: [dated, otherDate], type: "goal", title: "期限冲突", body: "期限冲突" },
+      { ids: [dated, undated], type: "goal", title: "撰写论文", body: "完成论文初稿", dueAt: "2040-01-01" },
+      { ids: [dated, noDate], type: "goal", title: "已经合并", body: "已经合并" },
+    ], 100, "UTC");
+    expect(warn.mock.calls.map(([, index]) => index)).toEqual([1, 2, 3, 4, 5, 6, 7, 9]);
+    expect(withDate.operations).toHaveLength(1);
     const [merge] = memory.store.apply(withDate.operations, "consolidate");
     expect(memory.store.read(merge!.ids.at(-1)!)).toMatchObject({ type: "goal", status: "done", dueAt: deadline });
-  } finally { await close(); }
+  } finally { warn.mockRestore(); await close(); }
 });
 
 it("waits for both 200 user turns and 30 idle minutes and sends only own messages to a low-thinking model", async () => {

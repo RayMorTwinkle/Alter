@@ -56,6 +56,6 @@ export function toolCall(res: ServerResponse, name: string, args: object) {
   end(res, "tool_calls");
 }
 
-export function httpError(res: ServerResponse, status: number) {
-  res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify({ error: { message: "gateway unavailable" } }));
+export function httpError(res: ServerResponse, status: number, message = "gateway unavailable", code?: string) {
+  res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify({ error: { message, code } }));
 }

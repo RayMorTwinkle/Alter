@@ -161,10 +161,18 @@ export function auxiliaryModels(models: Models, dir: string | undefined, now: ()
   };
 }
 
-function errorKind(status: number | undefined, networkError: boolean, message = "") {
+function errorKind(status: number | undefined, networkError: boolean, model: string, message = "") {
   if (status === 401 || status === 403) return "auth";
   if (status === 429) return "rate_limit";
   if (status && status >= 500 && status < 600) return "server";
+  if (status === 400 || status === 404) {
+    const detail = message.toLowerCase().replaceAll("model " + model.toLowerCase() + " ", "model ");
+    if (/\b(?:model_not_found|unsupported_model|model_not_supported|no such model)\b/.test(detail) ||
+      /\b(?:unknown|unsupported) model(?=\s*(?:[:.!'"`]|$))/.test(detail) ||
+      /\bmodel(?:\s+["'`][^"'\x60\n]+["'`])?\s+(?:(?:is\s+)?not (?:supported|found|available)|does not exist)\b/.test(detail)) {
+      return "model_unavailable";
+    }
+  }
   if (status && status >= 400) return "http";
   // A socket can also close after fetch resolved, while the SDK reads the SSE body.
   if (networkError || /terminated|ECONNRESET|socket hang up|Stream ended without finish_reason/i.test(message)) return "network";
@@ -181,7 +189,8 @@ function chainStreams(config: Config, conversation: Conversation, catalog: Map<s
     const triage = options.metadata?.alterConversation === "triage";
     const role = options.metadata?.alterRole ?? options.metadata?.alterConversation;
     const accounting = attemptContext.getStore();
-    const chain = triage || role === "feedback" || options.sessionId === "proactive-report-digest" ? candidates.slice(0, 1) : candidates;
+    const singleAttempt = triage || role === "feedback" || options.sessionId === "proactive-report-digest";
+    const chain = candidates.slice(0, singleAttempt ? 1 : undefined);
     for (const [index, id] of chain.entries()) {
       options.signal?.throwIfAborted();
       const model = { ...catalog.get(id)!, input: catalog.get(route.id)!.input };
@@ -240,7 +249,7 @@ function chainStreams(config: Config, conversation: Conversation, catalog: Map<s
               kind = "timeout";
               event.reason = message.stopReason = "error";
               message.errorMessage = `No model output within ${config.firstTokenMs} ms`;
-            } else kind = errorKind(status, networkError, message.errorMessage);
+            } else kind = errorKind(status, networkError, id, message.errorMessage);
           }
           // Triage records its own terminal message.
           if (!triage) {
@@ -253,7 +262,12 @@ function chainStreams(config: Config, conversation: Conversation, catalog: Map<s
               ...reported(message), tools: calledTools(message),
             }, message);
           }
-          if (kind && retryable.has(kind) && firstTokenMs === undefined && index + 1 < chain.length) break;
+          if (firstTokenMs === undefined) {
+            if (kind === "model_unavailable") {
+              chain.splice(index + 1, chain.length, ...chain.slice(index + 1).filter(candidate => candidate !== id));
+              if (index + 1 < chain.length) break;
+            } else if (kind && retryable.has(kind) && index + 1 < chain.length) break;
+          }
           if (event.type === "done" && firstTokenMs === undefined && start) yield start;
           yield event;
           return;

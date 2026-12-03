@@ -10,7 +10,7 @@ const idle = 30 * 60_000;
 const fields = { title: nonempty, type: entryType, body: nonempty, dueAt: opt(str()) };
 const candidates = compile(arr(obj({ ...fields, source: nonempty })));
 const decision = compile(obj({ op: oneOf(["add", "modify", "supersede", "keep"]), id: opt(nonempty) }));
-const merges = compile(arr(obj({ ids: arr(nonempty), ...fields })));
+const mergeGroup = compile(obj({ ids: arr(nonempty), ...fields }));
 
 export function consolidationThreshold(value = 250) {
   if (!Number.isInteger(value) || value < 200 || value > 300) throw new Error("Memory consolidation threshold must be 200–300");
@@ -89,16 +89,22 @@ export async function planConsolidation(memory: ReturnType<typeof createMemory>,
         apply({ op: "supersede", ids: group.map(e => e.id), entry: { type, title, body, ...(dueAt !== undefined && { dueAt }) } });
       }
       const groups = stage.entries().length < 2 ? [] : await ask("索引超长。必须合并相近条目，保留各自的事实。目标只能与相同状态、期限兼容的目标合并，仍写为 goal；状态和期限由系统保留。返回 JSON 数组，每组含 ids（至少两个旧 ID）、title、type、body。确无可合并项时返回 []。", stage.entries());
-      if (!merges.check(groups)) throw new Error("Invalid memory merges");
-      for (const { ids, ...fields } of groups) {
-        if (new Set(ids).size !== ids.length || ids.length < 2) throw new Error("Expected distinct entries to merge");
-        const old = ids.map(id => stage.read(id));
-        if (old.some(e => !e || e.supersededBy)) throw new Error("Unknown memory in merge");
+      if (!Array.isArray(groups)) throw new Error("Invalid memory merges");
+      for (const [index, group] of groups.entries()) {
+        if (!mergeGroup.check(group)) {
+          console.warn("Skipped memory merge group:", index + 1, "Invalid merge group");
+          continue;
+        }
+        const { ids, ...fields } = group;
+        const old = ids.map(id => stage.read(id)).filter((e): e is MemoryEntry => !!e && !e.supersededBy);
+        const skip = (reason: string) => console.warn("Skipped memory merge group:", index + 1, ids, reason);
+        if (new Set(ids).size !== ids.length || ids.length < 2) { skip("Expected distinct entries to merge"); continue; }
+        if (old.length !== ids.length) { skip("Unknown or superseded memory"); continue; }
         const merged: EntryInput = { type: fields.type, title: fields.title, body: fields.body };
-        if (old.some(e => (e!.type === "goal") !== (merged.type === "goal"))) throw new Error("Conflicting goal types in merge");
+        if (old.some(e => (e.type === "goal") !== (merged.type === "goal"))) { skip("Conflicting goal types"); continue; }
         if (merged.type === "goal") {
-          const deadlines = new Set(old.map(e => e!.dueAt).filter(d => d !== undefined));
-          if (deadlines.size > 1 || new Set(old.map(e => e!.status)).size > 1) throw new Error("Conflicting goals in merge");
+          const deadlines = new Set(old.map(e => e.dueAt).filter(d => d !== undefined));
+          if (deadlines.size > 1 || new Set(old.map(e => e.status)).size > 1) { skip("Conflicting goals"); continue; }
           if (deadlines.size) merged.dueAt = [...deadlines][0]!;
         }
         apply({ op: "supersede", ids, entry: merged });
