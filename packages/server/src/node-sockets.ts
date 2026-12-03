@@ -46,6 +46,7 @@ function valid(m: unknown): m is NodeMessage {
     record(m.report) && string(m.report.summary) && Array.isArray(m.report.refs) &&
     m.report.refs.every(ref => record(ref) && string(ref.kind) && string(ref.ref)) &&
     (m.report.artifacts === undefined || Array.isArray(m.report.artifacts) && m.report.artifacts.every(absolute)) &&
+    (m.report.artifactOmitted === undefined || integer(m.report.artifactOmitted)) &&
     (m.report.artifactScanFailed === undefined || m.report.artifactScanFailed === true);
 }
 

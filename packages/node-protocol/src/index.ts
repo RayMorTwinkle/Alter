@@ -22,7 +22,10 @@ export type Harness = {
 
 /** One of the user's existing conversations inside a harness. */
 export type NativeSession = { sessionId: string; cwd: string; title?: string; updatedAt?: number };
-export type Report = { summary: string; refs: { kind: string; ref: string }[]; artifacts?: string[]; artifactScanFailed?: true };
+export type Report = {
+  summary: string; refs: { kind: string; ref: string }[];
+  artifacts?: string[]; artifactOmitted?: number; artifactScanFailed?: true;
+};
 export type Usage = { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; costUsd?: number };
 
 // ---- node → hub ----------------------------------------------------------

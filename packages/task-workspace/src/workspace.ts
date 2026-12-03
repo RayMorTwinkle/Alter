@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, opendir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
@@ -29,32 +29,46 @@ export async function createWorkspace(root: string, date: string, brief: string,
 }
 
 export type WorkspaceSnapshot = Record<string, string> | null;
+const maxSnapshotFiles = 20_000;
+export const maxReportedArtifacts = 50;
+const ignoredDirectories = new Set([
+  ".git", "node_modules", ".pnpm-store", ".venv", "venv", "__pycache__",
+  ".next", ".turbo", ".cache", "target", ".gradle",
+]);
 
 export async function snapshotWorkspace(cwd: string): Promise<WorkspaceSnapshot> {
   try {
     if (!(await lstat(cwd)).isDirectory() || await realpath(cwd) !== cwd) return null;
     const files: [string, string][] = [];
     const pending = [cwd];
-    for (const dir of pending) {
-      for (const entry of await readdir(dir, { withFileTypes: true })) {
+    while (pending.length) {
+      const dir = pending.pop()!;
+      for await (const entry of await opendir(dir)) {
         if (!entry.isDirectory() && !entry.isFile()) continue;
+        if (entry.isDirectory() && ignoredDirectories.has(entry.name)) continue;
         const path = join(dir, entry.name);
         const info = await lstat(path, { bigint: true }).catch(error => {
           if (error.code !== "ENOENT") throw error;
         });
-        if (info?.isDirectory()) pending.push(path);
-        // File contents stay on disk. ctime and inode also catch replacements and preserved mtimes.
-        else if (info?.isFile()) files.push([relative(cwd, path), `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`]);
+        if (info?.isDirectory() && !ignoredDirectories.has(entry.name)) pending.push(path);
+        if (info?.isFile()) {
+          if (files.length === maxSnapshotFiles) return null;
+          // File contents stay on disk. ctime and inode also catch replacements and preserved mtimes.
+          files.push([relative(cwd, path), `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`]);
+        }
       }
     }
     return Object.fromEntries(files);
   } catch { return null; }
 }
 
-export type WorkspaceChanges = { artifacts?: string[]; artifactScanFailed?: true };
+export type WorkspaceChanges = { artifacts?: string[]; artifactOmitted?: number; artifactScanFailed?: true };
 export async function workspaceChanges(cwd: string, before: WorkspaceSnapshot): Promise<WorkspaceChanges> {
   const after = before && await snapshotWorkspace(cwd);
   if (!before || !after) return { artifactScanFailed: true };
-  const artifacts = Object.keys(after).filter(file => before[file] !== after[file]).sort().map(file => join(cwd, file));
-  return artifacts.length ? { artifacts } : {};
+  const changed = Object.keys(after).filter(file => before[file] !== after[file]).sort();
+  if (!changed.length) return {};
+  const artifacts = changed.slice(0, maxReportedArtifacts).map(file => join(cwd, file));
+  const artifactOmitted = changed.length - artifacts.length;
+  return { artifacts, ...(artifactOmitted && { artifactOmitted }) };
 }

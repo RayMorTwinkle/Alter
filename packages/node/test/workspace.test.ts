@@ -60,21 +60,20 @@ test("validates an explicit cwd and rejects a default workspace that resolves ou
   expect(existsSync(path.join(f.bin, "trace.jsonl"))).toBe(false);
 });
 
-test("recovers and batches a large artifact list after the daemon exits", async ({ onTestFinished }) => {
+test("recovers a bounded artifact list and omitted count after the daemon exits", async ({ onTestFinished }) => {
   const f = setup(onTestFinished);
   f.runner.box.append("lost", { type: "task.event", kind: "status", text: "started" });
   f.runner.box.saveWorkspace("lost", f.root, await snapshotWorkspace(f.root));
   const nested = path.join(f.root, "a".repeat(80));
   mkdirSync(nested);
-  const files = Array.from({ length: 700 }, (_, i) => path.join(nested, "b".repeat(90) + String(i).padStart(3, "0")));
+  const files = Array.from({ length: 55 }, (_, i) => path.join(nested, String(i).padStart(3, "0")));
   for (const file of files) writeFileSync(file, "");
   const recovered = new Tasks(f.dir, [], () => {});
   await recovered.ready;
   const entries = recovered.box.journals.get("lost")!;
-  const batches = entries.flatMap(entry => entry.type === "task.event" && entry.artifacts ? [entry.artifacts] : []);
-  expect(batches.length).toBeGreaterThan(1);
-  expect(batches.flat()).toEqual(files);
-  expect(entries.at(-1)).toMatchObject({ type: "task.end", status: "failed", cwd: f.root });
+  expect(entries).toHaveLength(2);
+  expect(entries.at(-1)).toMatchObject({ type: "task.end", status: "failed", cwd: f.root,
+    report: { artifacts: files.slice(0, 50), artifactOmitted: 5 } });
   recovered.box.ack("lost", entries.length);
   expect(recovered.box.loadWorkspace("lost")).toBeUndefined();
 });

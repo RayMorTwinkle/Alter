@@ -198,6 +198,8 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     let cwd = previous?.cwd ?? args.cwd;
     if (!runner) {
       try {
+        // pi-durable runs the commit callback once, then sends its prepared writes to storage.
+        // Storage errors fail the session without rerunning this callback.
         cwd = cwd === undefined ? await createWorkspace(workspacePath(workspaceRoot()), stamp.date, args.brief) : await existingWorkspace(cwd);
       } catch (error) {
         throw new TaskWorkspaceError("Cannot prepare task workspace: " + (error instanceof Error ? error.message : String(error)));

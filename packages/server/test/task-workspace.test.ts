@@ -12,7 +12,7 @@ it("runs local CLI calls in the task workspace and reports only files changed in
     const last = messages.at(-1)!;
     if (model === "offline/task") {
       if (last.role === "tool") return toolCall(res, "finish", { summary: "已写入", refs: [] });
-      return toolCall(res, "cli-fixture_run", { args: [] });
+      return toolCall(res, "cli-fixture_run", { args: last.content.includes("批量生成") ? ["many"] : [] });
     }
     const call = last.role === "user" && last.content.match(/\nCALL (\{.*\})$/);
     if (call) return toolCall(res, "dispatch_task", JSON.parse(call[1]!));
@@ -22,7 +22,12 @@ it("runs local CLI calls in the task workspace and reports only files changed in
   const adapters = openAdapters(web.app, web.dir, { names: () => [], get: () => undefined, patch: () => {} });
   cleanup.push(() => adapters.close());
   await adapters.create({ id: "fixture", name: "Workspace fixture", kind: "cli", config: {
-    command: process.execPath, args: ["-e", 'require("node:fs").appendFileSync("产物.txt", "done ")'],
+    command: process.execPath, args: ["-e", `
+      const fs = require("node:fs");
+      if (process.argv.includes("many")) {
+        for (let i = 0; i < 53; i++) fs.writeFileSync("result-" + String(i).padStart(2, "0") + ".txt", "");
+      } else fs.appendFileSync("产物.txt", "done ");
+    `, "--"],
     cwd: web.dir, help: "Write a fixture file",
   } });
   await web.login();
@@ -66,4 +71,8 @@ it("runs local CLI calls in the task workspace and reports only files changed in
   await mkdir(explicit);
   expect((await dispatch("已有项目", { cwd: explicit })).task.cwd).toBe(explicit);
   await expect(readFile(join(root, "产物.txt"), "utf8")).rejects.toThrow("ENOENT");
+  const many = await dispatch("批量生成");
+  const paths = Array.from({ length: 50 }, (_, i) => join(many.task.cwd!, `result-${String(i).padStart(2, "0")}.txt`));
+  expect(many.result.refs).toEqual(paths.map(ref => ({ kind: "file", ref })));
+  expect(many.result.summary.split("\n").slice(2)).toEqual([...paths.map(p => "- " + p), "另有 3 个文件。"]);
 });

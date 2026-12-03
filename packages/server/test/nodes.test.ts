@@ -180,6 +180,26 @@ it("steers and interrupts a live task, resumes its native session, and wakes mai
   }
 });
 
+it("limits node artifact paths in the report and ledger while retaining the omitted count", async () => {
+  const web = await fixture();
+  const node = await socket(web, web.created.token);
+  await node.hello();
+  await web.dispatch("produce files");
+  const { taskId } = await node.take("task.start");
+  const paths = Array.from({ length: 52 }, (_, i) => `/work/result-${String(i).padStart(2, "0")}.txt`);
+  const ref = { kind: "link", ref: "https://example.test/result" };
+  node.send({ type: "task.event", taskId, seq: 1, at: Date.now(), kind: "status", artifacts: paths.slice(0, 5) });
+  await node.take("ack");
+  node.send({ type: "task.end", taskId, seq: 2, at: Date.now(), status: "completed", reportSource: "finish",
+    report: { summary: "done", refs: [ref], artifacts: paths.slice(5), artifactOmitted: 4 } });
+  await node.take("ack");
+  await web.app.main.waitForIdle(context);
+  const result = (await web.state()).ledger.find(e => e.taskId === taskId)!;
+  expect(result.summary.split("\n").slice(2)).toEqual([...paths.slice(0, 50).map(p => "- " + p), "另有 6 个文件。"]);
+  expect(result.refs).toEqual([ref, ...paths.slice(0, 50).map(ref => ({ kind: "file", ref }))]);
+  expect(web.modelInputs.some(input => input.includes("另有 6 个文件。") && !input.includes(paths[50]!))).toBe(true);
+});
+
 it("uses the existing approval model, four decisions, once window and durable replies after reconnect", async () => {
   const web = await fixture();
   let node = await socket(web, web.created.token);
