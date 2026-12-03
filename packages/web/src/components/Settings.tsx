@@ -413,6 +413,8 @@ export function SettingsSheet({
 
           <AlwaysAllowed />
 
+          {settings && <WorkspaceRoot value={settings.workspaceRoot} onSave={workspaceRoot => patch({ workspaceRoot })} />}
+
           {settings && (
             <section className="settings-block">
               <h3>{t.heartbeat}</h3>
@@ -465,5 +467,24 @@ export function SettingsSheet({
         </>
       )}
     </Sheet>
+  );
+}
+
+function WorkspaceRoot({ value, onSave }: { value: string; onSave: (next: string) => Promise<void> }) {
+  const t = useT().settings;
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const next = draft.trim();
+  return (
+    <section className="settings-block">
+      <h3>{t.workspace}</h3>
+      <label className="field">
+        {t.workspaceRoot}
+        <input type="text" value={draft} spellCheck={false} onChange={e => setDraft(e.target.value)}
+          onBlur={() => { if (next && next !== value) void onSave(next); else setDraft(value); }}
+          onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+        <small>{t.workspaceHint}</small>
+      </label>
+    </section>
   );
 }

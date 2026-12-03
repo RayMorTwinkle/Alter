@@ -70,6 +70,8 @@ const snapshot = (): Snapshot => ({
   notifications, leases: [{ capability: "calendar", idleTurns: 3, window: 30 }], busy,
 });
 
+const settings = { compactAtTokens: 128000, approvalModel: "on", heartbeat: { enabled: true, start: "08:00", end: "23:00" }, workspaceRoot: "/Users/demo/AlterWorkspace" };
+
 function emit(event: string, data: unknown) {
   for (const client of clients) client.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
@@ -221,7 +223,7 @@ function json(res: ServerResponse, status: number, data?: unknown) {
 createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", "http://x");
   const path = url.pathname;
-  if (req.method === "POST" && req.headers["content-type"] !== "application/json") return json(res, 415, { error: "JSON required" });
+  if (req.method === "POST" && path !== "/api/attachments" && req.headers["content-type"] !== "application/json") return json(res, 415, { error: "JSON required" });
   if (path === "/api/login" && req.method === "POST") {
     const { password } = await body(req);
     if (password !== "alter") return json(res, 401, { error: "bad password" });
@@ -241,6 +243,23 @@ createServer(async (req, res) => {
     const ping = setInterval(() => res.write(": ping\n\n"), 20_000);
     req.on("close", () => { clients.delete(res); clearInterval(ping); });
     return;
+  }
+  if (path === "/api/attachments" && req.method === "POST") {
+    let size = 0;
+    for await (const chunk of req) size += (chunk as Buffer).length;
+    if (size > 25 * 1024 * 1024) return json(res, 413, { error: "文件超过 25 MB，未接收。" });
+    const name = url.searchParams.get("name") ?? "file";
+    const attachment = { name, type: url.searchParams.get("type") ?? "application/octet-stream", size, sha256: id(), source: "web",
+      path: `/Users/demo/AlterWorkspace/inbox/2026-12-03/${name}` };
+    const item: TimelineItem = { id: id(), kind: "user", text: url.searchParams.get("text") ?? "", at: Date.now(), attachments: [attachment] };
+    push(item);
+    setTimeout(() => push({ id: id(), kind: "message", text: `收到 **${name}**，處理好了，結果放在附件裡。`, at: Date.now(),
+      attachments: [{ name: "summary.md", type: "text/markdown", size: 2048, sha256: id(), source: "web", url: "/api/attachments/demo" }] }), 900);
+    return json(res, 202, { id: item.id, attachment });
+  }
+  if (path === "/api/attachments/demo") {
+    res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Disposition": "attachment; filename=summary.md" });
+    return res.end("# summary\n");
   }
   if (path === "/api/messages" && req.method === "POST") {
     const { text } = await body(req);
@@ -291,7 +310,10 @@ createServer(async (req, res) => {
     steps: ["在飛書開放平台創建企業自建應用，開啟機器人能力", "權限管理中批量導入下面的權限 JSON", "事件訂閱選擇「長連接」，添加接收消息事件", "安全設置中添加下面的回調地址", "把 App ID 和 App Secret 填到下面並保存", "在飛書裡給機器人發配對碼，再授權你的賬號"],
   });
   if (path.startsWith("/api/plugins/")) return json(res, 200, mockPlugins.find(p => path.includes(p.id)));
-  if (path === "/api/settings") return json(res, 200, { compactAtTokens: 128000, approvalModel: "on", heartbeat: { enabled: true, start: "08:00", end: "23:00" } });
+  if (path === "/api/settings") {
+    if (req.method === "PATCH") Object.assign(settings, await body(req));
+    return json(res, 200, settings);
+  }
   if (path === "/api/service") return json(res, 200, { supported: false, autostart: false, keepAlive: false, preventSleep: false, managed: false, restrictedCapabilities: ["browser", "adapters", "ext-plugins", "cli", "feishu", "service"] });
   if (path === "/api/nodes") return json(res, 200, [
     { id: "node-mac", name: "MacBook Pro", platform: "darwin", online: true, createdAt: now - 86_400_000, lastSeen: now,

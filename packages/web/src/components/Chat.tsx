@@ -1,15 +1,15 @@
-import { ArrowUp, CheckCircle, Stop, WarningCircle, HandPalm, Wrench } from "@phosphor-icons/react";
+import { ArrowUp, CheckCircle, DownloadSimple, File as FileIcon, Paperclip, Stop, WarningCircle, HandPalm, Wrench, X } from "@phosphor-icons/react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { clock, pretty } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import { Markdown } from "../markdown.tsx";
 import type { State } from "../store.ts";
-import type { ApprovalDecision, PermissionRequest, TimelineItem } from "../types.ts";
+import type { ApprovalDecision, Attachment, PermissionRequest, TimelineItem } from "../types.ts";
 import { ApprovalCard } from "./Panels.tsx";
 
 type Props = {
   state: State;
-  onSend: (text: string) => Promise<void>;
+  onSend: (text: string, file?: File) => Promise<void>;
   onStop: () => void;
   onAnswer: (id: string, decision: ApprovalDecision, note?: string) => Promise<void>;
   onOpenTask: (taskId: string) => void;
@@ -89,12 +89,19 @@ function Item({ item, pending, onAnswer, onOpenTask }: {
   switch (item.kind) {
     case "user": {
       const label = item.source === "feishu" ? t.viaFeishu : item.sourceLabel;
-      return <article className="msg user"><Markdown text={item.text} /><time>{label && `${label} · `}{clock(item.at)}</time></article>;
+      return (
+        <article className="msg user">
+          {item.text && <Markdown text={item.text} />}
+          <Attachments files={item.attachments} />
+          <time>{label && `${label} · `}{clock(item.at)}</time>
+        </article>
+      );
     }
     case "message":
       return (
         <article className="msg assistant">
-          <Markdown text={item.text} />
+          {item.text && <Markdown text={item.text} />}
+          <Attachments files={item.attachments} />
           <time>{clock(item.at)}</time>
         </article>
       );
@@ -151,11 +158,48 @@ function Item({ item, pending, onAnswer, onOpenTask }: {
   }
 }
 
+export function fileSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function Attachments({ files }: { files?: Attachment[] }) {
+  const t = useT();
+  if (!files?.length) return null;
+  return (
+    <ul className="attachments">
+      {files.map(file => (
+        <li key={file.sha256 + file.name}>
+          {file.url
+            ? <a className="attachment" href={file.url} download={file.name} title={t.attach.download}>
+                <DownloadSimple /><span>{file.name}</span><small>{fileSize(file.size)}</small>
+              </a>
+            : <span className="attachment" title={file.path}>
+                <FileIcon /><span>{file.name}</span><small>{fileSize(file.size)}</small>
+              </span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const maxUpload = 25 * 1024 * 1024;
+
 function Composer({ busy, onSend, onStop }: { busy: boolean; onSend: Props["onSend"]; onStop: () => void }) {
   const t = useT();
   const [text, setText] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [tooLarge, setTooLarge] = useState(false);
   const [sending, setSending] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+
+  function pick(next: File | undefined) {
+    if (!next) return;
+    setTooLarge(next.size > maxUpload);
+    setFile(next.size > maxUpload ? null : next);
+  }
 
   useEffect(() => {
     const el = area.current;
@@ -166,11 +210,12 @@ function Composer({ busy, onSend, onStop }: { busy: boolean; onSend: Props["onSe
 
   async function submit() {
     const value = text.trim();
-    if (!value || sending) return;
+    if ((!value && !file) || sending) return;
     setSending(true);
     try {
-      await onSend(value);
+      await onSend(value, file ?? undefined);
       setText("");
+      setFile(null);
     } finally {
       setSending(false);
       area.current?.focus();
@@ -185,14 +230,34 @@ function Composer({ busy, onSend, onStop }: { busy: boolean; onSend: Props["onSe
     }
   }
 
+  const ready = Boolean(text.trim() || file);
   return (
-    <div className="composer">
-      <textarea ref={area} rows={1} value={text} placeholder={t.placeholder}
-        onChange={event => setText(event.target.value)} onKeyDown={onKeyDown} />
-      {busy && !text.trim()
-        ? <button className="icon-btn" onClick={onStop} title={t.stop} aria-label={t.stop}><Stop weight="fill" /></button>
-        : <button className="icon-btn primary" onClick={() => void submit()} disabled={!text.trim() || sending}
-            title={t.send} aria-label={t.send}><ArrowUp weight="bold" /></button>}
+    <div className="composer-wrap"
+      onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+      onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); pick(event.dataTransfer.files[0]); } }}>
+      {(file || tooLarge) && (
+        <div className="composer-file">
+          {file
+            ? <span className="attachment"><FileIcon /><span>{file.name}</span><small>{fileSize(file.size)}</small>
+                <button className="icon-btn" onClick={() => setFile(null)} title={t.attach.remove} aria-label={t.attach.remove}><X /></button>
+              </span>
+            : <span className="composer-file-error">{t.attach.tooLarge}</span>}
+        </div>
+      )}
+      <div className="composer">
+        <input ref={picker} type="file" hidden onChange={event => { pick(event.target.files?.[0]); event.target.value = ""; }} />
+        <button className="icon-btn" onClick={() => picker.current?.click()} title={t.attach.add} aria-label={t.attach.add}><Paperclip /></button>
+        <textarea ref={area} rows={1} value={text} placeholder={t.placeholder}
+          onChange={event => setText(event.target.value)} onKeyDown={onKeyDown}
+          onPaste={event => {
+            const pasted = [...event.clipboardData.items].find(entry => entry.kind === "file")?.getAsFile();
+            if (pasted) { event.preventDefault(); pick(pasted); }
+          }} />
+        {busy && !ready
+          ? <button className="icon-btn" onClick={onStop} title={t.stop} aria-label={t.stop}><Stop weight="fill" /></button>
+          : <button className="icon-btn primary" onClick={() => void submit()} disabled={!ready || sending}
+              title={t.send} aria-label={t.send}><ArrowUp weight="bold" /></button>}
+      </div>
     </div>
   );
 }
