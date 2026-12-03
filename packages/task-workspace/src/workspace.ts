@@ -1,6 +1,10 @@
+import { execFile } from "node:child_process";
 import { lstat, mkdir, mkdtemp, opendir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+
+const exec = promisify(execFile);
 
 export const defaultWorkspaceRoot = join(homedir(), "AlterWorkspace");
 export function isWorkspaceRoot(value: unknown): value is string {
@@ -63,12 +67,38 @@ export async function snapshotWorkspace(cwd: string): Promise<WorkspaceSnapshot>
 }
 
 export type WorkspaceChanges = { artifacts?: string[]; artifactOmitted?: number; artifactScanFailed?: true };
+
+async function excludeGitIgnored(cwd: string, files: string[]) {
+  const paths = files.map(file => "./" + file.split(sep).join("/"));
+  const input = paths.join("\0") + "\0";
+  const options = { cwd, env: { ...process.env, LC_ALL: "C" }, maxBuffer: Math.max(1024 * 1024, Buffer.byteLength(input)) };
+  let ignored: Set<string>;
+  try {
+    const check = exec("git", ["check-ignore", "-z", "--stdin"], options);
+    // Git can exit before reading stdin, e.g. in a directory outside a repository.
+    check.child.stdin?.on("error", () => {}).end(input);
+    ignored = new Set((await check).stdout.split("\0"));
+  } catch (error) {
+    const { code, stderr } = error as { code?: string | number; stderr?: string };
+    if (code === 1 || code === "ENOENT" || code === 128 &&
+      (stderr?.includes("not a git repository") || stderr?.includes("must be run in a work tree"))) return files;
+    // check-ignore rejects a whole batch if a path is inside a submodule.
+    if (code !== 128 || !stderr?.includes("is in submodule")) throw error;
+    const { stdout } = await exec("git", ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], options);
+    ignored = new Set(stdout.split("\0").map(file => "./" + file));
+  }
+  return files.filter((_, index) => !ignored.has(paths[index]!));
+}
+
 export async function workspaceChanges(cwd: string, before: WorkspaceSnapshot): Promise<WorkspaceChanges> {
   const after = before && await snapshotWorkspace(cwd);
   if (!before || !after) return { artifactScanFailed: true };
-  const changed = Object.keys(after).filter(file => before[file] !== after[file]).sort();
+  let changed = Object.keys(after).filter(file => before[file] !== after[file]);
   if (!changed.length) return {};
-  const artifacts = changed.slice(0, maxReportedArtifacts).map(file => join(cwd, file));
+  try { changed = await excludeGitIgnored(cwd, changed); }
+  catch { return { artifactScanFailed: true }; }
+  if (!changed.length) return {};
+  const artifacts = changed.sort().slice(0, maxReportedArtifacts).map(file => join(cwd, file));
   const artifactOmitted = changed.length - artifacts.length;
   return { artifacts, ...(artifactOmitted && { artifactOmitted }) };
 }

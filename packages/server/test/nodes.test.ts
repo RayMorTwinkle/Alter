@@ -1,9 +1,13 @@
+import "../../task-workspace/test/fixtures/mock-home.ts";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { connectPath, protocolVersion, type Hello, type HubMessage, type NodeMessage, type TaskEnd } from "@alter/node-protocol";
 import { context } from "@alter/core";
+import { defaultWorkspaceRoot } from "@alter/task-workspace";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import { cleanup, setup } from "./web-fixture.ts";
 
@@ -198,6 +202,33 @@ it("limits node artifact paths in the report and ledger while retaining the omit
   expect(result.summary.split("\n").slice(2)).toEqual([...paths.slice(0, 50).map(p => "- " + p), "另有 6 个文件。"]);
   expect(result.refs).toEqual([ref, ...paths.slice(0, 50).map(ref => ({ kind: "file", ref }))]);
   expect(web.modelInputs.some(input => input.includes("另有 6 个文件。") && !input.includes(paths[50]!))).toBe(true);
+});
+
+it.each([true, false])("sends a node report excerpt with the full path (path supplied=%s)", async supplied => {
+  const web = await fixture();
+  const node = await socket(web, web.created.token);
+  await node.hello();
+  await web.dispatch("prepare report");
+  const { taskId } = await node.take("task.start");
+  const fullReportPath = "/work/full report.txt";
+  const summary = "详".repeat(4000) + "Only on disk and in the ledger";
+  node.send({ type: "task.end", taskId, seq: 1, at: Date.now(), status: "completed", reportSource: "finish",
+    report: { summary, refs: [], ...(supplied && { fullReportPath }) } });
+  await node.take("ack");
+  await web.app.main.waitForIdle(context);
+  const input = web.modelInputs.find(input => input.includes("完整报告已保存到 "))!;
+  expect(input).toContain("详".repeat(4000));
+  expect(input).not.toContain("Only on disk and in the ledger");
+  if (supplied) expect(input).toContain(fullReportPath);
+  else {
+    const messages = JSON.parse(input) as { content?: string }[];
+    const report = messages.find(message => message.content?.includes("完整报告已保存到 "))!.content!;
+    const excerpt: string = JSON.parse(report.split("\n<untrusted>\n")[1]!.split("\n</untrusted>")[0]!);
+    const file = excerpt.split("\n\n完整报告已保存到 ")[1]!;
+    expect(dirname(file)).toBe(join(defaultWorkspaceRoot, "reports"));
+    expect(await readFile(file, "utf8")).toBe(summary);
+  }
+  expect((await web.state()).ledger.find(e => e.taskId === taskId)?.summary).toBe(summary);
 });
 
 it("uses the existing approval model, four decisions, once window and durable replies after reconnect", async () => {

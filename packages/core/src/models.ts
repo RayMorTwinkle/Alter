@@ -193,7 +193,7 @@ function chainStreams(config: Config, conversation: Conversation, catalog: Map<s
     const chain = candidates.slice(0, singleAttempt ? 1 : undefined);
     for (const [index, id] of chain.entries()) {
       options.signal?.throwIfAborted();
-      const model = { ...catalog.get(id)!, input: catalog.get(route.id)!.input };
+      const model = catalog.get(id)!;
       const at = new Date(accounting?.now() ?? Date.now()).toISOString();
       const started = performance.now();
       const elapsed = () => Math.round(performance.now() - started);
@@ -306,7 +306,7 @@ export async function createGatewayModels(config: Config) {
     const first = choices[0]!;
     const commonLevels = getSupportedThinkingLevels(first).filter(level => choices.every(m => getSupportedThinkingLevels(m).includes(level)));
     const chain: Model<"openai-completions"> = { ...first, id: "chain", name: "chain",
-      input: first.input.filter(input => choices.every(m => m.input.includes(input))),
+      input: [...new Set(choices.flatMap(m => m.input))],
       contextWindow: Math.min(...choices.map(m => m.contextWindow)), maxTokens: Math.min(...choices.map(m => m.maxTokens)),
       reasoning: commonLevels.some(level => level !== "off"),
       thinkingLevelMap: Object.fromEntries((["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const)

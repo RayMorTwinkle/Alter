@@ -1,5 +1,6 @@
 import { reportContent, settleTask } from "./task-lifecycle.ts";
 import { createWorkspace, existingWorkspace, workspacePath } from "@alter/task-workspace";
+import { maxTaskReportLength, saveTaskReport, unescapeNewlines } from "@alter/task-workspace/report";
 import type { TaskEnd } from "@alter/node-protocol";
 import { harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
 import type { NodeHub } from "./nodes.ts";
@@ -40,12 +41,9 @@ const ReviewAnswer = defineTask<null, { phase: "review" }, YieldDecision>({
   abort: (_, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
 });
 
-// Some models double-escape newlines inside tool arguments. Only unescape text that has no real newline.
-export const unescapeNewlines = (text: string) => text.includes("\n") || !text.includes("\\n") ? text : text.replaceAll("\\n", "\n");
-
 export const ExplorationEnded = defineSignal({ name: "alter.exploration-ended", version: 1, schema: bool() });
 
-async function report(tx: Tx, main: ConversationHandle, task: TaskRecord, taskId: string, at: number, summary: string) {
+async function report(tx: Tx, main: ConversationHandle, task: TaskRecord, taskId: string, at: number, summary: string, fullReportPath?: string) {
   if (task.heartbeatReview !== undefined) {
     await tx.signal(task.heartbeatReview, ExplorationEnded, taskId, true);
     return;
@@ -54,6 +52,11 @@ async function report(tx: Tx, main: ConversationHandle, task: TaskRecord, taskId
   if (!failed && task.heartbeatAt !== undefined) {
     const refused = (await tx.doc(Audit, main.id)).refused ?? {};
     if (!Object.keys(refused).some(key => key.startsWith(taskId + " "))) await recordAdoption(tx, task.heartbeatId ?? task.heartbeatAt);
+  }
+  if (summary.length > maxTaskReportLength) {
+    const path = fullReportPath ?? await saveTaskReport(summary);
+    const location = path ? `完整报告已保存到 ${path}` : "完整报告未能写入文件。";
+    summary = summary.slice(0, maxTaskReportLength).replace(/[\uD800-\uDBFF]$/u, "") + "\n\n" + location;
   }
   const text = `task ${taskId} ${failed ? task.status : "finished"}: ${summary}`;
   await submitWake(tx, main, { id: `${failed ? "failure" : "report"}-${taskId}`, kind: "alter.task-report",
@@ -72,7 +75,7 @@ export async function endNodeTask(tx: Tx, main: ConversationHandle, taskId: stri
   if (run) delete run.artifacts;
   const filed = await taskResult(tx, taskId, task, { ...result, summary, artifacts });
   (await tx.doc(Ledger, main.id)).entries.push({ taskId, at, ...filed });
-  await report(tx, main, task, taskId, at, filed.summary);
+  await report(tx, main, task, taskId, at, filed.summary, result.fullReportPath);
 }
 
 const finish = defineTool({

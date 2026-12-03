@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import "../../task-workspace/test/fixtures/mock-home.ts";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
 import type { TaskEnd, TaskStart } from "@alter/node-protocol";
-import { snapshotWorkspace } from "@alter/task-workspace";
+import { defaultWorkspaceRoot, snapshotWorkspace } from "@alter/task-workspace";
 import { directory, loadConfig } from "../src/config.ts";
 import { Tasks } from "../src/tasks.ts";
 import { until, workspace } from "./helpers.ts";
@@ -60,9 +61,22 @@ test("validates an explicit cwd and rejects a default workspace that resolves ou
   expect(existsSync(path.join(f.bin, "trace.jsonl"))).toBe(false);
 });
 
-test("recovers a bounded artifact list and omitted count after the daemon exits", async ({ onTestFinished }) => {
+test("saves a long report in the node's reports directory outside the task cwd", async ({ onTestFinished }) => {
   const f = setup(onTestFinished);
-  f.runner.box.append("lost", { type: "task.event", kind: "status", text: "started" });
+  const brief = "报告".repeat(2100);
+  f.start("long", brief, { cwd: f.second });
+  const { report } = await f.end("long");
+  expect(report.summary).toBe("正文 " + brief);
+  const file = report.fullReportPath!;
+  expect(path.dirname(file)).toBe(path.join(defaultWorkspaceRoot, "reports"));
+  expect(readFileSync(file, "utf8")).toBe(report.summary + `\n任务目录产物（新增或修改）\n- ${report.artifacts![0]}`);
+  expect(readdirSync(f.second)).toEqual(["trace.jsonl"]);
+});
+
+test("recovers a bounded artifact list and saves a long failure report after the daemon exits", async ({ onTestFinished }) => {
+  const f = setup(onTestFinished);
+  const last = "最后的输出".repeat(900);
+  f.runner.box.append("lost", { type: "task.event", kind: "text", text: last });
   f.runner.box.saveWorkspace("lost", f.root, await snapshotWorkspace(f.root));
   const nested = path.join(f.root, "a".repeat(80));
   mkdirSync(nested);
@@ -72,8 +86,12 @@ test("recovers a bounded artifact list and omitted count after the daemon exits"
   await recovered.ready;
   const entries = recovered.box.journals.get("lost")!;
   expect(entries).toHaveLength(2);
-  expect(entries.at(-1)).toMatchObject({ type: "task.end", status: "failed", cwd: f.root,
+  const end = entries.find(entry => entry.type === "task.end")!;
+  expect(entries.at(-1)).toBe(end);
+  expect(end).toMatchObject({ type: "task.end", status: "failed", cwd: f.root,
     report: { artifacts: files.slice(0, 50), artifactOmitted: 5 } });
+  expect(path.dirname(end.report.fullReportPath!)).toBe(path.join(defaultWorkspaceRoot, "reports"));
+  expect(readFileSync(end.report.fullReportPath!, "utf8")).toContain(last);
   recovered.box.ack("lost", entries.length);
   expect(recovered.box.loadWorkspace("lost")).toBeUndefined();
 });
