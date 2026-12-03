@@ -82,7 +82,9 @@ async function incoming(app: Alter) {
 }
 
 const memoryTools = ["memory_delete", "memory_read", "memory_search", "memory_write"];
-const controls = ["digest_source", "dispatch_task", "enable_tool", "feedback_answer", ...memoryTools, "node_sessions", "schedule_create", "schedule_list", "schedule_set", "stay_silent", "task_message", "task_status", "task_stop", "watch", "watch_cancel", "watch_list"];
+const controls = ["digest_source", "dispatch_task", "enable_tool", "feedback_answer", ...memoryTools, "node_sessions",
+  "schedule_create", "schedule_list", "schedule_set", "send_file", "stay_silent", "task_message", "task_status", "task_stop",
+  "view_image", "watch", "watch_cancel", "watch_list"];
 const taskTools = ["calendar_create", "calendar_list", "calendar_update", "finish", ...memoryTools, "notes_read", "outbox_send"];
 
 it("interrupts the main model from a registered channel ahead of system wakes and lets its child finish", async () => {
@@ -247,26 +249,28 @@ it("offers only real plugins when demos are off, so no simulated send exists", a
 });
 
 it("dispatches a fresh notes task and delivers its ledger summary to the main model", async () => {
-  const seen: string[] = [];
+  let mainTools: string[] = [];
+  let workerTools: string[] = [];
+  let report = "";
   const app = await open((text, last, _, offered) => {
     if (text === "delegate") {
-      seen.push(offered.join(","));
+      mainTools = offered;
       return dispatch("read welcome", "restricted");
     }
     if (text === "read welcome") {
-      seen.push(offered.join(","));
+      workerTools = offered;
       return call("notes_read", { id: "welcome" });
     }
     if (last.role === "toolResult" && last.toolName === "notes_read") {
       return call("finish", { summary: text, refs: [{ kind: "note", ref: "welcome" }] });
     }
-    if (text.includes(" finished: ")) seen.push(text);
+    if (text.includes(" finished: ")) report = text;
     return say("OK");
   });
   await input(app, "delegate");
-  await expect.poll(() => seen.some(line => line.includes("finished: Remember the planning meeting."))).toBe(true);
-  expect(seen).toContain(controls.join(","));
-  expect(seen).toContain(taskTools.join(","));
+  await expect.poll(() => report).toContain("finished: Remember the planning meeting.");
+  expect(mainTools).toEqual(controls);
+  expect(workerTools).toEqual(taskTools);
   expect(await ledger(app)).toEqual([{
     summary: "Remember the planning meeting.", refs: [{ kind: "note", ref: "welcome" }],
     taskId: expect.stringMatching(/^task-/), at: expect.any(Number),

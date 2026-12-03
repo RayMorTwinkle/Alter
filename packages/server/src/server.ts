@@ -17,6 +17,7 @@ import { AdapterError, adapterPresets, presetConfig } from "@alter/adapters";
 import type { WebPluginManager } from "./plugins.ts";
 import { settingsWriter } from "./settings-api.ts";
 import { openService, type ServiceOptions } from "./service.ts";
+import { uploadAttachment, downloadAttachment } from "./attachments.ts";
 import { body, json, readCookie, requestOrigin } from "./http.ts";
 import { trustedGateway } from "./gateway-trust.ts";
 import { HttpError, requestPath, serveStatic } from "./static.ts";
@@ -166,6 +167,10 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     if (!allowsRoute(path, method)) throw new HttpError(403, "Administrator instance required");
     if (trusted && method === "GET" && path === "/api/gateway/instance") {
       return json(res, 200, { rss: process.memoryUsage.rss() });
+    }
+    if (method === "POST" && path === "/api/attachments") return uploadAttachment(app, req, res);
+    if ((method === "GET" || method === "HEAD") && path.startsWith("/api/attachments/")) {
+      return downloadAttachment(app, path.slice("/api/attachments/".length), req, res);
     }
     if (method !== "GET" && method !== "HEAD" && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       throw new HttpError(415, "Content-Type must be application/json");

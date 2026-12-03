@@ -1,7 +1,7 @@
-import { defineTool, reply, schema, withStrictToolArguments, type AlterPlugin } from "@alter/core";
+import { defineTool, reply, schema, withStrictToolArguments, type AlterPlugin, type AttachmentStore } from "@alter/core";
 import { openAccount } from "./account.ts";
 import type { FeishuUserConfig } from "./config.ts";
-import { saveResource } from "./download.ts";
+import { receiveResource, saveResource } from "./download.ts";
 import { timeRange } from "./messages.ts";
 import { allItems, sdkUserApi, type FeishuUserApi } from "./user-api.ts";
 
@@ -18,6 +18,7 @@ function externalText(rows: object) {
 }
 
 export function createFeishuConnector(options: { config: FeishuUserConfig; dataDir: string; api?: FeishuUserApi; now?: () => number; changed?: () => void }) {
+  let attachments: AttachmentStore | undefined;
   const api = options.api ?? sdkUserApi(options.config);
   const account = openAccount(options.config, options.dataDir, api, options.now ?? Date.now, options.changed);
   async function read(fetchRows: (token: string) => Promise<object>) {
@@ -47,7 +48,7 @@ export function createFeishuConnector(options: { config: FeishuUserConfig; dataD
       const chat = (await allChats(await userToken())).find(chat => chat.chat_id === chat_id);
       if (chat?.name) return { chat_id, name: chat.name, type: chat.type };
     },
-    start: account.watch,
+    start(host) { attachments = host.attachments; return account.watch(); },
     watchSource: {
       async authorize({ chatId }) {
         const token = await userToken();
@@ -87,8 +88,11 @@ export function createFeishuConnector(options: { config: FeishuUserConfig; dataD
         parameters: obj({ message_id: id }), replay: "safe", execute: args => read(token => api.message(token, args.message_id)) }),
       defineTool({ name: "feishu_download", description: "Download an image or file using the message_id, file_key and type from a message. Returns its local absolute path, type and byte size.",
         parameters: obj({ message_id: id, file_key: id, type: oneOf(["image", "file"]) }), replay: "safe",
-        execute: args => read(async token => saveResource(options.dataDir, args.file_key, args.type,
-          await api.download(token, args.message_id, args.file_key, args.type))) }),
+        execute: args => read(async token => {
+          const resource = await api.download(token, args.message_id, args.file_key, args.type);
+          if (!attachments) return saveResource(options.dataDir, args.file_key, args.type, resource);
+          return receiveResource(attachments, resource, args.file_key);
+        }) }),
       defineTool({ name: "feishu_contacts", description: "Find visible contacts by name, email or phone, or list people you have chatted with. Falls back to direct-chat peers. Returns open IDs and available profile fields.",
         parameters: obj({ query: opt(str({ minLength: 1, maxLength: 50 })), page_token }), replay: "safe",
         execute: args => read(token => api.contacts(token, args.query, args.page_token)) }),

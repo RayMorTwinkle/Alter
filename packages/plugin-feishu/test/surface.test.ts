@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerResponse } from "node:http";
@@ -14,7 +15,7 @@ import { dispatcher } from "../src/transport.ts";
 const cleanup: (() => Promise<void> | void)[] = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); vi.restoreAllMocks(); });
 
-async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) => say(res, "收到")) {
+async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) => say(res, "收到"), files: Pick<FeishuTransport, "download" | "sendFile"> = {}) {
   const gateway = await fakeGateway(route);
   cleanup.push(gateway.close);
   const dir = await mkdtemp(join(tmpdir(), "alter-feishu-"));
@@ -25,6 +26,7 @@ async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) => say(
   async function open() {
     const app = await openAlter(await openNodeSqliteStorage(join(dir, "main.sqlite")), models, mainModel, taskModel, {}, { now: () => clock.now });
     const transport = {
+      ...files,
       start: vi.fn(async (_handlers: FeishuHandlers) => {}),
       sendText: vi.fn(async (_chatId: string, _text: string) => {}),
       sendCard: vi.fn(async (_chatId: string, _card: object, uuid: string) => "om_" + uuid),
@@ -124,13 +126,13 @@ it("keeps strangers and groups in external events and deduplicates concurrent an
   expect(f.gateway.requests.map(r => r.model)).toEqual(Array(4).fill("offline/task"));
   expect(f.transport.sendText).toHaveBeenCalledTimes(1);
   await f.send("image", "", { type: "image" });
-  expect(f.transport.sendText).toHaveBeenLastCalledWith("private", "目前只支持文字");
+  expect(f.transport.sendText).toHaveBeenLastCalledWith("private", "目前只支持文字、图片和文件。");
   await Promise.all([f.send("trusted", "你好"), f.send("trusted", "你好")]);
   await f.app.main.waitForIdle(context);
   expect(f.gateway.requests.map(r => r.model)).toEqual([...Array(4).fill("offline/task"), "offline/main"]);
   expect(f.transport.react.mock.calls).toEqual([["image", "Get"], ["trusted", "Get"]]);
   expect(f.feed.snapshot().timeline.filter(item => item.kind === "user")).toMatchObject([{ source: "feishu", text: "你好" }]);
-  expect(f.transport.sendText.mock.calls.map(([, text]) => text)).toEqual(["配对成功", "目前只支持文字", "收到"]);
+  expect(f.transport.sendText.mock.calls.map(([, text]) => text)).toEqual(["配对成功", "目前只支持文字、图片和文件。", "收到"]);
   await f.close();
   const restarted = await f.reopen();
   expect(restarted.surface.pairing()).toEqual({ paired: true });
@@ -141,23 +143,39 @@ it("keeps strangers and groups in external events and deduplicates concurrent an
   expect(restarted.transport.react).not.toHaveBeenCalled();
 });
 
-it.each([true, false])("routes completed replies by placed input even with a queued follow-up (web first=%s)", async webFirst => {
-  let release: ServerResponse | undefined;
+it.each([true, false])("interrupts the first reply and delivers only the new reply to its channel (web first=%s)", async webFirst => {
+  let first: ServerResponse | undefined;
+  let secondInput = "";
   const f = await setup(({ messages }, res) => {
-    if (messages.at(-1)?.content.endsWith("\nfirst")) { release = res; delta(res, { content: "first" }); }
-    else say(res, "second answer");
+    const input = messages.at(-1)?.content ?? "";
+    if (input.endsWith("\nfirst")) {
+      first = res;
+      delta(res, { content: "first draft" });
+    } else {
+      secondInput = input;
+      say(res, "second answer");
+    }
   });
   await f.pair();
   const web = (text: string) => submitMessage(f.app.main, text);
   if (webFirst) await web("first"); else await f.send("first", "first");
-  await expect.poll(() => !!release).toBe(true);
+  await expect.poll(() => first?.headersSent).toBe(true);
   if (webFirst) await f.send("second", "second"); else await web("second");
-  expect(f.transport.sendText.mock.calls).toEqual([["private", "配对成功"]]);
-  say(release!, " answer");
+  await expect.poll(() => first?.destroyed).toBe(true);
+  expect(first?.writableFinished).toBe(false);
   await f.app.main.waitForIdle(context);
-  expect(f.feed.snapshot().timeline.filter(i => i.kind === "message")).toHaveLength(2);
+  expect(secondInput).toContain(webFirst ? "[用户消息 · 飞书" : "[用户消息 · 网页");
+  expect(secondInput).toContain("上一回合被用户新消息打断");
+  expect(secondInput).toMatch(/\nsecond$/);
+  const { timeline, notifications } = f.feed.snapshot();
+  expect(timeline.filter(item => item.kind === "message").map(item => item.text)).toEqual(["second answer"]);
+  expect(notifications.filter(item => item.kind === "message")).toMatchObject([
+    { body: "second answer", channel: webFirst ? "feishu" : "web" },
+  ]);
   await f.close();
-  expect(f.transport.sendText.mock.calls).toEqual([["private", "配对成功"], ["private", webFirst ? "second answer" : "first answer"]]);
+  expect(f.transport.sendText.mock.calls).toEqual([
+    ["private", "配对成功"], ...(webFirst ? [["private", "second answer"]] : []),
+  ]);
 });
 
 function setupApproval() {
@@ -218,7 +236,7 @@ it("keeps the most recent 500 message receipts across restart", async () => {
   await g.send("500", "", { type: "image" });
   expect(g.transport.sendText).not.toHaveBeenCalled();
   await g.send("0", "", { type: "image" });
-  expect(g.transport.sendText).toHaveBeenCalledExactlyOnceWith("private", "目前只支持文字");
+  expect(g.transport.sendText).toHaveBeenCalledExactlyOnceWith("private", "目前只支持文字、图片和文件。");
 });
 
 it("continues sending other cards after a failed send and recovers the winning decision after an update fails", async () => {
@@ -492,4 +510,48 @@ it("closes a feedback card whose question left the bank with a schema 2.0 update
   expect(messageId).toBe("om_old");
   expect(card).toMatchObject({ schema: "2.0", body: { elements: [{ tag: "div" }] } });
   expect(JSON.stringify(card)).toContain("题目已更新");
+});
+
+it("receives paired owner images on demand and routes file sends through the approval broker", async () => {
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==", "base64");
+  const download = vi.fn(async () => ({ stream: Readable.from([png]), disposition: 'attachment; filename="screen.png"', mime: "image/png" }));
+  const sendFile = vi.fn(async () => {});
+  let imagePath: string;
+  const requests: string[] = [];
+  const f = await setup(({ messages, model }, res) => {
+    const last = messages.at(-1)!;
+    if (model !== "offline/main") return say(res, "静默");
+    requests.push(JSON.stringify(messages));
+    if (last.role === "user" && last.content.includes("查看截图")) return toolCall(res, "view_image", { path: imagePath });
+    if (last.role === "user" && last.content.includes("发回给我")) return toolCall(res, "send_file", { path: imagePath });
+    if (last.role === "user" && last.content.includes("转发附件")) {
+      return toolCall(res, "send_file", { path: imagePath, channel: "feishu", recipient: "oc_other" });
+    }
+    return say(res, "收到");
+  }, { download, sendFile });
+  f.app.settings.set("off", undefined, undefined, join(f.dir, "workspace"));
+  await f.pair();
+  await f.send("stranger-img", "", { type: "image", openId: "stranger", content: '{"image_key":"img_test"}' });
+  expect(download).not.toHaveBeenCalled();
+  await f.send("owner-img", "", { type: "image", content: '{"image_key":"img_test"}' });
+  await f.app.main.waitForIdle(context);
+  expect(download).toHaveBeenCalledExactlyOnceWith("owner-img", "img_test", "image");
+  const item = f.feed.snapshot().timeline.find(row => row.id === "feishu-owner-img");
+  expect(item?.attachments).toEqual([expect.objectContaining({ name: "screen.png", type: "image/png", source: "feishu" })]);
+  imagePath = (item!.attachments![0] as { path: string }).path;
+  expect(requests.at(-1)).not.toContain(png.toString("base64"));
+  await f.send("inspect", "查看截图");
+  await f.app.main.waitForIdle(context);
+  expect(requests.at(-1)).toContain(png.toString("base64"));
+  await f.send("self", "发回给我");
+  await f.app.main.waitForIdle(context);
+  expect(requests.at(-1)).not.toContain(png.toString("base64"));
+  expect(sendFile).toHaveBeenCalledExactlyOnceWith("private", "screen.png", "image/png", png);
+  await f.send("other", "转发附件");
+  await expect.poll(() => f.feed.snapshot().pending.map(row => row.tool)).toEqual(["send_file"]);
+  expect(sendFile).toHaveBeenCalledTimes(1);
+  const approval = f.feed.snapshot().pending[0]!;
+  await answerUserPermission(f.app.main, { requestId: approval.id, decision: "once" });
+  await f.app.main.waitForIdle(context);
+  expect(sendFile).toHaveBeenLastCalledWith("oc_other", "screen.png", "image/png", png);
 });

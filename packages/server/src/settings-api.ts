@@ -8,7 +8,7 @@ export function settingsWriter(app: AlterApp) {
     const write = settingsWrite.then(async () => {
       if (!Object.keys(patch).length || Object.keys(patch).some(k => !["heartbeat", "approvalModel", "compactAtTokens", "workspaceRoot"].includes(k)) ||
           ("compactAtTokens" in patch && !isCompactAtTokens(patch.compactAtTokens)) ||
-          ("workspaceRoot" in patch && !isWorkspaceRoot(patch.workspaceRoot)) ||
+          ("workspaceRoot" in patch && (!isWorkspaceRoot(patch.workspaceRoot) || !app.settings.allowsWorkspaceRoot(patch.workspaceRoot))) ||
           ("approvalModel" in patch && !isApprovalMode(patch.approvalModel))) throw new HttpError(400, "Invalid settings");
       const prev = app.settings.heartbeat;
       let heartbeat = prev;

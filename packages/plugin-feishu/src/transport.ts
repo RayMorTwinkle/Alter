@@ -1,5 +1,6 @@
 import { parseApprovalDecision, type ApprovalDecision } from "@alter/core";
 import { Client, Domain, EventDispatcher, LoggerLevel, WSClient } from "@larksuiteoapi/node-sdk";
+import type { FeishuResource } from "./download.ts";
 import type { FeishuConfig } from "./config.ts";
 
 export type FeishuMessage = {
@@ -19,6 +20,8 @@ export type FeishuTransport = {
   sendCard(chatId: string, card: object, uuid: string): Promise<string>;
   updateCard(messageId: string, card: object): Promise<void>;
   react(messageId: string, emoji: string): Promise<void>;
+  download?(id: string, key: string, type: "file" | "image"): Promise<FeishuResource>;
+  sendFile?(recipient: string, name: string, type: string, bytes: Buffer): Promise<void>;
   close(): Promise<void>;
 };
 
@@ -62,8 +65,8 @@ export function sdkTransport(config: FeishuConfig, changed?: () => void): Feishu
   const client = new Client(options);
   const ws = new WSClient({ ...options, handshakeTimeoutMs: 15_000, onReady: changed, onError: changed,
     onReconnecting: changed, onReconnected: changed });
-  async function send(chatId: string, type: "text" | "interactive", content: object, uuid?: string) {
-    const result = await client.im.message.create({ params: { receive_id_type: "chat_id" },
+  async function send(chatId: string, type: "text" | "interactive" | "image" | "file", content: object, uuid?: string, recipientType: "chat_id" | "open_id" = "chat_id") {
+    const result = await client.im.message.create({ params: { receive_id_type: recipientType },
       data: { receive_id: chatId, msg_type: type, content: JSON.stringify(content), uuid } });
     if (result.code || !result.data?.message_id) throw new Error(`Feishu message.create failed (${result.code})`);
     return result.data.message_id;
@@ -80,6 +83,25 @@ export function sdkTransport(config: FeishuConfig, changed?: () => void): Feishu
     async react(messageId, emoji) {
       const result = await client.im.messageReaction.create({ path: { message_id: messageId }, data: { reaction_type: { emoji_type: emoji } } });
       if (result.code) throw new Error(`Feishu messageReaction.create failed (${result.code})`);
+    },
+    async download(id, key, type) {
+      if (!/^[a-zA-Z0-9_-]+$/.test(id) || !/^[a-zA-Z0-9_-]+$/.test(key)) throw new Error("Invalid Feishu attachment ID");
+      const result = await client.im.messageResource.get({ path: { message_id: id, file_key: key }, params: { type } });
+      return { stream: result.getReadableStream(), disposition: String(result.headers["content-disposition"] ?? ""),
+        mime: result.headers["content-type"] };
+    },
+    async sendFile(recipient, name, type, bytes) {
+      if (!/^(?:oc|ou)_[a-zA-Z0-9_-]+$/.test(recipient)) throw new Error("飞书收件人须为 chat_id 或 open_id。");
+      const target = recipient.startsWith("ou_") ? "open_id" : "chat_id";
+      if (type.startsWith("image/") && bytes.length <= 10 * 1024 * 1024) {
+        const image = await client.im.image.create({ data: { image_type: "message", image: bytes } });
+        if (!image?.image_key) throw new Error("飞书图片上传失败。");
+        await send(recipient, "image", { image_key: image.image_key }, undefined, target);
+      } else {
+        const file = await client.im.file.create({ data: { file_type: "stream", file_name: name, file: bytes } });
+        if (!file?.file_key) throw new Error("飞书文件上传失败。");
+        await send(recipient, "file", { file_key: file.file_key }, undefined, target);
+      }
     },
     async close() { ws.close({ force: true }); },
   };

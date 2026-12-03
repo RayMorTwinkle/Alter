@@ -1,3 +1,4 @@
+import type { Attachment, AttachmentStore, FileDelivery } from "./attachments.ts";
 import { obj, str } from "@earendil-works/pi-schema";
 import type { ApprovalCall, ApprovalContext } from "./approval-model.ts";
 import { defineExtension, defineTool, reply, type Conversation, type ConversationDocToken, type ConversationId, type JsonObject, type ToolRegistration } from "./runtime.ts";
@@ -41,7 +42,9 @@ export type WatchSource = {
   authorize(where: WatchWhere): Promise<void>;
   poll(where: WatchWhere, since: number, until: number): Promise<ExternalEvent[]>;
 };
-export type PluginHost = { watching?(event: ExternalEvent): Promise<boolean>; emit(event: ExternalEvent): Promise<void> };
+export type PluginHost = { attachments?: AttachmentStore;
+  receivedAttachments?(source: string, ref: string, files: Attachment[], rejected: number, summary: string): Promise<void>;
+  watching?(event: ExternalEvent): Promise<boolean>; emit(event: ExternalEvent): Promise<void> };
 export type DescribeState = {
   conversationId: ConversationId;
   snapshot<T extends JsonObject>(doc: ConversationDocToken<T>): Promise<Readonly<T> | undefined>;
@@ -53,6 +56,7 @@ export type ScheduleEvents = {
 export type AlterPlugin = {
   capability: Capability;
   tools: ToolRegistration[];
+  fileDelivery?: FileDelivery;
   // Return identifying metadata only. Never pass message bodies, snapshots or tool output.
   describe?(call: ApprovalCall, state: DescribeState): ApprovalContext | undefined | Promise<ApprovalContext | undefined>;
   ownMessages?(since: number, until: number): Promise<{ id: string; text: string; at: number }[]>;
@@ -73,7 +77,7 @@ export function createCapabilityRegistry(plugins: readonly AlterPlugin[] = [], d
   const manifests = [...activeDemos, ...plugins.map(plugin => plugin.capability)];
   const toolActions = new Map<string, ToolAction>();
   const ids = new Set<string>();
-  const reserved = new Set(["dispatch_task", "node_sessions", "task_status", "task_message", "task_stop", "enable_tool", "feedback_answer", "digest_source", "finish", "sleep", "watch", "watch_list", "watch_cancel"]);
+  const reserved = new Set(["send_file", "view_image", "dispatch_task", "node_sessions", "task_status", "task_message", "task_stop", "enable_tool", "feedback_answer", "digest_source", "finish", "sleep", "watch", "watch_list", "watch_cancel"]);
   for (const capability of manifests) {
     if (ids.has(capability.id)) throw new Error(`Duplicate capability: ${capability.id}`);
     ids.add(capability.id);

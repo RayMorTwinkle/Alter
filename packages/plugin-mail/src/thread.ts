@@ -1,13 +1,13 @@
 import { buffer } from "node:stream/consumers";
 import type { MessageAddressObject, MessageEnvelopeObject } from "imapflow";
 import { attachmentStream } from "./attachment.ts";
-import type { MailConnection, Message } from "./client.ts";
+import type { MailConnection, Message, MessageAttachment } from "./client.ts";
 import { validAddress } from "./config.ts";
 import { addresses, bodyText, parts, references, selectedMessage } from "./read.ts";
 
 type Source = { folder?: string; uid: number };
-export type ReplyArgs = Source & { text: string; reply_all?: boolean };
-export type ForwardArgs = Source & { to: string[]; text?: string; include_attachments?: boolean };
+export type ReplyArgs = Source & { reply_all?: boolean };
+export type ForwardArgs = Source & { to: string[]; include_attachments?: boolean };
 
 export function replyRecipients(env: MessageEnvelopeObject, self: string, replyAll = false) {
   const used = new Set<string>();
@@ -33,7 +33,7 @@ export function replyRecipients(env: MessageEnvelopeObject, self: string, replyA
   return { to, cc };
 }
 
-export async function replyMessage(client: MailConnection, self: string, args: ReplyArgs): Promise<Message> {
+export async function replyMessage(client: MailConnection, self: string, args: ReplyArgs): Promise<Omit<Message, "text">> {
   await client.mailboxOpen(args.folder ?? "INBOX", { readOnly: true });
   const msg = await client.fetchOne(args.uid, { envelope: true, headers: ["References"] }, { uid: true });
   if (!msg || !msg.envelope) throw new Error(`Missing envelope for UID ${args.uid}`);
@@ -43,7 +43,7 @@ export async function replyMessage(client: MailConnection, self: string, args: R
   const refs = await references(msg);
   if (!refs.length && env.inReplyTo) refs.push(env.inReplyTo);
   const subject = env.subject ?? "";
-  return { to, cc, text: args.text, subject: /^re:/i.test(subject) ? subject : "Re: " + subject,
+  return { to, cc, subject: /^re:/i.test(subject) ? subject : "Re: " + subject,
     inReplyTo: env.messageId, references: [...new Set([...refs, env.messageId])] };
 }
 
@@ -57,11 +57,11 @@ export async function forwardMessage(client: MailConnection, args: ForwardArgs):
   const original = ["---------- Forwarded message ----------", "From: " + addresses(env?.from, Infinity),
     "Date: " + (env?.date ?? msg.internalDate ?? ""), "Subject: " + subject, "To: " + addresses(env?.to, Infinity),
     ...(env?.cc?.length ? ["Cc: " + addresses(env.cc, Infinity)] : []), "", (await bodyText(client, args.uid, body, false)).text];
-  const files = [];
+  const files: MessageAttachment[] = [];
   if (args.include_attachments !== false) {
     for (const item of attachments) files.push({ filename: item.filename || "attachment-" + item.index, contentType: item.type,
       content: await buffer(await attachmentStream(client, args.uid, item.part)) });
   }
   return { to: args.to, subject: /^fwd?:/i.test(subject) ? subject : "Fwd: " + subject,
-    text: [...(args.text ? [args.text, ""] : []), ...original].join("\n"), attachments: files };
+    text: original.join("\n"), attachments: files };
 }

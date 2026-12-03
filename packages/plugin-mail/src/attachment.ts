@@ -1,3 +1,4 @@
+import { maxAttachmentBytes, type AttachmentStore } from "@alter/core";
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { lstat, mkdir, rename, rm } from "node:fs/promises";
@@ -6,17 +7,27 @@ import { pipeline } from "node:stream/promises";
 import type { MailConnection } from "./client.ts";
 import { parts, selectedMessage } from "./read.ts";
 
-export async function attachmentStream(client: MailConnection, uid: number, part: string) {
-  const { content } = await client.download(uid, part, { uid: true, decodeText: false });
+export async function attachmentStream(client: MailConnection, uid: number, part: string, maxBytes?: number) {
+  const { content } = await client.download(uid, part, { uid: true, decodeText: false, ...(maxBytes !== undefined && { maxBytes }) });
   if (!content) throw new Error(`Missing attachment part ${part} for UID ${uid}`);
   return content;
 }
 
-export async function saveAttachment(client: MailConnection, dataDir: string, account: string, folder: string, uid: number, index: number) {
+export async function receiveMailAttachment(store: AttachmentStore, client: MailConnection, uid: number,
+  item: ReturnType<typeof parts>["attachments"][number], at?: number) {
+  const content = await attachmentStream(client, uid, item.part, maxAttachmentBytes + 1);
+  try {
+    return await store.receive({ name: item.filename || "attachment-" + item.index, source: "mail",
+      type: item.type, bytes: content, at });
+  } finally { content.destroy(); }
+}
+
+export async function saveAttachment(client: MailConnection, dataDir: string, account: string, folder: string, uid: number, index: number, store?: AttachmentStore) {
   const box = await client.mailboxOpen(folder, { readOnly: true });
   const msg = await selectedMessage(client, uid);
   const item = parts(msg.bodyStructure).attachments[index - 1];
   if (!item) throw new Error(`No attachment ${index} for UID ${uid}`);
+  if (store) return receiveMailAttachment(store, client, uid, item);
   const dir = resolve(dataDir, "attachments");
   await mkdir(dir, { recursive: true, mode: 0o700 });
   if (!(await lstat(dir)).isDirectory()) throw new Error("Invalid attachments directory");

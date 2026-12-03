@@ -1,3 +1,4 @@
+import { attachmentPrompt, type Attachment, type DownloadAttachment } from "./attachments.ts";
 import { isUserChannel, userChannelLabel } from "./user-channels.ts";
 import { copyJson } from "@earendil-works/chord/json";
 import { mainInterruptions } from "./main-interruption.ts";
@@ -30,6 +31,7 @@ export type TimelineItem = {
   model?: string;
   source?: string;
   sourceLabel?: string;
+  attachments?: (Attachment | DownloadAttachment)[];
 };
 export type TranscriptItem =
   | { kind: "user" | "assistant" | "thinking" | "status"; text: string; at: number }
@@ -38,7 +40,7 @@ export type TranscriptItem =
 
 const inputKind = "alter.user-input";
 const wakeLabels: Record<string, string> = { "alter.task-report": "任务报告", "alter.heartbeat": "巡检",
-  "alter.schedule": "定时安排", "alter.report-due": "近况报告", "alter.triage": "消息分诊" };
+  "alter.received-attachments": "邮件附件", "alter.schedule": "定时安排", "alter.report-due": "近况报告", "alter.triage": "消息分诊" };
 const defaultClock = inputClock();
 // Keep the public submitMessage(main, text) API while each open host supplies the clock for input headers.
 export const mainInputContext = new Map<ConversationId, typeof defaultClock>();
@@ -92,13 +94,13 @@ export async function submitWake(tx: Tx, main: ConversationHandle, input: {
   await interrupt?.schedule();
 }
 
-export async function submitMessage(main: Conversation, text: string, source = "web", requestId?: string, label?: string) {
+export async function submitMessage(main: Conversation, text: string, source = "web", requestId?: string, label?: string, attachments?: Attachment[]) {
   const id = requestId ?? randomUUID();
   const { at } = (mainInputContext.get(main.id) ?? defaultClock)();
   const channel = userChannelLabel(main, source);
   const sourceLabel = channel === undefined ? undefined : label ?? channel;
-  await main.commit(tx => submitWake(tx, main, { id, at, kind: inputKind, content: text,
-    user: sourceLabel !== undefined, data: { id, at, text, source, userChannel: sourceLabel !== undefined, ...(sourceLabel !== undefined && { sourceLabel }) } }), context);
+  await main.commit(tx => submitWake(tx, main, { id, at, kind: inputKind, content: attachments?.length ? [text, attachmentPrompt(attachments)].filter(Boolean).join("\n\n") : text,
+    user: sourceLabel !== undefined, data: { id, at, text, source, userChannel: sourceLabel !== undefined, ...(attachments?.length && { attachments }), ...(sourceLabel !== undefined && { sourceLabel }) } }), context);
   return id;
 }
 
@@ -191,9 +193,10 @@ function surfaceText(entry: InputEntry | undefined, fallback: string) {
 
 function inputItem(entry: InputEntry | undefined, text: string, id: string, at: number): TimelineItem {
   const data = entryData(entry);
-  if (entry?.kind === "alter.triage" || entry?.kind === "alter.report-due") {
+  const attachments = Array.isArray(data?.attachments) ? { attachments: data.attachments as Attachment[] } : {};
+  if (entry?.kind === "alter.triage" || entry?.kind === "alter.report-due" || entry?.kind === "alter.received-attachments") {
     return { kind: "notice", id: String(data?.id ?? id), at: typeof data?.at === "number" ? data.at : at,
-      source: entry.kind.slice(6), text: String(data?.text ?? "") };
+      source: typeof data?.source === "string" && entry.kind === "alter.received-attachments" ? data.source : entry.kind.slice(6), ...attachments, text: String(data?.text ?? "") };
   }
   if (entry?.kind === "alter.schedule" && typeof data?.scheduleId === "string" && typeof data.dueAt === "number") {
     return { kind: "notice", source: "schedule", text: surfaceText(entry, text),
@@ -206,9 +209,9 @@ function inputItem(entry: InputEntry | undefined, text: string, id: string, at: 
     const source = typeof data?.source === "string" ? data.source : "web";
     const label = source !== "web" && typeof data?.sourceLabel === "string" ? { sourceLabel: data.sourceLabel } : {};
     if (typeof data?.id === "string" && typeof data.at === "number") {
-      return { kind: "user", source, ...label, id: data.id, at: data.at, text: surfaceText(entry, text) };
+      return { kind: "user", source, ...label, ...attachments, id: data.id, at: data.at, text: surfaceText(entry, text) };
     }
-    return { kind: "user", source, ...label, text, id, at };
+    return { kind: "user", source, ...label, ...attachments, text, id, at };
   }
   if (entry?.kind === "alter.schedule") return { kind: "notice", id, text: surfaceText(entry, text), at };
   // Older task and broker submissions have no entry metadata. Only untagged framework
@@ -232,6 +235,10 @@ type Turn = {
 };
 export function timelineEntries(entry: EntryRecord, turn: Turn): TimelineItem[] {
   const data = entryData(entry);
+  if (entry.kind === "alter.file-sent" && typeof data?.at === "number" && Array.isArray(data.attachments)) {
+    return [{ id: `entry-${entry.id}`, kind: "message", text: "", at: data.at,
+      attachments: data.attachments as DownloadAttachment[] }];
+  }
   if (entry.kind === "alter.silent") {
     turn.silent = true;
     turn.reason = typeof data?.reason === "string" ? data.reason : undefined;

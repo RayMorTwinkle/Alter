@@ -44,9 +44,14 @@ it("removes only the lease tool and lease instruction when leasing is disabled",
   }
   const lease = await agent(true);
   const dispatch = await agent(false);
-  expect(dispatch.tools.map(tool => tool.name)).toEqual(["schedule_create", "schedule_list", "schedule_set", "stay_silent", "digest_source", "feedback_answer", "watch", "watch_list", "watch_cancel",
+  const leaseTools = lease.tools.map(tool => tool.name);
+  const dispatchTools = dispatch.tools.map(tool => tool.name);
+  expect(dispatchTools).toEqual(["schedule_create", "schedule_list", "schedule_set", "stay_silent", "digest_source",
+    "view_image", "send_file", "feedback_answer", "watch", "watch_list", "watch_cancel",
     "dispatch_task", "node_sessions", "task_status", "task_message", "task_stop",
     "memory_read", "memory_search", "memory_write", "memory_delete"]);
+  expect(leaseTools).toContain("enable_tool");
+  expect(leaseTools.filter(name => name !== "enable_tool")).toEqual(dispatchTools);
   expect(dispatch.instructions).toBe(lease.instructions!.replace("一两步、结果短、需要对话上下文或用户正在等时，用 enable_tool 启用；可指定 action 单租只读工具。", ""));
 });
 

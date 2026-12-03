@@ -27,8 +27,9 @@ export interface MailConnection {
   messageMove(ids: number[], destination: string, options: { uid: true }): Promise<object | false>;
   append(path: string, raw: Buffer, flags: string[]): Promise<object | false>;
 }
-export type Message = { to: string | string[]; cc?: string[]; subject: string; text: string;
-  inReplyTo?: string; references?: string[]; attachments?: { filename: string; contentType: string; content: Buffer }[] };
+export type MessageAttachment = { filename: string; contentType: string; content: Buffer; cid?: string };
+export type Message = { to: string | string[]; cc?: string[]; subject: string; text: string; html?: string;
+  inReplyTo?: string; references?: string[]; attachments?: MessageAttachment[] };
 export type MailClients = {
   imap(options: ImapFlowOptions): MailConnection;
   smtp(config: MailConfig, to: string | string[], raw: Buffer): Promise<void>;

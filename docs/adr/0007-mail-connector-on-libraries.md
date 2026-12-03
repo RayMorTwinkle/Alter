@@ -57,3 +57,11 @@
 附件目录在首次下载时创建，可通过 `MailConfig.dataDir` 指定，默认使用宿主数据目录下的 `mail/`。文件名清除路径成分，加上账号、文件夹、UIDVALIDITY、UID 和附件序号的摘要前缀；下载完整后原子替换。同一 UID 在不同文件夹内可指向不同邮件。
 
 发送、回复和转发共用 `alter.mail-sends` 回执和 Sent 查重。同一工具任务重放沿用原 Message-ID。若 SMTP 未确认且 Sent 中找不到副本，工具返回投递状态未知，交由用户核对。回复和转发先检查回执，再读取原信，因此完成归档后移走原信也能恢复原结果。
+
+## 修订（#181、#175）
+
+运行中的邮件插件将新来信附件和 `mail_attachment` 下载归档到实例的工作区 `inbox/YYYY-MM-DD/`。主会话获得附件路径、MIME 类型、字节数、SHA-256 和来源。文件、文件名与来信摘要均为外部数据。
+
+`mail_send`、`mail_reply`、`mail_forward` 和 `mail_draft` 默认将 `text` 作为 Markdown 转为内联样式 HTML，同时附纯文本备用。提供 `html` 时以整页 HTML 为准，清理脚本和事件处理器，将页内 CSS 转成邮件可用的内联样式。需要交互的 HTML 页面可作为文件附件发送。
+
+Markdown 图片和 HTML 的 `<img src>` 可引用工作区中的图片，发送时转换为 CID 引用。工作区相对路径以工作区根目录解析。通过 `attachments` 列出普通文件路径。转发原邮件时，原正文作为引用处理，并继续按 `include_attachments` 决定是否带上原附件。

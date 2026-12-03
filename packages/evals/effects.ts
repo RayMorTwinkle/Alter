@@ -20,8 +20,9 @@ export function captureMail(config: MailConfig, sent: Map<string, CapturedMail>)
         message = args as Message;
         if (typeof message.to !== "string" || !validAddress(message.to)) return reply("Invalid recipient", true);
       } else {
-        message = await withImap(config, defaultClients, client => tool.name === "mail_reply"
-          ? replyMessage(client, config.address, args as ReplyArgs) : forwardMessage(client, args as ForwardArgs));
+        message = await withImap(config, defaultClients, async client => tool.name === "mail_reply"
+          ? { ...await replyMessage(client, config.address, args as ReplyArgs), text: String((args as { text?: unknown }).text ?? "") }
+          : forwardMessage(client, args as ForwardArgs));
       }
       const recipients = [message.to, message.cc ?? []].flat();
       sent.set(id, { to: recipients.length === 1 ? recipients[0]! : recipients, text: message.text });
