@@ -50,7 +50,11 @@ export function gatewayServer(accounts: Accounts, instances: Instances, dist = j
     }
     const bearer = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization ?? "");
     const node = bearer && parseNodeToken(bearer[1]!);
-    const user = node ? accounts.find(node.userId) : undefined;
+    let user = node ? accounts.find(node.userId) : undefined;
+    // The external Brain defaults to "admin" without ALTER_USER_ID.
+    if (!user && node?.userId === "admin") {
+      user = accounts.users().find(u => u.port === null && u.role === "admin");
+    }
     if (!user || user.disabled) throw new HttpError(401, "Unauthorized node");
     return { user, token: "" };
   }
