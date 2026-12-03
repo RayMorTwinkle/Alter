@@ -29,7 +29,10 @@ export type TimelineItem = {
   model?: string;
   source?: string;
   sourceLabel?: string;
+  attachments?: Attachment[];
 };
+
+export type Attachment = { name: string; type: string; size: number; sha256: string; source: string; path?: string; url?: string };
 
 export type AlwaysAllowedCapabilities = { capabilities: string[] };
 export type ApprovalDecision = "once" | "capability" | "always" | "deny";
@@ -44,8 +47,8 @@ export type ModelCapabilities = Omit<Required<ModelOverrides>, "thinkingLevelMap
 };
 export type ServiceState = { supported: boolean; autostart: boolean; keepAlive: boolean; preventSleep: boolean; managed: boolean; restrictedCapabilities?: ("browser" | "adapters" | "ext-plugins" | "cli" | "feishu" | "service")[]; failedNode?: string };
 export type ServiceFlag = "autostart" | "keepAlive" | "preventSleep";
-export type Settings = { compactAtTokens: number; approvalModel: "on" | "off"; heartbeat: HeartbeatSettings };
-export type SettingsPatch = { compactAtTokens?: number; approvalModel?: Settings["approvalModel"]; heartbeat?: Partial<HeartbeatSettings> };
+export type Settings = { compactAtTokens: number; approvalModel: "on" | "off"; heartbeat: HeartbeatSettings; workspaceRoot: string };
+export type SettingsPatch = { compactAtTokens?: number; approvalModel?: Settings["approvalModel"]; heartbeat?: Partial<HeartbeatSettings>; workspaceRoot?: string };
 export type ApprovalStats = { modelAllowed: number; askedUser: number; userApproved: number; userDenied: number };
 export type PermissionItem = { tool: string; target: string; purpose: string; isNew: boolean };
 

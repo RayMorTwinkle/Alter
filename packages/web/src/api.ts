@@ -64,6 +64,15 @@ export const api = {
   logout: () => request<void>("/api/logout", { method: "POST", body: {} }),
   state: () => request<Snapshot>("/api/state"),
   send: (text: string) => request<{ id: string }>("/api/messages", { body: { text } }),
+  upload: async (file: File, text: string) => {
+    const query = new URLSearchParams({ name: file.name, ...(file.type && { type: file.type }), ...(text && { text }) });
+    const response = await fetch(`/api/attachments?${query}`, {
+      method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file, credentials: "same-origin",
+    });
+    if (response.status === 401) throw new Unauthorized();
+    if (!response.ok) throw new Error((await response.json().catch(() => ({ error: response.statusText }))).error ?? response.statusText);
+    return response.json() as Promise<{ id: string }>;
+  },
   answer: (id: string, decision: ApprovalDecision, note?: string) =>
     request<void>(`/api/permissions/${encodeURIComponent(id)}`, { body: note ? { decision, note } : { decision } }),
   stop: () => request<void>("/api/stop", { method: "POST", body: {} }),

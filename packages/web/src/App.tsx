@@ -112,7 +112,7 @@ function Workspace({ user, onSignedOut, onToggleLocale }: { user: GatewayUser | 
     }
   }, [onSignedOut]);
 
-  const onSend = (text: string) => guard(() => api.send(text));
+  const onSend = (text: string, file?: File) => guard(() => file ? api.upload(file, text) : api.send(text));
   const onAnswer = (id: string, decision: ApprovalDecision, note?: string) => guard(() => api.answer(id, decision, note));
   const onStop = () => void guard(() => api.stop()).catch(() => {});
   const onLogout = () => void (user ? gatewayApi.logout() : api.logout()).finally(onSignedOut);
