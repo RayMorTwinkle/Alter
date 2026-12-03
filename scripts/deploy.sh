@@ -13,10 +13,10 @@ step() {
   local label=$1 rc
   shift
   log "$label"
-  # Command output can contain credentials (for example in a Git remote URL).
-  "$@" </dev/null >/dev/null 2>&1 && return 0
+  # Output goes to the private deploy.log (umask 077), not into the result sent to the main session.
+  "$@" </dev/null && return 0
   rc=$?
-  log "$label 失败（退出码 $rc）"
+  log "$label 失败（退出码 $rc），完整输出见 $HOME/Library/Logs/Alter/deploy.log"
   return "$rc"
 }
 
