@@ -1,4 +1,6 @@
 import { isUserChannel, userChannelLabel } from "./user-channels.ts";
+import { copyJson } from "@earendil-works/chord/json";
+import { mainInterruptions } from "./main-interruption.ts";
 import type { NodeRunner } from "./node-state.ts";
 import { isInlineTaskReport } from "./wake.ts";
 import { interacted } from "./feedback-settings.ts";
@@ -72,8 +74,22 @@ export async function submitWake(tx: Tx, main: ConversationHandle, input: {
       state.chat = [{ id: input.id, text: input.data.text.slice(0, 200) }, ...(state.chat ?? []).slice(0, 7)];
     }
   }
-  await main.submit(tx, { type: "input", requestId: input.id, content, whenBusy: "followUp",
+  const interrupt = input.user ? await mainInterruptions.get(main)?.(tx, main) : undefined;
+  if (interrupt) content = header + "\n[系统消息 · 回合打断] " + interrupt.note + "\n\n" + content.slice(header.length + 1);
+  const submission = await main.submit(tx, { type: "input", requestId: input.id, content, whenBusy: "followUp",
     onAbort: input.kind === "alter.task-report" ? "keep" : undefined, entry: { kind: input.kind, data: input.data } });
+  if (input.user) {
+    const items = (await tx.doc(InboxDoc, main.id)).items;
+    const index = items.findIndex(item => item.id === submission);
+    const ahead = items.findIndex(item => item.mode === "followUp" &&
+      (item.entry?.kind !== inputKind || !isUserChannel(entryData(item.entry))));
+    if (ahead >= 0 && index > ahead) {
+      const item = copyJson(items[index]!) as (typeof items)[number];
+      items.splice(index, 1);
+      items.splice(ahead, 0, item);
+    }
+  }
+  await interrupt?.schedule();
 }
 
 export async function submitMessage(main: Conversation, text: string, source = "web", requestId?: string, label?: string) {

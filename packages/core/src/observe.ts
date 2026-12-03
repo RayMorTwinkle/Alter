@@ -4,6 +4,7 @@ import { contentText } from "@earendil-works/pi-ai";
 import { Audit, Requests, type PermissionState } from "./broker.ts";
 import { Notifications, type Notification } from "./notifications.ts";
 import { Leases, leaseWindow, type openAlter } from "./main.ts";
+import { abortMainRun, MainInterruption, mainRunTarget } from "./main-interruption.ts";
 import {
   context, InboxDoc, LiveDoc, type ConversationDocToken, type Cursor, type EntryRecord, type JsonObject,
 } from "./runtime.ts";
@@ -237,20 +238,14 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
 }
 
 export async function stopMainTurn({ main, harness }: AlterApp) {
-  let run = (await harness.snapshot(LiveDoc, main.id, context))?.run;
+  const run = (await harness.snapshot(LiveDoc, main.id, context))?.run;
   if (!run) return;
-  const first = run.first;
-  do {
-    await harness.abortTask(run.taskId, context);
-    await harness.waitForTask(run.taskId, context);
-    // A tool round can hand the same turn to a successor generation while the
-    // stop is admitted. Follow that handover without aborting the next input.
-    run = (await harness.snapshot(LiveDoc, main.id, context))?.run;
-  } while (first !== undefined && run?.first === first);
+  await abortMainRun(harness, main.id, mainRunTarget(run), context);
   // Aborting just the active generation preserves queued messages and background tasks.
   // If this left an inbox, place it under the same transaction that checks for a new run.
   await main.commit(async tx => {
-    if (!(await tx.doc(LiveDoc, main.id)).run && (await tx.doc(InboxDoc, main.id)).items.length) {
+    if (!(await tx.doc(LiveDoc, main.id)).run && !(await tx.doc(MainInterruption, main.id)).active &&
+      (await tx.doc(InboxDoc, main.id)).items.length) {
       await main.submit(tx, { type: "continue" });
     }
   }, context);

@@ -184,7 +184,7 @@ type TranscriptItem =
 | `GET` | `/api/watches` | `Watch[]`（v1.14） |
 | `DELETE` | `/api/watches/:id` | 取消盯梢（v1.14） |
 | `GET` | `/api/state` | `{ timeline: TimelineItem[], tasks: Task[], pending: PermissionRequest[], ledger: LedgerEntry[], schedules: ScheduledTask[], notifications: Notification[], watches: Watch[], leases: { capability: string; idleTurns: number; window: number }[], busy: boolean }` |
-| `POST` | `/api/messages` | 请求 `{ text }` → `202 { id }`；主会话忙时排队，不报错 |
+| `POST` | `/api/messages` | 请求 `{ text }` → `202 { id }`。消息打断仍在处理的主会话回合，并优先于已排队的系统唤醒。已开始的工具调用最多有 10 秒完成。 |
 | `POST` | `/api/permissions/:id` | 请求 `{ decision: "once" &#124; "task-full" &#124; "deny", note?: string }` → `204`。已处理、已到期或对主会话租约选择任务级授权返回 `409`。旧客户端可用布尔字段 `allow` 提交单次批准或拒绝 |
 | `GET` | `/api/tasks/:taskId/transcript` | `{ items: TranscriptItem[] }` |
 | `POST` | `/api/stop` | 停止主会话当前回合 → `204` |

@@ -53,11 +53,20 @@ it("also accepts the gateway secret on the password-authenticated administrator 
   } finally { vi.unstubAllEnvs(); }
 });
 
-it("delivers live cumulative text, replays it on reconnect, and queues messages with stable echo IDs", async () => {
+it("replays live text on reconnect and interrupts the stream with a new message", async () => {
   let release!: ServerResponse;
+  let interrupted = false;
+  let nextInput = "";
   const web = await setup(({ messages }, res) => {
-    if (messages.at(-1)?.content?.endsWith("\nfirst")) { release = res; delta(res, { content: "one" }); }
-    else say(res, "second answer");
+    const text = messages.at(-1)?.content ?? "";
+    if (text.endsWith("\nfirst")) {
+      release = res;
+      res.on("close", () => { interrupted = !res.writableEnded; });
+      delta(res, { content: "one" });
+    } else {
+      nextInput = text;
+      say(res, "second answer");
+    }
   });
   await web.login();
   const first = await stream(web.read);
@@ -72,21 +81,23 @@ it("delivers live cumulative text, replays it on reconnect, and queues messages 
   const next = await stream(web.read);
   await next.seen(e => e.event === "delta");
   expect(next.events[1]).toEqual(streamed);
+  delta(release, { content: " two" });
+  await next.seen(e => e.event === "delta" && e.data.text === "one two");
   const queued = await web.post("/api/messages", { text: "next" });
   expect(queued.status).toBe(202);
   const second = await queued.json();
   await next.seen(e => e.event === "timeline" && e.data.id === second.id && e.data.kind === "user");
   expect(next.events).toContainEqual({ event: "timeline", data: { id: second.id, at: expect.any(Number), kind: "user", source: "web", text: "next" } });
-  delta(release, { content: " two" });
-  await next.seen(e => e.event === "delta" && e.data.text === "one two");
-  say(release, " three");
-  await next.seen(e => e.event === "timeline" && e.data.text === "second answer");
-  const final = { event: "timeline", data: { kind: "message", text: "one two three", id: streamed.data.id, at: expect.any(Number), model: "offline/main" } };
-  expect(first.events).toContainEqual(final);
+  await next.seen(e => e.event === "timeline" && e.data.kind === "message" && e.data.text === "second answer");
+  await expect.poll(() => interrupted).toBe(true);
+  expect(nextInput).toContain("上一回合被用户新消息打断");
+  expect(nextInput).toMatch(/\nnext$/);
   expect(next.events.filter(e => e.event === "timeline" && e.data.id === second.id)).toHaveLength(1);
   await next.seen(e => e.event === "busy" && !e.data.busy);
   await web.app.main.waitForIdle(context);
-  expect((await web.state()).timeline).toContainEqual(final.data);
+  const state = await web.state();
+  expect(state.timeline).toContainEqual(expect.objectContaining({ id: streamed.data.id, kind: "assistant", text: "one two" }));
+  expect(state.notifications).toMatchObject([{ kind: "message", channel: "web", body: "second answer" }]);
   expect(await (await web.read("/api/usage")).json()).toMatchObject([{ model: "offline/main", calls: 2 }]);
 });
 
@@ -233,7 +244,7 @@ it("stops only the active turn and continues an already queued input", async () 
   const feed = await stream(web.read);
   await web.post("/api/messages", { text: "stop me" });
   await feed.seen(e => e.event === "delta");
-  await web.post("/api/messages", { text: "queued" });
+  await web.app.main.submit({ type: "input", content: "queued" }, context);
   expect((await web.post("/api/stop")).status).toBe(204);
   await feed.seen(e => e.event === "timeline" && e.data.text === "continued");
   await web.app.main.waitForIdle(context);
