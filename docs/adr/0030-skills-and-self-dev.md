@@ -1,0 +1,12 @@
+# ADR-0030 技能渐进式加载与 Alter 自我修改
+
+- 状态：已接受
+- 关联：#189、[ADR-0002](0002-main-session-control-plane-and-leases.md)、[ADR-0016](0016-self-written-plugins.md)、[ADR-0026](0026-gateway-and-nodes.md)
+
+## 决策
+
+Brain 启动时读取 `skills/<name>/SKILL.md`，可用 `ALTER_SKILLS_DIR` 覆盖目录。文件使用 YAML frontmatter 声明名称与适用场景。主会话指令只追加一行目录，正文由常驻的只读工具 `read_skill` 按名加载。无技能时省略目录。正文和流程可以随仓库更新，重启后生效。
+
+`self-dev` 委托管理员的 Mac 节点在独立 worktree 中开发。主会话审查改动，再由用户逐次批准合并和部署。第一版不设代码保护区，沿用节点配对、工作目录范围和用户审批。技能是仓库维护的操作说明，不是权限授予机制。
+
+生产部署由一次性 launchd 任务执行。它可以跨 Brain 和网关重启继续运行，健康检查失败时恢复旧提交并重建。管理员 Brain 检查启动时已有的结果，也接收健康检查完成后才写入的结果。部署 ID 的通知回执与主会话唤醒在同一个 SQLite 事务提交，避免重启后重复回报。回滚目标若早于本功能，结果仍写入部署文件，旧版 Brain 无法主动回报。

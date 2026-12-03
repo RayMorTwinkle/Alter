@@ -29,6 +29,10 @@ export function dataDirectory(env = process.env) {
   return resolve(repoRoot, env.ALTER_DATA_DIR?.trim() || "data");
 }
 
+export function isAdminInstance(env = process.env) {
+  return env.ALTER_ROLE !== "user" && (!env.ALTER_USER_ID?.trim() || env.ALTER_ROLE === "admin");
+}
+
 export function proactiveConfig(env = process.env) {
   const budget = Number(env.ALTER_PROACTIVE_DAILY_TOKENS ?? 20_000_000);
   if (!Number.isSafeInteger(budget) || budget < 0) throw new Error("ALTER_PROACTIVE_DAILY_TOKENS must be a nonnegative integer");
