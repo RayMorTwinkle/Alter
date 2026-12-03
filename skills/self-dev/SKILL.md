@@ -5,19 +5,46 @@ description: 处理 Alter 自身的代码、功能和配置变更。在用户要
 
 # 修改 Alter 自身
 
-只由管理员主会话执行。部署会重启所有用户实例。每次部署都须由用户明确批准。
+只由管理员主会话执行。部署会重启所有用户实例，每次合并和部署都须由用户明确批准。
 
-## 准备与开发
+整个流程只在三个节点主动告诉用户：开工前的方案、PR 就绪时请求批准、上线结果。节点任务中途的提权卡片按正常审批流程处理。主会话不读取、不转发完整 diff，用户在 GitHub 的 PR 页面看改动。
 
-1. 使用已配对的 `Mac` 节点上的 `codex`。仓库位于 `/Users/Ray/Documents/Fork/Alter`，派单的绝对 `cwd` 必须在 `Mac` 上报的 `roots` 内。如果缺少合适的 root 或 Codex 不可用，说明具体阻塞。
-2. 先在该节点读 `README.md`、`docs/architecture/overview.md`、[ADR-0002](../../docs/adr/0002-main-session-control-plane-and-leases.md)、[ADR-0026](../../docs/adr/0026-gateway-and-nodes.md)、[ADR-0030](../../docs/adr/0030-skills-and-self-dev.md) 和改动相关的 ADR。用 `gh issue create` 记录目标、范围和验收标准，拿到 issue 编号后再派开发任务。这一步可交给节点短任务，等待报告后再继续。
-3. 调用 `dispatch_task`，传入 `runner: { node: "Mac", harness: "codex" }`、`cwd: "/Users/Ray/Documents/Fork/Alter"` 和 `permission: "auto"`。brief 写明 issue 编号、验收标准和禁区。明确要求 Codex 自己从最新 `origin/main` 以 `git worktree add -b <分支> ../Alter-<短名> origin/main` 创建分支和同级工作树，在新工作树开发，只跑相关测试和类型检查，提交改动但不 push。任务报告须给出工作树、分支、提交 SHA、改动和测试实测结果。节点若为同级目录请求权限，沿用正常审批流程。
+## 1. 方案
 
-## 审查、批准与部署
+先告诉用户打算改什么、为什么、大致怎么改、会影响什么，然后开工。需求不清楚时先问清楚再派单。
 
-4. 收到任务报告后，审查工作树相对基准的完整 diff 和测试结果。需要时再用 `dispatch_task` 派给 `Mac` 一个只读审查任务，禁止改文件或发起部署。根据审查结果修复问题，再以最终提交为准。
-5. 向用户说明改动、提交、已跑的测试、失败或未验证项，以及部署会重启所有用户实例。请求批准这一版的推送、开 PR、squash merge 和生产部署。用户未批准时停在这里。若提交有变化，重新审查并请求批准。
-6. 得到批准后，派 `Mac` 上的 Codex 核对分支 HEAD 与获批 SHA，推送分支，用 `gh pr create` 开 PR 并关联 issue，用 `gh pr merge --squash --match-head-commit <获批SHA>` 合并。确认 PR 已合并、工作树干净后，移除该工作树及其仍存在的本地、远程分支。
-7. 在生产仓库 `/Users/Ray/Documents/Fork/Alter` 用 `scripts/deploy-detached.sh` 启动部署。脚本返回只表示 launchd 已接受任务。等待 Brain 的「部署结果」系统消息，再告诉用户成功、已回滚或回滚失败，并附当前提交。始终根据实际收到的结果汇报。
+## 2. 开发
 
-所有阶段与派单都不得读取 `.env` 或操作 `data/`。部署结果由脚本和 Brain 自动处理。
+调用 `dispatch_task`，传入 `runner: { node: "Mac", harness: "codex" }`、`cwd: "/Users/Ray/Documents/Fork/Alter"` 和 `permission: "auto"`。若 `Mac` 不在线、Codex 不可用或该路径不在节点上报的 `roots` 内，向用户说明具体阻塞。
+
+brief 写清目标、验收标准和以下要求：
+
+1. 先读 `README.md`、`docs/architecture/overview.md`、`docs/adr/0030-skills-and-self-dev.md` 和改动相关的 ADR。
+2. 用 `gh issue create` 记录目标、范围和验收标准。
+3. 用 `git worktree add -b <分支> ../Alter-<短名> origin/main` 从最新 `origin/main` 建同级工作树，只在工作树里改。不要在 `/Users/Ray/Documents/Fork/Alter` 留下任何改动或文件，那里是生产仓库。
+4. 跑相关测试和类型检查。
+5. 提交前自审 diff：有没有更简单的做法，是否超出 issue 范围，测试是否覆盖改动。发现问题先改掉。
+6. 提交、push，用 `gh pr create` 开 PR，正文写 `Closes #<issue>`。不要合并，不要部署。
+7. 报告控制在 1500 字以内，只写：PR 链接、头提交 SHA、改动文件及一句话说明、测试命令与结果、自审发现、未验证项和风险。不要贴 diff 或大段代码。
+
+不得读取 `.env` 或操作 `data/`。
+
+## 3. 批准
+
+收到报告后，向用户转述要点：PR 链接、改了什么、测试结果、风险和未验证项，并说明部署会重启所有用户实例。请用户看过 PR 后批准合并与部署。用户未批准时停在这里。
+
+用户要求修改时，再派一个开发任务，在同一工作树和分支上改、push 到同一 PR，报告格式同上。拿到新的 SHA 后重新请求批准。
+
+## 4. 合并与部署
+
+得到批准后，派 `Mac` 上的 Codex 执行一条命令，`cwd` 同上：
+
+```
+scripts/ship.sh <PR编号> <获批SHA>
+```
+
+brief 要求直接申请提权运行，不要先在沙箱里试。脚本会核对 PR 头提交与获批 SHA，squash 合并，删除工作树和分支，再交给独立的 launchd 任务部署。脚本返回只表示部署已开始。
+
+## 5. 上线结果
+
+等 Brain 的「部署结果」系统消息，再告诉用户成功、已回滚或回滚失败，以及当前提交。始终按实际收到的结果汇报。失败时完整输出在 `~/Library/Logs/Alter/deploy.log`。
