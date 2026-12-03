@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync } from "node:fs";
 import path from "node:path";
 import type { ApprovalRequest, Hello, TaskEnd, TaskEvent } from "@alter/node-protocol";
+import type { WorkspaceSnapshot } from "@alter/task-workspace";
 import { atomicWrite } from "./config.ts";
 
 export type Entry = ApprovalRequest | TaskEnd | TaskEvent;
@@ -35,6 +36,15 @@ export class Outbox {
   private delivered(id: string) { return existsSync(this.file(id) + ".done"); }
   known(id: string) { return this.journals.has(id) || this.delivered(id); }
 
+  saveWorkspace(id: string, cwd: string, baseline: WorkspaceSnapshot) {
+    atomicWrite(this.file(id) + ".workspace.json", JSON.stringify({ cwd, baseline }));
+  }
+
+  loadWorkspace(id: string): { cwd: string; baseline: WorkspaceSnapshot } | undefined {
+    try { return JSON.parse(readFileSync(this.file(id) + ".workspace.json", "utf8")); }
+    catch { return undefined; }
+  }
+
   append(id: string, body: Body<Entry>): Entry {
     const entries = this.journals.get(id) ?? [];
     const entry = { ...body, taskId: id, at: Date.now(), seq: entries.length + 1 };
@@ -53,6 +63,7 @@ export class Outbox {
     const entries = this.journals.get(id);
     if (entries?.at(-1)?.type !== "task.end" || seq !== entries.length) return;
     atomicWrite(this.file(id) + ".done", String(seq));
+    rmSync(this.file(id) + ".workspace.json", { force: true });
     rmSync(this.file(id) + ".jsonl");
     this.journals.delete(id);
   }

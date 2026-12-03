@@ -16,14 +16,16 @@
 4. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务）；hub 回 `welcome`（含各任务已确认的 `ackSeq`）。
 5. 心跳：hub 每 20 秒 `ping`，节点回 `pong`；60 秒无消息视为离线。节点断线后指数退避重连（1 秒起，上限 60 秒）。
 
+macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测和子进程使用。Windows 和 Linux 沿用启动环境的 PATH。
+
 ## 任务
 
-- hub 发 `task.start`。节点检查代理可用、`cwd` 在 `roots` 内（未给 `cwd` 时用第一个 root），否则立即回 `task.end{status:"failed"}`。
+- hub 发 `task.start`。节点检查代理可用，显式 `cwd` 必须解析为 `roots` 内的既有目录。新任务省略 `cwd` 时，在第一个授权目录下创建 `AlterWorkspace/YYYY-MM-DD-短名`，短名带随机后缀以区分同名任务。启动条件不满足时回 `task.end{status:"failed"}`。
 - 运行中节点发 `task.event`（文本、思考、工具调用、工具结果、状态）。每个任务内 `seq` 从 1 递增，覆盖该任务的所有节点消息（event、approval.request、task.end）。
 - hub 对收到的消息回 `ack{taskId, seq}`。节点把未确认的消息存在本地（配置目录下 `outbox/<taskId>.jsonl`），重连后按 `welcome.ackSeq` 补发。hub 按 `seq` 去重，因此重发安全。
 - `task.message`：任务运行中补充要求（Claude 用流式输入追加用户消息；Codex 用 `turn/steer` 或下一轮 `turn/start`；ACP 代理在本轮结束后再发一次 `session/prompt`）。
 - `task.stop`：中断（Claude `interrupt()`；Codex `turn/interrupt`；ACP `session/cancel`），之后必须发 `task.end{status:"interrupted"}`。
-- `resume`：`continue_from` 时 hub 带上次 `task.end.nativeSessionId`，节点用代理的原生会话续接（Claude `resume`；Codex `thread/resume`；ACP `session/resume` 或 `session/load`）。
+- `resume`：`continue_from` 时 hub 带上次 `task.end.nativeSessionId` 和任务实际 `cwd`，节点用代理的原生会话续接（Claude `resume`；Codex `thread/resume`；ACP `session/resume` 或 `session/load`）。接续原先在代理界面建立的会话时，省略 `cwd` 会优先使用会话原有目录。
 
 ### 报告（一定产生）
 
@@ -31,6 +33,7 @@
 2. 代理一轮结束但没调用 `finish`：取本轮最后一条非空助手正文，`reportSource: "last_message"`。
 3. 失败、中断、代理进程退出、超时：`status` 为 `failed` / `interrupted`，报告写明原因并附最后的输出，`reportSource: "failure"`。
 4. 一个任务默认只跑一轮；`task.message` 触发的后续轮次结束后再发一次 `task.end` 不允许——节点只在任务真正结束时发一次 `task.end`。任务内多轮时，以最后一轮为准。
+5. `task.end.cwd` 可携带任务实际目录。`report.artifacts` 最多携带 50 条新增或修改的文件绝对路径，`report.artifactOmitted` 记录余下数量。较长的路径清单可在 `task.end` 前分批放在 `task.event{kind:"status", artifacts}` 中发送。盘点只比较文件元数据，跳过符号链接和常见依赖、构建及缓存目录。任何一次快照超过 20,000 个文件或读取失败时，`report.artifactScanFailed` 表示盘点未完成。这些字段可以省略，hub 仍接受旧节点报告。
 
 ## 已有会话
 

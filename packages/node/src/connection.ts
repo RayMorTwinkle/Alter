@@ -132,7 +132,7 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
     tasks = new Tasks(dir, harnesses, entry => { if (online) send(entry); }, options.timeoutMs);
     adapters = nodeAdapters(dir);
     adapters.subscribe(report);
-    connect();
+    void tasks.ready.then(() => { if (!closing) connect(); }).catch(error => stop(error).catch(() => {}));
     void adapters.start().catch(() => {});
     localCli = serveAdapterCli(dir, adapters);
     void localCli.catch(() => console.warn("Local adapter CLI socket unavailable. Use the web API or stop the daemon before editing."));

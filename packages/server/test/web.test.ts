@@ -1,6 +1,6 @@
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { get, type ServerResponse } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import {
@@ -188,7 +188,7 @@ it.each([
   const task = state.tasks[0]!;
   const request = state.pending[0]!;
   expect(task).toEqual({ taskId: expect.any(String), conversationId: expect.any(String), createdAt: expect.any(Number),
-    context: "fresh", brief: "send greeting", permission, thinking: "high", status: "running", allow: [], pending: [request] });
+    cwd: expect.any(String), context: "fresh", brief: "send greeting", permission, thinking: "high", status: "running", allow: [], pending: [request] });
   expect(task.createdAt).toBeGreaterThan(0);
   expect(request).toEqual({ id: expect.any(String), taskId: task.taskId, audience,
     effect: "write", capability: call.capability, tool: call.tool, arguments: call.arguments, reason: call.reason,
@@ -567,18 +567,22 @@ it("persists an authenticated approval mode and reports approval counts", async 
   expect((await web.read("/api/settings")).status).toBe(401);
   expect((await web.read("/api/approvals/stats")).status).toBe(401);
   await web.login();
-  expect(await (await web.read("/api/settings")).json()).toEqual({ approvalModel: "on", compactAtTokens: 400_000, heartbeat: { enabled: true, start: "08:00", end: "23:00" } });
+  expect(await (await web.read("/api/settings")).json()).toEqual({ approvalModel: "on", compactAtTokens: 400_000,
+    workspaceRoot: join(homedir(), "AlterWorkspace"), heartbeat: { enabled: true, start: "08:00", end: "23:00" } });
   const patch = (value: unknown) => fetch(web.base + "/api/settings", { method: "PATCH",
     headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: JSON.stringify(value) });
   for (const invalid of [{}, { approvalModel: true }, { approvalModel: "auto" }, { approvalModel: "shadow" }, { approvalModel: "on", extra: false }, { compactAtTokens: 0 }, { compactAtTokens: 1.5 }]) {
     expect((await patch(invalid)).status).toBe(400);
   }
-  expect(await (await patch({ approvalModel: "off", compactAtTokens: 12345 })).json()).toMatchObject({ approvalModel: "off", compactAtTokens: 12345 });
+  for (const workspaceRoot of [null, "", "relative/path", "/bad\0path"]) expect((await patch({ workspaceRoot })).status).toBe(400);
+  const workspaceRoot = join(web.dir, "custom workspace");
+  expect(await (await patch({ approvalModel: "off", compactAtTokens: 12345, workspaceRoot })).json())
+    .toMatchObject({ approvalModel: "off", compactAtTokens: 12345, workspaceRoot });
   expect(await (await web.read("/api/approvals/stats")).json()).toEqual({ modelAllowed: 0, askedUser: 0, userApproved: 0, userDenied: 0 });
   await web.close();
   const reopened = await web.reopen();
   await reopened.login();
-  expect(await (await reopened.read("/api/settings")).json()).toMatchObject({ approvalModel: "off", compactAtTokens: 12345 });
+  expect(await (await reopened.read("/api/settings")).json()).toMatchObject({ approvalModel: "off", compactAtTokens: 12345, workspaceRoot });
 });
 
 it("publishes heartbeat starts, finishes and schedule changes and serves direct run feedback", async () => {

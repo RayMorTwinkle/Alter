@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { defaultWorkspaceRoot, isWorkspaceRoot } from "@alter/task-workspace";
 
 import { conversationDoc } from "./runtime.ts";
 import type { FeedbackSettings } from "./feedback-settings.ts";
@@ -26,7 +27,7 @@ export function isHeartbeatSettings(value: unknown): value is HeartbeatSettings 
 
 export function openSettings(dir: string | undefined, defaults: HeartbeatSettings, feedback: () => Promise<Readonly<FeedbackSettings>>) {
   const path = dir && join(dir, "settings.json");
-  let saved: { approvalModel?: unknown; heartbeat?: unknown; compactAtTokens?: unknown } = {};
+  let saved: { approvalModel?: unknown; heartbeat?: unknown; compactAtTokens?: unknown; workspaceRoot?: unknown } = {};
   if (path) {
     try { saved = JSON.parse(readFileSync(path, "utf8")); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
@@ -36,7 +37,9 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
   if (!isApprovalMode(mode)) throw new Error("approvalModel must be on or off");
   if (saved.heartbeat !== undefined && !isHeartbeatSettings(saved.heartbeat)) throw new Error("Invalid saved heartbeat settings");
   if (saved.compactAtTokens !== undefined && !isCompactAtTokens(saved.compactAtTokens)) throw new Error("Invalid saved compactAtTokens");
+  if (saved.workspaceRoot !== undefined && !isWorkspaceRoot(saved.workspaceRoot)) throw new Error("Invalid saved workspaceRoot");
   let compactAtTokens = saved.compactAtTokens ?? defaultCompactAtTokens;
+  let workspaceRoot = saved.workspaceRoot ?? defaultWorkspaceRoot;
   let approvalModel = mode;
   let heartbeat = saved.heartbeat;
   const settings = {
@@ -44,17 +47,19 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
     get approvalModel() { return approvalModel; },
     get heartbeat() { return heartbeat ?? defaults; },
     get compactAtTokens() { return compactAtTokens; },
-    set(value: ApprovalMode, window = heartbeat, threshold = compactAtTokens) {
+    get workspaceRoot() { return workspaceRoot; },
+    set(value: ApprovalMode, window = heartbeat, threshold = compactAtTokens, root = workspaceRoot) {
       if (path) {
         const temp = path + "." + randomUUID();
         try {
-          writeFileSync(temp, JSON.stringify({ approvalModel: value, heartbeat: window, compactAtTokens: threshold }), { flag: "wx", mode: 0o600 });
+          writeFileSync(temp, JSON.stringify({ approvalModel: value, heartbeat: window, compactAtTokens: threshold, workspaceRoot: root }), { flag: "wx", mode: 0o600 });
           renameSync(temp, path);
         } finally { rmSync(temp, { force: true }); }
       }
       approvalModel = value;
       heartbeat = window;
       compactAtTokens = threshold;
+      workspaceRoot = root;
     },
   };
   if (saved.approvalModel !== undefined && saved.approvalModel !== mode) settings.set(mode);

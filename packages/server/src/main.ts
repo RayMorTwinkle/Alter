@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createGatewayModels, gatewayConfig, loadRepoEnv, openAlter, openNodeSqliteStorage } from "@alter/core";
 import { mkdir } from "node:fs/promises";
+import { initializeLoginPath } from "@alter/task-workspace/login-path";
 import { installedPlugins } from "./plugins.ts";
 import { createWebServer } from "./server.ts";
 
@@ -23,6 +24,7 @@ export async function listen(server: Server, port: number, host: string) {
 
 async function start() {
   const managed = process.env.ALTER_AUTH === "gateway" && !!process.send;
+  await initializeLoginPath();
   if (!managed) loadRepoEnv();
   const password = process.env.ALTER_WEB_PASSWORD ?? "";
   if (process.env.ALTER_AUTH !== "gateway" && !password) throw new Error("Missing ALTER_WEB_PASSWORD");

@@ -1,4 +1,5 @@
 import { reportContent, settleTask } from "./task-lifecycle.ts";
+import { createWorkspace, existingWorkspace, workspacePath } from "@alter/task-workspace";
 import type { TaskEnd } from "@alter/node-protocol";
 import { harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
 import type { NodeHub } from "./nodes.ts";
@@ -17,6 +18,7 @@ import {
 import { activeWake, Wakes } from "./wake.ts";
 import { budgetExhausted } from "./usage.ts";
 import { Ledger, ScopeDoc, TaskIdentity, Tasks, type TaskRecord } from "./state.ts";
+import { startWorkspace, taskResult } from "./task-workspace.ts";
 
 const nonempty = str({ minLength: 1 });
 const reminder = "Complete the task by calling finish with a summary and refs. Call finish alone.";
@@ -65,8 +67,12 @@ export async function endNodeTask(tx: Tx, main: ConversationHandle, taskId: stri
   if (!settleTask(task, status, at, status === "completed" ? undefined : summary)) return;
   task.reportSource = source;
   await withdrawNodeRequests(tx, main.id, taskId);
-  (await tx.doc(Ledger, main.id)).entries.push({ taskId, at, summary, refs: result.refs });
-  await report(tx, main, task, taskId, at, summary);
+  const run = (await tx.doc(NodeRuns, task.conversationId)).byId[taskId];
+  const artifacts = run?.artifacts ? [...new Set([...run.artifacts, ...(result.artifacts ?? [])])] : result.artifacts;
+  if (run) delete run.artifacts;
+  const filed = await taskResult(tx, taskId, task, { ...result, summary, artifacts });
+  (await tx.doc(Ledger, main.id)).entries.push({ taskId, at, ...filed });
+  await report(tx, main, task, taskId, at, filed.summary);
 }
 
 const finish = defineTool({
@@ -91,8 +97,9 @@ export async function finishTask(raw: string, refs: { kind: string; ref: string 
     const at = api.now();
     settleTask(task, "completed", at);
     if (task.watch) task.watch.finished = true;
-    await report(tx, main, task, taskId, at, summary);
-    ledger.entries.push({ taskId, summary, refs, at });
+    const filed = await taskResult(tx, taskId, task, { summary, refs });
+    await report(tx, main, task, taskId, at, filed.summary);
+    ledger.entries.push({ taskId, at, ...filed });
 
     return { ...reply(summary), control: { terminate: true } };
   }, ctx);
@@ -115,7 +122,9 @@ async function failTask(tx: Tx, main: ConversationHandle, taskId: string, failur
   const task = (await tx.doc(Tasks, main.id)).byId[taskId]!;
   if (!settleTask(task, "failed", at, failure)) return;
   await clearRequests(tx, main.id, taskId, !aborted);
-  if (!aborted || task.heartbeatReview !== undefined) await report(tx, main, task, taskId, at, failure);
+  const filed = await taskResult(tx, taskId, task, { summary: failure, refs: [] });
+  if (filed.summary !== failure) (await tx.doc(Ledger, main.id)).entries.push({ taskId, at, ...filed });
+  if (!aborted || task.heartbeatReview !== undefined) await report(tx, main, task, taskId, at, filed.summary);
 }
 
 // The background task owns the conversation and sleeps until its brief settles. Main stays available.
@@ -169,8 +178,9 @@ export const BackgroundTask = defineTask<{ taskId: string; timePrefix?: string }
 });
 
 type DispatchArgs = Pick<TaskRecord, "runner" | "cwd" | "brief" | "context" | "permission" | "continuedFrom" | "triggerSource" | "heartbeatId"> & { thinking?: ModelThinkingLevel };
+class TaskWorkspaceError extends Error {}
 export function createDispatcher(extensions: Extension[], model: ModelRef, clock: ReturnType<typeof inputClock>,
-  resolveThinking: (requested?: ModelThinkingLevel) => ModelThinkingLevel, nodes: NodeHub) {
+  resolveThinking: (requested?: ModelThinkingLevel) => ModelThinkingLevel, nodes: NodeHub, workspaceRoot: () => string) {
   return async (tx: Tx, mainId: ConversationId, taskId: string, args: DispatchArgs,
     watch?: { createWorker: () => Promise<TaskId>; settings: NonNullable<TaskRecord["watch"]>; tools: Extension; instructions: string }) => {
     const tasks = await tx.doc(Tasks, mainId);
@@ -185,6 +195,16 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     const previous = args.continuedFrom ? tasks.byId[args.continuedFrom] : undefined;
     const goal = previous?.goal; // Preserve read-only scope when resuming historical research.
     const runner = previous?.runner ? { node: previous.runner.node, harness: previous.runner.harness } : args.runner;
+    let cwd = previous?.cwd ?? args.cwd;
+    if (!runner) {
+      try {
+        // pi-durable runs the commit callback once, then sends its prepared writes to storage.
+        // Storage errors fail the session without rerunning this callback.
+        cwd = cwd === undefined ? await createWorkspace(workspacePath(workspaceRoot()), stamp.date, args.brief) : await existingWorkspace(cwd);
+      } catch (error) {
+        throw new TaskWorkspaceError("Cannot prepare task workspace: " + (error instanceof Error ? error.message : String(error)));
+      }
+    }
     const at = !runner && !previous && args.context === "fork" ? await tx.latestEntryId(mainId) : undefined;
     if (previous) {
       const identity = await tx.doc(TaskIdentity, previous.conversationId);
@@ -205,7 +225,8 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
       model, thinkingLevel: thinking, tools: null, modelTools: null, maxTurns: 40,
       extensions: watch ? extensions.map(ext => ext === TaskTools ? watch.tools : ext) : extensions,
       ...(watch ? { compaction: { enabled: false } } : previous?.watch ? { compaction: null } : {}),
-      instructions: watch?.instructions ?? (goal ? "完成只读调研后单独调用 finish，提供摘要与引用。" : workerInstructions),
+      instructions: (watch?.instructions ?? (goal ? "完成只读调研后单独调用 finish，提供摘要与引用。" : workerInstructions)) +
+        "\n任务工作目录为 " + JSON.stringify(cwd) + "。默认在这里读写任务文件。需要路径的工具请传绝对路径。",
     });
     if (inspection || previous?.heartbeatAt !== undefined) {
       const provider = await tx.doc(ProviderDoc, childId);
@@ -230,7 +251,6 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     if (wake) identity.wakeId = wake.wakeId;
     else delete identity.wakeId;
     identity.reminders = 0;
-    const cwd = args.cwd ?? previous?.cwd;
     const permission = inspection && args.permission === "full" ? "restricted" : args.permission;
     if (runner) {
       const runs = await tx.doc(NodeRuns, childId);
@@ -242,13 +262,14 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
       } };
       await tx.appendEntry(childId, { kind: "alter.node-event", data: { kind: "user", at: stamp.at, text: args.brief } });
     }
-    tasks.byId[taskId] = {
+    const task: TaskRecord = tasks.byId[taskId] = {
       ...(runner && { runner }), ...(cwd && { cwd }), worker, ...(originSilent && { originSilent: true }), ...(scheduled && { triggerSource: "scheduled" }), ...(watch && { watch: watch.settings }),
       ...(wake && { wakeId: wake.wakeId }), conversationId: childId, brief, context: args.context, createdAt: stamp.at, thinking,
       permission, status: runner ? "queued" : "running",
       ...inspection, ...(goal && { proactive: true, goal: { ...goal } }),
       ...(args.continuedFrom && { continuedFrom: args.continuedFrom }),
     };
+    if (!runner) await startWorkspace(tx, taskId, task);
   };
 }
 
@@ -260,7 +281,7 @@ const autoReport = "。结束后报告会自动送回并唤醒你，本轮直接
 
 export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, nodes: NodeHub) {
   return withStrictToolArguments(defineTool({
-    name: "dispatch_task", description: "Always specify context and permission for new Alter tasks (for a node runner they default to fresh and restricted). For a node runner, include the necessary context in brief and optionally specify cwd. Set runner.session to a sessionId from node_sessions to resume the user's conversation. Use continue_from to continue an ended Alter task without setting context, permission or runner.",
+    name: "dispatch_task", description: "Always specify context and permission for new Alter tasks (for a node runner they default to fresh and restricted). New tasks get a workspace. Pass an absolute cwd to work in an existing project. Set runner.session to a sessionId from node_sessions to resume the user's conversation. Use continue_from to continue an ended Alter task in its existing directory; omit context, permission, runner and cwd.",
     parameters: obj({
       brief: nonempty, context: opt(oneOf(["fork", "fresh"])), permission: opt(oneOf(["restricted", "auto", "full"])),
       runner: opt(obj({ node: nonempty, harness: harnessSchema, session: opt(nonempty) })), cwd: opt(nonempty),
@@ -289,7 +310,6 @@ export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, node
       if (runner && !context) context = "fresh";
       // The external agent still asks before acting; restricted routes every ask to approval.
       if (runner && !permission) permission = "restricted";
-      if (cwd && continue_from && !target) return reply("Argument \"cwd\" is only valid for a task with a node runner", true);
       const result = await api.commit(async tx => {
         if (runner || target) {
           const name = (runner ?? target)!.node;
@@ -298,7 +318,11 @@ export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, node
           target = { ...(runner ?? target)!, node: node.id };
         }
         const args = { brief, thinking, context: context!, permission: permission!, continuedFrom: continue_from, runner: target, cwd };
-        await dispatch(tx, api.conversationId, taskId, args);
+        try { await dispatch(tx, api.conversationId, taskId, args); }
+        catch (error) {
+          if (error instanceof TaskWorkspaceError) return reply(error.message, true);
+          throw error;
+        }
         const leases = await tx.doc(Leases, api.conversationId);
         const history = await tx.doc(LeaseHistory, api.conversationId);
         for (const id of Object.values(leases.records ?? {})) history.byId[id]!.dispatched = true;
@@ -313,11 +337,11 @@ export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, node
   }), args => {
     if (args.continue_from !== undefined) {
       if (hasArgument(args, ["context", "permission", "runner"])) return 'omit "context", "permission" and "runner" when "continue_from" is provided (they are inherited)';
+      if (args.cwd !== undefined) return 'omit "cwd" when "continue_from" is provided (the task directory is inherited)';
       return;
     }
     if (args.runner !== undefined) return;
-    return missingArguments(args, ["context", "permission"], 'when creating a new task without "continue_from" or "runner"')
-      ?? (args.cwd !== undefined ? 'provide "runner" with "cwd" when creating a new task' : undefined);
+    return missingArguments(args, ["context", "permission"], 'when creating a new task without "continue_from" or "runner"');
   });
 }
 
@@ -355,7 +379,7 @@ export const taskStatus = defineTool({
   execute: ({ taskId }, api, ctx) => api.commit(async tx => {
     const tasks = (await tx.doc(Tasks, api.conversationId)).byId;
     const summary = (id: string, task: TaskRecord) => ({
-      taskId: id, status: task.status, ...(task.runner && { runner: task.runner, cwd: task.cwd,
+      taskId: id, status: task.status, cwd: task.cwd, ...(task.runner && { runner: task.runner,
         nativeSessionId: task.nativeSessionId, reportSource: task.reportSource }), brief: clip(task.brief, 200), thinking: task.thinking,
       ...(task.continuedFrom && { continuedFrom: task.continuedFrom }),
     });
@@ -423,7 +447,13 @@ export function createTaskCancellation(host: () => Harness, nodes: NodeHub) {
       async stop({ input }, runtime, ctx) {
         await host().abortTask(input, ctx);
         await runtime.waitForTask(input, ctx);
-        await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
+        await runtime.commit(async tx => {
+          const tasks = (await tx.doc(Tasks, ROOT_CONVERSATION_ID)).byId;
+          const ledger = await tx.doc(Ledger, ROOT_CONVERSATION_ID);
+          const entry = ledger.entries.find(e => tasks[e.taskId]?.worker === input && tasks[e.taskId]?.status === "cancelled");
+          if (entry) Object.assign(entry, await taskResult(tx, entry.taskId, tasks[entry.taskId]!, entry));
+          return { status: "terminal", outcome: { status: "completed", result: null } };
+        }, ctx);
       },
     },
     abort: (_, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),

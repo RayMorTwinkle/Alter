@@ -1,0 +1,13 @@
+{
+  "name": "@alter/task-workspace",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "exports": {
+    ".": "./src/workspace.ts",
+    "./login-path": "./src/login-path.ts"
+  }
+}

@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import type { ApprovalAnswer, ApprovalRequest, Effect, Report, TaskEnd, TaskStart } from "@alter/node-protocol";
-import { loadConfig, taskDirectory } from "./config.ts";
+import { createWorkspace, snapshotWorkspace, workspaceChanges, type WorkspaceSnapshot } from "@alter/task-workspace";
+import { inside, loadConfig, taskDirectory } from "./config.ts";
 import { listSessions } from "./sessions.ts";
 import { cliScript, reportSchema } from "./finish.ts";
 import { Outbox, type Entry } from "./outbox.ts";
@@ -20,6 +21,25 @@ function effect(tool: string): Effect {
 }
 const occupiedSession = /(?:session|thread)[^\n]*(?:already (?:owned|active|open|in use)|(?:is|currently) (?:in use|locked|busy))|session[._ -](?:busy|lock(?:ed)?)\b|会话.*(?:占用|锁定)/i;
 type Settlement = Pick<TaskEnd, "status" | "report" | "reportSource">;
+type JournalBody = Parameters<Outbox["append"]>[1];
+
+function publishArtifactBatches(report: Report, publish: (body: JournalBody) => void) {
+  const maxBytes = 128 * 1024;
+  if (!report.artifacts || Buffer.byteLength(JSON.stringify(report.artifacts)) <= maxBytes) return;
+  let batch: string[] = [], bytes = 0;
+  for (const path of report.artifacts) {
+    const size = Buffer.byteLength(JSON.stringify(path)) + 1;
+    if (bytes + size > maxBytes) {
+      publish({ type: "task.event", kind: "status", artifacts: batch });
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(path);
+    bytes += size;
+  }
+  if (batch.length) publish({ type: "task.event", kind: "status", artifacts: batch });
+  delete report.artifacts;
+}
 
 function settle(outcome: Outcome, file: string, last: string, output: string): Settlement {
   if (outcome.status === "completed") {
@@ -45,27 +65,43 @@ export class Tasks {
   active = new Map<string, Active>();
   approvals = new Map<string, { request: ApprovalRequest; answer(reply: Reply): void }>();
   timeoutMs: number;
+  readonly ready: Promise<void>;
 
   constructor(dir: string, harnesses: Detected[], send: (entry: Entry) => void, timeoutMs = 4 * 60 * 60 * 1000) {
     this.dir = dir; this.box = new Outbox(dir); this.harnesses = harnesses; this.send = send; this.timeoutMs = timeoutMs;
+    this.ready = this.recover();
+  }
+
+  private async recover() {
     for (const { taskId, state } of this.box.tasks()) if (state === "running") {
       const last = this.box.journals.get(taskId)?.findLast(e => e.type === "task.event" && e.kind === "text");
       const suffix = last?.type === "task.event" && last.text ? "\n" + last.text : "";
-      this.box.append(taskId, { type: "task.end", status: "failed", reportSource: "failure",
-        report: { summary: "节点上次退出时任务尚未结算，执行结果未知。" + suffix, refs: [] } });
+      const saved = this.box.loadWorkspace(taskId);
+      let cwd: string | undefined;
+      let changes: Awaited<ReturnType<typeof workspaceChanges>> = { artifactScanFailed: true };
+      if (saved) {
+        try {
+          cwd = taskDirectory(loadConfig(this.dir).roots, saved.cwd);
+          changes = await workspaceChanges(cwd, saved.baseline);
+        } catch { /* The workspace may no longer be authorized or available. */ }
+      }
+      const report = { summary: "节点上次退出时任务尚未结算，执行结果未知。" + suffix, refs: [], ...changes };
+      publishArtifactBatches(report, body => { this.box.append(taskId, body); });
+      this.box.append(taskId, { type: "task.end", status: "failed", reportSource: "failure", cwd, report });
     }
   }
 
   start(task: TaskStart) {
     const id = task.taskId;
     if (typeof id !== "string" || !id || this.box.known(id)) return;
-    const publish = (body: Parameters<Outbox["append"]>[1]) => {
+    const publish = (body: JournalBody) => {
       const entry = this.box.append(id, body);
       this.send(entry);
       return entry;
     };
     publish({ type: "task.event", kind: "status", text: "正在启动" });
     let handle: RunningTask | undefined, session: string | undefined, last = "", output = "", folder = "", reportFile = "";
+    let cwd: string | undefined, baseline: WorkspaceSnapshot | undefined;
     const queue: string[] = [];
     let closing: Promise<void> | undefined;
     const stop = (outcome: Outcome): Promise<void> => {
@@ -86,7 +122,11 @@ export class Tasks {
           const status = outcome.status === "interrupted" ? "interrupted" : "failed";
           result = settle({ status, reason: [outcome.reason, String(err)].filter(Boolean).join("\n") }, reportFile, last, output);
         }
-        try { publish({ type: "task.end", ...result, nativeSessionId: session, usage: outcome.usage }); }
+        if (cwd && baseline !== undefined) Object.assign(result.report, await workspaceChanges(cwd, baseline));
+        try {
+          publishArtifactBatches(result.report, publish);
+          publish({ type: "task.end", ...result, cwd, nativeSessionId: session, usage: outcome.usage });
+        }
         finally { this.active.delete(id); if (folder) rmSync(folder, { recursive: true, force: true }); }
       });
       return closing;
@@ -126,10 +166,22 @@ export class Tasks {
     void (async () => { try {
       if (!["restricted", "auto", "full"].includes(task.permission) || typeof task.brief !== "string") throw new Error("任务参数无效");
       const config = loadConfig(this.dir);
-      // Continuing one of the user's own sessions runs in that session's directory, not the first root.
-      const cwd = taskDirectory(config.roots, task.cwd ?? (task.resume ? await this.sessionDirectory(task) : undefined));
       const executable = this.harnesses.find(h => h.available && h.id === task.harness)?.executable;
       if (!executable) throw new Error("代理不可用");
+      // A native session from outside Alter already has its own project directory.
+      const requested = task.cwd ?? (task.resume ? await this.sessionDirectory(task) : undefined);
+      if (closing) return;
+      if (requested !== undefined || task.resume) cwd = taskDirectory(config.roots, requested);
+      else {
+        const firstRoot = taskDirectory(config.roots);
+        cwd = await createWorkspace(path.join(firstRoot, "AlterWorkspace"), new Date().toLocaleDateString("sv-SE"), task.brief, parent => {
+          if (!inside(firstRoot, parent)) throw new Error("工作目录超出 roots");
+        });
+      }
+      if (closing) return;
+      baseline = await snapshotWorkspace(cwd);
+      if (closing) return;
+      this.box.saveWorkspace(id, cwd, baseline);
       folder = mkdtempSync(path.join(tmpdir(), "alter-finish-")); reportFile = path.join(folder, "report.json");
       const adapter = { codex, "claude-code": claude, dsh: acp, opencode: acp }[task.harness];
       const model = task.resume ? undefined : config.models?.[task.harness];
@@ -158,6 +210,7 @@ export class Tasks {
   }
 
   async shutdown() {
+    await this.ready.catch(() => {});
     await Promise.all(Array.from(this.active.values(), t => t.stop({ status: "interrupted", reason: "节点正在退出" })));
   }
 }

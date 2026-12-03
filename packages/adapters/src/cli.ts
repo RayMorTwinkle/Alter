@@ -5,12 +5,12 @@ import { expandMap, type CliConfig, type Connection, type Expand } from "./types
 export async function discoverCli(config: CliConfig, name: string, expand: Expand, lifetime: AbortSignal): Promise<Connection> {
   const prefix = await Promise.all((config.args ?? []).map(expand));
   const env = { ...process.env, ...await expandMap(config.env, expand) };
-  function run(args: string[], input: string | undefined, signal: AbortSignal, limit: number) {
+  function run(args: string[], input: string | undefined, signal: AbortSignal, limit: number, cwd = config.cwd) {
     const timeout = AbortSignal.timeout(config.timeoutMs ?? 120_000);
     const stop = AbortSignal.any([timeout, signal]);
     stop.throwIfAborted();
     return new Promise<{ output: string; code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
-      const child = spawn(config.command, [...prefix, ...args], { cwd: config.cwd, env, shell: false, stdio: "pipe" });
+      const child = spawn(config.command, [...prefix, ...args], { cwd, env, shell: false, stdio: "pipe" });
       const kill = () => {
         child.kill("SIGKILL");
         // Descendants may still hold the pipe descriptors after the command exits.
@@ -35,9 +35,9 @@ export async function discoverCli(config: CliConfig, name: string, expand: Expan
   return { tools: [{ name: "run", defaultEffect: "write", description: [name, help.slice(0, 8000)].filter(Boolean).join("\n"),
     inputSchema: { type: "object", properties: { args: { type: "array", items: { type: "string" } }, stdin: { type: "string" } },
       required: ["args"], additionalProperties: false },
-    async call({ args, stdin }, signal) {
+    async call({ args, stdin }, signal, cwd) {
       if (!Array.isArray(args) || !args.every(v => typeof v === "string") || (stdin !== undefined && typeof stdin !== "string")) throw new Error("Invalid CLI arguments");
-      const result = await run(args, stdin, signal, 20_000);
+      const result = await run(args, stdin, signal, 20_000, cwd);
       return reply(JSON.stringify(result), result.code !== 0);
     },
   }] };

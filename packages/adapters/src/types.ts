@@ -24,7 +24,7 @@ export type AdapterView = Omit<AdapterEntry, "kind" | "config" | "tools"> & Adap
 };
 
 export type Result = { output: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[]; isError: boolean };
-export type DiscoveredTool = AdapterTool & { call(args: Record<string, unknown>, signal: AbortSignal): Promise<Result> };
+export type DiscoveredTool = AdapterTool & { call(args: Record<string, unknown>, signal: AbortSignal, cwd?: string): Promise<Result> };
 export type Connection = { tools: DiscoveredTool[]; close?(): Promise<void> };
 export type Expand = (value: string) => Promise<string>;
 

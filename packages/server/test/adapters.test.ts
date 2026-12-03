@@ -26,7 +26,7 @@ async function fixture() {
     headers: { cookie: web.sessionCookie(), "content-type": "application/json" }, body: JSON.stringify(data) });
   async function call(id: string, name: string, args: Record<string, unknown> = {}) {
     const tool = plugins.get(id)!.tools.find(t => t.name === id + "_" + name)!;
-    const result = await tool.execute(args, {} as Parameters<typeof tool.execute>[1], context);
+    const result = await tool.execute(args, { conversationId: web.app.main.id } as Parameters<typeof tool.execute>[1], context);
     if (!result.output) throw new Error("Unexpected parked tool");
     expect(result.details).toMatchObject({ untrusted: true });
     const first = result.output[0];

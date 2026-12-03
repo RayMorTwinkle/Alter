@@ -10,6 +10,7 @@ import {
 import { Ledger, TaskIdentity, Tasks, type TaskRecord, type WatchSettings } from "./state.ts";
 import { settleTask } from "./task-lifecycle.ts";
 import { clearRequests, finishTask, type createDispatcher, type createTaskCancellation } from "./tasks.ts";
+import { taskResult } from "./task-workspace.ts";
 import { budgetExhausted, type ProactiveBudget } from "./usage.ts";
 
 const nonempty = str({ pattern: "\\S" });
@@ -170,7 +171,8 @@ export function createWatches(main: () => Conversation, host: () => Harness, get
             }
             if (final) {
               settleTask(current, "failed", at, budgetExhausted);
-              (await tx.doc(Ledger, root)).entries.push({ taskId: id, at, summary: budgetExhausted, refs: [] });
+              const result = await taskResult(tx, id, current, { summary: budgetExhausted, refs: [] });
+              (await tx.doc(Ledger, root)).entries.push({ taskId: id, at, ...result });
               return next("close");
             }
             buffer.due = time.midnight(at, 1);
@@ -192,7 +194,8 @@ export function createWatches(main: () => Conversation, host: () => Harness, get
           if (failure) {
             await clearRequests(tx, root, id, true);
           }
-          (await tx.doc(Ledger, root)).entries.push({ taskId: id, at, summary: failure ?? "观察期结束，无事报告", refs: [] });
+          const result = await taskResult(tx, id, task, { summary: failure ?? "观察期结束，无事报告", refs: [] });
+          (await tx.doc(Ledger, root)).entries.push({ taskId: id, at, ...result });
           return next("close");
         }, ctx);
       },

@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { context, type PluginView } from "@alter/core";
@@ -121,7 +122,8 @@ it("applies a partial heartbeat patch immediately and restores the window and de
   await web.close();
   const reopened = await web.reopen();
   await reopened.login();
-  expect(await (await reopened.read("/api/settings")).json()).toEqual({ approvalModel: "on", compactAtTokens: 400_000, heartbeat: { enabled: true, start: "21:00", end: "02:00" } });
+  expect(await (await reopened.read("/api/settings")).json()).toEqual({ approvalModel: "on", compactAtTokens: 400_000,
+    workspaceRoot: join(homedir(), "AlterWorkspace"), heartbeat: { enabled: true, start: "21:00", end: "02:00" } });
   expect(await (await reopened.read("/api/heartbeat")).json()).toMatchObject({ nextAt: nextAt - 3_600_000 });
 });
 

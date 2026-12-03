@@ -119,8 +119,36 @@ it("distinguishes a configured same-model retry from switching models", async ()
   expect(await usageSummary(app.dir)).toMatchObject([{ calls: 2, fallbacks: 1 }]);
 });
 
-it("surfaces a bad request without fallback", async () => {
-  const app = await setup((_body, res) => httpError(res, 400));
+it.each([
+  [400, "model is not supported"],
+  [404, "The model 'shared/primary' does not exist or you do not have access"],
+  [404, "Model shared/primary not found"],
+  [400, "No such model: shared/primary"],
+  [404, "Unavailable", "model_not_found"],
+] as const)("skips unavailable models on %s: %s", async (status, message, code?) => {
+  const app = await setup(({ model }, res) => model === backup ? say(res, "ok") : httpError(res, status, message, code),
+    2000, [primary, primary, backup, primary]);
+  expect(await app.stream().result()).toMatchObject({ model: backup, stopReason: "stop" });
+  expect(app.requests.map(r => r.model)).toEqual([primary, backup]);
+  expect(await app.logs()).toMatchObject([
+    { model: primary, outcome: "error", errorKind: "model_unavailable" },
+    { model: backup, attempt: 2, outcome: "ok", fallbackFrom: primary },
+  ]);
+});
+
+it("surfaces the last unavailable model when the chain only contains repeats", async () => {
+  const app = await setup((_, res) => httpError(res, 400, "model is not supported"), 2000, [primary, primary]);
+  expect(await app.stream().result()).toMatchObject({ model: primary, stopReason: "error" });
+  expect(app.requests).toHaveLength(1);
+});
+
+it.each([
+  [400, "Context length exceeds the model maximum"],
+  [400, "This parameter is not supported by the model"],
+  [400, "Unsupported model parameter"],
+  [404, "Endpoint not found"],
+] as const)("surfaces an unrelated %s without fallback: %s", async (status, message) => {
+  const app = await setup((_body, res) => httpError(res, status, message));
   expect(await app.stream().result()).toMatchObject({ model: primary, stopReason: "error" });
   expect(await app.logs()).toMatchObject([{ outcome: "error", errorKind: "http" }]);
   expect(app.requests).toHaveLength(1);

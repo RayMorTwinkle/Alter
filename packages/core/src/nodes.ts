@@ -257,6 +257,8 @@ export class NodeHub {
             run.approvals[key] = {};
             await this.requestApproval(tx, task, msg);
           }
+        } else if (fresh && msg.type === "task.event" && msg.artifacts) {
+          run.artifacts = [...(run.artifacts ?? []), ...msg.artifacts];
         } else if (fresh && msg.type === "task.event") {
           const { at, kind, text = "", tool = "", isError = false } = msg;
           const data: JsonObject = kind === "tool_call" ? { kind, at, tool, arguments: (msg.args ?? null) as JsonValue }
@@ -267,6 +269,7 @@ export class NodeHub {
           if (kind === "tool_call") run.latestTool = { name: tool, arguments: JSON.stringify(msg.args ?? null).slice(0, 200) };
         } else if (fresh && msg.type === "task.end") {
           if (msg.nativeSessionId) task.nativeSessionId = msg.nativeSessionId;
+          if (msg.cwd) task.cwd = msg.cwd;
           await endNodeTask(tx, main, msg.taskId, task, this.now(), msg.status, msg.report, msg.reportSource);
         }
         if (fresh) run.ackSeq = msg.seq;

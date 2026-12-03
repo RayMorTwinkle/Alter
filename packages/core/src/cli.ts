@@ -51,6 +51,8 @@ export async function chatCommand({ main, harness }: AlterApp, line: string, pri
 }
 
 async function chat() {
+  const { initializeLoginPath } = await import("@alter/task-workspace/login-path");
+  await initializeLoginPath();
   loadRepoEnv();
   const config = gatewayConfig();
   const { models, mainModel, taskModel, thinking } = await createGatewayModels(config);
