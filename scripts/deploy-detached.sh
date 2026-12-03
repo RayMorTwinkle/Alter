@@ -14,13 +14,20 @@ label=top.raymor.alter-deploy
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 
+# macOS privacy controls block /bin/bash under launchd from ~/Documents, but children inherit the launched
+# program's access. Start through the Node that runs the Brain, which already has it.
+runtime=$(/usr/bin/plutil -extract ProgramArguments.0 raw -- "$HOME/Library/LaunchAgents/top.raymor.alter.plist" 2>/dev/null) ||
+  runtime=$(command -v node)
+
 # submit keeps failed jobs alive. Use a one-shot agent and unload it after the result is written.
-node --input-type=module - "$label" "$domain" "$repo" <<'JS' | /usr/bin/plutil -convert xml1 -o "$temp/deploy.plist" -- -
-const [, , label, domain, repo] = process.argv;
+node --input-type=module - "$label" "$domain" "$repo" "$runtime" <<'JS' | /usr/bin/plutil -convert xml1 -o "$temp/deploy.plist" -- -
+const [, , label, domain, repo, runtime] = process.argv;
+const run = 'const { spawnSync } = require("node:child_process"); const [script, target] = process.argv.slice(1);' +
+  'const { status } = spawnSync("/bin/bash", [script], { stdio: "inherit" });' +
+  'spawnSync("/bin/launchctl", ["bootout", target]); process.exit(status ?? 1);';
 console.log(JSON.stringify({
   Label: label, RunAtLoad: true, LaunchOnlyOnce: true, WorkingDirectory: repo,
-  ProgramArguments: ["/bin/bash", "-c", '/bin/bash "$1"; result=$?; /bin/launchctl bootout "$2"; exit "$result"',
-    label, `${repo}/scripts/deploy.sh`, `${domain}/${label}`],
+  ProgramArguments: [runtime, "-e", run, `${repo}/scripts/deploy.sh`, `${domain}/${label}`],
   EnvironmentVariables: {
     PATH: process.env.PATH, ALTER_GATEWAY_PORT: process.env.ALTER_GATEWAY_PORT || "4300",
     ALTER_DATA_DIR: process.env.ALTER_DATA_DIR || "data",
