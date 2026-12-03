@@ -1,4 +1,5 @@
 import { isUserChannel } from "./user-channels.ts";
+import { MainInterruption } from "./main-interruption.ts";
 import { context, conversationDoc, InboxDoc, LiveDoc, type Conversation, type ConversationId, type EntryId, type EntryRecord, type Harness, type LiveState, type Tx } from "./runtime.ts";
 
 export type Wake = { wakeId: string; wakeSource: string; wakeAt: number; entryId?: number; entryKind?: string; thinking?: "low" | "medium" | "high" | "max" };
@@ -61,6 +62,7 @@ export async function observeWakes(harness: Harness, main: Conversation, now: ()
       // A failed or interrupted run can leave reports queued until the next input.
       pending = main.commit(async tx => {
         if ((await tx.doc(LiveDoc, main.id)).run) return;
+        if ((await tx.doc(MainInterruption, main.id)).active) return;
         const { items } = await tx.doc(InboxDoc, main.id);
         if (items.some(item => item.mode !== "write" && item.entry?.kind === "alter.task-report")) {
           await main.submit(tx, { type: "continue" });

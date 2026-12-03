@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdir } from "node:fs/promises";
+import { awaitWithContext, BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { Api, AssistantMessage, AssistantMessageEvent, Message, Model, ProviderStreams, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { withClientIdentity } from "@earendil-works/pi-ai/utils/identity";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
@@ -39,6 +40,20 @@ function calledTools(message: AssistantMessage) {
   return message.content.flatMap(part => part.type === "toolCall" ? [part.name] : []);
 }
 
+async function* interruptibleEvents(stream: AsyncIterable<AssistantMessageEvent>, signal: AbortSignal) {
+  const iterator = stream[Symbol.asyncIterator]();
+  const ctx = withAbortSignal(signal, BACKGROUND_CONTEXT);
+  // Forward the signal to the provider and stop waiting even if it fails to close the stream.
+  try {
+    while (!signal.aborted) {
+      const next = await awaitWithContext(iterator.next(), ctx);
+      if (next.done) return;
+      yield next.value;
+    }
+    signal.throwIfAborted();
+  } finally { void iterator.return?.().catch(() => {}); }
+}
+
 export function withUsage(models: Models, budget: ProactiveBudget, dir: string | undefined, now: () => number, debug?: () => DebugTraces): Models {
   const streamSimple: Models["streamSimple"] = (model, context, options) => {
     const traces = debug?.();
@@ -53,7 +68,7 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
       const level = clampThinkingLevel(model, attribution.thinking);
       options = { ...options, reasoning: level === "off" ? undefined : level };
     }
-    if (!proactive && !(attribution && (dir || traces))) return models.streamSimple(model, context, options);
+    if (!proactive && attribution?.conversation !== "main" && !(attribution && (dir || traces))) return models.streamSimple(model, context, options);
     async function* run() {
       const permit = proactive ? await budget.acquire(options?.signal) : undefined;
       if (proactive && !permit) throw new Error(budgetExhausted);
@@ -86,8 +101,11 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
         }
         try {
           const stream = attemptContext.run({ record, now: permit ? () => permit.at : now }, () => models.streamSimple(model, context, options));
+          // The gateway already owns and cancels its HTTP attempts and records their usage.
+          const events = conversation === "main" && options?.signal && !gatewayCapabilities.has(models)
+            ? interruptibleEvents(stream, options.signal) : stream;
           let firstTokenMs: number | undefined;
-          for await (const event of stream) {
+          for await (const event of events) {
             if (event.type === "done" || event.type === "error") {
               if (!recorded) {
                 const msg = event.type === "done" ? event.message : event.error;
@@ -99,8 +117,12 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
             yield event;
           }
         } catch (error) {
-          if (!recorded) trace?.complete({ at, model: model.id, attempt: 1, outcome: "error", latencyMs: elapsed() },
-            undefined, error instanceof Error ? error.message : String(error));
+          if (!recorded && options?.signal?.aborted && conversation === "main" && !gatewayCapabilities.has(models)) {
+            await record({ at, model: model.id, attempt: 1, outcome: "error", errorKind: "aborted", latencyMs: elapsed() });
+          } else if (!recorded) {
+            trace?.complete({ at, model: model.id, attempt: 1, outcome: "error", latencyMs: elapsed() },
+              undefined, error instanceof Error ? error.message : String(error));
+          }
           throw error;
         }
       } finally { permit?.release(); }

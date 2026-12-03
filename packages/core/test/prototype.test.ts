@@ -10,14 +10,14 @@ import { fauxAssistantMessage as say, fauxProvider, fauxToolCall } from "@earend
 import { afterEach, expect, it, vi } from "vitest";
 import { answerUserPermission, Audit, Requests } from "../src/broker.ts";
 import { createCalendarPlugin } from "../../plugin-calendar/src/index.ts";
-import { readTranscript, submitMessage } from "../src/timeline.ts";
+import { readTranscript, submitMessage, submitWake } from "../src/timeline.ts";
 import { createBrowserPlugin } from "../../plugin-browser/src/index.ts";
 import { fakeEgo } from "../../plugin-browser/test/fake.ts";
 import { createMailPlugin } from "../../plugin-mail/src/index.ts";
 import { config as mailConfig, fakeMail, messageId, outgoing } from "../../plugin-mail/test/fake.ts";
 import type { AlterPlugin } from "../src/capabilities.ts";
 import { Events, openAlter } from "../src/main.ts";
-import { context, defineTool, LiveDoc, MemoryStorage, reply, openNodeSqliteStorage, ToolResultEntry, type Storage } from "../src/runtime.ts";
+import { context, defineTool, LiveDoc, MemoryStorage, reply, openNodeSqliteStorage, ToolResultEntry, type HarnessOptions, type Storage } from "../src/runtime.ts";
 import { stats } from "../src/stats.ts";
 import { Ledger, Tasks, type Permission } from "../src/state.ts";
 import { observeSurface, stopMainTurn } from "../src/observe.ts";
@@ -43,7 +43,7 @@ function finish(summary: string) {
   return call("finish", { summary, refs: [] });
 }
 async function open(route: Route, storage: Storage = new MemoryStorage(), plugins: AlterPlugin[] = [], approvalTimeoutMs?: number,
-  clock: { timeZone?: string; now?: () => number } = {}, demos?: boolean, judgeReply?: (text: string) => AssistantMessage) {
+  clock: Pick<HarnessOptions, "now" | "setTimer"> & { timeZone?: string } = {}, demos?: boolean, judgeReply?: (text: string) => AssistantMessage) {
   const faux = fauxProvider({ models: [{ id: "faux-1", reasoning: true }] });
   faux.setResponses(Array.from({ length: 160 }, () => ({ messages }, options) => {
     if (options?.metadata?.alterConversation === "judge") return judgeReply?.(contentText(messages.at(-1)!.content)) ?? say(JSON.stringify({
@@ -84,6 +84,146 @@ async function incoming(app: Alter) {
 const memoryTools = ["memory_delete", "memory_read", "memory_search", "memory_write"];
 const controls = ["digest_source", "dispatch_task", "enable_tool", "feedback_answer", ...memoryTools, "node_sessions", "schedule_create", "schedule_list", "schedule_set", "stay_silent", "task_message", "task_status", "task_stop", "watch", "watch_cancel", "watch_list"];
 const taskTools = ["calendar_create", "calendar_list", "calendar_update", "finish", ...memoryTools, "notes_read", "outbox_send"];
+
+it("interrupts the main model from a registered channel ahead of system wakes and lets its child finish", async () => {
+  const started = gate();
+  const releaseOld = gate();
+  const childStarted = gate();
+  const releaseChild = gate();
+  const order: string[] = [];
+  let oldSignal: AbortSignal | undefined;
+  let childSignal: AbortSignal | undefined;
+  const app = await open(async (text, last, _, __, signal) => {
+    if (text === "delegate") return dispatch("child");
+    if (text === "child") {
+      childSignal = signal;
+      childStarted.resolve();
+      await releaseChild.promise;
+      return finish("child finished");
+    }
+    if (last.role === "toolResult" && last.toolName === "dispatch_task") {
+      oldSignal = signal;
+      started.resolve();
+      await releaseOld.promise;
+      return say("superseded answer");
+    }
+    if (text.endsWith("收到")) order.push("user");
+    if (text.startsWith("scheduled")) order.push("schedule");
+    return say("OK");
+  });
+  cleanup.push(async () => { releaseOld.resolve(); releaseChild.resolve(); });
+  app.registerUserChannel({ id: "mail", label: "邮件" });
+  await submitMessage(app.main, "delegate", "web", "original");
+  await Promise.all([started.promise, childStarted.promise]);
+  await app.main.commit(tx => submitWake(tx, app.main, { id: "schedule", kind: "alter.schedule",
+    at: app.now(), content: "scheduled", data: {} }), context);
+  await submitMessage(app.main, "delegate", "web", "original"); // A retried delivery is already admitted.
+  expect(oldSignal?.aborted).toBe(false);
+  await submitMessage(app.main, "收到", "mail");
+  await expect.poll(() => order).toEqual(["user", "schedule"]);
+  expect(oldSignal?.aborted).toBe(true);
+  expect(childSignal?.aborted).toBe(false);
+  expect((await incoming(app)).find(text => text.endsWith("收到"))).toMatch(/用户消息 · 邮件.*\n\[系统消息 · 回合打断\] 上一回合被用户新消息打断/);
+  releaseChild.resolve();
+  await expect.poll(async () => (await ledger(app)).map(row => row.summary)).toContain("child finished");
+  await app.main.waitForIdle(context);
+  expect(await readTranscript(app.main)).not.toContainEqual(expect.objectContaining({ text: "superseded answer" }));
+});
+
+it.each([false, true])("gives an in-flight main tool up to ten seconds and skips sequential calls (timeout=%s)", async timeout => {
+  const at = Date.now();
+  const started = gate();
+  const release = gate();
+  let fireDeadline: (() => void) | undefined;
+  let toolSignal: AbortSignal | undefined;
+  const skip = vi.fn(async () => reply("unexpected"));
+  const app = await open((text, last) => {
+    if (text === "lease") return call("enable_tool", { capability: "probe" });
+    if (text === "run") return say([fauxToolCall("probe_slow", {}), fauxToolCall("probe_skip", {})], { stopReason: "toolUse" });
+    if (last.role === "toolResult" && last.toolName.startsWith("probe_")) return say("superseded answer");
+    return say("OK");
+  }, new MemoryStorage(), [{
+    capability: { id: "probe", mainLeasable: true, actions: [{ name: "slow", effect: "read" }, { name: "skip", effect: "read" }] },
+    tools: [
+      defineTool({ name: "probe_slow", description: "Wait for the test", parameters: obj({}), async execute(_, __, ctx) {
+        toolSignal = ctx.abortSignal;
+        started.resolve();
+        await release.promise;
+        return reply("finished within grace period");
+      } }),
+      defineTool({ name: "probe_skip", description: "Pending step", parameters: obj({}), execute: skip }),
+    ],
+  }], undefined, {
+    now: () => at,
+    setTimer(callback, delay) {
+      if (delay === 10_000) {
+        fireDeadline = callback;
+        return () => { fireDeadline = undefined; };
+      }
+      const timer = setTimeout(callback, delay);
+      return () => clearTimeout(timer);
+    },
+  });
+  cleanup.push(async () => release.resolve());
+  await userInput(app, "lease");
+  await submitMessage(app.main, "run");
+  await started.promise;
+  await submitMessage(app.main, "改一下", "feishu");
+  await expect.poll(() => typeof fireDeadline).toBe("function");
+  await submitMessage(app.main, "补充一条", "cli");
+  expect(toolSignal?.aborted).toBe(false);
+  expect((await incoming(app)).some(text => text.endsWith("改一下"))).toBe(false);
+  if (timeout) fireDeadline!();
+  else release.resolve();
+  await app.main.waitForIdle(context);
+  if (timeout) expect(toolSignal?.aborted).toBe(true);
+  expect(skip).not.toHaveBeenCalled();
+  expect(await readTranscript(app.main)).toContainEqual(expect.objectContaining({
+    kind: "tool_result", tool: "probe_slow", isError: timeout,
+    text: timeout ? expect.stringContaining("aborted") : "finished within grace period",
+  }));
+  const followups = (await incoming(app)).slice(-2);
+  expect(followups[0]).toContain("当时未完成的工具调用：probe_slow、probe_skip");
+  expect(followups[0]).toMatch(/\n改一下$/);
+  expect(followups[1]).toMatch(/^\[用户消息 · 命令行[^\n]*\]\n补充一条$/);
+  expect(await readTranscript(app.main)).not.toContainEqual(expect.objectContaining({ text: "superseded answer" }));
+});
+
+it("resumes an accepted interruption after reopening SQLite during the tool grace period", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "alter-interrupt-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const db = join(dir, "test.sqlite");
+  const started = gate();
+  const release = gate();
+  let at = Date.now();
+  const plugin: AlterPlugin = {
+    capability: { id: "probe", mainLeasable: true, actions: [{ name: "slow", effect: "read" }] },
+    tools: [defineTool({ name: "probe_slow", description: "Wait for the test", parameters: obj({}), async execute() {
+      started.resolve();
+      await release.promise;
+      return reply("late result");
+    } })],
+  };
+  const clock = { now: () => at };
+  const app = await open(text => {
+    if (text === "lease") return call("enable_tool", { capability: "probe" });
+    if (text === "run") return call("probe_slow", {});
+    return say("superseded answer");
+  }, await openNodeSqliteStorage(db), [plugin], undefined, clock);
+  cleanup.push(async () => release.resolve());
+  await userInput(app, "lease");
+  await submitMessage(app.main, "run");
+  await started.promise;
+  await submitMessage(app.main, "resume after restart");
+  await app.close();
+  at += 11_000;
+  const restarted = await open(text => say(text.endsWith("resume after restart") ? "processed after restart" : "superseded answer"),
+    await openNodeSqliteStorage(db), [plugin], undefined, clock);
+  await restarted.main.waitForIdle(context);
+  expect((await incoming(restarted)).at(-1)).toContain("上一回合被用户新消息打断");
+  expect(await readTranscript(restarted.main)).toContainEqual(expect.objectContaining({ text: "processed after restart" }));
+  expect(await readTranscript(restarted.main)).not.toContainEqual(expect.objectContaining({ text: "late result" }));
+});
 
 it("offers only real plugins when demos are off, so no simulated send exists", async () => {
   const dir = await mkdtemp(join(tmpdir(), "alter-no-demos-"));

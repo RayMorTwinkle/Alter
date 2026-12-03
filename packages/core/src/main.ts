@@ -12,11 +12,12 @@ import { approvalClocks, createBroker, migrateRequests } from "./broker.ts";
 import { activeLease, LeaseHistory, Leases, leaseTarget, leaseWindow } from "./leases.ts";
 import { judge } from "./approval-model.ts";
 import { compactionSettings, mainCompaction } from "./compaction.ts";
+import { blockedMainTool, createMainInterruption, interruptibleMainTool, interruptingMain, mainInterruptions, waitForMainAbort } from "./main-interruption.ts";
 import { openSettings } from "./settings.ts";
 import { createCapabilityRegistry, createDemoCapabilities, type AlterPlugin, type PluginHost } from "./capabilities.ts";
 import {
   AgentDoc, configure, context, createRegistry, defineExtension, defineTask, defineTool,
-  GenerationTask, Harness, hook, hookTask, LiveDoc, ProviderDoc, reply, storageDirectories, type Conversation,
+  GenerationTask, Harness, hook, hookTask, LiveDoc, ProviderDoc, reply, storageDirectories, ToolTask, type Conversation,
   type ConversationId, type EntryId, type HarnessOptions, type ModelRef, type ModelThinkingLevel, type Storage, type JsonObject, type ToolRegistration, type TaskId, type Tx,
 } from "./runtime.ts";
 import { defaultApprovalTimeoutMs, proactiveConfig, validateApprovalTimeout } from "./config.ts";
@@ -108,11 +109,14 @@ export async function openAlter(
   const extension = defineExtension({ name: demo.extension.name, tools: tools(), hooks: [hook(GenerationTask, {
     async beforeRequest({ messages }, api, ctx) {
       if (api.conversationId === main.id) {
-        const { wake, reports, inputs } = await main.commit(async tx => {
+        const prepared = await main.commit(async tx => {
+          if (await interruptingMain(tx)) return;
           const wake = await activeWake(tx, main.id, api.now());
           const inputs = await prompt.input(tx, main.id, wake?.wakeId ?? String(api.taskId), messages);
           return { wake, inputs, reports: await queuedReports(tx, main.id, wake?.wakeId) };
         }, ctx);
+        if (!prepared) return waitForMainAbort(ctx);
+        const { wake, reports, inputs } = prepared;
         offeredReports = reports.length ? { generation: api.taskId, reports } : undefined;
         return tagRequest([...inputs, ...reports.map(r => r.message)], { conversation: "main", conversationId: String(api.conversationId), ...wake });
       }
@@ -127,11 +131,18 @@ export async function openAlter(
         ...(identity?.watchWakeId && { role: "watch", watchWakeId: identity.watchWakeId }) });
     },
     async afterResponse(message, api, ctx) {
+      if (api.conversationId === main.id && await main.commit(interruptingMain, ctx)) await waitForMainAbort(ctx);
       if (offeredReports?.generation !== api.taskId) return;
       const { reports } = offeredReports;
       offeredReports = undefined;
       if (!["stop", "length", "toolUse"].includes(message.stopReason)) return;
       await main.commit(tx => consumeReports(tx, main.id, api.taskId, reports), ctx);
+    },
+  }), hook(ToolTask, {
+    async beforeTool(call, api, ctx) {
+      if (api.conversationId !== main.id) return;
+      const block = await main.commit(tx => blockedMainTool(tx, call.id), ctx);
+      if (block) return { block };
     },
   })] });
   const timeout = validateApprovalTimeout(options.approvalTimeoutMs ?? defaultApprovalTimeoutMs);
@@ -156,6 +167,7 @@ export async function openAlter(
   const reports = registerReports(scheduler, () => main, now, budget, timeZone, proactive.reportTime, () => settings.heartbeat,
     digestSummary(meteredModels, taskModel, now));
   const cancellation = createTaskCancellation(() => harness, nodes);
+  const interruption = createMainInterruption(() => harness, now);
   const heartbeat = registerHeartbeat(scheduler, () => main, memory, () => plugins.find(p => typeof p.agenda === "function"),
     explorationSources, budget, timeZone, () => settings.heartbeat, now, dispatch, cancellation.cancel);
 
@@ -237,7 +249,7 @@ export async function openAlter(
     name: "alter.advance-leases", version: 1, initial: () => ({ phase: "advance" }),
     phases: {
       advance: ({ input }, runtime, ctx) => runtime.commit(async tx => {
-        if (input) await deliverReply(tx, input.first, input.answer, runtime.now());
+        if (input && !await interruptingMain(tx)) await deliverReply(tx, input.first, input.answer, runtime.now());
         const leases = await tx.doc(Leases, runtime.conversationId);
         (await tx.doc(Heartbeat, runtime.conversationId)).lastActivity = runtime.now();
         leases.turns++;
@@ -257,7 +269,7 @@ export async function openAlter(
   const controlPlane = defineExtension({
     name: "alter.main", tools: controls,
     sections: [{ key: "memory-index", tag: false, render: (_, ctx) => main.commit(tx => prompt.index(tx, main.id), ctx) }],
-    tasks: [nodes.worker, SourceBorrow, FinishMainTurn, BackgroundTask, heartbeat.review, cancellation.stop, watches.worker, watches.poller],
+    tasks: [nodes.worker, SourceBorrow, FinishMainTurn, BackgroundTask, heartbeat.review, cancellation.stop, interruption.stop, watches.worker, watches.poller],
     hooks: [
       mainCompaction(memory, mainModel),
       hook(BackgroundTask, {
@@ -276,7 +288,7 @@ export async function openAlter(
   // Apply the same pre-coercion gate to every registration, including raw adapter
   // schemas and tools installed after startup. Agent configuration stores names only.
   const installTools = (ext: typeof extension) => registry.install({
-    ...ext, ...(ext.tools && { tools: ext.tools.map(tool => withStrictToolArguments(tool)) }),
+    ...ext, ...(ext.tools && { tools: ext.tools.map(tool => interruptibleMainTool(withStrictToolArguments(tool))) }),
   });
   for (const extension of [...taskExtensions, WatchTools, controlPlane]) installTools(extension);
   const harness = await Harness.open(storage, {
@@ -287,6 +299,7 @@ export async function openAlter(
   const main: Conversation = await harness.root(context, { agent: {
     extensions: [controlPlane, extension, broker], modelTools: controls,
   } });
+  mainInterruptions.set(main, interruption.prepare);
   notificationClocks.set(main, now);
   if (options.now) approvalClocks.set(main, options.now);
   // root's agent options only apply on creation. Upgrade M0's model refs before resume,
