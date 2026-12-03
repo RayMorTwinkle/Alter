@@ -33,7 +33,8 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 2. 代理一轮结束但没调用 `finish`：取本轮最后一条非空助手正文，`reportSource: "last_message"`。
 3. 失败、中断、代理进程退出、超时：`status` 为 `failed` / `interrupted`，报告写明原因并附最后的输出，`reportSource: "failure"`。
 4. 一个任务默认只跑一轮；`task.message` 触发的后续轮次结束后再发一次 `task.end` 不允许——节点只在任务真正结束时发一次 `task.end`。任务内多轮时，以最后一轮为准。
-5. `task.end.cwd` 可携带任务实际目录。`report.artifacts` 最多携带 50 条新增或修改的文件绝对路径，`report.artifactOmitted` 记录余下数量。较长的路径清单可在 `task.end` 前分批放在 `task.event{kind:"status", artifacts}` 中发送。盘点只比较文件元数据，跳过符号链接和常见依赖、构建及缓存目录。任何一次快照超过 20,000 个文件或读取失败时，`report.artifactScanFailed` 表示盘点未完成。这些字段可以省略，hub 仍接受旧节点报告。
+5. `task.end.cwd` 可携带任务实际目录。`report.artifacts` 最多携带 50 条新增或修改的文件绝对路径，`report.artifactOmitted` 记录余下数量。较长的路径清单可在 `task.end` 前分批放在 `task.event{kind:"status", artifacts}` 中发送。盘点只比较文件元数据，跳过符号链接和常见依赖、构建及缓存目录，并用 Git 忽略规则过滤变更。任何一次快照超过 20,000 个文件或读取失败时，`report.artifactScanFailed` 表示盘点未完成。这些字段可以省略，hub 仍接受旧节点报告。
+6. 长报告可携带 `report.fullReportPath`。这是节点写入全文后的绝对路径，hub 用它在给主会话的报告节选中标注文件位置。
 
 ## 已有会话
 

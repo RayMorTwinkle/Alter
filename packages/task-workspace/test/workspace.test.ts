@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,6 +44,33 @@ it("skips dependency, build, and cache directories at any depth", async ({ onTes
   await mkdir(join(cwd, "worktree"));
   await writeFile(dotGitFile, "gitdir: elsewhere");
   expect(Object.keys(await snapshotWorkspace(cwd) ?? {})).toEqual([relative(cwd, dotGitFile)]);
+});
+
+it("filters Git-ignored changes from a subdirectory before applying the artifact limit", async ({ onTestFinished }) => {
+  const repo = await realpath(await mkdtemp(join(tmpdir(), "alter-workspace-")));
+  onTestFinished(() => rm(repo, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo });
+  git("init", "-q");
+  const cwd = join(repo, "project");
+  const ignored = join(cwd, "ignored");
+  const tracked = join(ignored, "tracked.txt");
+  await mkdir(ignored, { recursive: true });
+  await writeFile(join(repo, ".gitignore"), "/project/ignored/\n");
+  await writeFile(join(cwd, ".gitignore"), "*.sqlite\n!keep.sqlite\n");
+  await writeFile(tracked, "before");
+  git("add", "-f", "--", "project/ignored/tracked.txt");
+  const before = await snapshotWorkspace(cwd);
+  const output = join(cwd, "keep.sqlite");
+  await Promise.all([writeFile(tracked, "updated"), writeFile(output, "kept"), writeFile(join(cwd, "runtime.sqlite"), "ignored"),
+    ...Array.from({ length: 51 }, (_, i) => writeFile(join(ignored, `log ${i}.txt`), "ignored"))]);
+  expect(await workspaceChanges(cwd, before)).toEqual({ artifacts: [tracked, output] });
+
+  git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},project/submodule`);
+  const submodule = join(cwd, "submodule");
+  const nestedOutput = join(submodule, "result.txt");
+  await mkdir(submodule);
+  await writeFile(nestedOutput, "kept");
+  expect(await workspaceChanges(cwd, before)).toEqual({ artifacts: [tracked, output, nestedOutput] });
 });
 
 it("discards the whole snapshot when an additional file exceeds the 20,000-file limit", async ({ onTestFinished }) => {

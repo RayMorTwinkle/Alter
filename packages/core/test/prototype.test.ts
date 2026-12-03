@@ -1,8 +1,8 @@
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { obj, str } from "@earendil-works/pi-schema";
 import { contentText, type AssistantMessage, type Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -21,7 +21,7 @@ import { context, defineTool, LiveDoc, MemoryStorage, reply, openNodeSqliteStora
 import { stats } from "../src/stats.ts";
 import { Ledger, Tasks, type Permission } from "../src/state.ts";
 import { observeSurface, stopMainTurn } from "../src/observe.ts";
-import { unescapeNewlines } from "../src/tasks.ts";
+import { unescapeNewlines } from "@alter/task-workspace/report";
 
 type Alter = Awaited<ReturnType<typeof openAlter>>;
 type Route = (text: string, last: Message, history: Message[], offered: string[], signal?: AbortSignal) => AssistantMessage | Promise<AssistantMessage>;
@@ -275,6 +275,29 @@ it("dispatches a fresh notes task and delivers its ledger summary to the main mo
     summary: "Remember the planning meeting.", refs: [{ kind: "note", ref: "welcome" }],
     taskId: expect.stringMatching(/^task-/), at: expect.any(Number),
   }]);
+});
+
+it("saves an overlong task report in its workspace and sends only the excerpt to main", async ({ onTestFinished }) => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "alter-report-")));
+  onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+  const prefix = "详".repeat(3999);
+  const summary = prefix + "😀\nOnly in the full report";
+  let report = "";
+  const app = await open(text => {
+    if (text === "delegate") return call("dispatch_task", { brief: "prepare report", context: "fresh", permission: "restricted", cwd });
+    if (text === "prepare report") return finish(summary);
+    if (text.includes(" finished: ")) report = text;
+    return say("OK");
+  });
+  await input(app, "delegate");
+  await expect.poll(() => report).toContain(prefix);
+  expect(report).not.toContain("Only in the full report");
+  const excerpt: string = JSON.parse(report.split("\n<untrusted>\n")[1]!.split("\n</untrusted>")[0]!);
+  expect(excerpt).toContain(prefix + "\n\n完整报告已保存到 ");
+  const path = excerpt.split("\n\n完整报告已保存到 ")[1]!;
+  expect(dirname(path)).toBe(cwd);
+  expect(await readFile(path, "utf8")).toBe(summary);
+  expect((await ledger(app))[0]?.summary).toBe(summary);
 });
 
 it.each([false, true])("answers once for a fast report, including after a failed model request=%s", async failOnce => {

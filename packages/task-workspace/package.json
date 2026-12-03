@@ -8,6 +8,7 @@
   },
   "exports": {
     ".": "./src/workspace.ts",
-    "./login-path": "./src/login-path.ts"
+    "./login-path": "./src/login-path.ts",
+    "./report": "./src/report.ts"
   }
 }

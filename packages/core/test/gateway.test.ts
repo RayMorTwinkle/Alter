@@ -389,16 +389,17 @@ it("merges chain limits, persists overrides and sends each fallback's own reason
   const app = await setup(({ model }, res) => model === deepseek ? httpError(res, 503) : say(res, "ok"), 2000, [deepseek, glm]);
   const chain = () => app.models.getModel("alter-main", "chain")!;
   const caps = gatewayCapabilities.get(app.models)!;
-  expect(chain()).toMatchObject({ input: ["text"], contextWindow: 1_000_000, maxTokens: 131072, thinkingLevelMap: { medium: null } });
+  caps.replace(deepseek, { input: ["text", "image"] });
+  expect(chain()).toMatchObject({ input: ["text", "image"], contextWindow: 1_000_000, maxTokens: 131072, thinkingLevelMap: { medium: null } });
   const ctx = { messages: [{ role: "user" as const, timestamp: 1, content: [
     { type: "text" as const, text: "help" }, { type: "image" as const, mimeType: "image/png", data: "AA==" },
   ] }] };
   expect((await app.models.completeSimple(chain(), ctx, { reasoning: "high" })).stopReason).toBe("stop");
   expect(app.requests.map(r => r.model)).toEqual([deepseek, glm]);
-  for (const request of app.requests) {
-    expect(request).not.toHaveProperty("max_tokens");
-    expect(JSON.stringify(request.messages)).not.toContain("image_url");
-  }
+  for (const request of app.requests) expect(request).not.toHaveProperty("max_tokens");
+  expect(JSON.stringify(app.requests[0]!.messages)).toContain("data:image/png;base64,AA==");
+  expect(JSON.stringify(app.requests[1]!.messages)).not.toContain("image_url");
+  expect(JSON.stringify(app.requests[1]!.messages)).toContain("image omitted: model does not support images");
   expect(app.requests[0]).toMatchObject({ thinking: { type: "enabled" }, reasoning_effort: "high" });
   expect(app.requests[1]).toMatchObject({ reasoning_effort: "high" });
   expect(app.requests[1]).not.toHaveProperty("thinking");

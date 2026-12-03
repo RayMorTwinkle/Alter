@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
 import type { TaskEnd, TaskStart } from "@alter/node-protocol";
@@ -58,6 +58,17 @@ test("validates an explicit cwd and rejects a default workspace that resolves ou
   expect(await f.end("explicit")).toMatchObject({ status: "completed",
     cwd: directory(f.second), report: { artifacts: [path.join(directory(f.second), "trace.jsonl")] } });
   expect(existsSync(path.join(f.bin, "trace.jsonl"))).toBe(false);
+});
+
+test("saves a long report on the node in the actual cwd", async ({ onTestFinished }) => {
+  const f = setup(onTestFinished);
+  const brief = "报告".repeat(2100);
+  f.start("long", brief, { cwd: f.second });
+  const { report } = await f.end("long");
+  expect(report.summary).toBe("正文 " + brief);
+  const file = report.fullReportPath!;
+  expect(path.dirname(file)).toBe(directory(f.second));
+  expect(readFileSync(file, "utf8")).toBe(report.summary + `\n任务目录产物（新增或修改）\n- ${report.artifacts![0]}`);
 });
 
 test("recovers a bounded artifact list and omitted count after the daemon exits", async ({ onTestFinished }) => {

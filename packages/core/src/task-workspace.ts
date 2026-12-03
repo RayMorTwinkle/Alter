@@ -1,5 +1,6 @@
 import type { Report } from "@alter/node-protocol";
-import { maxReportedArtifacts, snapshotWorkspace, workspaceChanges, type WorkspaceSnapshot } from "@alter/task-workspace";
+import { snapshotWorkspace, workspaceChanges, type WorkspaceSnapshot } from "@alter/task-workspace";
+import { formatTaskReport } from "@alter/task-workspace/report";
 import { conversationDoc, ROOT_CONVERSATION_ID, type Context, type ToolExecutionApi, type Tx } from "./runtime.ts";
 import { TaskIdentity, Tasks, type TaskRecord } from "./state.ts";
 
@@ -26,14 +27,9 @@ export async function taskResult(tx: Tx, taskId: string, task: TaskRecord, resul
       delete byTask[taskId];
     }
   }
-  const listed = artifacts?.slice(0, maxReportedArtifacts) ?? [];
-  const omitted = (artifactOmitted ?? 0) + (artifacts?.length ?? 0) - listed.length;
+  const { summary, listed } = formatTaskReport(result.summary, { artifacts, artifactOmitted, artifactScanFailed });
   const refs = [...result.refs];
   const known = new Set(refs.filter(ref => ref.kind === "file").map(ref => ref.ref));
   for (const path of listed) if (!known.has(path)) { known.add(path); refs.push({ kind: "file", ref: path }); }
-  const lines = [result.summary];
-  if (listed.length) lines.push("任务目录产物（新增或修改）", ...listed.map(path => "- " + (/\p{Cc}/u.test(path) ? JSON.stringify(path) : path)));
-  if (omitted) lines.push(`另有 ${omitted} 个文件。`);
-  if (artifactScanFailed) lines.push("未能完整盘点任务目录产物。");
-  return { summary: lines.join("\n"), refs };
+  return { summary, refs };
 }

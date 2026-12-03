@@ -4,6 +4,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import type { ApprovalAnswer, ApprovalRequest, Effect, Report, TaskEnd, TaskStart } from "@alter/node-protocol";
 import { createWorkspace, snapshotWorkspace, workspaceChanges, type WorkspaceSnapshot } from "@alter/task-workspace";
+import { formatTaskReport, maxTaskReportLength, saveTaskReport, unescapeNewlines } from "@alter/task-workspace/report";
 import { inside, loadConfig, taskDirectory } from "./config.ts";
 import { listSessions } from "./sessions.ts";
 import { cliScript, reportSchema } from "./finish.ts";
@@ -22,6 +23,12 @@ function effect(tool: string): Effect {
 const occupiedSession = /(?:session|thread)[^\n]*(?:already (?:owned|active|open|in use)|(?:is|currently) (?:in use|locked|busy))|session[._ -](?:busy|lock(?:ed)?)\b|会话.*(?:占用|锁定)/i;
 type Settlement = Pick<TaskEnd, "status" | "report" | "reportSource">;
 type JournalBody = Parameters<Outbox["append"]>[1];
+
+async function saveLongReport(report: Report, cwd: string | undefined) {
+  if (!cwd) return;
+  const { summary } = formatTaskReport(unescapeNewlines(report.summary), report);
+  if (summary.length > maxTaskReportLength) report.fullReportPath = await saveTaskReport(summary, cwd);
+}
 
 function publishArtifactBatches(report: Report, publish: (body: JournalBody) => void) {
   const maxBytes = 128 * 1024;
@@ -85,7 +92,8 @@ export class Tasks {
           changes = await workspaceChanges(cwd, saved.baseline);
         } catch { /* The workspace may no longer be authorized or available. */ }
       }
-      const report = { summary: "节点上次退出时任务尚未结算，执行结果未知。" + suffix, refs: [], ...changes };
+      const report: Report = { summary: "节点上次退出时任务尚未结算，执行结果未知。" + suffix, refs: [], ...changes };
+      await saveLongReport(report, cwd);
       publishArtifactBatches(report, body => { this.box.append(taskId, body); });
       this.box.append(taskId, { type: "task.end", status: "failed", reportSource: "failure", cwd, report });
     }
@@ -124,6 +132,7 @@ export class Tasks {
         }
         if (cwd && baseline !== undefined) Object.assign(result.report, await workspaceChanges(cwd, baseline));
         try {
+          await saveLongReport(result.report, cwd);
           publishArtifactBatches(result.report, publish);
           publish({ type: "task.end", ...result, cwd, nativeSessionId: session, usage: outcome.usage });
         }

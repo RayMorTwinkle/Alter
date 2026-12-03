@@ -25,6 +25,7 @@ export type NativeSession = { sessionId: string; cwd: string; title?: string; up
 export type Report = {
   summary: string; refs: { kind: string; ref: string }[];
   artifacts?: string[]; artifactOmitted?: number; artifactScanFailed?: true;
+  fullReportPath?: string;
 };
 export type Usage = { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; costUsd?: number };
 
