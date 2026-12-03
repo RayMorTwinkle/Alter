@@ -143,23 +143,39 @@ it("keeps strangers and groups in external events and deduplicates concurrent an
   expect(restarted.transport.react).not.toHaveBeenCalled();
 });
 
-it.each([true, false])("routes completed replies by placed input even with a queued follow-up (web first=%s)", async webFirst => {
-  let release: ServerResponse | undefined;
+it.each([true, false])("interrupts the first reply and delivers only the new reply to its channel (web first=%s)", async webFirst => {
+  let first: ServerResponse | undefined;
+  let secondInput = "";
   const f = await setup(({ messages }, res) => {
-    if (messages.at(-1)?.content.endsWith("\nfirst")) { release = res; delta(res, { content: "first" }); }
-    else say(res, "second answer");
+    const input = messages.at(-1)?.content ?? "";
+    if (input.endsWith("\nfirst")) {
+      first = res;
+      delta(res, { content: "first draft" });
+    } else {
+      secondInput = input;
+      say(res, "second answer");
+    }
   });
   await f.pair();
   const web = (text: string) => submitMessage(f.app.main, text);
   if (webFirst) await web("first"); else await f.send("first", "first");
-  await expect.poll(() => !!release).toBe(true);
+  await expect.poll(() => first?.headersSent).toBe(true);
   if (webFirst) await f.send("second", "second"); else await web("second");
-  expect(f.transport.sendText.mock.calls).toEqual([["private", "配对成功"]]);
-  say(release!, " answer");
+  await expect.poll(() => first?.destroyed).toBe(true);
+  expect(first?.writableFinished).toBe(false);
   await f.app.main.waitForIdle(context);
-  expect(f.feed.snapshot().timeline.filter(i => i.kind === "message")).toHaveLength(2);
+  expect(secondInput).toContain(webFirst ? "[用户消息 · 飞书" : "[用户消息 · 网页");
+  expect(secondInput).toContain("上一回合被用户新消息打断");
+  expect(secondInput).toMatch(/\nsecond$/);
+  const { timeline, notifications } = f.feed.snapshot();
+  expect(timeline.filter(item => item.kind === "message").map(item => item.text)).toEqual(["second answer"]);
+  expect(notifications.filter(item => item.kind === "message")).toMatchObject([
+    { body: "second answer", channel: webFirst ? "feishu" : "web" },
+  ]);
   await f.close();
-  expect(f.transport.sendText.mock.calls).toEqual([["private", "配对成功"], ["private", webFirst ? "second answer" : "first answer"]]);
+  expect(f.transport.sendText.mock.calls).toEqual([
+    ["private", "配对成功"], ...(webFirst ? [["private", "second answer"]] : []),
+  ]);
 });
 
 function setupApproval() {
