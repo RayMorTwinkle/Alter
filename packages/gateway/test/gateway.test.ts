@@ -6,7 +6,10 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { createGatewayModels, gatewayConfig, openAlter, openNodeSqliteStorage } from "@alter/core";
+import { connectPath, protocolVersion, type Hello } from "@alter/node-protocol";
+import { afterEach, expect, test, vi } from "vitest";
+import { createWebServer } from "../../server/src/server.ts";
 import { type User, openAccounts } from "../src/accounts.ts";
 import { manageInstances } from "../src/instances.ts";
 import { openGateway } from "../src/main.ts";
@@ -121,10 +124,14 @@ test("admin authorization, registration, revocation, login throttle and static l
   expect((await call("/gateway/login", "POST", { username: "nobody", password }, "", { "X-Real-IP": "192.0.2.2" })).status).toBe(429);
 }, 15_000);
 
-async function wsEcho(url: string, headers: Record<string, string>) {
+function websocket(url: string, headers: Record<string, string>) {
   // Node's built-in client also accepts request headers in its second argument.
   const NodeWebSocket = WebSocket as typeof WebSocket & (new(url: string, init: { headers: Record<string, string> }) => WebSocket);
-  const ws = new NodeWebSocket(url.replace("http:", "ws:"), { headers });
+  return new NodeWebSocket(url.replace("http:", "ws:"), { headers });
+}
+
+async function wsEcho(url: string, headers: Record<string, string>) {
+  const ws = websocket(url, headers);
   await new Promise<void>((resolve, reject) => {
     ws.onopen = () => resolve();
     ws.onerror = () => reject(new Error("Upgrade rejected"));
@@ -174,6 +181,50 @@ test("HTTP, incremental SSE, session and node WebSocket proxying and child recov
   }).not.toBe(result.pid);
   expect((await call("/gateway/admin/users/" + user.id + "/restart", "POST", {}, admin)).status).toBe(204);
 }, 15_000);
+
+test("the external administrator's node token connects through the gateway", async () => {
+  const dir = await temp(), secret = "admin-secret";
+  vi.stubEnv("ALTER_USER_ID", undefined);
+  vi.stubEnv("ALTER_AUTH", undefined);
+  vi.stubEnv("ALTER_ROLE", "admin");
+  vi.stubEnv("ALTER_GATEWAY_SECRET", secret);
+  vi.stubEnv("ALTER_HEARTBEAT", "off");
+  cleanup.push(() => { vi.unstubAllEnvs(); });
+  const config = gatewayConfig({ ALTER_LLM_BASE_URL: "http://127.0.0.1:1/v1", ALTER_LLM_API_KEY: "offline-key",
+    ALTER_MAIN_MODEL: "offline/main", ALTER_TASK_MODEL: "offline/task", ALTER_DATA_DIR: dir });
+  const { models, mainModel, taskModel } = await createGatewayModels(config);
+  const app = await openAlter(await openNodeSqliteStorage(join(dir, "main.sqlite")), models, mainModel, taskModel);
+  cleanup.push(app.close);
+  const brain = await createWebServer(app, { password: "password", dataDir: dir });
+  cleanup.push(brain.close);
+  const adminPort = await listen(brain.server);
+  const accounts = await openAccounts(join(dir, "accounts.sqlite"), await unusedPort(), "owner", "password");
+  cleanup.push(accounts.close);
+  const web = gatewayServer(accounts, manageInstances({ adminPort, env: {}, secret, usersDir: dir }));
+  cleanup.push(web.close);
+  const { base, call, login } = client(await listen(web.server));
+  const cookie = await login("owner", "password");
+  const response = await call("/api/nodes", "POST", { name: "Laptop" }, cookie);
+  expect(response.status).toBe(201);
+  const { token } = await response.json();
+  expect(token).toMatch(/^admin\./);
+
+  async function handshake(token: string) {
+    const ws = websocket(base + connectPath, { Authorization: "Bearer " + token });
+    try {
+      const frame = await new Promise<string>((resolve, reject) => {
+        ws.onerror = () => reject(new Error("Upgrade rejected"));
+        ws.onclose = () => reject(new Error("Node socket closed before handshake"));
+        ws.onmessage = e => resolve(e.data);
+        ws.onopen = () => ws.send(JSON.stringify({ type: "hello", protocol: protocolVersion, nodeId: "laptop", name: "Laptop",
+          platform: "darwin", nodeVersion: "24", roots: [], harnesses: [], tasks: [] } satisfies Hello));
+      });
+      return JSON.parse(frame);
+    } finally { ws.close(); }
+  }
+  expect(await handshake(token)).toMatchObject({ type: "welcome", protocol: protocolVersion, userId: "admin", ackSeq: {} });
+  expect(await handshake("admin.invalid")).toMatchObject({ type: "rejected", reason: "Invalid node token" });
+});
 
 test("production gateway starts a real restricted server, reopens accounts and retains the shared secret", async () => {
   const dir = await temp(), adminPort = await adminServer();
