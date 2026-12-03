@@ -203,7 +203,7 @@ type TranscriptItem =
 | `DELETE` | `/api/watches/:id` | 取消盯梢（v1.14） |
 | `GET` | `/api/state` | `{ timeline: TimelineItem[], tasks: Task[], pending: PermissionRequest[], ledger: LedgerEntry[], schedules: ScheduledTask[], notifications: Notification[], watches: Watch[], leases: { capability: string; idleTurns: number; window: number }[], busy: boolean }` |
 | `POST` | `/api/messages` | 请求 `{ text }` → `202 { id }`。消息打断仍在处理的主会话回合，并优先于已排队的系统唤醒。已开始的工具调用最多有 10 秒完成。 |
-| `POST` | `/api/permissions/:id` | 请求 `{ decision: "once" &#124; "task-full" &#124; "deny", note?: string }` → `204`。已处理、已到期或对主会话租约选择任务级授权返回 `409`。旧客户端可用布尔字段 `allow` 提交单次批准或拒绝 |
+| `POST` | `/api/permissions/:id` | 请求 `{ decision: "once" &#124; "capability" &#124; "always" &#124; "deny", note?: string }` → `204`。已处理或已到期返回 `409`。兼容旧决定 `task-full`（等同于 `capability`）和布尔字段 `allow`（`true` 等同于 `once`，`false` 等同于 `deny`） |
 | `GET` | `/api/tasks/:taskId/transcript` | `{ items: TranscriptItem[] }` |
 | `POST` | `/api/stop` | 停止主会话当前回合 → `204` |
 | `GET` | `/api/funnel?days=7` | `Funnel`（v1.8）。需要登录，默认 7 个本地日，支持 1–366 天。非法或重复的 `days` 返回 `400` |
@@ -235,7 +235,7 @@ type TranscriptItem =
 
 `read` 和内部控制动作直接放行。审批模型默认开启（`on`），对每次 `write` 核对权限说明和调用参数。任务使用 `declare_permissions` 的当前说明。主会话使用最近三条用户输入的原文，每条最多 1000 字符，任一条超长时交用户确认。模型关闭（`off`）、缺少说明或超出范围时询问用户。不可逆和未知效果直接问用户，全权限任务可直接执行。
 
-`once` 批准当前调用，`task-full` 批准当前任务的后续调用（包括不可逆操作），`deny` 拒绝当前调用并阻止任务重试该工具。主会话支持 `once` 和 `deny`。等待一分钟后调用返回“暂未获批”，审批卡片保留至 24 小时到期。用户补批后，相同工具和参数可执行一次。
+`once` 从批准时起十分钟内对同一调用方的同一工具有效，允许改写参数。`capability` 批准当前任务或租约内该能力的所有调用（包括不可逆操作），`always` 持久批准该能力，`deny` 拒绝当前调用并阻止任务重试该工具。等待一分钟后调用返回“暂未获批”，审批卡片保留至 24 小时到期。补批的十分钟窗口从点击时起算。
 
 漏斗按通知的 `at` 归到用户本地日期，从早到晚列出截至今天的每一天，空日补零。统计基于当前保留的最近 500 条通知，淘汰的记录无法计入。事件计入 `triggered`，通过预过滤的事件计入 `passed`。配置飞书时，`pushed` 只计已有 `pushedAt` 的 `now` 事件；未配置时计所有 `now` 事件。已读和两种反馈独立统计事件的当前状态。摘要和提醒仅计入 `digests`、`reminders`。窗口内的打扰精准率为有用数除以有反馈的事件数，无反馈返回 `null`。
 

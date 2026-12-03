@@ -239,7 +239,6 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
       { tool: "", target: "任务 brief", purpose: brief }] : [];
     if (previous) {
       scope.late = [];
-      delete scope.retries;
       delete scope.capabilities;
       delete scope.shown;
     }
