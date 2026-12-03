@@ -1,6 +1,7 @@
+import "../../task-workspace/test/fixtures/mock-home.ts";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { obj, str } from "@earendil-works/pi-schema";
@@ -21,6 +22,7 @@ import { context, defineTool, LiveDoc, MemoryStorage, reply, openNodeSqliteStora
 import { stats } from "../src/stats.ts";
 import { Ledger, Tasks, type Permission } from "../src/state.ts";
 import { observeSurface, stopMainTurn } from "../src/observe.ts";
+import { defaultWorkspaceRoot } from "@alter/task-workspace";
 import { unescapeNewlines } from "@alter/task-workspace/report";
 
 type Alter = Awaited<ReturnType<typeof openAlter>>;
@@ -277,7 +279,7 @@ it("dispatches a fresh notes task and delivers its ledger summary to the main mo
   }]);
 });
 
-it("saves an overlong task report in its workspace and sends only the excerpt to main", async ({ onTestFinished }) => {
+it("saves an overlong task report outside the task cwd and sends only the excerpt to main", async ({ onTestFinished }) => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "alter-report-")));
   onTestFinished(() => rm(cwd, { recursive: true, force: true }));
   const prefix = "详".repeat(3999);
@@ -295,8 +297,9 @@ it("saves an overlong task report in its workspace and sends only the excerpt to
   const excerpt: string = JSON.parse(report.split("\n<untrusted>\n")[1]!.split("\n</untrusted>")[0]!);
   expect(excerpt).toContain(prefix + "\n\n完整报告已保存到 ");
   const path = excerpt.split("\n\n完整报告已保存到 ")[1]!;
-  expect(dirname(path)).toBe(cwd);
+  expect(dirname(path)).toBe(join(defaultWorkspaceRoot, "reports"));
   expect(await readFile(path, "utf8")).toBe(summary);
+  expect(await readdir(cwd)).toEqual([]);
   expect((await ledger(app))[0]?.summary).toBe(summary);
 });
 

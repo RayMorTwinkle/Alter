@@ -1,11 +1,13 @@
+import "../../task-workspace/test/fixtures/mock-home.ts";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
-import { readFile, rm, rmdir } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { connectPath, protocolVersion, type Hello, type HubMessage, type NodeMessage, type TaskEnd } from "@alter/node-protocol";
 import { context } from "@alter/core";
+import { defaultWorkspaceRoot } from "@alter/task-workspace";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import { cleanup, setup } from "./web-fixture.ts";
 
@@ -223,8 +225,7 @@ it.each([true, false])("sends a node report excerpt with the full path (path sup
     const report = messages.find(message => message.content?.includes("完整报告已保存到 "))!.content!;
     const excerpt: string = JSON.parse(report.split("\n<untrusted>\n")[1]!.split("\n</untrusted>")[0]!);
     const file = excerpt.split("\n\n完整报告已保存到 ")[1]!;
-    expect(basename(dirname(file))).toMatch(/^alter-task-report-/);
-    cleanup.push(async () => { await rm(file); await rmdir(dirname(file)); });
+    expect(dirname(file)).toBe(join(defaultWorkspaceRoot, "reports"));
     expect(await readFile(file, "utf8")).toBe(summary);
   }
   expect((await web.state()).ledger.find(e => e.taskId === taskId)?.summary).toBe(summary);

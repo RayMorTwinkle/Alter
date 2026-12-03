@@ -54,8 +54,7 @@ async function report(tx: Tx, main: ConversationHandle, task: TaskRecord, taskId
     if (!Object.keys(refused).some(key => key.startsWith(taskId + " "))) await recordAdoption(tx, task.heartbeatId ?? task.heartbeatAt);
   }
   if (summary.length > maxTaskReportLength) {
-    // A node's cwd is on that node. Only use local storage when it did not send a report path.
-    const path = fullReportPath ?? await saveTaskReport(summary, task.runner ? undefined : task.cwd);
+    const path = fullReportPath ?? await saveTaskReport(summary);
     const location = path ? `完整报告已保存到 ${path}` : "完整报告未能写入文件。";
     summary = summary.slice(0, maxTaskReportLength).replace(/[\uD800-\uDBFF]$/u, "") + "\n\n" + location;
   }

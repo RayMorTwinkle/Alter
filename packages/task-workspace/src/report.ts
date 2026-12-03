@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { maxReportedArtifacts, type WorkspaceChanges } from "./workspace.ts";
+import { defaultWorkspaceRoot, maxReportedArtifacts, type WorkspaceChanges } from "./workspace.ts";
 
 export const maxTaskReportLength = 4000;
 
@@ -19,16 +19,16 @@ export function formatTaskReport(summary: string, { artifacts, artifactOmitted, 
   return { summary: lines.join("\n"), listed };
 }
 
-export async function saveTaskReport(summary: string, cwd?: string) {
+export async function saveTaskReport(summary: string) {
   async function save(path: string) {
     await writeFile(path, summary, { flag: "wx", mode: 0o600 });
     return path;
   }
-  if (cwd) {
-    try {
-      if (await realpath(cwd) === cwd) return await save(join(cwd, `alter-report-${randomUUID()}.txt`));
-    } catch { /* Use a private temp directory if the workspace is unavailable. */ }
-  }
+  try {
+    const directory = join(defaultWorkspaceRoot, "reports");
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    return await save(join(directory, `alter-report-${randomUUID()}.txt`));
+  } catch { /* Use a private temp directory if the reports directory is unavailable. */ }
   try {
     const fallback = await mkdtemp(resolve(tmpdir(), "alter-task-report-"));
     return await save(join(fallback, "report.txt"));

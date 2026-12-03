@@ -24,10 +24,9 @@ const occupiedSession = /(?:session|thread)[^\n]*(?:already (?:owned|active|open
 type Settlement = Pick<TaskEnd, "status" | "report" | "reportSource">;
 type JournalBody = Parameters<Outbox["append"]>[1];
 
-async function saveLongReport(report: Report, cwd: string | undefined) {
-  if (!cwd) return;
+async function saveLongReport(report: Report) {
   const { summary } = formatTaskReport(unescapeNewlines(report.summary), report);
-  if (summary.length > maxTaskReportLength) report.fullReportPath = await saveTaskReport(summary, cwd);
+  if (summary.length > maxTaskReportLength) report.fullReportPath = await saveTaskReport(summary);
 }
 
 function publishArtifactBatches(report: Report, publish: (body: JournalBody) => void) {
@@ -93,7 +92,7 @@ export class Tasks {
         } catch { /* The workspace may no longer be authorized or available. */ }
       }
       const report: Report = { summary: "节点上次退出时任务尚未结算，执行结果未知。" + suffix, refs: [], ...changes };
-      await saveLongReport(report, cwd);
+      await saveLongReport(report);
       publishArtifactBatches(report, body => { this.box.append(taskId, body); });
       this.box.append(taskId, { type: "task.end", status: "failed", reportSource: "failure", cwd, report });
     }
@@ -132,7 +131,7 @@ export class Tasks {
         }
         if (cwd && baseline !== undefined) Object.assign(result.report, await workspaceChanges(cwd, baseline));
         try {
-          await saveLongReport(result.report, cwd);
+          await saveLongReport(result.report);
           publishArtifactBatches(result.report, publish);
           publish({ type: "task.end", ...result, cwd, nativeSessionId: session, usage: outcome.usage });
         }
