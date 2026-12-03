@@ -23,7 +23,7 @@ fi
 branch=$(gh pr view "$pr" --json headRefName --jq .headRefName)
 # --match-head-commit 让 GitHub 在 PR 头提交不是获批版本时拒绝合并。
 gh pr merge "$pr" --squash --match-head-commit "$sha"
-printf '%s\n' "PR #$pr 已合并（$sha）。"
+printf '%s\n' "PR #${pr} 已合并（${sha}）。"
 
 # 合并成功后才清理。Codex 沙箱会在工作树里留下未跟踪的缓存，所以强制移除。
 worktree=$(git worktree list --porcelain | awk -v ref="refs/heads/$branch" '

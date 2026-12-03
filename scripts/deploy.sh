@@ -16,7 +16,7 @@ step() {
   # Output goes to the private deploy.log (umask 077), not into the result sent to the main session.
   "$@" </dev/null && return 0
   rc=$?
-  log "$label 失败（退出码 $rc），完整输出见 $HOME/Library/Logs/Alter/deploy.log"
+  log "$label 失败（退出码 ${rc}），完整输出见 $HOME/Library/Logs/Alter/deploy.log"
   return "$rc"
 }
 
@@ -34,7 +34,7 @@ healthy() {
   for ((attempt = 1; attempt <= 15; attempt++)); do
     brain=$(http_status 4317)
     gateway=$(http_status "$gateway_port")
-    log "健康检查 $attempt/15：Brain $brain，网关 $gateway"
+    log "健康检查 $attempt/15：Brain ${brain}，网关 $gateway"
     if [[ $brain == 200 && $gateway == 200 ]]; then return 0; fi
     if ((attempt < 15)); then sleep 2; fi
   done
@@ -54,7 +54,7 @@ apply_checkout() {
 publish_result() {
   local status=$1 after
   after=$(git rev-parse --verify HEAD 2>/dev/null) || return 1
-  log "结果 $status，部署前 $before，当前 $after"
+  log "结果 ${status}，部署前 ${before}，当前 $after"
   if ! DEPLOY_LOG_TAIL="$log_tail" node --input-type=module - "$result_dir" "$status" "$before" "$after" >/dev/null 2>&1 <<'JS'
 import { randomUUID } from "node:crypto";
 import { renameSync, rmSync, writeFileSync } from "node:fs";
