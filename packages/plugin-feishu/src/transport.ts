@@ -17,6 +17,7 @@ export type FeishuHandlers = {
 export type FeishuTransport = {
   start(handlers: FeishuHandlers): Promise<void>;
   sendText(chatId: string, text: string): Promise<void>;
+  sendMarkdown(chatId: string, text: string): Promise<void>;
   sendCard(chatId: string, card: object, uuid: string): Promise<string>;
   updateCard(messageId: string, card: object): Promise<void>;
   react(messageId: string, emoji: string): Promise<void>;
@@ -60,21 +61,81 @@ export function dispatcher(handlers: FeishuHandlers) {
   });
 }
 
+const postMaxBytes = 30_000;
+const tablePipe = /(?<!\\)(?:\\\\)*\|/;
+const blockStart = /^(?: {4}| {0,3}(?:\t|~{3,}|`{3,}|>|#{1,6}(?:\s|$)|(?:[-+*]|\d{1,9}[.)])(?:\s|$)))/;
+
+function isTableRow(line: string) {
+  return tablePipe.test(line) && !blockStart.test(line);
+}
+
+function tableCells(line: string) {
+  const cells = line.trim().split(tablePipe);
+  if (cells[0] === "") cells.shift();
+  if (cells.at(-1) === "") cells.pop();
+  return cells;
+}
+
+function spaceMarkdownTables(text: string) {
+  const lines = text.split(/\r\n?|\n/);
+  const spaced: string[] = [];
+  let fence: string | undefined;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const [, marker = "", info = ""] = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
+    if (fence) {
+      if (marker.startsWith(fence) && !info.trim()) fence = undefined;
+    } else if (marker && (marker.startsWith("~") || !info.includes("`"))) {
+      fence = marker;
+    } else if (isTableRow(line)) {
+      const separator = lines[i + 1] ?? "";
+      const columns = tableCells(separator);
+      if (!blockStart.test(separator) && columns.length === tableCells(line).length
+        && columns.every(cell => /^:?-+:?$/.test(cell.trim()))) {
+        // Feishu needs blank lines around tables. Preserve existing spacing and fenced code.
+        if (spaced.at(-1)?.trim()) spaced.push("");
+        spaced.push(line, separator);
+        i++;
+        while (isTableRow(lines[i + 1] ?? "")) {
+          spaced.push(lines[++i]!);
+        }
+        if (lines[i + 1]?.trim()) spaced.push("");
+        continue;
+      }
+    }
+    spaced.push(line);
+  }
+  return spaced.join("\n");
+}
+
 export function sdkTransport(config: FeishuConfig, changed?: () => void): FeishuTransport & { connection(): ReturnType<WSClient["getConnectionStatus"]>["state"] } {
   const options = { ...config, domain: config.domain === "lark" ? Domain.Lark : Domain.Feishu, loggerLevel: LoggerLevel.warn };
   const client = new Client(options);
   const ws = new WSClient({ ...options, handshakeTimeoutMs: 15_000, onReady: changed, onError: changed,
     onReconnecting: changed, onReconnected: changed });
-  async function send(chatId: string, type: "text" | "interactive" | "image" | "file", content: object, uuid?: string, recipientType: "chat_id" | "open_id" = "chat_id") {
-    const result = await client.im.message.create({ params: { receive_id_type: recipientType },
-      data: { receive_id: chatId, msg_type: type, content: JSON.stringify(content), uuid } });
+  async function send(chatId: string, type: "text" | "post" | "interactive" | "image" | "file", content: object, uuid?: string, recipientType: "chat_id" | "open_id" = "chat_id") {
+    const data = { receive_id: chatId, msg_type: type, content: JSON.stringify(content), uuid };
+    if (type === "post" && Buffer.byteLength(JSON.stringify(data)) > postMaxBytes) {
+      throw new Error("Feishu post request exceeds 30 KB");
+    }
+    const result = await client.im.message.create({ params: { receive_id_type: recipientType }, data });
     if (result.code || !result.data?.message_id) throw new Error(`Feishu message.create failed (${result.code})`);
     return result.data.message_id;
   }
+  async function sendText(chatId: string, text: string) { await send(chatId, "text", { text }); }
   return {
     connection: () => ws.getConnectionStatus().state,
     start: handlers => ws.start({ eventDispatcher: dispatcher(handlers) }),
-    async sendText(chatId, text) { await send(chatId, "text", { text }); },
+    sendText,
+    async sendMarkdown(chatId, text) {
+      const post = { zh_cn: { content: [[{ tag: "md", text: spaceMarkdownTables(text) }]] } };
+      try {
+        await send(chatId, "post", post);
+      } catch {
+        // The surface claims the notification before sending, so fall back in this attempt.
+        await sendText(chatId, text);
+      }
+    },
     sendCard: (chatId, card, uuid) => send(chatId, "interactive", card, uuid),
     async updateCard(messageId, card) {
       const result = await client.im.message.patch({ path: { message_id: messageId }, data: { content: JSON.stringify(card) } });

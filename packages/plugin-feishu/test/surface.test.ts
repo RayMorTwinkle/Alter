@@ -3,6 +3,7 @@ import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerResponse } from "node:http";
+import { defaultHttpInstance } from "@larksuiteoapi/node-sdk";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   Events, Notifications, Requests, updateNotification, answerUserPermission, context, createGatewayModels, gatewayConfig, observeSurface,
@@ -10,12 +11,13 @@ import {
 } from "@alter/core";
 import { delta, fakeGateway, say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import { createFeishuSurface, feishuConfigFromEnv, type FeishuHandlers, type FeishuMessage, type FeishuTransport } from "../src/index.ts";
-import { dispatcher } from "../src/transport.ts";
+import { dispatcher, sdkTransport } from "../src/transport.ts";
 
 const cleanup: (() => Promise<void> | void)[] = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); vi.restoreAllMocks(); });
 
-async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) => say(res, "收到"), files: Pick<FeishuTransport, "download" | "sendFile"> = {}) {
+async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) => say(res, "收到"),
+  { sendText, sendMarkdown, ...files }: Partial<Pick<FeishuTransport, "download" | "sendFile" | "sendText" | "sendMarkdown">> = {}) {
   const gateway = await fakeGateway(route);
   cleanup.push(gateway.close);
   const dir = await mkdtemp(join(tmpdir(), "alter-feishu-"));
@@ -28,7 +30,8 @@ async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) => say(
     const transport = {
       ...files,
       start: vi.fn(async (_handlers: FeishuHandlers) => {}),
-      sendText: vi.fn(async (_chatId: string, _text: string) => {}),
+      sendText: vi.fn(sendText ?? (async (_chatId: string, _text: string) => {})),
+      sendMarkdown: vi.fn(sendMarkdown ?? (async (_chatId: string, _text: string) => {})),
       sendCard: vi.fn(async (_chatId: string, _card: object, uuid: string) => "om_" + uuid),
       updateCard: vi.fn(async (_id: string, _card: object) => {}),
       react: vi.fn(async (_id: string, _emoji: string) => {}),
@@ -70,6 +73,43 @@ it("loads both credentials, validates the domain and leaves an unconfigured serv
   expect(() => feishuConfigFromEnv({ ALTER_FEISHU_APP_SECRET: "secret" })).toThrow("APP_ID");
   expect(() => feishuConfigFromEnv({ ALTER_FEISHU_APP_ID: "app" })).toThrow("APP_SECRET");
   expect(() => feishuConfigFromEnv({ ...env, ALTER_FEISHU_DOMAIN: "other" })).toThrow("DOMAIN");
+});
+
+const fencedCode = '```ts\nconst x = 1;\n| example |\n| --- |\n| inside code |\n```';
+const table = "列 A | 列 B\n:--- | ---:\n甲 | 乙";
+const markdown = ["**结果**", "- 第一项", table, fencedCode].join("\n");
+const spacedMarkdown = ["**结果**\n- 第一项", table, fencedCode].join("\n\n");
+
+it.each([
+  { name: "rich text", reply: markdown, types: ["post"] },
+  { name: "oversize UTF-8", reply: "界".repeat(10_001), types: ["text"] },
+  { name: "oversize after JSON escaping", reply: '"'.repeat(12_000), types: ["text"] },
+  { name: "API error", reply: markdown, types: ["post", "text"] },
+  { name: "transport failure", reply: markdown, types: ["post", "text"] },
+])("delivers a claimed main reply with $name", async ({ name, reply, types }) => {
+  vi.spyOn(defaultHttpInstance, "post").mockResolvedValue({ tenant_access_token: "mock-token", expire: 7200 });
+  const request = vi.spyOn(defaultHttpInstance, "request").mockImplementation(async ({ data }) => {
+    if (data && typeof data === "object" && "msg_type" in data && data.msg_type === "post") {
+      if (name === "API error") return { code: 230025 };
+      if (name === "transport failure") throw new Error("simulated transport failure");
+    }
+    return { code: 0, data: { message_id: "om_mock" } };
+  });
+  const sdk = sdkTransport({ domain: "feishu", appId: "mock-app", appSecret: "mock-secret" });
+  const f = await setup((_, res) => say(res, reply), { sendText: sdk.sendText, sendMarkdown: sdk.sendMarkdown });
+  await f.pair();
+  await f.send("main", "回复 Markdown");
+  await expect.poll(() => f.feed.snapshot().notifications[0]?.pushedAt).toBe(f.clock.now);
+  const messages = [{ msg_type: "text", content: JSON.stringify({ text: "配对成功" }) },
+    ...types.map(type => ({ msg_type: type, content: JSON.stringify(type === "post"
+      ? { zh_cn: { content: [[{ tag: "md", text: spacedMarkdown }]] } }
+      : { text: reply }) }))];
+  expect(request.mock.calls.map(([options]) => options)).toEqual(messages.map(data => expect.objectContaining({
+    url: "https://open.feishu.cn/open-apis/im/v1/messages",
+    method: "POST",
+    params: { receive_id_type: "chat_id" },
+    data: { ...data, receive_id: "private" },
+  })));
 });
 
 it("normalizes real SDK WS envelopes, strips only supplied mentions and returns the callback toast", async () => {
@@ -132,7 +172,8 @@ it("keeps strangers and groups in external events and deduplicates concurrent an
   expect(f.gateway.requests.map(r => r.model)).toEqual([...Array(4).fill("offline/task"), "offline/main"]);
   expect(f.transport.react.mock.calls).toEqual([["image", "Get"], ["trusted", "Get"]]);
   expect(f.feed.snapshot().timeline.filter(item => item.kind === "user")).toMatchObject([{ source: "feishu", text: "你好" }]);
-  expect(f.transport.sendText.mock.calls.map(([, text]) => text)).toEqual(["配对成功", "目前只支持文字、图片和文件。", "收到"]);
+  expect(f.transport.sendText.mock.calls.map(([, text]) => text)).toEqual(["配对成功", "目前只支持文字、图片和文件。"]);
+  expect(f.transport.sendMarkdown).toHaveBeenCalledExactlyOnceWith("private", "收到");
   await f.close();
   const restarted = await f.reopen();
   expect(restarted.surface.pairing()).toEqual({ paired: true });
@@ -140,6 +181,7 @@ it("keeps strangers and groups in external events and deduplicates concurrent an
   await restarted.send("pair", "旧配对消息");
   expect(f.gateway.requests.map(r => r.model)).toEqual([...Array(4).fill("offline/task"), "offline/main"]);
   expect(restarted.transport.sendText).not.toHaveBeenCalled();
+  expect(restarted.transport.sendMarkdown).not.toHaveBeenCalled();
   expect(restarted.transport.react).not.toHaveBeenCalled();
 });
 
@@ -173,9 +215,8 @@ it.each([true, false])("interrupts the first reply and delivers only the new rep
     { body: "second answer", channel: webFirst ? "feishu" : "web" },
   ]);
   await f.close();
-  expect(f.transport.sendText.mock.calls).toEqual([
-    ["private", "配对成功"], ...(webFirst ? [["private", "second answer"]] : []),
-  ]);
+  expect(f.transport.sendText).toHaveBeenCalledExactlyOnceWith("private", "配对成功");
+  expect(f.transport.sendMarkdown.mock.calls).toEqual(webFirst ? [["private", "second answer"]] : []);
 });
 
 function setupApproval() {
@@ -299,7 +340,8 @@ it("pushes only the main session's final reply for an urgent external event", as
   });
   await f.pair();
   await f.send("meeting", "会议改到十点", { chatType: "group" });
-  await expect.poll(() => f.transport.sendText.mock.calls).toEqual([["private", "配对成功"], ["private", "开会\n请看日程"]]);
+  await expect.poll(() => f.transport.sendMarkdown.mock.calls).toEqual([["private", "开会\n请看日程"]]);
+  expect(f.transport.sendText).toHaveBeenCalledExactlyOnceWith("private", "配对成功");
   await expect.poll(() => f.feed.snapshot().notifications).toMatchObject([
     { kind: "message", pushedAt: f.clock.now }, { kind: "event", ref: "meeting", level: "now" },
   ]);
@@ -307,6 +349,7 @@ it("pushes only the main session's final reply for an urgent external event", as
   await f.close();
   const next = await f.reopen();
   expect(next.transport.sendText).not.toHaveBeenCalled();
+  expect(next.transport.sendMarkdown).not.toHaveBeenCalled();
 });
 
 it("sends one Feishu reply when the user's turn incorporates a fast task report", async () => {
@@ -328,7 +371,8 @@ it("sends one Feishu reply when the user's turn incorporates a fast task report"
   toolCall(status!, "task_status", {});
   await f.app.main.waitForIdle(context);
   expect(f.feed.snapshot().timeline.filter(i => i.kind === "message").map(i => i.text)).toEqual(["已核实"]);
-  expect(f.transport.sendText.mock.calls).toEqual([["private", "配对成功"], ["private", "已核实"]]);
+  expect(f.transport.sendText).toHaveBeenCalledExactlyOnceWith("private", "配对成功");
+  expect(f.transport.sendMarkdown).toHaveBeenCalledExactlyOnceWith("private", "已核实");
 });
 
 it("delivers a standalone task result and quiet-hour replies, and keeps the initiating web turn local", async () => {
@@ -353,17 +397,18 @@ it("delivers a standalone task result and quiet-hour replies, and keeps the init
   await f.app.scheduler.create({ kind: "reminder", text: "回投前提醒", at: new Date(f.clock.now).toISOString() });
   await expect.poll(() => f.feed.snapshot().notifications.find(n => n.body === "回投前提醒")?.pushedAt).toBe(f.clock.now);
   toolCall(worker!, "finish", { summary: "查完", refs: [] });
-  await expect.poll(() => f.transport.sendText.mock.calls.at(-1)).toEqual(["private", "任务查完了"]);
+  await expect.poll(() => f.transport.sendMarkdown.mock.calls.at(-1)).toEqual(["private", "任务查完了"]);
   const reportInput = f.gateway.requests.find(r => r.messages.at(-1)?.content.includes("finished: 查完"))!.messages.at(-1)!.content;
   expect(reportInput).toContain("<untrusted>");
   expect(reportInput).toContain("schedule");
   expect(f.feed.snapshot().timeline.find(item => item.kind === "report")?.text).not.toContain("<untrusted>");
-  expect(f.transport.sendText.mock.calls.map(([, text]) => text)).toEqual(["配对成功", "收到", "提醒\n回投前提醒", "任务查完了"]);
+  expect(f.transport.sendText.mock.calls.map(([, text]) => text)).toEqual(["配对成功", "提醒\n回投前提醒"]);
+  expect(f.transport.sendMarkdown.mock.calls.map(([, text]) => text)).toEqual(["收到", "任务查完了"]);
   f.clock.now = Date.parse("2026-12-01T15:00Z");
   await f.send("quiet", "进度");
   await f.app.main.waitForIdle(context);
   expect(f.feed.snapshot().notifications[0]).toMatchObject({ kind: "message", source: "alter", level: "now", title: "进度", body: "进度\n更新" });
-  expect(f.transport.sendText.mock.calls.filter(([, text]) => text === "进度\n更新")).toHaveLength(1);
+  expect(f.transport.sendMarkdown.mock.calls.filter(([, text]) => text === "进度\n更新")).toHaveLength(1);
 });
 
 it.each(["before", "after", "normal"])("applies the originating turn’s silence to a standalone task report (%s)", async mode => {
@@ -408,8 +453,8 @@ it.each(["before", "after", "normal"])("applies the originating turn’s silence
     expect(f.feed.snapshot().notifications).toEqual([]);
   }
   await f.close();
-  expect(f.transport.sendText.mock.calls.map(([, text]) => text)).toEqual(mode === "normal"
-    ? ["配对成功", "已派遣", "任务完成"] : ["配对成功"]);
+  expect(f.transport.sendText).toHaveBeenCalledExactlyOnceWith("private", "配对成功");
+  expect(f.transport.sendMarkdown.mock.calls.map(([, text]) => text)).toEqual(mode === "normal" ? ["已派遣", "任务完成"] : []);
 });
 
 it("updates an already queued report when its dispatching turn chooses silence", async () => {
@@ -436,7 +481,8 @@ it("updates an already queued report when its dispatching turn chooses silence",
     { text: "准备记录", silent: true, reason: "用户无需提醒" }, { text: "核对完毕", silent: true, reason: "用户无需提醒" },
   ]);
   expect(f.feed.snapshot().notifications).toEqual([]);
-  expect(f.transport.sendText.mock.calls).toEqual([["private", "配对成功"]]);
+  expect(f.transport.sendText).toHaveBeenCalledExactlyOnceWith("private", "配对成功");
+  expect(f.transport.sendMarkdown).not.toHaveBeenCalled();
 });
 
 it("forwards an actionable heartbeat reply after a Feishu turn and records its gateway usage once", async () => {
@@ -452,7 +498,8 @@ it("forwards an actionable heartbeat reply after a Feishu turn and records its g
   await expect.poll(async () => (await f.app.heartbeat.view()).runs[0]?.finalReply).toBe("有一场会议需要准备");
   expect(f.feed.snapshot().timeline.some(i => i.kind === "message" && i.text === "有一场会议需要准备")).toBe(true);
   await f.app.main.waitForIdle(context);
-  expect(f.transport.sendText.mock.calls.map(([, text]) => text)).toEqual(["配对成功", "收到", "有一场会议需要准备"]);
+  expect(f.transport.sendText).toHaveBeenCalledExactlyOnceWith("private", "配对成功");
+  expect(f.transport.sendMarkdown.mock.calls.map(([, text]) => text)).toEqual(["收到", "有一场会议需要准备"]);
   expect(await readUsage(f.dir)).toMatchObject([{ conversation: "main" }, { conversation: "task", role: "heartbeat", proactive: true },
     { conversation: "main", role: "heartbeat", wakeSource: "heartbeat", proactive: true, outputTokens: 3 }]);
 });
