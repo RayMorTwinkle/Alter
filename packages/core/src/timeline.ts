@@ -3,7 +3,7 @@ import { isUserChannel, userChannelLabel } from "./user-channels.ts";
 import { copyJson } from "@earendil-works/chord/json";
 import { mainInterruptions } from "./main-interruption.ts";
 import type { NodeRunner } from "./node-state.ts";
-import { isInlineTaskReport } from "./wake.ts";
+import { deployReportKind, isInlineTaskReport } from "./wake.ts";
 import { interacted } from "./feedback-settings.ts";
 import { randomUUID } from "node:crypto";
 import { contentText } from "@earendil-works/pi-ai";
@@ -40,7 +40,8 @@ export type TranscriptItem =
 
 const inputKind = "alter.user-input";
 const wakeLabels: Record<string, string> = { "alter.task-report": "任务报告", "alter.heartbeat": "巡检",
-  "alter.received-attachments": "邮件附件", "alter.schedule": "定时安排", "alter.report-due": "近况报告", "alter.triage": "消息分诊" };
+  "alter.received-attachments": "邮件附件", "alter.schedule": "定时安排", "alter.report-due": "近况报告", "alter.triage": "消息分诊",
+  [deployReportKind]: "部署结果" };
 const defaultClock = inputClock();
 // Keep the public submitMessage(main, text) API while each open host supplies the clock for input headers.
 export const mainInputContext = new Map<ConversationId, typeof defaultClock>();
@@ -79,7 +80,7 @@ export async function submitWake(tx: Tx, main: ConversationHandle, input: {
   const interrupt = input.user ? await mainInterruptions.get(main)?.(tx, main) : undefined;
   if (interrupt) content = header + "\n[系统消息 · 回合打断] " + interrupt.note + "\n\n" + content.slice(header.length + 1);
   const submission = await main.submit(tx, { type: "input", requestId: input.id, content, whenBusy: "followUp",
-    onAbort: input.kind === "alter.task-report" ? "keep" : undefined, entry: { kind: input.kind, data: input.data } });
+    onAbort: input.kind === "alter.task-report" || input.kind === deployReportKind ? "keep" : undefined, entry: { kind: input.kind, data: input.data } });
   if (input.user) {
     const items = (await tx.doc(InboxDoc, main.id)).items;
     const index = items.findIndex(item => item.id === submission);

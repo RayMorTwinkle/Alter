@@ -3,6 +3,7 @@ import { MainInterruption } from "./main-interruption.ts";
 import { context, conversationDoc, InboxDoc, LiveDoc, type Conversation, type ConversationId, type EntryId, type EntryRecord, type Harness, type LiveState, type Tx } from "./runtime.ts";
 
 export type Wake = { wakeId: string; wakeSource: string; wakeAt: number; entryId?: number; entryKind?: string; thinking?: "low" | "medium" | "high" | "max" };
+export const deployReportKind = "alter.deploy-report";
 export const Wakes = conversationDoc<{
   byId: Record<string, Wake>; current?: { wakeId: string; entry?: EntryId }; silent?: Record<string, true>;
 }>("wakes", () => ({ byId: {} }));
@@ -64,7 +65,7 @@ export async function observeWakes(harness: Harness, main: Conversation, now: ()
         if ((await tx.doc(LiveDoc, main.id)).run) return;
         if ((await tx.doc(MainInterruption, main.id)).active) return;
         const { items } = await tx.doc(InboxDoc, main.id);
-        if (items.some(item => item.mode !== "write" && item.entry?.kind === "alter.task-report")) {
+        if (items.some(item => item.mode !== "write" && (item.entry?.kind === "alter.task-report" || item.entry?.kind === deployReportKind))) {
           await main.submit(tx, { type: "continue" });
         }
       }, context).catch(error => { console.error("Failed to resume queued task report", error); });
