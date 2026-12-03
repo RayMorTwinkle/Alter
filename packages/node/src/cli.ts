@@ -4,6 +4,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { configDir, directory, inside, loadConfig, lock, pair, saveConfig } from "./config.ts";
 import type { HarnessId } from "@alter/node-protocol";
+import { initializeLoginPath } from "@alter/task-workspace/login-path";
 import { detectHarnesses, harnessCommands } from "./spawn.ts";
 
 const help = `alter-node pair --server <url> --token <token> [--name <名称>] [--root <目录> ...]
@@ -107,6 +108,7 @@ async function main([cmd, ...args]: string[]) {
   const stop = () => { controller.abort(); void runtime?.stop().catch(() => {}); };
   process.once("SIGINT", stop); process.once("SIGTERM", stop);
   try {
+    await initializeLoginPath();
     const harnesses = await detectHarnesses(process.env, controller.signal, loadConfig(dir).paths);
     if (controller.signal.aborted) return;
     runtime = runNode(dir, harnesses);

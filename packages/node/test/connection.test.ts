@@ -130,7 +130,7 @@ test("Claude uses streaming input for a follow-up and checks error flags on succ
 
 test.each(["codex", "claude-code", "dsh", "opencode"] as const)("stop kills the %s process tree before the report", async harness => {
   const f = await setup();
-  f.start("long", "hold", harness);
+  f.start("long", "hold", harness, { cwd: f.root });
   await until(() => f.messages.find(m => m.type === "task.event" && m.text === "等待"));
   const pids: number[] = JSON.parse(readFileSync(path.join(f.root, "pids.json"), "utf8"));
   expect(pids).toHaveLength(process.platform === "win32" ? 3 : 2);
@@ -152,7 +152,7 @@ test("timeout settles exactly once", async () => {
 
 test("an offline terminal report is persisted before welcome and replayed from the hub cursor", async () => {
   const f = await setup(undefined, 400);
-  f.start("off", "offline");
+  f.start("off", "offline", "codex", { cwd: f.root });
   const prefix = await until(() => f.messages.find(m => m.type === "task.event" && m.text === "即将断网"));
   if (!("seq" in prefix)) throw Error("缺少序号");
   f.reconnect({ off: prefix.seq });
@@ -167,7 +167,7 @@ test("an offline terminal report is persisted before welcome and replayed from t
 
 test("node shutdown interrupts a task and persists the terminal report", async () => {
   const f = await setup();
-  f.start("exit", "hold");
+  f.start("exit", "hold", "codex", { cwd: f.root });
   await until(() => f.messages.find(m => m.type === "task.event" && m.text === "等待"));
   await f.node.stop();
   const entries = readFileSync(path.join(f.dir, "outbox/exit.jsonl"), "utf8").trimEnd().split("\n").map(s => JSON.parse(s));
@@ -200,7 +200,13 @@ test("silent hub triggers reconnect and rejection terminates without leaking the
 test("CLI run advertises detected shims, reports live status and drains on shutdown", async () => {
   const f = workspace(), cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
   const env = { ...process.env, HOME: f.base, USERPROFILE: f.base, APPDATA: f.base,
-    PATH: f.bin + path.delimiter + path.dirname(process.execPath) };
+    PATH: f.bin + path.delimiter + path.dirname(process.execPath), TEST_LOGIN_PATH: f.bin + ":/usr/bin:/bin" };
+  if (process.platform === "darwin") {
+    const shell = path.join(f.base, "login-shell");
+    writeFileSync(shell, "#!/bin/sh\nprintf 'startup noise\\n\\0%s\\0' \"$TEST_LOGIN_PATH\"\n",
+      { mode: 0o700 });
+    Object.assign(env, { SHELL: shell, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" });
+  }
   const hub = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(hub, "listening");
   const dir = configDir(process.platform, f.base, f.base);
@@ -243,7 +249,7 @@ test.each(["dsh", "opencode"] as const)("%s maps ACP updates, reports and stop r
   f.reconnect({});
   const hello = await until(() => f.messages.filter(m => m.type === "hello")[1]);
   expect(hello.harnesses.find(h => h.id === harness)).toMatchObject({ sessions: true, model });
-  f.start("text", "流式回复", harness, { thinking: "medium" });
+  f.start("text", "流式回复", harness, { thinking: "medium", cwd: f.root });
   expect(await f.end("text")).toMatchObject({ nativeSessionId: "new-acp", status: "completed", reportSource: "last_message", report: { summary: "正文 流式回复" } });
   expect(f.messages).toEqual(expect.arrayContaining([
     expect.objectContaining({ kind: "thinking", text: "思考" }), expect.objectContaining({ kind: "tool_call", tool: "读文件", args: { path: "a" } }),

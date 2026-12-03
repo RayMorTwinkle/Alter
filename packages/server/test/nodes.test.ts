@@ -138,8 +138,12 @@ it("steers and interrupts a live task, resumes its native session, and wakes mai
   const web = await fixture();
   const node = await socket(web, web.created.token);
   await node.hello();
-  await web.dispatch("implement");
-  let { taskId } = await node.take("task.start");
+  await web.call("dispatch_task", { brief: "implement", runner: { node: device.name, harness: "codex" } });
+  const first = await node.take("task.start");
+  expect(first.cwd).toBeUndefined();
+  let { taskId } = first;
+  const cwd = "/work/AlterWorkspace/2026-12-03-implement";
+  const firstFile = cwd + "/first.txt", file = cwd + "/result.txt";
   expect(web.modelInputs.some(m => m.includes("我的电脑") && m.includes("/work"))).toBe(true);
   await web.call("task_message", { taskId, message: "再检查一次" });
   expect(await node.take("task.message")).toMatchObject({ taskId, text: "再检查一次" });
@@ -148,8 +152,11 @@ it("steers and interrupts a live task, resumes its native session, and wakes mai
       await web.call("task_stop", { taskId });
       expect(await node.take("task.stop")).toMatchObject({ taskId });
     }
-    const end: TaskEnd = { type: "task.end", taskId, at: Date.now(), seq: 1, reportSource: source,
-      status: source === "failure" ? "interrupted" : "completed", report: { summary: "report-" + source, refs: [{ kind: "file", ref: "a" }] },
+    node.send({ type: "task.event", seq: 1, at: Date.now(), taskId, kind: "status", artifacts: [firstFile, file] });
+    await node.take("ack");
+    const end: TaskEnd = { type: "task.end", taskId, at: Date.now(), seq: 2, reportSource: source,
+      status: source === "failure" ? "interrupted" : "completed", cwd,
+      report: { summary: "report-" + source, refs: [{ kind: "file", ref: "a" }], artifacts: [file] },
       nativeSessionId: "session-" + source };
     node.send(end);
     await node.take("ack");
@@ -158,14 +165,16 @@ it("steers and interrupts a live task, resumes its native session, and wakes mai
     await web.app.main.waitForIdle(context);
     const state = await web.state();
     expect(state.tasks.find(t => t.taskId === taskId)).toMatchObject({ status: end.status, runner: { node: web.created.id, harness: "codex" },
-      reportSource: source, nativeSessionId: end.nativeSessionId });
-    expect(state.ledger.filter(e => e.taskId === taskId)).toEqual([{ taskId, at: expect.any(Number), ...end.report }]);
+      reportSource: source, nativeSessionId: end.nativeSessionId, cwd });
+    expect(state.ledger.filter(e => e.taskId === taskId)).toEqual([{ taskId, at: expect.any(Number),
+      summary: "report-" + source + "\n任务目录产物（新增或修改）\n- " + firstFile + "\n- " + file,
+      refs: [...end.report.refs, { kind: "file", ref: firstFile }, { kind: "file", ref: file }] }]);
     expect(state.timeline.filter(i => i.kind === "report" && i.taskId === taskId)).toHaveLength(1);
-    expect(web.modelInputs.some(m => m.includes("系统消息 · 任务报告") && m.includes("report-" + source))).toBe(true);
+    expect(web.modelInputs.some(m => m.includes("系统消息 · 任务报告") && m.includes("report-" + source) && m.includes(file))).toBe(true);
     if (source !== "failure") {
       await web.call("dispatch_task", { brief: "continue", continue_from: taskId });
       const next = await node.take("task.start");
-      expect(next).toMatchObject({ resume: end.nativeSessionId, permission: "restricted", cwd: "/work", harness: "codex" });
+      expect(next).toMatchObject({ resume: end.nativeSessionId, permission: "restricted", cwd, harness: "codex" });
       taskId = next.taskId;
     }
   }

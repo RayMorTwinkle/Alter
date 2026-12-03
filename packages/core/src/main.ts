@@ -159,7 +159,7 @@ export async function openAlter(
   const dispatch = createDispatcher(taskExtensions, taskModel, clock, (requested = thinking.task ?? "high") => {
     const model = currentModels().getModel(taskModel.provider, taskModel.modelId);
     return model ? clampThinkingLevel(model, requested) : requested;
-  }, nodes);
+  }, nodes, () => settings.workspaceRoot);
   const time = calendarTime(timeZone);
   const budget = createProactiveBudget(time, proactive.budget, now, dir);
   let traces: DebugTraces;

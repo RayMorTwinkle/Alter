@@ -903,7 +903,7 @@ it("rejects invalid arguments for controls, memory and dynamically installed too
     ["dispatch_task", { brief: "new task", context: "fresh" }, /missing required argument "permission"/],
     ["dispatch_task", { brief: "new task", context: null, permission: "restricted" }, /"context".*null/],
     ["dispatch_task", { brief: "new task", cwd: "/tmp/project" }, /missing required arguments "context" and "permission"/],
-    ["dispatch_task", { brief: "new task", context: "fresh", permission: "restricted", cwd: "/tmp/project" }, /provide "runner" with "cwd"/],
+    ["dispatch_task", { brief: "continue task", continue_from: "old", cwd: "/tmp/project" }, /omit "cwd"/],
     ["schedule_set", { id: "example" }, /at least one updatable field.*"trigger".*"status"/],
     ["schedule_set", { id: "example", changes: {} }, /unknown argument "changes".*"trigger".*"status"/],
     ["schedule_set", { id: "example", status: "deleted", brief: "ignored" }, /omit "trigger", "brief" and "thinking".*"deleted"/],
@@ -1302,7 +1302,7 @@ it("summarizes a parked task, rejects live continuation, and delivers steering a
   const req = await parked(app);
   id = req.taskId;
   await input(app, "list");
-  expect(JSON.parse(results.get("task_status")!)).toEqual([{ taskId: id, brief: "send", status: "running", thinking: "medium" }]);
+  expect(JSON.parse(results.get("task_status")!)).toEqual([{ taskId: id, brief: "send", status: "running", thinking: "medium", cwd: expect.any(String) }]);
   await input(app, "detail");
   const detail = JSON.parse(results.get("task_status")!);
   expect(detail).toMatchObject({ status: "running", latestMessage: { source: id }, latestTool: { name: "outbox_send" }, pending: [{ id: req.id }] });

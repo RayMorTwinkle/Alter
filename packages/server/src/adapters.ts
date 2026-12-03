@@ -1,5 +1,5 @@
 import { AdapterError, fields, openAdapterEngine, type AdapterView, type openSecrets } from "@alter/adapters";
-import { defineTool, type AlterApp, type PluginView } from "@alter/core";
+import { defineTool, taskWorkingDirectory, type AlterApp, type PluginView } from "@alter/core";
 
 function pluginView(v: AdapterView): PluginView {
   return { id: v.capabilityId, name: v.name, enabled: v.enabled, status: v.status, settings: [], values: {},
@@ -12,7 +12,10 @@ export function openAdapters(app: AlterApp, dir: string, secrets: ReturnType<typ
     register: (v, call) => app.replacePlugin(v.capabilityId, {
       capability: { id: v.capabilityId, mainLeasable: true, actions: v.tools.map(({ name, effect }) => ({ name, effect })) },
       tools: v.tools.map(t => defineTool({ name: v.capabilityId + "_" + t.name, description: t.description, parameters: t.inputSchema,
-        async execute(args, _api, ctx) { return { ...await call(t.name, args, ctx.abortSignal), details: { untrusted: true } }; },
+        async execute(args, api, ctx) {
+          const cwd = v.kind === "cli" ? await taskWorkingDirectory(api, ctx) : undefined;
+          return { ...await call(t.name, args, ctx.abortSignal, cwd), details: { untrusted: true } };
+        },
       })),
     }),
   });

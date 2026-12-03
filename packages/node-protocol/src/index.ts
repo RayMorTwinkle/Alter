@@ -22,7 +22,7 @@ export type Harness = {
 
 /** One of the user's existing conversations inside a harness. */
 export type NativeSession = { sessionId: string; cwd: string; title?: string; updatedAt?: number };
-export type Report = { summary: string; refs: { kind: string; ref: string }[] };
+export type Report = { summary: string; refs: { kind: string; ref: string }[]; artifacts?: string[]; artifactScanFailed?: true };
 export type Usage = { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; costUsd?: number };
 
 // ---- node → hub ----------------------------------------------------------
@@ -53,6 +53,8 @@ export type TaskEventKind = "text" | "thinking" | "tool_call" | "tool_result" | 
 export type TaskEvent = {
   type: "task.event"; taskId: string; seq: number; at: number; kind: TaskEventKind;
   text?: string; tool?: string; args?: unknown; isError?: boolean;
+  /** Large sets of artifact paths can be sent in status events before task.end. */
+  artifacts?: string[];
 };
 
 export type ApprovalRequest = {
@@ -65,7 +67,7 @@ export type TaskEnd = {
   type: "task.end"; taskId: string; seq: number; at: number; status: TaskStatus; report: Report;
   /** Where the report came from: the finish tool, the last assistant message, or the failure. */
   reportSource: "finish" | "last_message" | "failure";
-  nativeSessionId?: string; usage?: Usage;
+  nativeSessionId?: string; usage?: Usage; cwd?: string;
 };
 
 export type Pong = { type: "pong"; at: number };

@@ -13,5 +13,6 @@ export type NodeRun = {
   approvals: Record<string, { answer?: ApprovalAnswer }>;
   latestText?: string;
   latestTool?: { name: string; arguments: string };
+  artifacts?: string[];
 };
 export const NodeRuns = conversationDoc<{ byId: Record<string, NodeRun> }>("node-runs", () => ({ byId: {} }));

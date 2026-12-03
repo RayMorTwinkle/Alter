@@ -77,7 +77,7 @@ type Hooks = {
   maxToolName?: number;
   protectFile?: (file: string) => void;
 };
-export type AdapterCall = (name: string, args: unknown, signal?: AbortSignal) => Promise<Result>;
+export type AdapterCall = (name: string, args: unknown, signal?: AbortSignal, cwd?: string) => Promise<Result>;
 
 export function openAdapterEngine(dir: string, secrets: ReturnType<typeof openSecrets>, hooks: Hooks = {}) {
   const file = join(dir, "adapters.json");
@@ -150,7 +150,7 @@ export function openAdapterEngine(dir: string, secrets: ReturnType<typeof openSe
     }
   }
   function caller(e: Entry, s: Session, connection: Connection): AdapterCall {
-    return async (name, args, signal) => {
+    return async (name, args, signal, cwd) => {
       try {
         if (sessions.get(e.id) !== s || entries.get(e.id) !== e || s.controller.signal.aborted)
           throw new Error("Adapter configuration changed");
@@ -158,7 +158,7 @@ export function openAdapterEngine(dir: string, secrets: ReturnType<typeof openSe
         if (index < 0) throw new Error("Unknown adapter tool");
         const lifetime = signal ? AbortSignal.any([s.controller.signal, signal]) : s.controller.signal;
         lifetime.throwIfAborted();
-        const call = connection.tools[index]!.call(record(args) ? args : {}, lifetime);
+        const call = connection.tools[index]!.call(record(args) ? args : {}, lifetime, cwd);
         s.calls.add(call);
         try {
           const result = await call;

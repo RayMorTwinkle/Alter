@@ -368,7 +368,9 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 | PATCH | `/api/plugins/:id` | 提交 `{ enabled?, settings? }`，等待该插件重新初始化后返回完整 `PluginView` |
 | POST | `/api/plugins/:id/check` | 使用 JSON 请求头，重新检查并返回完整 `PluginView` |
 | GET | `/api/plugins/feishu/guide` | `{ permissionsJson, redirectUri, eventsMode: "long-connection", steps }`，权限 JSON 字符串可直接粘贴至开放平台 |
-| GET / PATCH | `/api/settings` | 返回 `{ approvalModel, heartbeat: { enabled, start, end }, compactAtTokens }`。PATCH 至少提交一个字段，heartbeat 支持部分修改 |
+| GET / PATCH | `/api/settings` | 返回 `{ approvalModel, heartbeat: { enabled, start, end }, compactAtTokens, workspaceRoot }`。PATCH 至少提交一个字段，heartbeat 支持部分修改 |
+
+`workspaceRoot` 默认是 `~/AlterWorkspace` 对应的绝对路径，可设置为绝对路径或以 `~/` 开头的路径。本地新任务首次使用时创建根目录和独立任务目录，本地 CLI 转接器在任务目录中启动命令。派单可指定既有目录作为 `cwd`，续接沿用原任务的目录。节点在自己的首个授权目录下分配工作区。任务报告和账本文件引用包含任务目录内新增或修改的文件绝对路径。
 
 `compactAtTokens` 是正整数，默认 400,000 token。小窗口模型会按实际窗口预留回复空间。在 1,000,000 token 窗口下使用默认值时，估算上下文超过 395,904 token 可启动后台压缩，超过 400,000 token 时下一次生成等待压缩。盯梢任务关闭自动压缩。
 

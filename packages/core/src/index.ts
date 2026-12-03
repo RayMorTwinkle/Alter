@@ -33,6 +33,7 @@ export { stats, type StatsRange } from "./stats.ts";
 export { subscribeHeartbeat, type HeartbeatEvent, type HeartbeatRun } from "./heartbeat-runs.ts";
 export { PluginConfigError, type PluginCheck, type PluginDescription, type PluginField, type PluginStatus, type PluginView } from "./plugin-settings.ts";
 export { isHeartbeatSettings, type HeartbeatSettings } from "./settings.ts";
+export { taskWorkingDirectory } from "./task-workspace.ts";
 export { withAbortSignal } from "@earendil-works/chord/context";
 export { PluginHttpError, type PluginRoute, type PluginRouteContext, type PluginSseFeed, type PluginWebExtensions } from "./plugin-web.ts";
 export { nodeCapability } from "./node-adapters.ts";

@@ -1,12 +1,14 @@
 import { validAdapters } from "./node-adapters.ts";
 import type { Server, IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
+import { posix, win32 } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { connectPath, protocolVersion, type HubMessage, type NodeMessage } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
 
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const string = (v: unknown): v is string => typeof v === "string";
+const absolute = (v: unknown): v is string => string(v) && !v.includes("\0") && (posix.isAbsolute(v) || win32.isAbsolute(v));
 const id = (v: unknown): v is string => string(v) && !!v && v.length <= 256;
 const integer = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const oneOf = (v: unknown, ...choices: string[]) => string(v) && choices.includes(v);
@@ -34,13 +36,17 @@ function valid(m: unknown): m is NodeMessage {
   if (!id(m.taskId) || !integer(m.seq) || m.seq < 1) return false;
   if (m.type === "task.event") return oneOf(m.kind, "text", "thinking", "tool_call", "tool_result", "status") &&
     (m.text === undefined || string(m.text)) && (m.tool === undefined || string(m.tool)) &&
-    (m.isError === undefined || typeof m.isError === "boolean");
+    (m.isError === undefined || typeof m.isError === "boolean") &&
+    (m.artifacts === undefined || m.kind === "status" && Array.isArray(m.artifacts) && m.artifacts.every(absolute));
   if (m.type === "approval.request") return id(m.requestId) && id(m.tool) && "args" in m &&
     oneOf(m.effect, "read", "write", "irreversible") && string(m.summary);
   return m.type === "task.end" && oneOf(m.status, "completed", "failed", "interrupted") &&
     oneOf(m.reportSource, "finish", "last_message", "failure") && (m.nativeSessionId === undefined || string(m.nativeSessionId)) &&
+    (m.cwd === undefined || absolute(m.cwd)) &&
     record(m.report) && string(m.report.summary) && Array.isArray(m.report.refs) &&
-    m.report.refs.every(ref => record(ref) && string(ref.kind) && string(ref.ref));
+    m.report.refs.every(ref => record(ref) && string(ref.kind) && string(ref.ref)) &&
+    (m.report.artifacts === undefined || Array.isArray(m.report.artifacts) && m.report.artifacts.every(absolute)) &&
+    (m.report.artifactScanFailed === undefined || m.report.artifactScanFailed === true);
 }
 
 export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
