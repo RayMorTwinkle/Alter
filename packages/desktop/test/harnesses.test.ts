@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { prependSearchPath } from "@alter/task-workspace/login-path";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseHarnessVersion } from "../../node/src/spawn.ts";
-import { harnessPackages, installHarness, listHarnesses, writeNodeShim } from "../src/harnesses.ts";
+import { harnessPackages, installHarness, installPiOnStartup, listHarnesses, writeNodeShim } from "../src/harnesses.ts";
 
 function fixture(cleanup: (fn: () => void) => void) {
   const dir = mkdtempSync(path.join(tmpdir(), "alter harness-"));
@@ -16,7 +16,8 @@ function fixture(cleanup: (fn: () => void) => void) {
 afterEach(() => vi.unstubAllEnvs());
 
 it("only offers the supported npm packages", () => {
-  expect(harnessPackages).toEqual({ "claude-code": "@anthropic-ai/claude-code", codex: "@openai/codex", opencode: "opencode-ai" });
+  expect(harnessPackages).toEqual({ "claude-code": "@anthropic-ai/claude-code", codex: "@openai/codex", opencode: "opencode-ai",
+    pi: "@earendil-works/pi-coding-agent" });
 });
 
 it("puts the tools bin first and uses only absolute PATH entries", () => {
@@ -59,9 +60,56 @@ it.skipIf(process.platform === "win32")("detects managed and external commands w
     { id: "codex", name: "Codex", installed: true, version: "1.2.3", path: codex, managed: true, installable: true },
     { id: "opencode", name: "OpenCode", installed: false, version: null, path: null, managed: false, installable: true },
     expect.objectContaining({ id: "dsh", installable: false }),
+    { id: "pi", name: "内置 pi", installed: false, version: null, path: null, managed: false, installable: true },
   ]);
   expect((await listHarnesses(tools, { codex: path.join(external, "codex") }))[1])
     .toMatchObject({ version: "9.9.9", managed: false });
+});
+
+it.skipIf(process.platform === "win32")("installs missing pi at paired startup and recognizes all discovery paths", async ({ onTestFinished }) => {
+  const nodeHome = fixture(onTestFinished), tools = fixture(onTestFinished), external = fixture(onTestFinished);
+  vi.stubEnv("PATH", external);
+  const npmCli = path.join(tools, "npm.cjs"), attempts = path.join(tools, "attempts");
+  const installable = '#!/bin/sh\necho 1.8.0\n';
+  writeFileSync(npmCli, `
+    const fs = require("node:fs");
+    fs.appendFileSync("attempts", process.argv.at(-1) + "\\n");
+    fs.writeFileSync("bin/pi", ${JSON.stringify(installable)}, { mode: 0o700 });
+  `);
+  const config = { server: "https://alter.test", token: "user.fake", name: "node", nodeId: "node", roots: [] };
+  const refresh = vi.fn(async () => {});
+  const options = { tools, npmCli, program: process.execPath, refresh };
+  await installPiOnStartup(nodeHome, undefined, options);
+  for (const bin of [external, path.join(nodeHome, "tools/bin"), path.join(tools, "bin")]) {
+    mkdirSync(bin, { recursive: true });
+    const pi = path.join(bin, "pi");
+    writeFileSync(pi, installable, { mode: 0o700 });
+    await installPiOnStartup(nodeHome, config, options);
+    rmSync(pi);
+  }
+  expect(existsSync(attempts)).toBe(false);
+  await installPiOnStartup(nodeHome, config, options);
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(readFileSync(attempts, "utf8")).toBe("@earendil-works/pi-coding-agent@latest\n");
+  expect((await listHarnesses(tools)).find(h => h.id === "pi")).toMatchObject({ installed: true, version: "1.8.0", managed: true });
+});
+
+it.skipIf(process.platform === "win32")("logs a failed automatic install once and lets a later startup try again", async ({ onTestFinished }) => {
+  const tools = fixture(onTestFinished);
+  vi.stubEnv("PATH", tools);
+  const npmCli = path.join(tools, "npm.cjs");
+  writeFileSync(npmCli, 'require("node:fs").appendFileSync("attempts", "1"); process.exit(1);');
+  const config = { server: "https://alter.test", token: "user.fake", name: "node", nodeId: "node", roots: [] };
+  const refresh = vi.fn(async () => {});
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => log.mockRestore());
+  const options = { tools, npmCli, program: process.execPath, refresh };
+  await installPiOnStartup(tools, config, options);
+  expect(log).toHaveBeenCalledOnce();
+  expect(refresh).not.toHaveBeenCalled();
+  expect(readFileSync(path.join(tools, "attempts"), "utf8")).toBe("1");
+  await installPiOnStartup(tools, config, options);
+  expect(readFileSync(path.join(tools, "attempts"), "utf8")).toBe("11");
 });
 
 it.skipIf(process.platform === "win32")("queues installs, streams output, and recovers after npm fails", async ({ onTestFinished }) => {

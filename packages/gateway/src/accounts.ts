@@ -14,8 +14,15 @@ const pairingLifetime = 10 * 60_000;
 
 export type User = {
   id: string; username: string; role: "admin" | "user"; disabled: boolean;
-  createdAt: number; lastLoginAt: number | null; port: number | null;
+  createdAt: number; lastLoginAt: number | null; port: number | null; tokenQuota: number | null;
 };
+export type ModelSource = "node" | "instance";
+export type TokenUsage = { inputTokens: number; outputTokens: number };
+type Usage = TokenUsage & { requests: number };
+type OwnModelView = { baseUrl: string; model: string; keyHint: string };
+type OwnModel = OwnModelView & { encryptedKey: string };
+const emptyUsage: Usage = { requests: 0, inputTokens: 0, outputTokens: 0 };
+const sums = "SUM(requests) AS requests, SUM(inputTokens) AS inputTokens, SUM(outputTokens) AS outputTokens";
 type Invite = {
   code: string; createdBy: string; createdAt: number; expiresAt: number;
   usedBy: string | null; usedAt: number | null; revoked: boolean; uses: number; maxUses: number;
@@ -32,7 +39,8 @@ async function hash(password: unknown, bootstrap = false) {
   return salt + "." + (await derive(password, salt, 64) as Buffer).toString("hex");
 }
 
-export async function openAccounts(path: string, basePort: number, adminName: string, adminPassword?: string, reservedPorts: number[] = []) {
+export async function openAccounts(path: string, basePort: number, adminName: string, adminPassword?: string,
+    reservedPorts: number[] = [], defaultTokenQuota: number | null = null) {
   const db = new DatabaseSync(path);
   function transaction<T>(fn: () => T) {
     db.exec("BEGIN IMMEDIATE");
@@ -57,6 +65,16 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         codeHash TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id), expiresAt INTEGER NOT NULL,
         used INTEGER NOT NULL DEFAULT 0
       );
+      CREATE TABLE IF NOT EXISTS ownModels (
+        userId TEXT PRIMARY KEY REFERENCES users(id), baseUrl TEXT NOT NULL, model TEXT NOT NULL,
+        keyHint TEXT NOT NULL, encryptedKey TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS modelUsage (
+        userId TEXT NOT NULL REFERENCES users(id), month TEXT NOT NULL, model TEXT NOT NULL,
+        source TEXT NOT NULL CHECK(source IN ('node','instance')), requests INTEGER NOT NULL DEFAULT 0,
+        inputTokens INTEGER NOT NULL DEFAULT 0, outputTokens INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (month, userId, model, source)
+      );
     `);
     // usedBy keeps the latest registrant; uses/maxUses let one code admit several roommates.
     if (!db.prepare("SELECT 1 FROM pragma_table_info('invites') WHERE name='maxUses'").get()) db.exec(`
@@ -64,6 +82,12 @@ export async function openAccounts(path: string, basePort: number, adminName: st
       ALTER TABLE invites ADD COLUMN maxUses INTEGER NOT NULL DEFAULT 1;
       UPDATE invites SET uses=1 WHERE usedBy IS NOT NULL;
     `);
+    transaction(() => {
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='tokenQuota'").get()) {
+        db.exec("ALTER TABLE users ADD COLUMN tokenQuota INTEGER CHECK(tokenQuota >= 0)");
+        db.prepare("UPDATE users SET tokenQuota=? WHERE role='user'").run(defaultTokenQuota);
+      }
+    });
     if (!db.prepare("SELECT 1 FROM users WHERE role='admin'").get()) {
       validName(adminName);
       if (!adminPassword) throw new Error("Missing ALTER_WEB_PASSWORD for initial administrator");
@@ -73,7 +97,7 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         .run(random(9), adminName, passwordHash, Date.now());
     }
   } catch (error) { db.close(); throw error; }
-  const fields = "id, username, role, disabled, createdAt, lastLoginAt, port";
+  const fields = "id, username, role, disabled, createdAt, lastLoginAt, port, tokenQuota";
   function user(row: Record<string, unknown>): User {
     return { ...row, disabled: !!row.disabled } as User;
   }
@@ -105,6 +129,42 @@ export async function openAccounts(path: string, basePort: number, adminName: st
   return {
     find, checkAdmin, sessionUser, close: () => db.close(),
     users: () => db.prepare("SELECT " + fields + " FROM users ORDER BY createdAt").all().map(user),
+    primaryAdmin: () => {
+      const row = db.prepare("SELECT " + fields + " FROM users WHERE port IS NULL AND role='admin'").get();
+      return row && user(row);
+    },
+    ownModel: (id: string) => db.prepare("SELECT baseUrl, model, keyHint, encryptedKey FROM ownModels WHERE userId=?")
+      .get(id) as OwnModel | undefined,
+    setOwnModel(id: string, { baseUrl, model, keyHint, encryptedKey }: OwnModel) {
+      db.prepare(`INSERT INTO ownModels(userId,baseUrl,model,keyHint,encryptedKey) VALUES(?,?,?,?,?)
+        ON CONFLICT(userId) DO UPDATE SET baseUrl=excluded.baseUrl, model=excluded.model,
+        keyHint=excluded.keyHint, encryptedKey=excluded.encryptedKey`).run(id, baseUrl, model, keyHint, encryptedKey);
+    },
+    deleteOwnModel: (id: string) => db.prepare("DELETE FROM ownModels WHERE userId=?").run(id),
+    usedTokens: (id: string, month: string) => Number(db.prepare(`SELECT COALESCE(SUM(inputTokens + outputTokens), 0) AS tokens
+      FROM modelUsage WHERE month=? AND userId=?`).get(month, id)!.tokens),
+    addModelUsage(id: string, month: string, model: string, source: ModelSource, requests: number, tokens?: TokenUsage) {
+      db.prepare(`INSERT INTO modelUsage(userId,month,model,source,requests,inputTokens,outputTokens) VALUES(?,?,?,?,?,?,?)
+        ON CONFLICT(month,userId,model,source) DO UPDATE SET requests=requests+excluded.requests,
+        inputTokens=inputTokens+excluded.inputTokens, outputTokens=outputTokens+excluded.outputTokens`)
+        .run(id, month, model, source, requests, tokens?.inputTokens ?? 0, tokens?.outputTokens ?? 0);
+    },
+    modelUsage(id: string, month: string) {
+      const byModel = db.prepare(`SELECT model, ${sums} FROM modelUsage WHERE month=? AND userId=? GROUP BY model ORDER BY model`)
+        .all(month, id) as (Usage & { model: string })[];
+      const totals = byModel.reduce((total, row) => ({ requests: total.requests + row.requests,
+        inputTokens: total.inputTokens + row.inputTokens, outputTokens: total.outputTokens + row.outputTokens }), emptyUsage);
+      return { month, ...totals, byModel };
+    },
+    adminUsage(month: string) {
+      const users = db.prepare(`SELECT u.id, u.username, u.role, u.tokenQuota AS quota,
+        CASE WHEN o.userId IS NULL THEN 'plan' ELSE 'own' END AS mode,
+        COALESCE(m.requests,0) AS requests, COALESCE(m.inputTokens,0) AS inputTokens, COALESCE(m.outputTokens,0) AS outputTokens
+        FROM users u LEFT JOIN ownModels o ON o.userId=u.id
+        LEFT JOIN (SELECT userId, ${sums} FROM modelUsage WHERE month=? GROUP BY userId) m ON m.userId=u.id
+        ORDER BY u.createdAt`).all(month);
+      return { month, users };
+    },
     async register({ username, password, invite }: Record<string, unknown>) {
       validName(username);
       checkInvite(invite);
@@ -117,7 +177,8 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         let port = Math.max(basePort, Number(last.port) + 1);
         while (reservedPorts.includes(port)) port++;
         if (port > 65535) throw new HttpError(409, "No instance ports left");
-        db.prepare("INSERT INTO users(id,username,passwordHash,role,createdAt,port) VALUES(?,?,?,'user',?,?)").run(id, username, passwordHash, now, port);
+        db.prepare("INSERT INTO users(id,username,passwordHash,role,createdAt,port,tokenQuota) VALUES(?,?,?,'user',?,?,?)")
+          .run(id, username, passwordHash, now, port, defaultTokenQuota);
         db.prepare("UPDATE invites SET usedBy=?,usedAt=?,uses=uses+1 WHERE code=?").run(id, now, invite);
         return find(id)!;
       });
@@ -161,19 +222,26 @@ export async function openAccounts(path: string, basePort: number, adminName: st
     },
     logout(token: string) { db.prepare("DELETE FROM sessions WHERE tokenHash=?").run(digest(token)); },
     async patch(token: string, id: string, input: Record<string, unknown>) {
-      if (!Object.keys(input).length || Object.keys(input).some(k => !["role", "disabled", "password"].includes(k)) ||
+      const quota = input.tokenQuota;
+      if (!Object.keys(input).length || Object.keys(input).some(k => !["role", "disabled", "password", "tokenQuota"].includes(k)) ||
           ("role" in input && input.role !== "admin" && input.role !== "user") ||
-          ("disabled" in input && typeof input.disabled !== "boolean")) throw new HttpError(400, "Invalid user patch");
+          ("disabled" in input && typeof input.disabled !== "boolean") ||
+          (quota !== undefined && quota !== null && (typeof quota !== "number" || !Number.isSafeInteger(quota) || quota < 0))) {
+        throw new HttpError(400, "Invalid user patch");
+      }
       const passwordHash = "password" in input ? await hash(input.password) : null;
       return transaction(() => {
         checkAdmin(token);
         const target = find(id);
         if (!target) throw new HttpError(404, "Unknown user");
         if (target.port === null && (input.role === "user" || input.disabled)) throw new HttpError(409, "Primary administrator must stay active");
-        db.prepare("UPDATE users SET role=?,disabled=?,passwordHash=COALESCE(?,passwordHash) WHERE id=?")
-          .run(String(input.role ?? target.role), Number(input.disabled ?? target.disabled), passwordHash, id);
-        db.prepare("DELETE FROM sessions WHERE userId=?").run(id);
-        db.prepare("UPDATE pairingCodes SET used=1 WHERE userId=? AND used=0").run(id);
+        db.prepare("UPDATE users SET role=?,disabled=?,passwordHash=COALESCE(?,passwordHash),tokenQuota=? WHERE id=?")
+          .run(String(input.role ?? target.role), Number(input.disabled ?? target.disabled), passwordHash,
+            quota === undefined ? target.tokenQuota : quota, id);
+        if ("role" in input || "disabled" in input || "password" in input) {
+          db.prepare("DELETE FROM sessions WHERE userId=?").run(id);
+          db.prepare("UPDATE pairingCodes SET used=1 WHERE userId=? AND used=0").run(id);
+        }
         return find(id)!;
       });
     },
@@ -198,7 +266,7 @@ export type Accounts = Awaited<ReturnType<typeof openAccounts>>;
 // Count in-flight guesses too, so concurrent attempts cannot all enter scrypt before the first failure.
 export function loginLimiter(now = Date.now) {
   const attempts = new Map<string, number[]>();
-  return (username: string | undefined, ip: string) => {
+  return (username: string | undefined, ip: string, message = username === undefined ? "Too many pairing attempts" : "Too many login attempts") => {
     const time = now();
     for (const [key, times] of attempts) {
       while (times.length && times[0]! <= time - 60_000) times.shift();
@@ -207,7 +275,7 @@ export function loginLimiter(now = Date.now) {
     const keys = ["ip:" + ip];
     if (username !== undefined) keys.push("name:" + username);
     if (keys.some(key => (attempts.get(key)?.length ?? 0) >= 10))
-      throw new HttpError(429, username === undefined ? "Too many pairing attempts" : "Too many login attempts");
+      throw new HttpError(429, message);
     for (const key of keys) {
       const times = attempts.get(key) ?? [];
       times.push(time);

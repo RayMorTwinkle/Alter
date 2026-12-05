@@ -2,6 +2,7 @@ import { listSessions as claudeSessions } from "@anthropic-ai/claude-agent-sdk";
 import type { NativeSession, SessionsList, SessionsResult } from "@alter/node-protocol";
 import { acpArgs, initializeAcp } from "./adapters/acp.ts";
 import { dshLog, dshTitle, logTime } from "./adapters/dsh-history.ts";
+import { piSessions } from "./adapters/pi.ts";
 import { stdioRpc } from "./adapters/rpc.ts";
 import { inside, loadConfig, taskDirectory } from "./config.ts";
 import type { Detected } from "./spawn.ts";
@@ -39,6 +40,8 @@ export async function listSessions(dir: string, harnesses: Detected[], request: 
       for (const s of await claudeSessions({ dir: cwd, includeWorktrees: false })) {
         if (s.cwd) await add({ sessionId: s.sessionId, cwd: s.cwd, title: s.customTitle || s.summary, updatedAt: s.lastModified });
       }
+    } else if (harness === "pi") {
+      for await (const row of piSessions(dir, signal)) await add(row);
     } else {
       const codex = harness === "codex";
       const startDir = cwd ?? roots.find(root => {

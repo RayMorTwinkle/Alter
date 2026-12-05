@@ -1,0 +1,137 @@
+import { once } from "node:events";
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Harness } from "@alter/node-protocol";
+import { expect, test } from "vitest";
+import { directory, saveConfig } from "../src/config.ts";
+import { listSessions } from "../src/sessions.ts";
+import { detectHarnesses } from "../src/spawn.ts";
+import { Tasks } from "../src/tasks.ts";
+import { until, workspace } from "./helpers.ts";
+
+const token = "user.fake-pi-token";
+const quota = "本月额度已用完。\n请联系管理员。";
+const script = fileURLToPath(new URL("./fixtures/pi.mjs", import.meta.url));
+
+async function setup(onTestFinished: (fn: () => Promise<void>) => void) {
+  const f = workspace();
+  const root = directory(f.root);
+  const win = process.platform === "win32";
+  const executable = path.join(f.bin, win ? "pi.cmd" : "pi");
+  const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
+  writeFileSync(executable, win ? '@echo off\r\n"' + process.execPath + '" "' + script + '" %*\r\n'
+    : "#!/bin/sh\nexec " + quote(process.execPath) + " " + quote(script) + ' "$@"\n', { mode: 0o700 });
+  const modelRequests: { url?: string; authorization?: string }[] = [];
+  let status = 200, hold = false, disconnected = false;
+  const server = createServer((req, res) => {
+    modelRequests.push({ url: req.url, authorization: req.headers.authorization });
+    if (hold) { res.once("close", () => { disconnected = true; }); return; }
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(status === 200 ? { data: [{ id: "proxy/first" }, { id: "proxy/second" }] } : { error: { message: quota } }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (typeof address !== "object" || !address) throw new Error("Missing server address");
+  const config = { server: "http://127.0.0.1:" + address.port, token, nodeId: "node", name: "node", roots: [root] };
+  saveConfig(f.dir, config);
+  const agent = path.join(f.dir, "pi-agent"), tracePath = path.join(agent, "test-trace.jsonl");
+  const trace = () => existsSync(tracePath) ? readFileSync(tracePath, "utf8").trimEnd().split("\n").map(line => JSON.parse(line)) : [];
+  const [harness] = (await detectHarnesses({ PATH: f.bin, PATHEXT: ".CMD" }, undefined, {}, async () => [])).filter(h => h.id === "pi");
+  expect(harness).toMatchObject({ id: "pi", available: true, sessions: true, version: "1.8.0", executable } satisfies Harness & { executable: string });
+  const tasks = new Tasks(f.dir, [harness!], () => {});
+  onTestFinished(async () => {
+    await tasks.shutdown();
+    await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+    rmSync(f.base, { force: true, recursive: true });
+  });
+  const entries = (id: string) => tasks.box.journals.get(id) ?? [];
+  return { ...f, root, agent, config, tasks, harness, modelRequests, trace, entries,
+    end: (id: string) => until(() => entries(id).find(entry => entry.type === "task.end")),
+    mockStatus: (code: number) => { status = code; }, holdModels: () => { hold = true; }, disconnected: () => disconnected };
+}
+
+test("discovers pi, refreshes model config, streams progress and resumes a saved session", async ({ onTestFinished }) => {
+  const f = await setup(onTestFinished);
+  f.tasks.start({ type: "task.start", taskId: "first", harness: "pi", cwd: f.root, brief: "查看笔记", permission: "restricted" });
+  const first = await f.end("first");
+  expect(first).toMatchObject({ status: "completed", reportSource: "last_message", report: { summary: "完成\u2028查看笔记" },
+    usage: { inputTokens: 7, outputTokens: 4, cacheReadTokens: 2 } });
+  const events = f.entries("first").filter(row => row.type === "task.event");
+  expect(events.slice(1)).toMatchObject([
+    { kind: "tool_call", tool: "read", args: { path: "note.txt" } },
+    { kind: "tool_result", tool: "read", text: "笔记", isError: false },
+    { kind: "thinking", text: "检查" }, { kind: "text", text: "完成\u2028查看笔记" },
+  ]);
+  const modelsFile = path.join(f.agent, "models.json");
+  const models = readFileSync(modelsFile, "utf8");
+  expect(models).not.toContain(token);
+  expect(JSON.parse(models)).toEqual({ providers: { alter: { baseUrl: f.config.server + "/gateway/llm/v1", api: "openai-completions",
+    apiKey: "$ALTER_PI_NODE_TOKEN", models: [{ id: "proxy/first" }, { id: "proxy/second" }] } } });
+  if (process.platform !== "win32") {
+    expect(statSync(f.agent).mode & 0o777).toBe(0o700);
+    expect(statSync(modelsFile).mode & 0o777).toBe(0o600);
+  }
+  const session = first.nativeSessionId!;
+  expect(await listSessions(f.dir, [f.harness!], { type: "sessions.list", requestId: "list", harness: "pi" }, AbortSignal.timeout(1000)))
+    .toMatchObject({ sessions: [{ sessionId: session, cwd: f.root, title: "查看笔记" }] });
+  f.tasks.start({ type: "task.start", taskId: "next", harness: "pi", brief: "接着做", permission: "auto", resume: session });
+  await until(() => f.entries("next").find(row => row.type === "task.event" && row.kind === "tool_call"));
+  f.tasks.active.get("next")!.queue.push("补充要求");
+  expect(await f.end("next")).toMatchObject({ status: "completed", nativeSessionId: session, cwd: f.root, report: { summary: "完成\u2028补充要求" } });
+
+  saveConfig(f.dir, { ...f.config, models: { pi: "proxy/second" } });
+  f.tasks.start({ type: "task.start", taskId: "full", harness: "pi", cwd: f.root, brief: "写文件", permission: "full" });
+  expect(await f.end("full")).toMatchObject({ status: "completed" });
+  expect(f.modelRequests).toEqual(Array.from({ length: 3 }, () => ({ url: "/gateway/llm/v1/models", authorization: "Bearer " + token })));
+  const launches = f.trace().filter(row => row.type === "launch");
+  expect(launches).toMatchObject([
+    { agent: f.agent, tokenReceived: true, args: expect.arrayContaining(["--mode", "rpc", "--no-approve", "--no-extensions", "--no-mcp", "read,grep,find,ls", "--model", "proxy/first"]) },
+    { cwd: f.root, args: expect.arrayContaining(["--session", "read,grep,find,ls,bash,edit,write"]) },
+    { args: expect.arrayContaining(["read,grep,find,ls,bash,edit,write", "--model", "proxy/second"]) },
+  ]);
+  expect(launches[1].args).not.toContain("--model");
+  expect(f.trace()).toContainEqual({ type: "set_auto_retry", enabled: false });
+});
+
+test("preserves quota messages from completion and model discovery and localizes other discovery failures", async ({ onTestFinished }) => {
+  const f = await setup(onTestFinished);
+  const start = (id: string) => f.tasks.start({ type: "task.start", taskId: id, harness: "pi", cwd: f.root, brief: "quota", permission: "restricted" });
+  start("completion");
+  expect(await f.end("completion")).toMatchObject({ status: "failed", report: { summary: quota } });
+  f.mockStatus(429); start("models");
+  expect(await f.end("models")).toMatchObject({ status: "failed", report: { summary: quota } });
+  f.mockStatus(503); start("unavailable");
+  expect(await f.end("unavailable")).toMatchObject({ status: "failed", report: { summary: "获取内置 pi 模型列表失败（HTTP 503）" } });
+  expect(f.trace().filter(row => row.type === "launch")).toHaveLength(1);
+});
+
+test("interrupts pi, kills its process tree and settles once", async ({ onTestFinished }) => {
+  const f = await setup(onTestFinished);
+  f.tasks.start({ type: "task.start", taskId: "stop", harness: "pi", cwd: f.root, brief: "hold", permission: "auto" });
+  const { pid } = await until(() => f.trace().find(row => row.type === "descendant"));
+  const leader = f.trace().find(row => row.type === "launch").pid;
+  await f.tasks.active.get("stop")!.stop({ status: "interrupted", reason: "用户停止任务" });
+  expect(await f.end("stop")).toMatchObject({ status: "interrupted", report: { summary: "用户停止任务" } });
+  await expect.poll(() => {
+    try { process.kill(leader, 0); return true; } catch { return false; }
+  }).toBe(false);
+  // A dead child may briefly be a zombie on POSIX, and not every Windows taskkill delivers abort.
+  if (process.platform === "darwin") await expect.poll(() => {
+    try { process.kill(pid, 0); return true; } catch { return false; }
+  }).toBe(false);
+  expect(f.entries("stop").filter(row => row.type === "task.end")).toHaveLength(1);
+});
+
+test("cancels model discovery without starting pi", async ({ onTestFinished }) => {
+  const f = await setup(onTestFinished);
+  f.holdModels();
+  f.tasks.start({ type: "task.start", taskId: "stop", harness: "pi", cwd: f.root, brief: "hold", permission: "restricted" });
+  await until(() => f.modelRequests[0]);
+  await f.tasks.active.get("stop")!.stop({ status: "interrupted" });
+  await expect.poll(f.disconnected).toBe(true);
+  expect(await f.end("stop")).toMatchObject({ status: "interrupted" });
+  expect(existsSync(f.agent)).toBe(false);
+});
