@@ -195,7 +195,8 @@ export function startPi(task: Input, sink: Sink, dir: string, config: Config): R
     atomicWrite(path.join(agent, "models.json"), JSON.stringify({ providers: { alter: {
       baseUrl, api: "openai-completions", apiKey: "$" + tokenEnv, models: models.map(id => ({ id })),
     } } }, null, 2) + "\n");
-    const tools = task.permission === "restricted" ? "read,grep,find,ls" : "read,grep,find,ls,bash,edit,write";
+    // Pi RPC has no built-in tool approvals. --no-approve disables project trust.
+    const tools = task.permission === "restricted" ? "read,grep,find,ls,edit,write" : "read,grep,find,ls,bash,edit,write";
     const args = ["--mode", "rpc", "--offline", "--no-approve", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates",
       "--session-dir", sessions, "--tools", tools, ...(resumeFile ? ["--session", resumeFile] : ["--provider", "alter", "--model", modelId])];
     const running = child = spawnTree(task.executable, args, task.cwd,

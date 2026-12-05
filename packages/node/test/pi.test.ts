@@ -88,12 +88,26 @@ test("discovers pi, refreshes model config, streams progress and resumes a saved
   expect(f.modelRequests).toEqual(Array.from({ length: 3 }, () => ({ url: "/gateway/llm/v1/models", authorization: "Bearer " + token })));
   const launches = f.trace().filter(row => row.type === "launch");
   expect(launches).toMatchObject([
-    { agent: f.agent, tokenReceived: true, args: expect.arrayContaining(["--mode", "rpc", "--no-approve", "--no-extensions", "--no-mcp", "read,grep,find,ls", "--model", "proxy/first"]) },
-    { cwd: f.root, args: expect.arrayContaining(["--session", "read,grep,find,ls,bash,edit,write"]) },
-    { args: expect.arrayContaining(["read,grep,find,ls,bash,edit,write", "--model", "proxy/second"]) },
+    { agent: f.agent, tokenReceived: true, args: expect.arrayContaining(["--mode", "rpc", "--no-approve", "--no-extensions", "--no-mcp", "read,grep,find,ls,edit,write", "--model", "proxy/first"]) },
+    { cwd: f.root, args: expect.arrayContaining(["--session", "--no-approve", "read,grep,find,ls,bash,edit,write"]) },
+    { args: expect.arrayContaining(["--no-approve", "read,grep,find,ls,bash,edit,write", "--model", "proxy/second"]) },
   ]);
   expect(launches[1].args).not.toContain("--model");
   expect(f.trace()).toContainEqual({ type: "set_auto_retry", enabled: false });
+});
+
+test.for(["restricted", "auto"] as const)("runs pi in %s without approval requests", async (permission, { onTestFinished }) => {
+  const f = await setup(onTestFinished);
+  f.tasks.start({ type: "task.start", taskId: "tools", harness: "pi", cwd: f.root, brief: "tools", permission });
+  const restricted = permission === "restricted";
+  expect(await f.end("tools")).toMatchObject({ status: "completed", report: { summary: "完成\u2028tools" } });
+  const entries = f.entries("tools");
+  expect(entries.filter(row => row.type === "task.event" && row.kind === "tool_result")).toMatchObject([
+    { tool: "write", isError: false }, { tool: "edit", isError: false },
+    { tool: "bash", isError: restricted, text: restricted ? "Tool bash not found" : "hello" },
+  ]);
+  expect(readFileSync(path.join(f.root, "note.txt"), "utf8")).toBe("完成");
+  expect(entries.filter(row => row.type === "approval.request")).toHaveLength(0);
 });
 
 test("preserves quota messages from completion and model discovery and localizes other discovery failures", async ({ onTestFinished }) => {
