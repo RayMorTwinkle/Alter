@@ -163,51 +163,51 @@ function Updates() {
   );
 }
 
-// Run this account's Brain on this Mac instead of the server. Moving it carries the data both ways.
-function LocalBrain() {
-  const t = useT().local.brain;
+type BrainSetup = { busy: boolean; error: string; retry: () => Promise<void> };
+
+function LocalBrain({ setup }: { setup?: BrainSetup }) {
+  const { brain: t, retry, startingNode } = useT().local;
   const brain = bridge().brain!;
   const [status, setStatus] = useState<DesktopBrainStatus | null>(null);
-  const [admin, setAdmin] = useState(true);
-  const [busy, setBusy] = useState<"" | "enable" | "disable">("");
+  const [canMove, setCanMove] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const refresh = () => brain.status().then(setStatus, err => setError(desktopError(err)));
   useEffect(() => {
-    gatewayApi.me().then(me => setAdmin(me.role === "admin"), () => {});
+    gatewayApi.me().then(me => setCanMove(me.role !== "admin" && me.brain?.location !== "local"), () => {});
     void refresh();
     const timer = setInterval(refresh, 5000);
     return () => clearInterval(timer);
   }, []);
-  if (!status || admin && !status.enabled) return null;
+  if (!setup && !status?.enabled && !canMove) return null;
 
-  async function move(kind: "enable" | "disable") {
-    if (!confirm(kind === "enable" ? t.enableConfirm : t.disableConfirm)) return;
-    setBusy(kind);
+  async function move() {
+    if (!confirm(t.enableConfirm)) return;
+    setBusy(true);
     setError("");
     try {
-      if (kind === "enable") await brain.enable((await gatewayApi.pairingCode("brain")).code);
-      else { await brain.disable(); await bridge().signedIn(); }
-      // The page itself is served by whichever Brain now owns the account.
+      await brain.enable((await gatewayApi.pairingCode("brain")).code);
       location.reload();
-    } catch (err) { setError(desktopError(err)); setBusy(""); void refresh(); }
+    } catch (err) { setError(desktopError(err)); setBusy(false); void refresh(); }
   }
   return (
     <section className="local-section">
       <h2>{t.title}</h2>
-      <p className="local-hint">{t.lead}</p>
-      {status.enabled ? (
+      {(canMove || status?.enabled) && <p className="local-hint">{t.lead}</p>}
+      {status?.enabled ? (
         <div className="brain-status">
           <span className={`brain-state ${status.running ? "on" : "off"}`}>{status.running ? t.running : t.stopped}</span>
           <span className={`brain-state ${status.relay === "connected" ? "on" : status.relay === "connecting" ? "" : "off"}`}>{t.relay[status.relay]}</span>
           {status.version && <small>{t.version(status.version)}</small>}
         </div>
-      ) : <p className="local-hint">{t.caveat}</p>}
-      {busy && <p className="settings-hint">{busy === "enable" ? t.enabling : t.disabling}</p>}
-      {error && <p className="form-error">{error}</p>}
+      ) : canMove && <p className="local-hint">{t.caveat}</p>}
+      {(setup?.busy || busy) && <p className="settings-hint" role="status">{canMove || busy ? t.enabling : startingNode}</p>}
+      {(setup?.error || error) && <p className="form-error" role="alert">{setup?.error || error}</p>}
       <div>
-        {status.enabled
-          ? <button className="btn" disabled={!!busy} onClick={() => void move("disable")}>{t.disable}</button>
-          : <button className="btn" disabled={!!busy} onClick={() => void move("enable")}>{t.enable}</button>}
+        {setup
+          ? <button className="btn" disabled={setup.busy} onClick={() => void setup.retry()}>{retry}</button>
+          : status?.enabled ? <p className="local-hint">{t.cloudUnavailable}</p>
+          : <button className="btn" disabled={busy} onClick={() => void move()}>{t.enable}</button>}
       </div>
     </section>
   );
@@ -225,7 +225,9 @@ function Switch({ checked, disabled, onChange, label, help }: {
 }
 
 // The Mac app's "This Mac" page: what Alter can do on this computer, then the controls behind it.
-export function LocalPage({ onBack, children }: { onBack?: () => void; children?: ReactNode }) {
+export function LocalPage({ onBack, children, brainSetup, onLogout }: {
+  onBack?: () => void; children?: ReactNode; brainSetup?: BrainSetup; onLogout?: () => void;
+}) {
   const all = useT();
   const t = all.local;
   const { status, setStatus, error, setError, refresh } = useNodeStatus();
@@ -266,6 +268,8 @@ export function LocalPage({ onBack, children }: { onBack?: () => void; children?
       {error && <p className="form-error">{error}</p>}
       <p className="local-lead">{t.lead}</p>
 
+      {brainSetup && <LocalBrain setup={brainSetup} />}
+
       <section className="local-section">
         <h2>{t.harnesses}</h2>
         <p className="local-hint">{t.harnessesHint}</p>
@@ -280,7 +284,7 @@ export function LocalPage({ onBack, children }: { onBack?: () => void; children?
         </section>
       )}
 
-      {bridge().brain && <LocalBrain />}
+      {!brainSetup && bridge().brain && <LocalBrain />}
 
       {status && (
         <section className="local-section">
@@ -296,6 +300,7 @@ export function LocalPage({ onBack, children }: { onBack?: () => void; children?
 
       {children}
       <Updates />
+      {onLogout && <div><button className="btn" disabled={brainSetup?.busy} onClick={onLogout}>{all.gw.logout}</button></div>}
     </section>
   );
 }

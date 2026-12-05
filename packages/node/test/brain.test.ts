@@ -37,7 +37,7 @@ async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
     const web = createServer((req, res) => {
       if (req.url === "/healthz") return res.writeHead(200).end();
       if (req.url === "/api/nodes" && req.headers["x-alter-gateway-secret"] === "${trust}" &&
-          req.headers["x-alter-user"] === "user" && process.env.ALTER_LLM_API_KEY === "${token}") {
+          req.headers["x-alter-user"] === "user" && process.env.ALTER_LLM_API_KEY?.startsWith("brain.user.")) {
         db.exec("INSERT INTO sample VALUES ('provisioned')");
         return res.writeHead(201).end(JSON.stringify({token: "user.local-node"}));
       }
@@ -69,21 +69,28 @@ async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
   await packBrainDirectory(data, exported);
   const hash = createHash("sha256").update(await readFile(bundle)).digest("hex");
   let current = "cloud", corrupt = false, uploaded = 0, relayConnections = 0, version = "test-v1";
+  let activeToken = token, dropClaim = false;
   const server = createServer(async (req, res) => {
     try {
       if (req.url === "/gateway/brain/claim") {
         expect(req.headers.authorization).toBeUndefined();
         const input = JSON.parse(Buffer.concat(await req.toArray()).toString());
-        expect(input).toEqual({ code: "ABC", name: "test" });
+        expect(input).toMatchObject({ code: "ABC", name: "test" });
+        activeToken = input.setupToken ?? token;
         current = "local";
-        return res.writeHead(201).end(JSON.stringify({ userId: "user", token, trustSecret: trust, env }));
+        if (dropClaim) { dropClaim = false; req.socket.destroy(); return; }
+        return res.writeHead(201).end(JSON.stringify({ userId: "user", token: activeToken, trustSecret: trust, env }));
       }
-      if (req.headers.authorization !== "Bearer " + token || current !== "local") return res.writeHead(401).end();
+      if (req.headers.authorization !== "Bearer " + activeToken || current !== "local") return res.writeHead(401).end();
       if (req.url === "/gateway/brain/runtime.json") {
         return res.end(JSON.stringify({ version, sha256: corrupt ? "0".repeat(64) : hash, size: (await stat(bundle)).size, entry: "main.mjs" }));
       }
       if (req.url === "/gateway/brain/runtime.tgz" || req.url === "/gateway/brain/export") {
         return await pipeline(createReadStream(req.url.endsWith("export") ? exported : bundle), res);
+      }
+      if (req.url === "/gateway/brain/cancel-setup" && req.method === "POST") {
+        current = "cloud";
+        return res.writeHead(204).end();
       }
       if (req.url === "/gateway/brain/cloud" && req.method === "POST") {
         if (req.headers["content-type"] === "application/gzip") {
@@ -100,7 +107,7 @@ async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
   });
   const relay = new WebSocketServer({ noServer: true });
   server.on("upgrade", (req, socket, head) => {
-    if (req.url !== "/gateway/brain/connect" || req.headers.authorization !== "Bearer " + token) return socket.destroy();
+    if (req.url !== "/gateway/brain/connect" || req.headers.authorization !== "Bearer " + activeToken) return socket.destroy();
     relay.handleUpgrade(req, socket, head, () => { relayConnections++; });
   });
   cleanup(() => {
@@ -113,7 +120,7 @@ async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
   await once(server, "listening");
   const base = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
   return { home, dir, returned, base, state: () => current, uploads: () => uploaded, relays: () => relayConnections,
-    corrupt: () => { corrupt = true; }, upgrade: () => { version = "test-v2"; } };
+    corrupt: () => { corrupt = true; }, dropClaim: () => { dropClaim = true; }, upgrade: () => { version = "test-v2"; } };
 }
 
 it("enables, updates and supervises a local Brain, then uploads a snapshot before clearing pairing", async ({ onTestFinished }) => {
@@ -159,10 +166,22 @@ it("rolls back a corrupted download and supports returning to cloud without uplo
   await expect(enableBrain(bad.dir, { server: bad.base, code: "ABC", name: "test" })).rejects.toThrow("SHA-256");
   expect(bad.state()).toBe("cloud");
   expect(brainStatus(bad.dir).enabled).toBe(false);
+  await expect(stat(join(bad.dir, "brain-claim.json"))).rejects.toMatchObject({ code: "ENOENT" });
   const f = await fixture(onTestFinished);
   await enableBrain(f.dir, { server: f.base, code: "ABC", name: "test" });
   await disableBrain(f.dir, true);
   expect(f.state()).toBe("cloud");
   expect(f.uploads()).toBe(0);
   expect(brainStatus(f.dir).enabled).toBe(false);
+}, 15_000);
+
+it("cancels the setup and can retry when the claim response is lost", async ({ onTestFinished }) => {
+  const f = await fixture(onTestFinished);
+  const options = { server: f.base, code: "ABC", name: "test", userId: "user" };
+  f.dropClaim();
+  await expect(enableBrain(f.dir, options)).rejects.toThrow();
+  expect(f.state()).toBe("cloud");
+  await expect(stat(join(f.dir, "brain-claim.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  await enableBrain(f.dir, options);
+  expect(brainStatus(f.dir).enabled).toBe(true);
 }, 15_000);

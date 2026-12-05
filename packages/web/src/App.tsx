@@ -6,8 +6,8 @@ import { Chat } from "./components/Chat.tsx";
 import { Login } from "./components/Login.tsx";
 import { GatewayLogin } from "./components/GatewayLogin.tsx";
 import { AccountSheet } from "./components/Account.tsx";
-import { Onboarding } from "./components/LocalNode.tsx";
-import { desktop } from "./desktop.ts";
+import { LocalPage, Onboarding } from "./components/LocalNode.tsx";
+import { desktop, desktopError } from "./desktop.ts";
 import { ComputersPage } from "./components/Nodes.tsx";
 import { AdminPanel } from "./components/Admin.tsx";
 import { MemoryPanel } from "./components/Memory.tsx";
@@ -30,6 +30,7 @@ export function App() {
   const [locale, setLocale] = useState<Locale>(defaultLocale);
   const [auth, setAuth] = useState<Auth>("checking");
   const [user, setUser] = useState<GatewayUser | null>(null);
+  const [setup, setSetup] = useState({ busy: false, error: "" });
   const t = strings[locale];
 
   useEffect(() => {
@@ -37,34 +38,50 @@ export function App() {
     try { localStorage.setItem("alter.locale", locale); } catch { /* storage unavailable */ }
   }, [locale]);
 
-  // Without a gateway, /gateway/me falls through to the page itself and fails to parse, which reads as "no gateway".
+  const signInDesktop = useCallback(async () => {
+    setSetup({ busy: true, error: "" });
+    try {
+      if (await desktop?.signedIn()) location.replace("/app");
+      else if (location.pathname === "/gateway/desktop/app" && (await gatewayApi.me()).brain?.online) location.replace("/app");
+      else setSetup({ busy: false, error: "" });
+    } catch (error) { setSetup({ busy: false, error: desktopError(error) }); }
+  }, []);
+  const enter = useCallback((me: GatewayUser, error = "") => {
+    setUser(me);
+    setAuth("in");
+    if (desktop && !error) void signInDesktop();
+    else setSetup({ busy: false, error });
+  }, [signInDesktop]);
+
+  // Without a gateway, /gateway/me falls through to the SPA and fails to parse.
   useEffect(() => {
     api.state().then(
-      () => gatewayApi.me().then(setUser, () => setUser(null)).finally(() => setAuth("in")),
-      err => err instanceof Unauthorized
-        ? gatewayApi.me().then(me => { setUser(me); setAuth("in"); }, gwErr => setAuth(gwErr instanceof Unauthorized ? "gateway-out" : "out"))
-        : setAuth("in"));
-  }, []);
+      () => gatewayApi.me().then(enter, () => setAuth("in")),
+      err => gatewayApi.me().then(enter, gwErr => setAuth(gwErr instanceof Unauthorized ? "gateway-out" : err instanceof Unauthorized ? "out" : "in")));
+  }, [enter]);
   const onSignedOut = useCallback(() => setAuth(user ? "gateway-out" : "out"), [user]);
-  // Signed in inside the Mac app: let it pair this computer as a node if it is not paired yet.
-  useEffect(() => {
-    if (auth === "in" && user && desktop) desktop.signedIn().catch(err => console.error("Desktop pairing failed", err));
-  }, [auth, user]);
+  const localSetup = desktop?.brain && user?.brain?.online === false;
 
   return (
     <I18n.Provider value={t}>
       {auth === "checking" && <div className="splash"><span className="wordmark large">Alter</span></div>}
       {auth === "out" && <Login onDone={() => setAuth("in")} />}
-      {auth === "gateway-out" && <GatewayLogin onDone={me => { setUser(me); setAuth("in"); }} />}
-      {auth === "in" && (
+      {auth === "gateway-out" && <GatewayLogin onDone={enter} />}
+      {auth === "in" && localSetup && (
+        <LocalPage brainSetup={{ ...setup, retry: signInDesktop }} onLogout={() => void gatewayApi.logout().then(onSignedOut,
+          error => setSetup({ busy: false, error: desktopError(error) }))} />
+      )}
+      {auth === "in" && !localSetup && (
         <Workspace user={user} onSignedOut={onSignedOut}
-          onToggleLocale={() => setLocale(locale === "hant" ? "hans" : "hant")} />
+          onToggleLocale={() => setLocale(locale === "hant" ? "hans" : "hant")} pairingError={setup.error} />
       )}
     </I18n.Provider>
   );
 }
 
-function Workspace({ user, onSignedOut, onToggleLocale }: { user: GatewayUser | null; onSignedOut: () => void; onToggleLocale: () => void }) {
+function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
+  user: GatewayUser | null; onSignedOut: () => void; onToggleLocale: () => void; pairingError: string;
+}) {
   const t = useT();
   const [state, dispatch] = useReducer(reduce, initialState);
   const [tab, setTab] = useState<Tab>("chat");
@@ -214,6 +231,7 @@ function Workspace({ user, onSignedOut, onToggleLocale }: { user: GatewayUser | 
         </header>
 
         {error && <div className="toast" role="alert" onClick={() => setError("")}>{t.error}：{error}</div>}
+        {pairingError && <div className="toast" role="alert" onClick={() => go("computers")}>{pairingError}</div>}
         {awaiting && view !== "capabilities" && (
           <div className="install-banner" role="status">
             <span>{t.ext.pendingBanner(awaiting.pending!.manifest.displayName)}</span>

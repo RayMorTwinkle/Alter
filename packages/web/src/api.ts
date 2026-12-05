@@ -32,7 +32,6 @@ export const gatewayApi = {
   removeModel: () => request<GatewayModel>("/gateway/me/model", { method: "DELETE", body: {} }),
   usage: () => request<GatewayUsage>("/gateway/admin/usage"),
   pairingCode: (purpose?: "brain") => request<{ code: string; expiresAt: number }>("/gateway/pairing-codes", { body: purpose ? { purpose } : {} }),
-  brainToCloud: () => request<{ brain: "cloud" }>("/gateway/brain/cloud", { body: {} }),
   users: () => request<GatewayAdminUser[]>("/gateway/admin/users"),
   updateUser: (id: string, patch: GatewayUserPatch) => request<GatewayAdminUser>(`/gateway/admin/users/${encodeURIComponent(id)}`, { method: "PATCH", body: patch }),
   restartUser: (id: string) => request<void>(`/gateway/admin/users/${encodeURIComponent(id)}/restart`, { body: {} }),

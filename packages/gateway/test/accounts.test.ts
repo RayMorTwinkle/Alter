@@ -6,7 +6,7 @@ import { expect, test } from "vitest";
 import { loginLimiter, openAccounts } from "../src/accounts.ts";
 import { defaultQuota } from "../src/main.ts";
 
-test("one-use invites, expiry, revocation and durable sessions and ports", async () => {
+test("one-use invites, expiry, revocation and durable sessions without instance ports", async () => {
   const dir = await mkdtemp(join(tmpdir(), "alter-accounts-"));
   const path = join(dir, "accounts.sqlite");
   let db = await openAccounts(path, 10000, "admin", "password");
@@ -29,11 +29,11 @@ test("one-use invites, expiry, revocation and durable sessions and ports", async
     const user = await db.register({ ...inputs, invite: db.invite(admin.id).code });
     expect(admin.tokenQuota).toBeNull();
     expect(user.tokenQuota).toBe(10_000_000);
-    expect(user.port).toBe(10001);
+    expect(user).toMatchObject({ port: null, brain: "none" });
     const { token } = await db.login(inputs.username, inputs.password);
     db.close();
     db = await openAccounts(path, 20000, "ignored", undefined, [], null);
-    expect(db.sessionUser(token)).toMatchObject({ id: user.id, port: 10001, lastLoginAt: expect.any(Number), tokenQuota: 10_000_000 });
+    expect(db.sessionUser(token)).toMatchObject({ id: user.id, port: null, brain: "none", lastLoginAt: expect.any(Number), tokenQuota: 10_000_000 });
     expect((await db.register({ ...inputs, username: "unlimited_user", invite: db.invite(admin.id).code })).tokenQuota).toBeNull();
     const stored = new DatabaseSync(path);
     try {
@@ -72,6 +72,37 @@ test("named invites admit up to their slot count, and old databases migrate", as
     expect(uses.flatMap(r => r.status === "fulfilled" ? [r.value.tokenQuota] : [])).toEqual([500, 500, 500]);
     expect(db.invites().find(i => i.code === "cybhandsome")).toMatchObject({ uses: 3, maxUses: 3 });
   } finally { db.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("migrates the two-location brain constraint without changing existing accounts or sessions", async ({ onTestFinished }) => {
+  const dir = await mkdtemp(join(tmpdir(), "alter-accounts-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "accounts.sqlite");
+  const accounts = await openAccounts(path, 10000, "admin", "password");
+  const admin = accounts.primaryAdmin()!;
+  const first = await accounts.register({ username: "cloud_user", password: "password", invite: accounts.invite(admin.id).code });
+  const second = await accounts.register({ username: "local_user", password: "password", invite: accounts.invite(admin.id).code });
+  const { token: session } = await accounts.login(first.username, "password");
+  accounts.close();
+  {
+    using old = new DatabaseSync(path);
+    old.exec(`ALTER TABLE users DROP COLUMN brain;
+      ALTER TABLE users DROP COLUMN brainPrevious;
+      ALTER TABLE users ADD COLUMN brain TEXT NOT NULL DEFAULT 'cloud' CHECK(brain IN ('cloud','local'));
+      UPDATE users SET port=10000 WHERE username='cloud_user';
+      UPDATE users SET brain='local',port=10001,brainTokenHash='saved-hash',brainTrust='saved-trust' WHERE username='local_user';`);
+  }
+  const migrated = await openAccounts(path, 10000, "admin");
+  try {
+    expect(migrated.sessionUser(session)).toMatchObject({ id: first.id, brain: "cloud", port: 10000 });
+    expect(migrated.find(second.id)).toMatchObject({ brain: "local", port: 10001 });
+    expect(migrated.primaryAdmin()).toMatchObject({ brain: "cloud", port: null });
+    using db = new DatabaseSync(path);
+    expect(db.prepare("SELECT brainTokenHash,brainTrust FROM users WHERE id=?").get(second.id))
+      .toEqual({ brainTokenHash: "saved-hash", brainTrust: "saved-trust" });
+    expect(await migrated.register({ username: "new_user", password: "password", invite: migrated.invite(admin.id).code }))
+      .toMatchObject({ brain: "none", port: null });
+  } finally { migrated.close(); }
 });
 
 test("reads the new account quota from the environment", () => {

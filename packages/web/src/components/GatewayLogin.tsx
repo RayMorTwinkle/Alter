@@ -7,7 +7,7 @@ import type { GatewayUser } from "../types.ts";
 // Invite links look like /app?invite=CODE, so a roommate lands straight on the sign-up form.
 const linkedInvite = new URLSearchParams(location.search).get("invite") ?? "";
 
-export function GatewayLogin({ onDone }: { onDone: (user: GatewayUser) => void }) {
+export function GatewayLogin({ onDone }: { onDone: (user: GatewayUser, error?: string) => void }) {
   const t = useT().gw;
   const [mode, setMode] = useState<"login" | "register" | "code">(linkedInvite ? "register" : "login");
   const [form, setForm] = useState({ username: "", password: "", invite: linkedInvite, code: "" });
@@ -22,15 +22,21 @@ export function GatewayLogin({ onDone }: { onDone: (user: GatewayUser) => void }
     setBusy(true);
     setError("");
     try {
-      // The app redeems the code itself: it pairs this computer and receives the session cookie in one step.
       if (mode === "code") {
-        await desktop!.pairWithCode(form.code).catch(err => { throw new Error(desktopError(err)); });
+        try {
+          if (await desktop!.pairWithCode(form.code)) { location.replace("/app"); return; }
+        } catch (err) {
+          const me = await gatewayApi.me().catch(() => undefined);
+          if (me?.brain?.online === false) { onDone(me, desktopError(err)); return; }
+          throw new Error(desktopError(err));
+        }
         onDone(await gatewayApi.me());
         return;
       }
       if (mode === "register") await gatewayApi.register(form.username.trim(), form.password, form.invite.trim());
       const user = await gatewayApi.login(form.username.trim(), form.password);
       if (linkedInvite) history.replaceState(null, "", location.pathname);
+      if (!desktop?.brain && user.brain?.online === false) { location.replace("/app"); return; }
       onDone(user);
     } catch (err) {
       setError(err instanceof Unauthorized ? t.failed : (err as Error).message);

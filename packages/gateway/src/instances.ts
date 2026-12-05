@@ -9,8 +9,8 @@ import { HttpError } from "../../server/src/static.ts";
 import type { User } from "./accounts.ts";
 import { instanceModelToken, modelProxyPath } from "./model-credentials.ts";
 
-export type Target = { port: number; secret: string; connect?: () => Duplex };
-export const brainOffline = "本地 Brain 不在线：请打开那台电脑上的 Alter";
+export type Target = { port?: number; secret: string; connect?: () => Duplex };
+export const brainOffline = "Brain offline";
 
 function instanceSettings(env: NodeJS.ProcessEnv, user: User, browser: string, modelUrl: string) {
   return { ...env, ALTER_USER_ID: user.id, ALTER_AUTH: "gateway", ALTER_ROLE: "user", ALTER_BROWSER: browser, ALTER_LLM_BASE_URL: modelUrl };
@@ -37,7 +37,7 @@ export function manageInstances(options: InstanceOptions) {
   const transitions = new Set<string>();
   let closing = false;
   const managed = (user: User) => user.port !== null || options.env.ALTER_RUNTIME === "development";
-  function target(user: User): Target {
+  function target(user: User): Target & { port: number } {
     if (user.port === null) return { port: options.adminPort, secret: options.secret };
     return { port: user.port, secret: createHmac("sha256", options.secret).update(user.id).digest("hex") };
   }
@@ -80,7 +80,7 @@ export function manageInstances(options: InstanceOptions) {
   }
   function start(user: User) {
     if (closing || user.disabled) throw new HttpError(503, "Instance unavailable");
-    if (!managed(user) || user.brain === "local" || transitions.has(user.id)) return;
+    if (!managed(user) || user.brain !== "cloud" || transitions.has(user.id)) return;
     let slot = slots.get(user.id);
     if (!slot) {
       slot = { status: "starting", failures: 0 };
@@ -106,7 +106,7 @@ export function manageInstances(options: InstanceOptions) {
   return {
     start, stop, disconnectRelay, usersDir: options.usersDir,
     stopped: (id: string) => !slots.has(id),
-    online: (user: User) => user.brain !== "local" || relays.has(user.id),
+    online: (user: User) => user.brain === "cloud" || user.brain === "local" && relays.has(user.id) && !transitions.has(user.id),
     async transition<T>(id: string, work: () => Promise<T>) {
       if (closing || transitions.has(id)) throw new HttpError(409, "Brain 正在迁移，请稍后重试");
       transitions.add(id);
@@ -117,13 +117,15 @@ export function manageInstances(options: InstanceOptions) {
       disconnectRelay(id);
       relays.set(id, { relay, secret });
       relay.onClose(() => { if (relays.get(id)?.relay === relay) relays.delete(id); });
+      return true;
     },
     async ready(user: User) {
       if (closing || user.disabled) throw new HttpError(503, "Instance unavailable");
+      if (user.brain === "none") throw new HttpError(503, brainOffline);
       if (user.brain === "local") {
         const online = relays.get(user.id);
         if (!online || transitions.has(user.id)) throw new HttpError(503, brainOffline);
-        return { port: user.port!, secret: online.secret, connect: online.relay.open };
+        return { secret: online.secret, connect: online.relay.open };
       }
       if (transitions.has(user.id)) throw new HttpError(503, "Brain 正在迁移，请稍后重试");
       const slot = start(user);
@@ -135,6 +137,7 @@ export function manageInstances(options: InstanceOptions) {
       return target(user);
     },
     async info(user: User) {
+      if (user.brain === "none") return { port: null, status: "unavailable", rss: null, managed: false };
       if (user.brain === "local") return { port: user.port, status: relays.has(user.id) ? "running" : "unavailable", rss: null, managed: false };
       const { port, secret } = target(user);
       let status = managed(user) ? slots.get(user.id)?.status ?? "stopped" : "external";

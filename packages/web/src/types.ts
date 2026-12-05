@@ -399,15 +399,15 @@ export type DebugSchedule = {
 };
 
 export type GatewayRole = "admin" | "user";
-export type BrainLocation = { location: "cloud" | "local"; online: boolean };
+export type BrainLocation = { location: "none" | "cloud" | "local"; online: boolean };
 export type GatewayUser = { id: string; username: string; role: GatewayRole; brain?: BrainLocation };
 export type GatewayInstance = {
-  port: number; managed: boolean; rss: number | null;
+  port: number | null; managed: boolean; rss: number | null;
   status: "starting" | "running" | "backoff" | "stopping" | "stopped" | "unavailable";
 };
-export type GatewayAdminUser = GatewayUser & {
+export type GatewayAdminUser = Omit<GatewayUser, "brain"> & {
   disabled: boolean; createdAt: number; lastLoginAt: number | null; port: number | null; instance: GatewayInstance;
-  brain?: "cloud" | "local";
+  brain?: BrainLocation["location"];
 };
 export type GatewayUserPatch = { disabled?: boolean; role?: GatewayRole; password?: string; tokenQuota?: number | null };
 export type ModelUsage = { inputTokens: number; outputTokens: number; requests: number };

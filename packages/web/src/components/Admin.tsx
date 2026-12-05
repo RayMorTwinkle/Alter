@@ -52,6 +52,7 @@ function UserCard({ user, usage, self, onChange }: {
         </span>
       </header>
       <div className="row-meta">
+        {user.brain && <span>Brain · {t.brain[user.brain]}</span>}
         <span>{t.lastLogin} {user.lastLoginAt ? clock(user.lastLoginAt) : t.never}</span>
         {user.port && <span>:{user.port}</span>}
       </div>
@@ -67,7 +68,7 @@ function UserCard({ user, usage, self, onChange }: {
         <button className="text-btn" disabled={busy} onClick={resetPassword}>{t.resetPassword}</button>
         {user.role !== "admin" && <button className="text-btn" disabled={busy} onClick={setQuota}>{t.setQuota}</button>}
         {/* The founding admin is bound to the production instance and cannot be disabled. */}
-        {!self && user.instance.managed && (
+        {!self && (user.role === "user" || user.instance.managed) && (
           <button className="text-btn" disabled={busy} onClick={() => void run(() => gatewayApi.updateUser(user.id, { disabled: !user.disabled }))}>
             {user.disabled ? t.enable : t.disable}
           </button>

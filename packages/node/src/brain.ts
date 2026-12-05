@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { connect, createServer } from "node:net";
@@ -67,7 +67,9 @@ class BrainRequestError extends Error {
 }
 
 async function gateway(server: string, route: string, init: RequestInit = {}) {
-  const response = await fetch(server + "/gateway/brain/" + route, { ...init, redirect: "error" });
+  const response = await fetch(server + "/gateway/brain/" + route, { ...init, redirect: "error" }).catch(error => {
+    throw new Error(init.signal?.aborted ? "连接网关超时" : "无法连接网关，请检查网络", { cause: error });
+  });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     throw new BrainRequestError(response.status, typeof data?.error === "string" ? data.error : `Brain 请求失败（HTTP ${response.status}）`);
@@ -77,6 +79,22 @@ async function gateway(server: string, route: string, init: RequestInit = {}) {
 
 function authorized({ server, token }: Credentials, route: string, { headers, ...init }: RequestInit = {}) {
   return gateway(server, route, { ...init, headers: { ...headers, Authorization: "Bearer " + token } });
+}
+
+export function hasPendingBrain(dir: string, server: string, userId: string) {
+  const pending = readJson(pendingFile(dir)) as Credentials | undefined;
+  return pending?.server === server && typeof pending.token === "string" && pending.token.startsWith(`brain.${userId}.`);
+}
+
+async function cancelSetup(claim: Credentials) {
+  const request = { method: "POST", signal: AbortSignal.timeout(15_000) };
+  try { await authorized(claim, "cancel-setup", request).then(reply => reply.body?.cancel()); }
+  catch (error) {
+    if (error instanceof BrainRequestError && error.status === 401) return;
+    if (!(error instanceof BrainRequestError) || error.status !== 404) throw error;
+    // Older gateways used the cloud endpoint for setup rollback.
+    await authorized(claim, "cloud", request).then(reply => reply.body?.cancel());
+  }
 }
 
 async function download(brain: Credentials, route: string, file: string, signal: AbortSignal) {
@@ -198,21 +216,37 @@ async function provision(brain: Brain, name: string, signal: AbortSignal) {
   throw new Error("无法在本地 Brain 上配对节点");
 }
 
-export async function enableBrain(dir: string, options: { server: string; code: string; name?: string; roots?: string[]; electron?: boolean }) {
+export async function enableBrain(dir: string, options: {
+  server: string; code: string; name?: string; roots?: string[]; electron?: boolean; userId?: string;
+}) {
   const release = lock(dir, "brain-change");
   let claim: Credentials | undefined, process: ReturnType<typeof startBrain> | undefined;
   try {
     const old = existsSync(path.join(dir, "config.json")) ? loadConfig(dir) : undefined;
     if (old?.token) throw new Error("这台电脑已绑定 Brain，请先 alter-node unpair");
-    if (loadBrain(dir) || existsSync(pendingFile(dir))) throw new Error("这台电脑仍绑定本地 Brain，请先运行 alter-node brain disable");
     const server = serverOrigin(options.server);
+    const pending = readJson(pendingFile(dir)) as Credentials | undefined;
+    if (pending?.server === server && (!options.userId || hasPendingBrain(dir, server, options.userId))) {
+      await cancelSetup(pending);
+      rmSync(brainFile(dir), { force: true });
+      rmSync(pendingFile(dir), { force: true });
+    }
+    if (loadBrain(dir) || existsSync(pendingFile(dir))) throw new Error("这台电脑仍绑定本地 Brain");
     const name = options.name?.trim() || hostname().replace(/\.local$/i, "");
+    if (options.userId) {
+      // Keep the token before sending the claim so we can cancel even if the response is lost.
+      const token = `brain.${options.userId}.${randomBytes(32).toString("base64url")}`;
+      claim = { server, token };
+      atomicWrite(pendingFile(dir), JSON.stringify(claim), true);
+    }
     const response = await gateway(server, "claim", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: options.code, name }), signal: AbortSignal.timeout(35_000) });
+      body: JSON.stringify({ code: options.code, name, setupToken: claim?.token }), signal: AbortSignal.timeout(35_000) });
     const result = await response.json();
     if (!validClaim(result)) throw new Error("Brain 配对响应无效");
+    if (options.userId && result.userId !== options.userId) throw new Error("Brain 设置账号已变化");
+    const previousToken = claim?.token;
     claim = { server, token: result.token };
-    atomicWrite(pendingFile(dir), JSON.stringify(claim), true);
+    if (claim.token !== previousToken) atomicWrite(pendingFile(dir), JSON.stringify(claim), true);
     const signal = AbortSignal.timeout(30 * 60_000);
     const info = await runtimeInfo(claim, signal);
     await installRuntime(dir, claim, info, signal);
@@ -239,11 +273,11 @@ export async function enableBrain(dir: string, options: { server: string; code: 
     if (claim) {
       rmSync(brainFile(dir), { force: true });
       try {
-        await authorized(claim, "cloud", { method: "POST", signal: AbortSignal.timeout(15_000) }).then(reply => reply.body?.cancel());
+        await cancelSetup(claim);
         rmSync(pendingFile(dir), { force: true });
       } catch {
         const message = error instanceof Error ? error.message : String(error);
-        throw new Error(message + "。未能恢复云端 Brain，可用 alter-node brain disable --discard-local 重试，或在网页改回云端");
+        throw new Error(message + "。未能撤销本次 Brain 设置，请联网后重试");
       }
     }
     throw error;

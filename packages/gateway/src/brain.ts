@@ -1,15 +1,15 @@
 import { randomBytes } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, renameSync } from "node:fs";
-import { mkdir, mkdtemp, open, rm } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { mkdtemp, open, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { archiveBrainData, unpackBrainArchive } from "@alter/node-protocol/brain-archive";
+import { archiveBrainData } from "@alter/node-protocol/brain-archive";
 import { relayMaxPayload, relayServer } from "@alter/node-protocol/relay";
 import { WebSocketServer } from "ws";
-import { body, json } from "../../server/src/http.ts";
+import { json } from "../../server/src/http.ts";
 import { gatewayDirectory, repoRoot } from "../../server/src/gateway-trust.ts";
 import { HttpError } from "../../server/src/static.ts";
 import { localBrainConflict, requireBrainUser, type Accounts, type User } from "./accounts.ts";
@@ -34,14 +34,19 @@ export function brainRoutes(accounts: Accounts, instances: Instances, env: NodeJ
   }
 
   return {
-    async claim(user: User, origin: string, res: ServerResponse) {
+    async claim(user: User, origin: string, res: ServerResponse, setupToken: unknown) {
       requireBrainUser(user);
       if (user.brain === "local") throw new HttpError(409, localBrainConflict);
+      const prefix = `brain.${user.id}.`;
+      if (setupToken !== undefined && (typeof setupToken !== "string" ||
+          !setupToken.startsWith(prefix) || !/^[\w-]{43}$/.test(setupToken.slice(prefix.length)))) {
+        throw new HttpError(400, "Brain 设置令牌无效");
+      }
       return instances.transition(user.id, async () => {
         disconnect(user.id);
         await instances.stop(user.id);
         if (res.destroyed) return;
-        const token = `brain.${user.id}.${randomBytes(32).toString("base64url")}`;
+        const token = setupToken ?? prefix + randomBytes(32).toString("base64url");
         const trustSecret = randomBytes(32).toString("hex");
         accounts.setLocalBrain(user.id, token, keys.encrypt(user.id, trustSecret));
         return json(res, 201, { userId: user.id, token, trustSecret, env: brainEnv(env, user, origin) });
@@ -63,57 +68,19 @@ export function brainRoutes(accounts: Accounts, instances: Instances, env: NodeJ
       });
     },
 
-    async cloud(req: IncomingMessage, res: ServerResponse, current: () => User | undefined) {
-      const bearer = req.headers.authorization !== undefined;
-      const user = bearer ? authenticate(req).user : current();
+    cloud(req: IncomingMessage, current: () => User | undefined) {
+      const user = req.headers.authorization !== undefined ? authenticate(req).user : current();
       if (!user) throw new HttpError(401, "Login required");
       requireBrainUser(user);
-      const upload = req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() === "application/gzip";
-      if (upload && !bearer) throw new HttpError(403, "上传 Brain 数据需要 Brain 令牌");
-      if (!upload) {
-        if (req.headers["transfer-encoding"] || Number(req.headers["content-length"] || 0) > 0) await body(req, true);
-      }
+      throw new HttpError(403, "云端 Brain 暂未开放");
+    },
+
+    async cancelSetup(req: IncomingMessage, res: ServerResponse) {
+      const { user } = authenticate(req);
       return instances.transition(user.id, async () => {
-        let stage: string | undefined;
-        try {
-          let data: string | undefined;
-          if (upload) {
-            await mkdir(users, { recursive: true, mode: 0o700 });
-            stage = await mkdtemp(join(users, ".brain-import-"));
-            data = join(stage, "data");
-            await mkdir(data, { mode: 0o700 });
-            const file = join(stage, "upload.tar.gz");
-            await pipeline(req, createWriteStream(file, { mode: 0o600 }));
-            try { await unpackBrainArchive(file, data); }
-            catch { throw new HttpError(400, "无效的 Brain 数据包，需要有效的 main.sqlite"); }
-          }
-          if (res.destroyed) return;
-          const owner = bearer ? authenticate(req).user : current();
-          if (!owner || owner.id !== user.id) throw new HttpError(401, "Login required");
-          requireBrainUser(owner);
-          if (owner.brain === "cloud") return json(res, 200, { brain: "cloud" });
-          if (data) {
-            const active = join(users, user.id);
-            let timestamp = Date.now();
-            while (existsSync(`${active}.archive-${timestamp}`)) timestamp++;
-            const archive = `${active}.archive-${timestamp}`;
-            let archived = false, installed = false;
-            try {
-              try { renameSync(active, archive); archived = true; }
-              catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-              renameSync(data, active);
-              installed = true;
-              accounts.setCloudBrain(user.id);
-            } catch (error) {
-              if (installed) renameSync(active, data);
-              if (archived) renameSync(archive, active);
-              throw error;
-            }
-          } else accounts.setCloudBrain(user.id);
-          instances.disconnectRelay(user.id);
-          disconnect(user.id);
-          return json(res, 200, { brain: "cloud" });
-        } finally { if (stage) await rm(stage, { recursive: true, force: true }); }
+        accounts.cancelBrainSetup(user.id);
+        disconnect(user.id);
+        return res.writeHead(204).end();
       });
     },
 
@@ -144,7 +111,7 @@ export function brainRoutes(accounts: Accounts, instances: Instances, env: NodeJ
           ws.ping();
         }, 20_000).unref();
         relay.onClose(() => clearInterval(ping));
-        instances.attachRelay(user.id, relay, trust);
+        if (instances.attachRelay(user.id, relay, trust)) accounts.finishBrainSetup(user.id);
       });
     },
   };
