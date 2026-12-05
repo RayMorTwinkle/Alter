@@ -74,7 +74,7 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 
 | Alter | Claude Code | Codex | ACP（dsh、opencode） | 内置 pi |
 |---|---|---|---|---|
-| restricted | `permissionMode: "default"`，所有工具经 `canUseTool` | `approvalPolicy: "untrusted"`，sandbox `read-only` | 每个 `session/request_permission` 都问 | `read,grep,find,ls` |
+| restricted | `permissionMode: "default"`，所有工具经 `canUseTool` | `approvalPolicy: "untrusted"`，sandbox `read-only` | 每个 `session/request_permission` 都问 | `read,grep,find,ls,edit,write`，无审批，禁用 `bash` |
 | auto | `permissionMode: "acceptEdits"`，命令经 `canUseTool` | `approvalPolicy: "on-request"`，sandbox `workspace-write` | read/edit 类自动允许一次，其余问 | 只读工具加 `bash,edit,write`，无审批 |
 | full | `permissionMode: "bypassPermissions"` | `approvalPolicy: "never"`，sandbox `workspace-write` | 全部自动允许一次 | 与 auto 相同 |
 
@@ -92,7 +92,8 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 - 节点设置 `PI_CODING_AGENT_DIR=<节点配置目录>/pi-agent`，在该目录原子更新 `models.json`。POSIX 下目录为 `0700`，配置文件为 `0600`。结构为 `{"providers":{"alter":{"baseUrl":"<server>/gateway/llm/v1","api":"openai-completions","apiKey":"$ALTER_PI_NODE_TOKEN","models":[{"id":"provider/model"}]}}}`。pi 支持 `$变量名` 取值，子进程用环境变量接收节点令牌，发出 `Authorization: Bearer <节点令牌>`。节点生成的 pi 配置不保存令牌，模型供应商密钥由网关持有。
 - 已验证 npm 包 1.8.0 的无头模式。`-p` 输出最终正文，`--mode json` 单次运行并输出 JSONL，节点使用常驻的 `--mode rpc` 通过 stdin/stdout 交换 JSONL。用 `get_state` 取会话 ID，`prompt` 发任务，`message_update` 和 `tool_execution_*` 转发进度，`message_end` 取最终正文和错误。等 `agent_settled` 后结算或发下一轮。停任务发 `abort` 后回收进程树。任务关闭 pi 的模型自动重试，网关返回 429 时，报告保留响应的中文 `error.message`。
 - `--session-dir` 将节点管理的 pi 会话保存为 `pi-agent/sessions/<时间戳>_<会话 ID>.jsonl`，使用 `--session <文件>` 原地续写。列表只包含节点管理目录中、工作目录仍在授权 roots 内的会话。用户其他 pi 配置目录下的会话保持独立。
-- pi 以 `--tools` 限定工具，关闭项目扩展、MCP、技能与提示模板。restricted 的限制来自工具白名单和任务工作目录检查。auto 与 full 均可执行本机命令，沿用节点进程的操作系统权限。
+- pi 以 `--tools` 限定工具，关闭扩展、MCP、技能与提示模板。`--no-approve` 忽略项目本地配置与资源。pi 1.8.0 的内置 `bash`、`edit`、`write` 直接执行，RPC 没有这些工具的审批请求。`extension_ui_request` 和 `extension_ui_response` 用于扩展对话框，例如同一 `id` 的 `confirmed: true` 或 `confirmed: false` 可答复扩展发起的确认。
+- restricted 禁用 `bash`，允许直接读取、编辑和写入文件，派单工具描述与任务报告会提示该行为。节点检查任务的起始工作目录是否在授权根目录内。pi 文件工具可使用绝对路径，访问范围由节点进程的操作系统权限决定。auto 与 full 也允许 `bash`。
 
 ## 节点转接器（#172，协议 1 扩展）
 

@@ -20,6 +20,14 @@ const note = row => appendFileSync(trace, JSON.stringify(row) + "\n");
 const emit = frame => process.stdout.write(JSON.stringify(frame) + "\n");
 const usage = { input: 7, output: 4, cacheRead: 2, cacheWrite: 0, totalTokens: 13,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+const tools = new Set(flag("--tools")?.split(","));
+function callTool(toolName, args, run) {
+  const toolCallId = "call_" + toolName;
+  emit({ type: "tool_execution_start", toolCallId, toolName, args });
+  const allowed = tools.has(toolName);
+  const text = allowed ? run() : `Tool ${toolName} not found`;
+  emit({ type: "tool_execution_end", toolCallId, toolName, result: { content: [{ type: "text", text }] }, isError: !allowed });
+}
 note({ type: "launch", args, cwd, agent, tokenReceived: process.env.ALTER_PI_NODE_TOKEN === "user.fake-pi-token", pid: process.pid });
 
 for await (const line of createInterface({ input: process.stdin })) {
@@ -47,9 +55,15 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     if (!session) writeFileSync(file, JSON.stringify(header) + "\n", { flag: "a" });
     appendFileSync(file, JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: brief }] } }) + "\n");
-    const toolCallId = "call_read", toolName = "read";
-    emit({ type: "tool_execution_start", toolCallId, toolName, args: { path: "note.txt" } });
-    emit({ type: "tool_execution_end", toolCallId, toolName, result: { content: [{ type: "text", text: "笔记" }] }, isError: false });
+    if (brief === "tools") {
+      const file = "note.txt";
+      callTool("write", { path: file, content: "草稿" }, () => { writeFileSync(file, "草稿"); return "已写入"; });
+      callTool("edit", { path: file, edits: [{ oldText: "草稿", newText: "完成" }] }, () => {
+        writeFileSync(file, readFileSync(file, "utf8").replace("草稿", "完成"));
+        return "已编辑";
+      });
+      callTool("bash", { command: "echo hello" }, () => "hello");
+    } else callTool("read", { path: "note.txt" }, () => "笔记");
     emit({ type: "message_start", message: { role: "assistant", content: [], stopReason: "pending" } });
     emit({ type: "message_update", usage, assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "检查" } });
     const text = "完成\u2028" + brief;
