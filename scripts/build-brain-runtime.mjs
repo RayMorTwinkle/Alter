@@ -71,10 +71,13 @@ try {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(archive)) hash.update(chunk);
   const sha256 = hash.digest("hex");
-  let revision;
-  try { revision = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" }).trim(); }
-  catch { revision = (await readJson(join(root, "packages/server/package.json"))).version; }
-  const version = revision;
+  // Nodes update when this differs from their copy, so it must change with every build: the commit when known
+  // (image builds have no .git and pass ALTER_COMMIT), otherwise the archive digest.
+  let version = process.env.ALTER_COMMIT?.trim().slice(0, 12);
+  if (!version) {
+    try { version = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" }).trim(); }
+    catch { version = sha256.slice(0, 12); }
+  }
   await chmod(archive, 0o644);
   const { size } = await stat(archive);
   await writeFile(join(temp, "runtime.json"), JSON.stringify({ version, sha256, size, entry }, null, 2) + "\n");
