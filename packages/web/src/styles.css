@@ -895,3 +895,15 @@ a.attachment:hover { background: var(--fill-strong); }
 .load-older { justify-self: center; font-size: 13px; }
 .page-group > .btn { justify-self: start; }
 .page-group .empty { padding: 20px 0; text-align: left; }
+.catalog { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.catalog-group { background: var(--surface); border-radius: 14px; padding: 14px 16px; }
+.catalog-group h3 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.catalog-group h3 span { color: var(--muted); font-weight: 400; }
+.catalog-group ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.catalog-group li { display: grid; grid-template-columns: 8px auto auto 1fr; align-items: center; gap: 8px; min-height: 30px; font-size: 14px; }
+.catalog-group li small { justify-self: end; color: var(--muted); font-size: 12px; text-align: right; }
+.catalog-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fill-strong); }
+.catalog-group li.ok .catalog-dot { background: var(--ink); }
+.catalog-group li.error .catalog-dot, .catalog-group li.needs-config .catalog-dot { background: var(--accent); }
+.catalog-group li.error small, .catalog-group li.needs-config small { color: var(--accent); }
+.catalog-group li.off b { color: var(--muted); font-weight: 500; }
