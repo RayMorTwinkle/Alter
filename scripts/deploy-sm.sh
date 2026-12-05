@@ -17,6 +17,9 @@ set -euo pipefail
 umask 077
 ref=$1
 project="$HOME/app-configs/alter"
+# SM reaches GitHub and npm far faster through its local mihomo proxy (ServerX proxy/README_DEPLOY.md).
+git_proxy=${ALTER_SM_GIT_PROXY-http://127.0.0.1:7890}
+build_proxy=${ALTER_SM_BUILD_PROXY-http://172.17.0.1:7890}
 compose_file="$project/docker-compose.yml"
 [[ -f $compose_file ]] || { printf '找不到 %s\n' "$compose_file" >&2; exit 1; }
 cd -- "$project"
@@ -69,8 +72,8 @@ fetch_source() {
   local attempt
   for attempt in 1 2 3; do
     if { [[ -d $HOME/alter-src/.git ]] ||
-         GIT_TERMINAL_PROMPT=0 git clone --no-checkout https://github.com/RayMorTwinkle/Alter.git "$HOME/alter-src" </dev/null; } &&
-       GIT_TERMINAL_PROMPT=0 git -C "$HOME/alter-src" fetch origin </dev/null; then
+         HTTPS_PROXY=$git_proxy GIT_TERMINAL_PROMPT=0 git clone --no-checkout https://github.com/RayMorTwinkle/Alter.git "$HOME/alter-src" </dev/null; } &&
+       HTTPS_PROXY=$git_proxy GIT_TERMINAL_PROMPT=0 git -C "$HOME/alter-src" fetch origin </dev/null; then
       return 0
     fi
     log "拉取源码失败（$attempt/3）"
@@ -112,7 +115,8 @@ log "开始部署 ${ref}（部署前 ${before}）"
 if ! fetch_source ||
    ! sha=$(git -C "$HOME/alter-src" rev-parse --verify "$ref^{commit}") ||
    ! git -C "$HOME/alter-src" checkout --detach "$sha" </dev/null ||
-   ! docker build -t "alter:${sha:0:12}" "$HOME/alter-src" </dev/null; then
+   ! docker build ${build_proxy:+--build-arg "HTTPS_PROXY=$build_proxy" --build-arg "HTTP_PROXY=$build_proxy"} \
+       -t "alter:${sha:0:12}" "$HOME/alter-src" </dev/null; then
   log '构建前或构建时失败，检查现有服务'
   if [[ $before != none ]] && healthy "$before"; then publish_result rolled_back "$before"
   else publish_result rollback_failed "$before"
