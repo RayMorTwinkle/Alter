@@ -12,7 +12,8 @@ if (($# != 2)); then
   exit 2
 fi
 pr=$1 sha=$2
-case ${ALTER_DEPLOY_TARGET:-local} in
+export ALTER_DEPLOY_TARGET=${ALTER_DEPLOY_TARGET:-sm}
+case $ALTER_DEPLOY_TARGET in
   local|sm) ;;
   *) printf '%s\n' 'ALTER_DEPLOY_TARGET 必须是 local 或 sm。' >&2; exit 2 ;;
 esac
@@ -37,4 +38,6 @@ if [[ -n $worktree ]]; then git worktree remove --force -- "$worktree"; fi
 git branch -D -- "$branch" 2>/dev/null || true
 git push -q origin --delete -- "$branch" 2>/dev/null || true
 
+# SM 部署从 origin/main 构建；本机 main 也跟上，部署脚本本身和本机节点用的是这份代码。
+if [[ $ALTER_DEPLOY_TARGET == sm ]]; then git pull -q --ff-only origin main; fi
 exec "$repo/scripts/deploy-detached.sh"
