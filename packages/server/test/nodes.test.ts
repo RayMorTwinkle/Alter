@@ -122,6 +122,42 @@ it("returns a clear alternative when runner requests a computer and none are pai
   expect(web.modelInputs.some(input => input.includes("还没有连接任何电脑，无法派到电脑上；可以不带 runner 在 Alter 里做"))).toBe(true);
 });
 
+it("uses an online cloud node only after every personal computer goes offline", async () => {
+  const web = await fixture();
+  const cloud = (await web.app.nodes.create("云端节点"))!;
+  const remote = await socket(web, cloud.token);
+  await remote.hello([], { nodeId: randomUUID(), cloud: true, capabilities: ["browser"], harnesses: [{ id: "pi", available: true }] });
+  expect(await web.app.nodes.all()).toContainEqual(expect.objectContaining({ id: cloud.id, online: true, cloud: true }));
+  expect((await web.app.nodes.all()).find(node => node.id === cloud.id)?.capabilities).toBeUndefined();
+  await expect(web.app.main.commit(tx => web.app.nodes.selectBrowser(tx, cloud.id), context)).rejects.toThrow("没有提供浏览器");
+
+  const laptop = await socket(web, web.created.token);
+  await laptop.hello();
+  await web.call("dispatch_task", { brief: "电脑可用", runner: {} });
+  expect(await laptop.take("task.start")).toMatchObject({ brief: "电脑可用" });
+  await web.call("dispatch_task", { brief: "电脑没有指定代理", runner: { harness: "pi" } });
+  expect(web.modelInputs.some(input => input.includes("没有在线的电脑提供 pi"))).toBe(true);
+  expect(remote.frames.some(m => m.type === "task.start")).toBe(false);
+
+  await laptop.close();
+  await expect.poll(async () => (await web.app.nodes.all()).find(node => node.id === web.created.id)?.online).toBe(false);
+  await web.call("dispatch_task", { brief: "电脑离线", runner: {} });
+  expect(await remote.take("task.start")).toMatchObject({ brief: "电脑离线", harness: "pi" });
+  const state = await web.state();
+  const task = state.tasks.find(t => t.brief === "电脑离线")!;
+  const reason = "落到云端节点（你的电脑都不在线）";
+  expect(task).toMatchObject({ status: "running", runner: { node: cloud.id, reason } });
+  expect(state.timeline.find(i => i.tool === "dispatch_task" && i.taskId === task.taskId)?.runner?.reason).toBe(reason);
+  expect(web.modelInputs.some(input => input.includes(reason))).toBe(true);
+
+  await remote.close();
+  await expect.poll(async () => (await web.app.nodes.all()).find(node => node.id === cloud.id)?.online).toBe(false);
+  await web.call("dispatch_task", { brief: "所有节点离线", runner: {} });
+  expect((await web.state()).tasks.find(t => t.brief === "所有节点离线")).toMatchObject({
+    status: "queued", runner: { node: web.created.id },
+  });
+}, 20_000);
+
 it("authenticates the instance token separately from browser login, binds the device and revokes live connections", async () => {
   vi.stubEnv("ALTER_USER_ID", "roommate");
   cleanup.push(() => { vi.unstubAllEnvs(); });

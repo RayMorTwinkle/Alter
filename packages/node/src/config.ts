@@ -10,6 +10,8 @@ export type Platform = Hello["platform"];
 export type Config = { nodeId: string; name: string; server: string; token: string; roots: string[]; models?: Partial<Record<HarnessId, string>>;
   paths?: Partial<Record<HarnessId, string>> };
 
+const cloudRoot = "/work";
+
 export function configDir(platform = process.platform, home = homedir(), appData = process.env.APPDATA) {
   // Lets one computer run a second node (or a smoke test) without touching the real pairing.
   if (process.env.ALTER_NODE_HOME) return path.resolve(process.env.ALTER_NODE_HOME);
@@ -51,7 +53,7 @@ export function lock(dir: string, name: string) {
   return () => db.close();
 }
 
-export function loadConfig(dir: string): Config {
+export function loadConfig(dir: string, env = process.env): Config {
   const file = path.join(dir, "config.json");
   if (!existsSync(file)) throw new Error("请先运行 alter-node pair");
   const text = readFileSync(file, "utf8");
@@ -61,7 +63,9 @@ export function loadConfig(dir: string): Config {
       typeof c.token === "string" && parseNodeToken(c.token) && Array.isArray(c.roots) &&
       [c.models, c.paths].every(map => map === undefined || (map !== null && typeof map === "object" && !Array.isArray(map) &&
         Object.values(map).every(value => typeof value === "string" && value.trim()))) &&
-      c.roots.every((r: unknown) => typeof r === "string" && path.isAbsolute(r))) return c;
+      c.roots.every((r: unknown) => typeof r === "string" && path.isAbsolute(r))) {
+      return env.ALTER_NODE_CLOUD === "1" ? { ...c, roots: [cloudRoot] } : c;
+    }
   } catch { /* JSON parser errors can quote a fragment of the token. */ }
   throw new Error("config.json 格式无效");
 }
@@ -109,16 +113,32 @@ export function serverOrigin(server: string) {
   return url.origin;
 }
 
+export function loadRunConfig(dir: string, env = process.env): Config {
+  const { ALTER_NODE_SERVER: server, ALTER_NODE_TOKEN: token } = env;
+  const cloud = env.ALTER_NODE_CLOUD === "1";
+  const file = path.join(dir, "config.json");
+  const config = !existsSync(file) && server && token
+    ? savePairing(dir, server, token, cloud ? "云端节点" : undefined, undefined, undefined, { cloud })
+    : loadConfig(dir, env);
+  return cloud ? { ...config, roots: [cloudRoot] } : config;
+}
+
 export function pair(dir: string, server: string, token: string, name?: string, roots?: string[], sessionToken?: string) {
+  return savePairing(dir, server, token, name, roots, sessionToken);
+}
+
+function savePairing(dir: string, server: string, token: string, name?: string, roots?: string[], sessionToken?: string, bootstrap?: { cloud: boolean }) {
   const release = lock(dir, "config");
   try {
-    if (!parseNodeToken(token) || /[^\x21-\x7e]/.test(token)) throw new Error("token 格式无效");
-    const origin = serverOrigin(server), file = path.join(dir, "config.json");
+    const file = path.join(dir, "config.json");
     const old = existsSync(file) ? loadConfig(dir) : undefined;
+    if (bootstrap && old) return old;
+    if (!parseNodeToken(token) || /[^\x21-\x7e]/.test(token)) throw new Error("token 格式无效");
+    const origin = serverOrigin(server);
     if (old && (old.server !== origin || parseNodeToken(old.token)?.userId !== parseNodeToken(token)?.userId))
       throw new Error("此目录已与其他网关或用户配对");
     const config = { models: old?.models, paths: old?.paths, server: origin, token, nodeId: old?.nodeId ?? randomUUID(), name: name || old?.name || hostname(),
-      roots: roots ? directories(roots) : old?.roots ?? [] };
+      roots: bootstrap?.cloud ? [cloudRoot] : roots ? directories(roots) : old?.roots ?? [] };
     saveConfig(dir, config);
     if (sessionToken !== undefined) {
       try { atomicWrite(path.join(dir, "session"), sessionToken, true); }

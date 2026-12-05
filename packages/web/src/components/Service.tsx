@@ -8,10 +8,10 @@ async function waitForRestart() {
   await new Promise(r => setTimeout(r, 2000));
   for (let i = 0; i < 30; i++) {
     try {
-      await fetch("/api/service", { credentials: "same-origin" });
-      location.reload();
-      return;
-    } catch { await new Promise(r => setTimeout(r, 1000)); }
+      const response = await fetch("/api/service", { credentials: "same-origin", cache: "no-store" });
+      if (response.ok || response.status === 401) { location.reload(); return; }
+    } catch { /* Brain is still restarting. */ }
+    await new Promise(r => setTimeout(r, 1000));
   }
 }
 
@@ -30,13 +30,23 @@ export function Service() {
       if (flag !== "preventSleep") { setRestarting(true); void waitForRestart(); }
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
   }
+  async function restart() {
+    setError("");
+    setRestarting(true);
+    try { await api.restartService(); await waitForRestart(); }
+    catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+    finally { setRestarting(false); }
+  }
   const flags = ["autostart", "keepAlive", "preventSleep"] as const;
   const help = { autostart: t.autostartHelp, keepAlive: t.keepAliveHelp, preventSleep: t.preventSleepHelp };
 
   return (
     <section className="settings-block">
       <h3>{t.title}</h3>
-      {!state.supported ? <p className="settings-hint">{t.unsupported}</p> : <>
+      {state.runtime === "container" ? <>
+        <button className="text-btn" disabled={restarting || !state.supported} onClick={() => void restart()}>{t.restartBrain}</button>
+        <p className="settings-hint">{restarting ? t.restarting : t.containerManaged}</p>
+      </> : !state.supported ? <p className="settings-hint">{t.unsupported}</p> : <>
         {flags.map(flag => (
           <label key={flag} className="field toggle-field">
             <input type="checkbox" checked={state[flag]} disabled={restarting} onChange={e => void toggle(flag, e.target.checked)} />

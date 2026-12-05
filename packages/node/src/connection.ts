@@ -4,7 +4,7 @@ import { serveAdapterCli } from "./adapter-cli.ts";
 import path from "node:path";
 import WebSocket from "ws";
 import { browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, type BrowserCall, type HubMessage, type NodeMessage } from "@alter/node-protocol";
-import { atomicWrite, loadConfig, lock, type Platform } from "./config.ts";
+import { atomicWrite, loadRunConfig, lock, type Platform } from "./config.ts";
 import type { Detected } from "./spawn.ts";
 import { listSessions } from "./sessions.ts";
 import { Tasks } from "./tasks.ts";
@@ -33,6 +33,7 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
   const requests = new Set<Promise<void>>();
   const shutdown = new AbortController();
   const egoRunner = options.egoRunner ?? runEgo;
+  const cloud = process.env.ALTER_NODE_CLOUD === "1";
   let tasks: Tasks;
   let adapters: ReturnType<typeof nodeAdapters>;
   let localCli: Promise<() => void>;
@@ -56,7 +57,7 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
     return done.promise;
   }
   function connect() {
-    const config = loadConfig(dir);
+    const config = loadRunConfig(dir);
     const url = new URL(connectPath, config.server);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     status("正在连接");
@@ -75,11 +76,12 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
     ws.on("open", () => {
       heartbeat();
       const signal = AbortSignal.any([shutdown.signal, disconnected.signal]);
-      void probeEgo(egoRunner, signal).then(available => {
+      const browser = cloud ? Promise.resolve(false) : probeEgo(egoRunner, signal);
+      void browser.then(available => {
         if (signal.aborted) return;
         browserAvailable = available;
         send({ type: "hello", protocol: protocolVersion, nodeId: config.nodeId, name: config.name, platform: process.platform as Platform,
-          ...(supportsAdapters && { adapters: adapters.list() }), ...(available && { capabilities: ["browser"] }),
+          ...(cloud && { cloud: true }), ...(supportsAdapters && { adapters: adapters.list() }), ...(available && { capabilities: ["browser"] }),
           nodeVersion: process.version, roots: config.roots, tasks: tasks.box.tasks(),
           harnesses: harnesses.map(({ executable: _, ...h }) => ({ ...h, model: config.models?.[h.id] })) });
       });

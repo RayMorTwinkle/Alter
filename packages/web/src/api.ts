@@ -124,6 +124,7 @@ export const api = {
   revokeAlwaysAllowed: (capability: string) =>
     request<AlwaysAllowedCapabilities>("/api/settings/always-allowed/" + encodeURIComponent(capability), { method: "DELETE" }),
   updateService: (patch: Partial<Record<ServiceFlag, boolean>>) => request<ServiceState>("/api/service", { method: "PUT", body: patch }),
+  restartService: () => request<void>("/api/service/restart", { body: {} }),
   approvalStats: () => request<ApprovalStats>("/api/approvals/stats"),
   heartbeat: () => request<HeartbeatView>("/api/heartbeat"),
   runHeartbeat: () => request<unknown>("/api/heartbeat/run", { body: {} }),

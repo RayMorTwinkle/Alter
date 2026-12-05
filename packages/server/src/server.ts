@@ -133,6 +133,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     res.setHeader("X-Content-Type-Options", "nosniff");
     const path = requestPath(req.url ?? "/");
     const method = req.method;
+    if (method === "GET" && path === "/healthz") return res.writeHead(200).end();
     const trusted = trustedGateway(req);
     if (gatewayMode && !trusted) throw new HttpError(401, "Gateway authentication required");
     if (gatewayMode && (path === "/api/login" || path === "/api/logout")) throw new HttpError(404, "Unknown endpoint");
@@ -147,6 +148,15 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       const token = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization ?? "")?.[1];
       if (!token || !await app.nodes.authenticate(token)) throw new HttpError(401, "Unauthorized node");
       return res.writeHead(204).end();
+    }
+    if (path === "/api/internal/cloud-node") {
+      if (!trusted) throw new HttpError(401, "Gateway authentication required");
+      if (method !== "POST") throw new HttpError(405, "Method not allowed");
+      const { name } = await body(req);
+      if (typeof name !== "string" || !name.trim() || name.length > 128 || /[\x00-\x1f\x7f]/.test(name)) throw new HttpError(400, "Invalid node name");
+      const created = await app.nodes.create(name.trim(), true);
+      if (!created) throw new HttpError(409, "Node name already exists");
+      return json(res, 201, created);
     }
     const route = extensions().flatMap(web => web.routes ?? []).find(r =>
       r.method === method && (typeof r.path === "string" ? r.path === path : r.path.test(path)));
@@ -220,6 +230,13 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     } else if (method === "GET" && path === "/api/service") {
       return json(res, 200, service?.state() ?? { supported: false, managed: false, autostart: false, keepAlive: false,
         preventSleep: false, restrictedCapabilities: RESTRICTED_HOST_CAPABILITIES });
+    } else if (method === "POST" && path === "/api/service/restart") {
+      if (!service?.restart) throw new HttpError(409, "Container runtime required");
+      const restart = service.restart();
+      res.writeHead(204).end();
+      await finished(res, { cleanup: true });
+      restart();
+      return;
     } else if (method === "PUT" && path === "/api/service") {
       const change = service!.update(await body(req));
       json(res, 200, change.state);

@@ -1,0 +1,13 @@
+.git
+.github
+.agents
+.codex
+.aws
+.env*
+**/.env*
+data
+**/data
+node_modules
+**/node_modules
+**/dist
+**/.DS_Store

@@ -55,6 +55,7 @@ export type BrowserResult = { type: "browser.result"; callId: string } &
 export type Hello = {
   adapters?: NodeAdapterSummary[];
   capabilities?: string[];
+  cloud?: boolean;
   type: "hello"; protocol: number; nodeId: string; name: string;
   platform: "darwin" | "win32" | "linux"; nodeVersion: string; harnesses: Harness[];
   /** Workspace roots the user allowed this node to work in. */

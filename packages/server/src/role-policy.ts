@@ -11,7 +11,7 @@ export function hostPolicy(env = process.env) {
     const [, api, resource, plugin] = path.split("/");
     if (!restricted || api !== "api") return true;
     if (resource === "plugins" && plugin) return allowsPlugin(plugin);
-    if (path === "/api/service") return method === "GET";
+    if (resource === "service") return path === "/api/service" && method === "GET";
     return resource !== "adapters" && resource !== "ext-plugins" && resource !== "feishu";
   }
   return { restricted, allowsPlugin, allowsRoute };

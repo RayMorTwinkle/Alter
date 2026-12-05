@@ -11,6 +11,18 @@ import { openService, type ServiceOptions } from "../src/service.ts";
 import { cleanup, setup } from "./web-fixture.ts";
 
 const label = "top.raymor.alter";
+
+it("restarts the container Brain through its supervisor without changing launchd settings", async () => {
+  const notifyRestart = vi.fn();
+  const spawn = vi.fn();
+  const web = await setup(undefined, false, undefined, undefined, undefined, { env: { ALTER_RUNTIME: "container" }, notifyRestart, spawn });
+  expect((await web.post("/api/service/restart", {})).status).toBe(401);
+  await web.login();
+  expect(await (await web.read("/api/service")).json()).toMatchObject({ supported: true, managed: true, runtime: "container" });
+  expect((await web.post("/api/service/restart", {})).status).toBe(204);
+  await expect.poll(() => notifyRestart.mock.calls.length).toBe(1);
+  expect(spawn).not.toHaveBeenCalled();
+});
 async function fixture(managed = false, listening = true) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "alter-service-")));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
