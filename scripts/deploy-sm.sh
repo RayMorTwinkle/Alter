@@ -92,6 +92,20 @@ publish_result() {
     "$at" "$deploy_id" "$at" "$1" "$before" "$2" | tee -a "$logfile"
 }
 
+# The image is built as root under umask 077 (set above for secrets), but the container runs as UID 1000:
+# checkout files must stay world-readable or Node cannot read package.json files inside the image.
+# Builds also leave cache behind; on a 40 GB disk shared with other services it filled the disk once.
+ensure_space() {
+  local free
+  free=$(df -Pk / | awk 'NR == 2 {print $4}')
+  if ((free < 4 * 1024 * 1024)); then
+    log "磁盘剩余 $((free / 1024)) MB，清理构建缓存"
+    docker builder prune -f </dev/null >/dev/null || return 1
+    free=$(df -Pk / | awk 'NR == 2 {print $4}')
+  fi
+  if ((free < 3 * 1024 * 1024)); then log "磁盘剩余 $((free / 1024)) MB，不足 3 GB，放弃构建"; return 1; fi
+}
+
 prune_images() {
   local tag kept=0
   local current=$1 tags
@@ -117,7 +131,9 @@ before=$(current_tag) || {
 log "开始部署 ${ref}（部署前 ${before}）"
 if ! fetch_source ||
    ! sha=$(git -C "$HOME/alter-src" rev-parse --verify "$ref^{commit}") ||
-   ! git -C "$HOME/alter-src" checkout --detach "$sha" </dev/null ||
+   ! (umask 022 && git -C "$HOME/alter-src" checkout --detach "$sha" </dev/null) ||
+   ! chmod -R a+rX -- "$HOME/alter-src/packages" "$HOME/alter-src/scripts" "$HOME/alter-src/skills" ||
+   ! ensure_space ||
    ! docker build ${build_proxy:+--build-arg "HTTPS_PROXY=$build_proxy" --build-arg "HTTP_PROXY=$build_proxy"} \
        -t "alter:${sha:0:12}" "$HOME/alter-src" </dev/null; then
   log '构建前或构建时失败，检查现有服务'
@@ -132,6 +148,7 @@ log "构建完成 alter:$tag"
 if compose "$tag" up -d </dev/null && healthy "$tag"; then
   publish_result success "$tag"
   prune_images "$tag" || log '清理旧镜像失败'
+  docker builder prune -f </dev/null >/dev/null || log '清理构建缓存失败'
 else
   log "恢复部署前镜像 $before"
   if [[ $before != none ]] && compose "$before" up -d </dev/null && healthy "$before"; then
