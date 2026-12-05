@@ -66,7 +66,7 @@ export async function openGateway(env: NodeJS.ProcessEnv) {
 }
 
 if (import.meta.main) {
-  if (process.env.ALTER_RUNTIME !== "container") loadRepoEnv();
+  if (process.env.ALTER_RUNTIME !== "container" && process.env.ALTER_RUNTIME !== "development") loadRepoEnv();
   const web = await openGateway(process.env);
   console.log("Alter gateway listening on", web.server.address());
   await Promise.race([once(process, "SIGINT"), once(process, "SIGTERM")]);

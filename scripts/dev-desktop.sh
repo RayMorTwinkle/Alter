@@ -1,0 +1,275 @@
+#!/bin/bash
+set -euo pipefail
+set +x
+umask 077
+
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+state="$HOME/Library/Caches/alter-dev"
+lock="$state.lock"
+label=org.alter.node.devtest
+helper="gui/$UID/$label"
+origin=http://127.0.0.1:4390
+electron="$state/Electron.app/Contents/MacOS/Electron"
+gateway="$repo/packages/gateway/src/main.ts"
+user=devuser
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+usage() { fail '用法：scripts/dev-desktop.sh up [--user admin|devuser] | down [--wipe] | status'; }
+
+command=${1:-}
+case $command in
+  up)
+    if (($# == 3)) && [[ $2 == --user && ( $3 == admin || $3 == devuser ) ]]; then user=$3
+    elif (($# != 1)); then usage
+    fi ;;
+  down) if (($# > 2)) || { (($# == 2)) && [[ $2 != --wipe ]]; }; then usage; fi ;;
+  status) (($# == 1)) || usage ;;
+  *) usage ;;
+esac
+[[ $(uname -s) == Darwin ]] || fail '开发版桌面环境仅支持 macOS。'
+for dir in "$state" "$state"/{node,gateway,users,Electron.app,dist,build,workspace}; do
+  [[ ! -L $dir ]] || fail "开发缓存目录不能是符号链接：$dir"
+done
+
+running_pid() {
+  local pid workdir files
+  [[ -r $state/$1.pid ]] || return 1
+  { IFS= read -r pid && IFS= read -r workdir; } 2>/dev/null <"$state/$1.pid" || return 1
+  [[ $pid =~ ^[1-9][0-9]*$ && -n $workdir ]] || return 1
+  # A reused PID won't have this run's private working directory.
+  files=$(lsof -a -u "$UID" -p "$pid" -d cwd -Fn 2>/dev/null) || return 1
+  [[ $files == *$'\n'"n$workdir" ]] || return 1
+  printf '%s\n' "$pid"
+}
+
+record_pid() {
+  printf '%s\n' "$2" "$workdir" >"$state/$1.pid"
+}
+
+gateway_ready() {
+  local pid
+  pid=$(running_pid gateway) &&
+    lsof -a -p "$pid" -iTCP:4390 -sTCP:LISTEN -t >/dev/null 2>&1 &&
+    curl -q --noproxy '*' --max-time 2 -fsS "$origin/healthz" >/dev/null 2>&1
+}
+
+helper_pid() {
+  /bin/launchctl print "$helper" 2>/dev/null | awk '$1 == "pid" && $2 == "=" { print $3 }'
+}
+
+status() {
+  local pid login
+  if gateway_ready; then printf '网关：运行中（%s）\n' "$origin"
+  elif running_pid gateway >/dev/null; then printf '网关：进程运行中，端口尚未就绪\n'
+  else printf '网关：未运行\n'
+  fi
+  if pid=$(running_pid app); then
+    printf 'App：运行中（PID %s）\n' "$pid"
+    login=$(cat "$state/node/desktop-dev-user" 2>/dev/null) || login=未登录
+  else
+    printf 'App：未运行\n'
+    login=未登录
+  fi
+  if pid=$(helper_pid) && [[ -n $pid ]]; then printf 'helper：运行中（PID %s）\n' "$pid"
+  else printf 'helper：未运行\n'
+  fi
+  printf '登录账号：%s\n' "$login"
+}
+
+stop_process() {
+  local pid i
+  if pid=$(running_pid "$1"); then
+    kill -TERM "$pid" 2>/dev/null || true
+    for ((i=0; i<100; i++)); do
+      running_pid "$1" >/dev/null || break
+      sleep 0.2
+    done
+    if running_pid "$1" >/dev/null; then
+      printf '等待 %s（PID %s）退出超时。\n' "$1" "$pid" >&2
+      return 1
+    fi
+  fi
+  rm -f -- "$state/$1.pid"
+}
+
+down() {
+  local i run_dir failed=0
+  stop_process app || failed=1
+  if /bin/launchctl print "$helper" >/dev/null 2>&1; then
+    /bin/launchctl bootout "$helper" >/dev/null 2>&1 || true
+    for ((i=0; i<50; i++)); do
+      /bin/launchctl print "$helper" >/dev/null 2>&1 || break
+      sleep 0.1
+    done
+    if /bin/launchctl print "$helper" >/dev/null 2>&1; then
+      printf '无法卸载开发 helper（%s）。\n' "$helper" >&2
+      failed=1
+    fi
+  fi
+  # The gateway handles SIGTERM and waits for its managed Brain processes.
+  stop_process gateway || failed=1
+  rm -f -- "$state/node/desktop-dev-user" || failed=1
+  if ((failed == 0)); then
+    for run_dir in "$state"/run.*; do rmdir -- "$run_dir" 2>/dev/null || true; done
+  fi
+  return "$failed"
+}
+
+provision_accounts() {
+  node --input-type=module - "$state" "$origin" <<'JS'
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const [state, origin] = process.argv.slice(2);
+async function request(action, route, body, cookie) {
+  const headers = cookie ? { cookie } : {};
+  if (body !== undefined) headers["content-type"] = "application/json";
+  let response;
+  try {
+    response = await fetch(origin + route, { method: body === undefined ? "GET" : "POST", headers,
+      body: JSON.stringify(body), signal: AbortSignal.timeout(20_000), redirect: "error" });
+  } catch { throw new Error(`${action}失败（无法连接本地网关或请求超时）`); }
+  if (!response.ok) throw new Error(`${action}失败（HTTP ${response.status}）`);
+  return response;
+}
+const password = username => readFileSync(join(state, username + ".password"), "utf8").trim();
+async function logIn(username) {
+  const response = await request(`登录 ${username}`, "/gateway/login", { username, password: password(username) });
+  return response.headers.getSetCookie()[0].split(";")[0];
+}
+try {
+  const admin = await logIn("admin");
+  const users = await (await request("查询测试账号", "/gateway/admin/users", undefined, admin)).json();
+  if (!users.some(user => user.username === "devuser")) {
+    const { code } = await (await request("创建邀请码", "/gateway/admin/invites", {}, admin)).json();
+    await request("注册 devuser", "/gateway/register", { username: "devuser", password: password("devuser"), invite: code });
+  }
+  const devuser = await logIn("devuser");
+  for (const [username, cookie] of Object.entries({ admin, devuser })) {
+    await request(`加载 ${username} 的应用页`, "/app", undefined, cookie);
+    await request(`退出 ${username} 的验证会话`, "/gateway/logout", {}, cookie);
+  }
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}
+JS
+}
+
+if [[ $command == status ]]; then status; exit 0; fi
+mkdir -p -- "${state%/*}" || fail "无法创建开发缓存的上级目录：${state%/*}"
+shlock -p "$$" -f "$lock" || fail '无法取得开发环境锁，请检查是否正在执行 up 或 down，或是否有缓存目录写入权限。'
+starting=false
+stage='停止上一次的开发环境'
+trap 'rc=$?; if ((rc)) && "$starting"; then down || true; fi; rm -f -- "$lock"; exit "$rc"' EXIT
+trap 'printf "%s失败（退出码 %s）。状态和日志目录：%s\n" "$stage" "$?" "$state" >&2' ERR
+trap 'fail "已中断：$stage。"' INT TERM
+
+down
+if [[ $command == down ]]; then
+  if [[ ${2:-} == --wipe ]]; then
+    stage='清理开发缓存'
+    rm -rf -- "$state"
+  fi
+  status
+  exit 0
+fi
+
+stage='检查 Node.js、pnpm 和本地端口'
+unset NODE_OPTIONS NODE_USE_ENV_PROXY ELECTRON_RUN_AS_NODE ELECTRON_OVERRIDE_DIST_PATH
+[[ $(node -p 'process.versions.node.split(".")[0]') == 24 ]] || fail '请先切换到仓库要求的 Node.js 24。'
+command -v pnpm >/dev/null || fail '找不到 pnpm，请先安装仓库依赖。'
+for port in 4390 4391 4392; do
+  if lsof -nP -iTCP:"$port" -sTCP:LISTEN -t >/dev/null 2>&1; then
+    fail "端口 $port 已被占用，请先释放端口再启动开发环境。"
+  fi
+done
+# Inherit model settings only. Production paths, launch settings and connector credentials stay out.
+for key in ${!ALTER_@}; do
+  case $key in
+    ALTER_LLM_BASE_URL|ALTER_LLM_API_KEY|ALTER_MAIN_MODEL|ALTER_TASK_MODEL|ALTER_MAIN_THINKING|ALTER_TASK_THINKING|ALTER_FIRST_TOKEN_TIMEOUT_MS|ALTER_APPROVAL_MODEL) ;;
+    *) unset "$key" ;;
+  esac
+done
+for key in ${!FEISHU_@} ${!LARK_@} ${!MAIL_@} ${!IMAP_@} ${!SMTP_@}; do unset "$key"; done
+export ALTER_RUNTIME=development
+for key in ALTER_LLM_BASE_URL ALTER_LLM_API_KEY ALTER_MAIN_MODEL ALTER_TASK_MODEL; do
+  [[ -n ${!key:-} ]] || fail "缺少模型配置 $key，请先在调用脚本的子 shell 导出模型配置。"
+done
+
+stage='构建 Web 和桌面端'
+cd -- "$repo"
+pnpm -C packages/web build
+pnpm -C packages/desktop build
+
+stage='初始化开发缓存和密码'
+mkdir -p -- "$state/node"
+chmod 700 "$state"
+for account in admin devuser; do
+  file="$state/$account.password"
+  [[ ! -L $file && ( ! -e $file || -f $file ) ]] || fail "密码路径必须是普通文件：$file"
+  if [[ ! -e $file ]]; then touch "$file"; fi
+  chmod 600 "$file"
+  if [[ ! -s $file ]]; then openssl rand -hex 32 >"$file"; fi
+done
+if [[ ! -e $state/node/desktop.json ]]; then
+  printf '%s\n' '{"autostart":false,"keepAlive":true,"onboarded":true}' >"$state/node/desktop.json"
+fi
+if [[ ! -e $state/node/config.json && ! -e $state/node/desktop-roots.json ]]; then
+  mkdir -p -- "$state/workspace"
+  node -e 'console.log(JSON.stringify([process.argv[1]]))' "$state/workspace" >"$state/node/desktop-roots.json"
+fi
+
+stage='启动开发网关'
+cd -- "$(mktemp -d "$state/run.XXXXXX")"
+workdir=$(pwd -P)
+starting=true
+(
+  export ALTER_GATEWAY_HOST=127.0.0.1 ALTER_GATEWAY_PORT=4390 ALTER_GATEWAY_DATA="$state/gateway"
+  export ALTER_ADMIN_INSTANCE=http://127.0.0.1:4391 ALTER_INSTANCE_BASE_PORT=4392
+  export ALTER_WEB_PASSWORD="$(cat "$state/admin.password")" ALTER_HEARTBEAT=off ALTER_BROWSER=node
+  exec /usr/bin/nohup node "$gateway"
+) </dev/null >"$state/gateway.log" 2>&1 &
+record_pid gateway "$!"
+for ((i=0; i<100; i++)); do
+  gateway_ready && break
+  running_pid gateway >/dev/null || break
+  sleep 0.2
+done
+gateway_ready || fail "开发网关未能监听 4390，请查看 $state/gateway.log。"
+
+stage='准备测试账号和实例'
+provision_accounts || fail "测试账号或实例未就绪，请查看 $state/gateway.log。"
+printf '网关已就绪，admin 和 devuser 均可登录。\n'
+
+stage='准备 Electron 和复制桌面资源'
+electron_source="$repo/packages/desktop/node_modules/electron"
+if [[ ! -x $electron_source/dist/Electron.app/Contents/MacOS/Electron ]]; then
+  node "$electron_source/install.js"
+fi
+rsync -a --delete "$electron_source/dist/Electron.app/" "$state/Electron.app/"
+rsync -a --delete "$repo/packages/desktop/dist/" "$state/dist/"
+rsync -a "$repo/packages/desktop/package.json" "$state/"
+mkdir -p -- "$state/build"
+rsync -a "$repo/packages/desktop/build"/trayTemplate*.png "$state/build/"
+printf '桌面资源已复制到 %s。\n' "$state"
+
+stage='启动开发 App'
+(
+  unset ALTER_LLM_BASE_URL ALTER_LLM_API_KEY ALTER_MAIN_MODEL ALTER_TASK_MODEL ALTER_MAIN_THINKING ALTER_TASK_THINKING ALTER_FIRST_TOKEN_TIMEOUT_MS ALTER_APPROVAL_MODEL
+  export ALTER_DESKTOP_LABEL="$label" ALTER_NODE_HOME="$state/node" ALTER_DESKTOP_SERVER="$origin" ALTER_DESKTOP_UPDATES=off
+  export ALTER_DESKTOP_DEV_LOGIN="$user:$state/$user.password" npm_config_cache="$state/npm-cache"
+  exec /usr/bin/nohup "$electron" "$state" --no-proxy-server
+) </dev/null >"$state/app.log" 2>&1 &
+record_pid app "$!"
+for ((i=0; i<200; i++)); do
+  running_pid app >/dev/null || break
+  if [[ -s $state/node/desktop-dev-user ]] && pid=$(helper_pid) && [[ -n $pid ]] &&
+    node -e 'try { const s = require(process.argv[1]); if (s.pid === +process.argv[2] && s.state === "在线") process.exit(0) } catch {} process.exit(1)' "$state/node/status.json" "$pid"; then
+    starting=false
+    status
+    exit 0
+  fi
+  sleep 0.25
+done
+fail "开发 App 未能完成登录或配对，请查看 $state/app.log 和 $state/node/node.log。"

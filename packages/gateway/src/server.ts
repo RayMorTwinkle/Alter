@@ -242,7 +242,9 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     if (match?.[2] && method === "POST") {
       const user = accounts.find(match[1]!);
       if (!user) throw new HttpError(404, "Unknown user");
-      if (!user.port || user.disabled || user.brain === "local") throw new HttpError(409, "Instance cannot be restarted");
+      if ((user.port === null && options.env.ALTER_RUNTIME !== "development") || user.disabled || user.brain === "local") {
+        throw new HttpError(409, "Instance cannot be restarted");
+      }
       await instances.stop(user.id);
       accounts.checkAdmin(token);
       await instances.ready(accounts.find(user.id)!);

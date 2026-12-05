@@ -5,6 +5,7 @@ const api = process.env.ALTER_API ?? "http://127.0.0.1:4317";
 
 export default defineConfig({
   plugins: [react()],
+  envDir: process.env.ALTER_RUNTIME === "development" ? false : undefined,
   // Point ALTER_API at the gateway (http://127.0.0.1:4300) to develop against accounts and pairing too.
   server: { port: 5173, proxy: { "/api": { target: api, changeOrigin: false }, "/gateway": { target: api, changeOrigin: false } } },
   build: { outDir: "dist", emptyOutDir: true },

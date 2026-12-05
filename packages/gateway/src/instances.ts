@@ -36,6 +36,7 @@ export function manageInstances(options: InstanceOptions) {
   const relays = new Map<string, { relay: ReturnType<typeof relayServer>; secret: string }>();
   const transitions = new Set<string>();
   let closing = false;
+  const managed = (user: User) => user.port !== null || options.env.ALTER_RUNTIME === "development";
   function target(user: User): Target {
     if (user.port === null) return { port: options.adminPort, secret: options.secret };
     return { port: user.port, secret: createHmac("sha256", options.secret).update(user.id).digest("hex") };
@@ -44,13 +45,16 @@ export function manageInstances(options: InstanceOptions) {
     const started = Date.now();
     slot.status = "starting";
     const browser = options.env.ALTER_BROWSER === "off" || options.env.ALTER_BROWSER === "local" ? "off" : "node";
+    const instance = target(user);
     const env: NodeJS.ProcessEnv = instanceSettings(options.env, user, browser, `http://127.0.0.1:${options.gatewayPort}${modelProxyPath}`);
     for (const key of Object.keys(env)) {
       if (/^ALTER_(FEISHU_|MAIL_|ADMIN_|WEB_PASSWORD$)/.test(key)) env[key] = "";
     }
     Object.assign(env, { ALTER_DATA_DIR: join(options.usersDir, user.id),
-      ALTER_WEB_HOST: "127.0.0.1", ALTER_WEB_PORT: String(user.port), ALTER_GATEWAY_SECRET: target(user).secret,
+      ALTER_WEB_HOST: "127.0.0.1", ALTER_WEB_PORT: String(instance.port), ALTER_GATEWAY_SECRET: instance.secret,
       ALTER_LLM_API_KEY: instanceModelToken(options.secret, user.id) });
+    if (user.port === null) Object.assign(env, { ALTER_ROLE: "admin", ALTER_LLM_BASE_URL: options.env.ALTER_LLM_BASE_URL,
+      ALTER_LLM_API_KEY: options.env.ALTER_LLM_API_KEY });
     const child = fork(options.entry ?? join(repoRoot, "packages/server/src/main.ts"), [], {
       execArgv: [], cwd: repoRoot, env, stdio: ["ignore", "inherit", "inherit", "ipc"],
     });
@@ -76,7 +80,7 @@ export function manageInstances(options: InstanceOptions) {
   }
   function start(user: User) {
     if (closing || user.disabled) throw new HttpError(503, "Instance unavailable");
-    if (user.port === null || user.brain === "local" || transitions.has(user.id)) return;
+    if (!managed(user) || user.brain === "local" || transitions.has(user.id)) return;
     let slot = slots.get(user.id);
     if (!slot) {
       slot = { status: "starting", failures: 0 };
@@ -133,7 +137,7 @@ export function manageInstances(options: InstanceOptions) {
     async info(user: User) {
       if (user.brain === "local") return { port: user.port, status: relays.has(user.id) ? "running" : "unavailable", rss: null, managed: false };
       const { port, secret } = target(user);
-      let status = user.port === null ? "external" : slots.get(user.id)?.status ?? "stopped";
+      let status = managed(user) ? slots.get(user.id)?.status ?? "stopped" : "external";
       let rss: number | null = null;
       if (status === "running" || status === "external") {
         try {
@@ -147,7 +151,7 @@ export function manageInstances(options: InstanceOptions) {
           status = "running";
         } catch { status = "unavailable"; }
       }
-      return { port, status, rss, managed: user.port !== null };
+      return { port, status, rss, managed: managed(user) };
     },
     async close() { closing = true; for (const id of relays.keys()) disconnectRelay(id); await Promise.all([...slots.keys()].map(stop)); },
   };
