@@ -74,7 +74,8 @@ function Field({ field, value, draft, onChange }: {
 function PluginCard({ plugin, onChanged, extra }: { plugin: PluginView; onChanged: (view: PluginView) => void; extra?: ReactNode }) {
   const all = useT();
   const t = all.settings;
-  const [open, setOpen] = useState(plugin.status.state === "needs-config" || plugin.status.state === "error");
+  // Cards start closed; the state badge tells which one needs attention.
+  const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

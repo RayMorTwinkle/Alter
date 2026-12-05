@@ -14,6 +14,7 @@ export type State = Snapshot & {
 
 export type Action =
   | { type: "snapshot"; snapshot: Snapshot }
+  | { [K in HistoryKind]: { type: "older"; kind: K; items: HistoryItems[K][]; more?: string } }[HistoryKind]
   | { type: "timeline"; item: TimelineItem }
   | { type: "delta"; id: string; text: string }
   | { type: "tasks"; tasks: Task[] }
@@ -68,6 +69,10 @@ export function reduce(state: State, action: Action): State {
   switch (action.type) {
     case "snapshot":
       return { ...state, ...action.snapshot, more: action.snapshot.more, timeline: [...action.snapshot.timeline].sort(byTime), draft: null };
+    case "older": {
+      const list = (state[action.kind] ?? []) as HistoryItem[];
+      return { ...state, [action.kind]: mergeOlder(list, action.items as HistoryItem[]), more: { ...state.more, [action.kind]: action.more } };
+    }
     case "timeline": {
       const draft = state.draft?.id === action.item.id ? null : state.draft;
       return { ...state, timeline: upsert(state.timeline, action.item), draft };

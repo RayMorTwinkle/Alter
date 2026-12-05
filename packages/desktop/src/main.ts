@@ -69,6 +69,16 @@ async function claim(code: string) {
   pair(dir, result.server || server(), result.nodeToken, result.name || computer, roots);
   rmSync(path.join(dir, "desktop-roots.json"), { force: true });
   await startNode(helper(), loadOptions(dir));
+  // A first sign-in pairs after startup, so the built-in pi check has to run here too.
+  ensurePi();
+}
+
+// Installs the built-in pi in the background when this paired computer lacks a working one.
+function ensurePi() {
+  void installPiOnStartup(dir, paired(), {
+    tools, program: process.execPath, npmCli: resource("npm", "bin", "npm-cli.js"),
+    refresh: async () => { if (paired()) await startNode(helper(), loadOptions(dir), true); },
+  });
 }
 
 let pairing: Promise<void> | undefined;
@@ -90,6 +100,7 @@ async function signInForDevelopment({ username, passwordFile }: NonNullable<Retu
     unpair(dir);
   }
   await ensureNode();
+  ensurePi();
 }
 
 // Bridge calls are honoured only from the configured server's pages.
@@ -329,10 +340,7 @@ app.whenReady().then(async () => {
   if (developmentLogin) await signInForDevelopment(developmentLogin);
   else {
     await startPairedNode().catch(error => console.error("启动节点或记录 App 版本失败", error));
-    void installPiOnStartup(dir, paired(), {
-      tools, program: process.execPath, npmCli: resource("npm", "bin", "npm-cli.js"),
-      refresh: async () => { if (paired()) await startNode(helper(), loadOptions(dir), true); },
-    });
+    ensurePi();
   }
   if (process.platform === "darwin") {
     Menu.setApplicationMenu(Menu.buildFromTemplate([

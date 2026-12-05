@@ -104,7 +104,7 @@ export async function installHarness(input: unknown, options: InstallOptions) {
 }
 
 export async function installPiOnStartup(nodeHome: string, config: Config | undefined, options: Omit<InstallOptions, "progress">) {
-  if (!config) return;
+  if (!config || installing.has("pi")) return;
   try {
     const env = harnessEnvironment(options.tools, nodeHome);
     const file = config.paths?.pi ?? resolveCommand("pi", env);

@@ -187,7 +187,7 @@ done
 # Inherit model settings only. Production paths, launch settings and connector credentials stay out.
 for key in ${!ALTER_@}; do
   case $key in
-    ALTER_LLM_BASE_URL|ALTER_LLM_API_KEY|ALTER_MAIN_MODEL|ALTER_TASK_MODEL|ALTER_MAIN_THINKING|ALTER_TASK_THINKING|ALTER_FIRST_TOKEN_TIMEOUT_MS|ALTER_APPROVAL_MODEL) ;;
+    ALTER_LLM_BASE_URL|ALTER_LLM_API_KEY|ALTER_MAIN_MODEL|ALTER_TASK_MODEL|ALTER_MAIN_THINKING|ALTER_TASK_THINKING|ALTER_FIRST_TOKEN_TIMEOUT_MS|ALTER_APPROVAL_MODEL|ALTER_DEV_CDP_PORT) ;;
     *) unset "$key" ;;
   esac
 done
@@ -259,7 +259,8 @@ stage='启动开发 App'
   unset ALTER_LLM_BASE_URL ALTER_LLM_API_KEY ALTER_MAIN_MODEL ALTER_TASK_MODEL ALTER_MAIN_THINKING ALTER_TASK_THINKING ALTER_FIRST_TOKEN_TIMEOUT_MS ALTER_APPROVAL_MODEL
   export ALTER_DESKTOP_LABEL="$label" ALTER_NODE_HOME="$state/node" ALTER_DESKTOP_SERVER="$origin" ALTER_DESKTOP_UPDATES=off
   export ALTER_DESKTOP_DEV_LOGIN="$user:$state/$user.password" npm_config_cache="$state/npm-cache"
-  exec /usr/bin/nohup "$electron" "$state" --no-proxy-server
+  # ALTER_DEV_CDP_PORT exposes the window to the Chrome DevTools protocol for headless clicks and screenshots.
+  exec /usr/bin/nohup "$electron" "$state" --no-proxy-server ${ALTER_DEV_CDP_PORT:+--remote-debugging-port=$ALTER_DEV_CDP_PORT}
 ) </dev/null >"$state/app.log" 2>&1 &
 record_pid app "$!"
 for ((i=0; i<200; i++)); do

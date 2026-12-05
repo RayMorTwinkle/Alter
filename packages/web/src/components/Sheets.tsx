@@ -5,7 +5,7 @@ import { clock, compactNumber, pretty, seconds } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import { Markdown } from "../markdown.tsx";
 import type { Funnel, Notification, Task, TranscriptItem, UsageRow } from "../types.ts";
-import { StatusChip } from "./Panels.tsx";
+import { LoadOlder, StatusChip } from "./Panels.tsx";
 
 // Inside a PageMode provider a sheet renders as a full page in the main column instead of an overlay.
 export const PageMode = createContext(false);
@@ -109,8 +109,8 @@ function TranscriptRow({ item }: { item: TranscriptItem }) {
   }
 }
 
-export function NotificationsSheet({ items, onClose, onFeedback }: {
-  items: Notification[]; onClose: () => void; onFeedback: (id: string, feedback: "useful" | "useless") => void;
+export function NotificationsSheet({ items, onClose, onFeedback, onOlder }: {
+  items: Notification[]; onClose: () => void; onFeedback: (id: string, feedback: "useful" | "useless") => void; onOlder?: () => Promise<void>;
 }) {
   const t = useT();
   const ordered = [...items].sort((a, b) => b.at - a.at);
@@ -150,6 +150,7 @@ export function NotificationsSheet({ items, onClose, onFeedback }: {
           </li>
         ))}
       </ul>
+      <LoadOlder onLoad={onOlder} />
     </Sheet>
   );
 }

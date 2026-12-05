@@ -71,6 +71,9 @@ function Sessions({ node, harness }: { node: Node; harness: HarnessId }) {
   );
 }
 
+const platformNames: Record<string, string> = { darwin: "macOS", win32: "Windows", linux: "Linux" };
+const platformName = (platform?: string | null) => platform ? platformNames[platform] ?? platform : "";
+
 // dsh model values are JSON pairs like ["amd","DeepSeek-V4-Flash"].
 function modelName(value: string) {
   try { const parts = JSON.parse(value); if (Array.isArray(parts)) return parts.join("/"); } catch { /* plain name */ }
@@ -192,7 +195,7 @@ function ComputerCard({ node, local, brain, onOpen }: { node: Node; local: boole
       <header>
         <span className={`node-state${node.online ? " online" : ""}`}><i /></span>
         <b>{node.name}</b>
-        {node.platform && <small>{node.platform}</small>}
+        {node.platform && <small>{platformName(node.platform)}</small>}
       </header>
       <div className="tags">
         {local && <span className="tag place">{s.thisMac}</span>}
@@ -279,7 +282,7 @@ export function ComputersPage({ liveNodes, onNodesChanged, gateway }: {
         <header className="page-head detail-head">
           <button className="text-btn back" onClick={() => setOpen(null)}><CaretLeft />{s.back}</button>
           <h1><span className={`node-state${selected.online ? " online" : ""}`}><i /></span>{selected.name}</h1>
-          <p className="page-lead">{selected.platform}{selected.platform && " · "}{selected.online ? all.nodes.online
+          <p className="page-lead">{platformName(selected.platform)}{selected.platform && " · "}{selected.online ? all.nodes.online
             : `${all.nodes.lastSeen} ${selected.lastSeen ? clock(selected.lastSeen) : all.nodes.never}`}</p>
         </header>
         <div className="page-body">{details}</div>

@@ -16,8 +16,8 @@ import { NotificationsSheet, PageMode, TaskSheet } from "./components/Sheets.tsx
 import { clock } from "./format.ts";
 import { CapabilitiesPage, SettingsPage, type SettingsSection } from "./components/Settings.tsx";
 import { I18n, useT } from "./i18n.tsx";
-import { initialState, reduce, userPending } from "./store.ts";
-import type { ApprovalDecision, GatewayUser, HeartbeatView } from "./types.ts";
+import { initialState, reduce, userPending, type Action } from "./store.ts";
+import type { ApprovalDecision, GatewayUser, HeartbeatView, HistoryKind } from "./types.ts";
 import { defaultLocale, strings, type Locale } from "./strings.ts";
 
 // "gateway-out" means a multi-user gateway sits in front and wants a username; "out" is the single-owner password page.
@@ -128,16 +128,23 @@ function Workspace({ user, onSignedOut, onToggleLocale }: { user: GatewayUser | 
     if (settingsSection) setSection(settingsSection);
   };
 
+  const older = (kind: HistoryKind) => {
+    const cursor = state.more?.[kind];
+    return cursor ? () => guard(async () => {
+      const page = await api.history(kind, cursor);
+      dispatch({ type: "older", kind, items: page.items, more: page.more } as Action);
+    }).catch(() => {}) : undefined;
+  };
   const panels = {
     tasks: <TasksPanel tasks={state.tasks} leases={state.leases} watches={state.watches ?? []} onOpen={setOpenTask}
-      onCancelWatch={id => void guard(() => api.cancelWatch(id)).catch(() => {})} />,
+      onCancelWatch={id => void guard(() => api.cancelWatch(id)).catch(() => {})} onOlder={older("tasks")} />,
     approvals: <ApprovalsPanel pending={state.pending} onAnswer={onAnswer} />,
     agenda: state.agenda && <AgendaPanel agenda={state.agenda} schedules={state.schedules ?? []}
       onPause={(id, paused) => void guard(() => api.pauseSchedule(id, paused)).catch(() => {})}
       onDelete={id => void guard(() => api.deleteSchedule(id)).catch(() => {})} />,
     memory: <MemoryPanel view={state.memory}
       onUpdate={(id, patch) => guard(() => api.updateMemory(id, patch))} onDelete={id => guard(() => api.deleteMemory(id))} />,
-    ledger: <LedgerPanel ledger={state.ledger} onOpen={setOpenTask} />,
+    ledger: <LedgerPanel ledger={state.ledger} onOpen={setOpenTask} onOlder={older("ledger")} />,
   };
   const tabs: { id: Tab; label: string; icon: typeof ChatCircle; count?: number }[] = [
     { id: "chat", label: t.conversation, icon: ChatCircle },
@@ -229,7 +236,7 @@ function Workspace({ user, onSignedOut, onToggleLocale }: { user: GatewayUser | 
         )}
         {view === "chat" && (
           <main className="workspace">
-            <Chat state={state} onSend={onSend} onStop={onStop} onAnswer={onAnswer} onOpenTask={setOpenTask} />
+            <Chat state={state} onSend={onSend} onStop={onStop} onAnswer={onAnswer} onOpenTask={setOpenTask} onOlder={older("timeline")} />
             <aside className="side">
               {patrol && <div className="side-head">{patrol}</div>}
               <nav className="side-tabs" role="tablist">
@@ -261,7 +268,7 @@ function Workspace({ user, onSignedOut, onToggleLocale }: { user: GatewayUser | 
 
       {desktop && <Onboarding />}
       {openTask && <TaskSheet taskId={openTask} task={state.tasks.find(task => task.taskId === openTask)} onClose={() => setOpenTask(null)} />}
-      {showNotices && <NotificationsSheet items={notices} onClose={() => setShowNotices(false)} onFeedback={onFeedback} />}
+      {showNotices && <NotificationsSheet items={notices} onClose={() => setShowNotices(false)} onFeedback={onFeedback} onOlder={older("notifications")} />}
     </div>
   );
 }
