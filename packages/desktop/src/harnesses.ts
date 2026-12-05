@@ -1,0 +1,99 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { createInterface } from "node:readline";
+import { prependSearchPath } from "@alter/task-workspace/login-path";
+import { inside, type Config } from "../../node/src/config.ts";
+import { detectHarnesses, harnessCommands, probeHarnessVersion, resolveCommand } from "../../node/src/spawn.ts";
+
+type HarnessId = keyof typeof harnessCommands;
+export type HarnessInfo = { id: HarnessId; name: string; installed: boolean; version: string | null; path: string | null;
+  managed: boolean; installable: boolean };
+export type HarnessProgress = { id: string; line: string };
+
+const names: Record<HarnessId, string> = {
+  "claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", dsh: "DeepSeek Harness",
+};
+export const harnessPackages: Partial<Record<HarnessId, string>> = {
+  "claude-code": "@anthropic-ai/claude-code", codex: "@openai/codex", opencode: "opencode-ai",
+};
+
+function nodeShim(program: string) {
+  return `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec '${program.replaceAll("'", "'\\''")}' "$@"\n`;
+}
+
+export function writeNodeShim(tools: string, program: string) {
+  const bin = path.join(tools, "bin");
+  mkdirSync(bin, { recursive: true });
+  const file = path.join(bin, "node"), tmp = file + "." + randomUUID();
+  try {
+    writeFileSync(tmp, nodeShim(program), { flag: "wx", mode: 0o700 });
+    renameSync(tmp, file);
+  } finally { rmSync(tmp, { force: true }); }
+}
+
+export async function listHarnesses(tools: string, paths?: Config["paths"]): Promise<HarnessInfo[]> {
+  const env = { ...process.env, PATH: prependSearchPath(path.join(tools, "bin")) };
+  return (await detectHarnesses(env, undefined, paths)).map(({ id, executable, version }) => ({
+    id, name: names[id], installed: !!executable, version: version ?? null, path: executable ?? null,
+    managed: !!executable && inside(tools, executable), installable: Object.hasOwn(harnessPackages, id),
+  }));
+}
+
+type InstallOptions = { tools: string; program: string; npmCli: string; progress: (p: HarnessProgress) => void;
+  refresh: () => Promise<void> };
+
+function runNpm(id: HarnessId, pkg: string, { tools, program, npmCli, progress }: InstallOptions, env: NodeJS.ProcessEnv) {
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn(program, [npmCli, "install", "-g", "--prefix", tools, "--no-progress", "--no-color", `${pkg}@latest`], {
+      cwd: tools, env: { ...env, ELECTRON_RUN_AS_NODE: "1" }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let errorCode: string | undefined;
+    for (const input of [child.stdout, child.stderr]) {
+      createInterface({ input, crlfDelay: Infinity }).on("line", line => {
+        errorCode = /^npm (?:error|ERR!) code (\S+)/.exec(line)?.[1] ?? errorCode;
+        progress({ id, line });
+      });
+    }
+    child.on("error", (error: NodeJS.ErrnoException) => reject(new Error(`无法启动内置 npm（${error.code ?? "进程错误"}）`)));
+    child.on("close", (code, signal) => {
+      if (code === 0) resolve();
+      else reject(new Error(`安装 ${names[id]} 失败（${errorCode ?? signal ?? `退出码 ${code}`}），请查看安装输出`));
+    });
+  });
+}
+
+// npm writes a shared prefix, so different installs queue and a repeat request for any queued ID is rejected.
+const installing = new Set<HarnessId>();
+let installQueue = Promise.resolve();
+
+export async function installHarness(input: unknown, options: InstallOptions) {
+  if (typeof input !== "string" || !Object.hasOwn(harnessCommands, input)) throw new Error("未知的代理类型");
+  const id = input as HarnessId, pkg = harnessPackages[id];
+  if (!pkg) throw new Error(`${names[id]} 需要手动安装`);
+  if (installing.has(id)) throw new Error(`${names[id]} 已在安装队列中`);
+
+  installing.add(id);
+  const install = installQueue.then(async () => {
+    const { tools, program, npmCli, refresh } = options;
+    if (!existsSync(npmCli)) throw new Error("找不到 App 内置的 npm，请重新安装 Alter");
+    try { writeNodeShim(tools, program); }
+    catch (error) { throw new Error(`无法写入 App 工具目录（${(error as NodeJS.ErrnoException).code ?? "文件错误"}）`); }
+
+    const bin = path.join(tools, "bin");
+    const env = { ...process.env, PATH: prependSearchPath(bin) };
+    await runNpm(id, pkg, options, env);
+    const file = resolveCommand(harnessCommands[id], { PATH: bin });
+    if (!file) throw new Error(`npm 已结束，但 App 工具目录中找不到 ${names[id]} 的可执行文件`);
+    try { await probeHarnessVersion(file, env); }
+    catch { throw new Error(`已安装 ${names[id]}，但无法读取版本，请检查安装输出`); }
+    try { await refresh(); }
+    catch (error) {
+      console.error("安装后重启节点失败", error);
+      throw new Error(`已安装 ${names[id]}，但无法重启本机节点，请重试启动节点`);
+    }
+  }).finally(() => { installing.delete(id); });
+  installQueue = install.catch(() => {});
+  return install;
+}

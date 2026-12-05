@@ -3,6 +3,10 @@ export type DesktopNodeStatus = {
   paired: boolean; name: string | null; server: string; roots: string[]; options: DesktopOptions;
   loaded: boolean; pid: number | null; state: string | null;
 };
+export type HarnessInfo = {
+  id: "claude-code" | "codex" | "opencode" | "dsh"; name: string; installed: boolean;
+  version: string | null; path: string | null; managed: boolean; installable: boolean;
+};
 export type DesktopBridge = {
   signedIn(): Promise<void>;
   pairWithCode(code: string): Promise<void>;
@@ -11,6 +15,12 @@ export type DesktopBridge = {
     setOptions(options: Partial<DesktopOptions>): Promise<DesktopOptions>;
     start(): Promise<void>;
     stop(): Promise<void>;
+    repair?(): Promise<void>;
+  };
+  harnesses?: {
+    list(): Promise<HarnessInfo[]>;
+    install(id: string): Promise<void>;
+    onProgress(cb: (progress: { id: string; line: string }) => void): () => void;
   };
 };
 

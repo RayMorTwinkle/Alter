@@ -1,4 +1,4 @@
-import { Bell, Binoculars, Desktop, GearSix, Brain, CalendarBlank, ChatCircle, ListChecks, Notebook, SealCheck, SignOut, UserCircle } from "@phosphor-icons/react";
+import { Bell, Binoculars, Desktop, GearSix, Brain, CalendarBlank, ChatCircle, ListChecks, Notebook, SealCheck, SignOut, UserCircle, Laptop } from "@phosphor-icons/react";
 import { useCallback, useEffect, useReducer, useState } from "react";
 import { api, connect, gatewayApi, Unauthorized } from "./api.ts";
 import { AgendaPanel } from "./components/Agenda.tsx";
@@ -6,6 +6,7 @@ import { Chat } from "./components/Chat.tsx";
 import { Login } from "./components/Login.tsx";
 import { GatewayLogin } from "./components/GatewayLogin.tsx";
 import { AccountSheet } from "./components/Account.tsx";
+import { LocalNodeSheet } from "./components/LocalNode.tsx";
 import { desktop } from "./desktop.ts";
 import { NodesSheet } from "./components/Nodes.tsx";
 import { MemoryPanel } from "./components/Memory.tsx";
@@ -68,6 +69,7 @@ function Workspace({ user, onSignedOut, onToggleLocale }: { user: GatewayUser | 
   const [openTask, setOpenTask] = useState<string | null>(null);
   const [showNodes, setShowNodes] = useState(false);
   const [showAccount, setShowAccount] = useState(false);
+  const [showLocal, setShowLocal] = useState(false);
   const nodeInfo = {
     total: state.nodes?.length ?? 1,
     online: state.nodes?.filter(n => n.online).length ?? 0,
@@ -187,6 +189,9 @@ function Workspace({ user, onSignedOut, onToggleLocale }: { user: GatewayUser | 
                 <Desktop />{nodeInfo.online > 0 && <span className="count badge-dot">{nodeInfo.online}</span>}
               </button>
             : <button className="text-btn" onClick={() => setShowNodes(true)} title={t.nodes.title}>{t.nodes.connect}</button>}
+          {desktop && (
+            <button className="icon-btn ghost" onClick={() => setShowLocal(true)} title={t.local.title} aria-label={t.local.title}><Laptop /></button>
+          )}
           <button className="icon-btn ghost bell" onClick={() => setConsoleTab(awaiting ? "capabilities" : "capabilities")}
             title={t.console.title} aria-label={t.console.title}>
             <GearSix />{awaiting && <span className="badge">!</span>}
@@ -252,6 +257,7 @@ function Workspace({ user, onSignedOut, onToggleLocale }: { user: GatewayUser | 
           gateway={!!user}
         />
       )}
+      {showLocal && <LocalNodeSheet onClose={() => setShowLocal(false)} />}
       {showAccount && user && <AccountSheet user={user} onLogout={onLogout} onClose={() => setShowAccount(false)} />}
       {showNotices && <NotificationsSheet items={notices} onClose={() => setShowNotices(false)} onFeedback={onFeedback} />}
     </div>

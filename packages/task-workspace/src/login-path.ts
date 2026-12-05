@@ -1,10 +1,14 @@
 import { execFile } from "node:child_process";
 import { homedir, userInfo } from "node:os";
-import { isAbsolute } from "node:path";
+import { delimiter, isAbsolute } from "node:path";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 let ready: Promise<void> | undefined;
+
+export function prependSearchPath(dir: string, searchPath = process.env.PATH ?? "") {
+  return [...new Set([dir, ...searchPath.split(delimiter)].filter(isAbsolute))].join(delimiter);
+}
 
 export function initializeLoginPath() {
   if (process.platform !== "darwin") return Promise.resolve();

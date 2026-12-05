@@ -291,6 +291,16 @@ const hant = {
     sessions: "最近會話", sessionsHint: "對 Alter 說「接著我在 opencode 裡那個對話做」，它就會在原會話裡繼續，回到原界面能看到。", loadingSessions: "讀取中…", noSessions: "沒有會話。", untitled: "（無標題）", model: "默認模型",
     adapters: "外部工具", adaptersHint: "此電腦託管的 MCP、CLI 與 HTTP 工具，密鑰僅加密保存在這台電腦本地。", adaptersOffline: "節點離線，上線後可新增、配置或重新發現外部工具。",
   },
+  local: {
+    title: "本機節點", open: "本機", thisComputer: "這台電腦", server: "連接到",
+    unpaired: "未配對", stopped: "已停止", rejected: "配對已失效（這台電腦可能已在網頁上被移除）", repair: "重新配對", startingNode: "正在啟動", start: "啟動節點", stop: "停止節點",
+    background: "後台運行", autostart: "開機自啟", autostartHelp: "登入這台 Mac 後自動啟動節點。",
+    keepAlive: "保活", keepAliveHelp: "節點被意外結束或崩潰時自動拉起；在這裡點「停止節點」不會被拉起。",
+    roots: "可工作的目錄", noRoots: "未授權目錄，任務會被拒絕。",
+    harnesses: "編程代理", harnessesHint: "Alter 會把寫代碼的任務交給這些代理。沒有的可以一鍵安裝，裝在 App 自己的目錄裡，不影響系統。",
+    checking: "檢測中…", missing: "未安裝", unknownVersion: "版本未知", managed: "App 安裝", system: "系統已有",
+    install: "安裝", installing: "安裝中…", starting: "準備安裝…",
+  },
   debug: {
     title: "調試", views: { traces: "模型調用", schedule: "調度" },
     conversations: { main: "主會話", task: "任務" }, trigger: "觸發來源", allTriggers: "全部來源", refresh: "刷新", more: "更早的",
@@ -745,6 +755,16 @@ const hans: Strings = {
     harnessNames: { "claude-code": "Claude Code", codex: "Codex", opencode: "opencode", dsh: "DeepSeek Harness" } as Record<string, string>,
     sessions: "最近会话", sessionsHint: "对 Alter 说“接着我在 opencode 里那个对话做”，它就会在原会话里继续，回到原界面能看到。", loadingSessions: "读取中…", noSessions: "没有会话。", untitled: "（无标题）", model: "默认模型",
     adapters: "外部工具", adaptersHint: "此电脑托管的 MCP、CLI 与 HTTP 工具，密钥仅加密保存在这台电脑本地。", adaptersOffline: "节点离线，上线后可新增、配置或重新发现外部工具。",
+  },
+  local: {
+    title: "本机节点", open: "本机", thisComputer: "这台电脑", server: "连接到",
+    unpaired: "未配对", stopped: "已停止", rejected: "配对已失效（这台电脑可能已在网页上被移除）", repair: "重新配对", startingNode: "正在启动", start: "启动节点", stop: "停止节点",
+    background: "后台运行", autostart: "开机自启", autostartHelp: "登录这台 Mac 后自动启动节点。",
+    keepAlive: "保活", keepAliveHelp: "节点被意外结束或崩溃时自动拉起；在这里点「停止节点」不会被拉起。",
+    roots: "可工作的目录", noRoots: "未授权目录，任务会被拒绝。",
+    harnesses: "编程代理", harnessesHint: "Alter 会把写代码的任务交给这些代理。没有的可以一键安装，装在 App 自己的目录里，不影响系统。",
+    checking: "检测中…", missing: "未安装", unknownVersion: "版本未知", managed: "App 安装", system: "系统已有",
+    install: "安装", installing: "安装中…", starting: "准备安装…",
   },
   debug: {
     title: "调试", views: { traces: "模型调用", schedule: "调度" },

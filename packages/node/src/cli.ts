@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 import { configDir, directory, inside, loadConfig, lock, pair, saveConfig } from "./config.ts";
 import { loginDevice, pairDevice } from "./pairing.ts";
 import type { HarnessId } from "@alter/node-protocol";
-import { initializeLoginPath } from "@alter/task-workspace/login-path";
+import { initializeLoginPath, prependSearchPath } from "@alter/task-workspace/login-path";
 import { detectHarnesses, harnessCommands } from "./spawn.ts";
 
 const help = `alter-node login --server <url> --username <用户名> [--name <名称>] [--root <目录> ...]
@@ -139,6 +139,8 @@ async function main([cmd, ...args]: string[]) {
   process.once("SIGINT", stop); process.once("SIGTERM", stop);
   try {
     await initializeLoginPath();
+    const prefix = process.env.ALTER_NODE_PATH_PREFIX;
+    if (prefix) process.env.PATH = prependSearchPath(prefix);
     const harnesses = await detectHarnesses(process.env, controller.signal, loadConfig(dir).paths);
     if (controller.signal.aborted) return;
     runtime = runNode(dir, harnesses);
@@ -146,7 +148,9 @@ async function main([cmd, ...args]: string[]) {
   } finally { process.off("SIGINT", stop); process.off("SIGTERM", stop); }
 }
 
-main(process.argv.slice(2)).catch(err => {
+main(process.argv.slice(2)).catch(async err => {
   console.error(err instanceof SyntaxError ? "配置文件格式无效" : err instanceof Error ? err.message : "节点运行失败");
-  process.exitCode = 1;
+  // Exit cleanly on rejection so a keepalive service manager stops restarting a node that cannot reconnect.
+  const { PairingRejected } = await import("./connection.ts");
+  process.exitCode = err instanceof PairingRejected ? 0 : 1;
 });

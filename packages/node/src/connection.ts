@@ -8,6 +8,9 @@ import type { Detected } from "./spawn.ts";
 import { listSessions } from "./sessions.ts";
 import { Tasks } from "./tasks.ts";
 
+// A revoked or unknown token never recovers by retrying, so callers treat it as a final state.
+export class PairingRejected extends Error {}
+
 export function runNode(dir: string, harnesses: Detected[], options: { retryMs?: number; idleMs?: number; timeoutMs?: number; listTimeoutMs?: number } = {}) {
   const release = lock(dir, "run");
   let socket: WebSocket | undefined, online = false, closing = false, retry: NodeJS.Timeout | undefined, idle: NodeJS.Timeout | undefined;
@@ -67,7 +70,7 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
       try { m = JSON.parse(raw.toString()); } catch { ws.close(1002); return; }
       if (!m || typeof m !== "object") { ws.close(1002); return; }
       heartbeat();
-      if (m.type === "rejected") { void stop(new Error("网关拒绝了节点配对")).catch(() => {}); return; }
+      if (m.type === "rejected") { void stop(new PairingRejected("网关拒绝了节点配对")).catch(() => {}); return; }
       if (m.type === "ping") { send({ type: "pong", at: m.at }); return; }
       if (m.type === "welcome" && !online) {
         if (m.protocol !== protocolVersion || m.userId !== parseNodeToken(config.token)?.userId ||

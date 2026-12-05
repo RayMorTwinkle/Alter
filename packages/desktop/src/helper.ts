@@ -12,7 +12,7 @@ const xml = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").re
 export const defaultLabel = "org.alter.node";
 
 export type Options = { autostart: boolean; keepAlive: boolean };
-export type Helper = { label: string; program: string; script: string; nodeHome?: string; searchPath: string };
+export type Helper = { label: string; program: string; script: string; nodeHome?: string; searchPath: string; pathPrefix?: string };
 export type NodeState = { loaded: boolean; pid: number | null; state: string | null };
 
 export function loadOptions(dir: string): Options {
@@ -30,6 +30,7 @@ export function saveOptions(dir: string, options: Options) {
 export function launchAgent(helper: Helper, options: Options) {
   const env: Record<string, string> = { ELECTRON_RUN_AS_NODE: "1", PATH: helper.searchPath };
   if (helper.nodeHome) env.ALTER_NODE_HOME = helper.nodeHome;
+  if (helper.pathPrefix) env.ALTER_NODE_PATH_PREFIX = helper.pathPrefix;
   const log = path.join(homedir(), "Library/Logs/Alter/node.log");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -48,7 +49,7 @@ const domain = () => "gui/" + process.getuid!();
 const plistFile = (label: string) => path.join(homedir(), "Library/LaunchAgents", label + ".plist");
 
 // Rewritten on every launch, so moving or updating the app keeps the agent pointing at the current binary.
-export async function startNode(helper: Helper, options: Options) {
+export async function startNode(helper: Helper, options: Options, restart = false) {
   const file = plistFile(helper.label);
   mkdirSync(path.dirname(file), { recursive: true });
   mkdirSync(path.join(homedir(), "Library/Logs/Alter"), { recursive: true });
@@ -58,8 +59,9 @@ export async function startNode(helper: Helper, options: Options) {
     atomicWrite(file, next);
     await run("/bin/launchctl", ["bootout", `${domain()}/${helper.label}`]).catch(() => {});
   }
-  if (!(await nodeState(helper.label, "")).loaded) await run("/bin/launchctl", ["bootstrap", domain(), file]);
-  await run("/bin/launchctl", ["kickstart", `${domain()}/${helper.label}`]);
+  const { loaded } = await nodeState(helper.label, "");
+  if (!loaded) await run("/bin/launchctl", ["bootstrap", domain(), file]);
+  await run("/bin/launchctl", ["kickstart", ...(restart && loaded ? ["-k"] : []), `${domain()}/${helper.label}`]);
 }
 
 export async function stopNode(label: string) {
@@ -69,15 +71,15 @@ export async function stopNode(label: string) {
 }
 
 export async function nodeState(label: string, dir: string): Promise<NodeState> {
-  let printed = "";
+  let printed = "", loaded = true;
   try { printed = (await run("/bin/launchctl", ["print", `${domain()}/${label}`])).stdout; }
-  catch { return { loaded: false, pid: null, state: null }; }
+  catch { loaded = false; }
   const pid = Number(/^\s*pid = (\d+)/m.exec(printed)?.[1]) || null;
   let state: string | null = null;
   try {
-    // status.json outlives the process; trust it only when it was written by the running pid.
+    // status.json outlives the process: while running, trust only the running pid's; when stopped, it holds the final state.
     const status = JSON.parse(readFileSync(path.join(dir, "status.json"), "utf8"));
-    if (pid && status.pid === pid) state = status.state ?? null;
+    if (!pid || status.pid === pid) state = status.state ?? null;
   } catch {}
-  return { loaded: true, pid, state };
+  return { loaded, pid, state };
 }
