@@ -10,11 +10,19 @@
 
 ## 配对与连接
 
-1. 用户在网页「设置 → 我的电脑」点「添加电脑」，hub 生成节点 token `<userId>.<secret>`（只显示一次，hub 只存 secret 的哈希）并给出安装命令。
-2. 节点首次运行 `alter-node pair --server https://<域名> --token <token> --name <电脑名>`，把配置写入用户配置目录（macOS `~/Library/Application Support/alter-node/`，Windows `%APPDATA%\alter-node\`，Linux `~/.config/alter-node/`），并生成稳定的 `nodeId`（UUID）。
-3. `alter-node run` 打开 `wss://<域名>/api/node/connect`，请求头 `Authorization: Bearer <token>`。网关按 `userId` 转发（含 WebSocket upgrade）；hub 校验 secret，失败回 `rejected` 并关闭。
-4. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务）；hub 回 `welcome`（含各任务已确认的 `ackSeq`）。
-5. 心跳：hub 每 20 秒 `ping`，节点回 `pong`；60 秒无消息视为离线。节点断线后指数退避重连（1 秒起，上限 60 秒）。
+首次配对可选以下方式，三种方式都使用 hub 签发的节点令牌 `<userId>.<secret>`，hub 只存 secret 的哈希。
+
+- **使用账号密码。** 运行 `alter-node login --server https://<域名> --username <用户名>`。终端提示输入密码且不回显，也可从标准输入读取第一行。
+- **使用配对码。** 先在已登录的网关网页生成配对码，再运行 `alter-node pair --server https://<域名> --code ABCD-EFGH`。配对码有效期 10 分钟，只能兑换一次。
+- **使用节点令牌。** 从网页「设置 → 我的电脑」创建节点并取得令牌，执行 `alter-node pair --server https://<域名> --token <token>`，或使用页面提供的安装命令。`--token` 与 `--code` 互斥。
+
+三种方式都支持 `--name <电脑名>` 和一个或多个 `--root <目录>`。账号密码与配对码方式默认使用去掉 `.local` 后缀的主机名，并额外取得网页会话。App 可以直接导入 `@alter/node/pairing` 的 `loginDevice` 和 `pairDevice`，传入 `{ server, username, password, name?, roots?, dir? }` 或 `{ server, code, name?, roots?, dir? }`。函数保存本地配置，返回网关的设备凭证、`config` 和 `setCookie`，供 App 设置内嵌网页的会话。见[网关设备接口](gateway.md#设备配对)。
+
+配置目录在 macOS 为 `~/Library/Application Support/alter-node/`，Windows 为 `%APPDATA%\alter-node\`，Linux 为 `~/.config/alter-node/`。`config.json` 保存节点令牌和稳定的本机 UUID，用作 `hello.nodeId`。网关返回的 `nodeId` 标识 Brain 的节点记录。网页会话令牌单独写入同目录的 `session`，POSIX 权限为 `0600`。
+
+1. `alter-node run` 打开 `wss://<域名>/api/node/connect`，请求头 `Authorization: Bearer <token>`。网关按 `userId` 转发（含 WebSocket upgrade），hub 校验 secret，失败回 `rejected` 并关闭。
+2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务），hub 回 `welcome`（含各任务已确认的 `ackSeq`）。
+3. hub 每 20 秒发送 `ping`，节点回 `pong`。60 秒无消息视为离线。节点断线后指数退避重连（1 秒起，上限 60 秒）。
 
 macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测和子进程使用。Windows 和 Linux 沿用启动环境的 PATH。
 

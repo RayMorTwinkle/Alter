@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { configDir, directory, inside, loadConfig, lock, pair, saveConfig } from "./config.ts";
+import { loginDevice, pairDevice } from "./pairing.ts";
 import type { HarnessId } from "@alter/node-protocol";
 import { initializeLoginPath } from "@alter/task-workspace/login-path";
 import { detectHarnesses, harnessCommands } from "./spawn.ts";
 
-const help = `alter-node pair --server <url> --token <token> [--name <名称>] [--root <目录> ...]
+const help = `alter-node login --server <url> --username <用户名> [--name <名称>] [--root <目录> ...]
+alter-node pair --server <url> (--token <token> | --code <配对码>) [--name <名称>] [--root <目录> ...]
 alter-node run
 alter-node adapter list | presets [--dir DIR]
 alter-node adapter add [--preset ID] [--file JSON_FILE|-] [--dir DIR]
@@ -21,6 +24,23 @@ alter-node harness model <claude-code|codex|opencode|dsh> [<值>|--clear]
 alter-node harness path <claude-code|codex|opencode|dsh> [<可执行文件>|--clear]
 alter-node install-service | uninstall-service`;
 
+async function readPassword() {
+  const terminal = !!process.stdin.isTTY;
+  // With no readline output, terminal input is edited but never echoed.
+  const input = createInterface({ input: process.stdin, terminal, crlfDelay: Infinity });
+  if (terminal) process.stderr.write("密码：");
+  try {
+    for await (const line of input) {
+      if (line) return line;
+      break;
+    }
+    throw new Error("需要密码");
+  } finally {
+    input.close();
+    if (terminal) process.stderr.write("\n");
+  }
+}
+
 async function main([cmd, ...args]: string[]) {
   const dir = configDir();
   if (!cmd || cmd === "--help") { console.log(help); return; }
@@ -29,7 +49,7 @@ async function main([cmd, ...args]: string[]) {
     console.log(JSON.stringify(await adapterCli(args, dir), null, 2));
     return;
   }
-  if (cmd === "pair") {
+  if (cmd === "pair" || cmd === "login") {
     // Accept both repeated --root and several consecutive values after --root.
     const flags: string[] = [];
     for (let i = 0; i < args.length; i++) {
@@ -40,11 +60,21 @@ async function main([cmd, ...args]: string[]) {
       while (args[i + 1] && !args[i + 1]!.startsWith("--")) flags.push("--root", args[++i]!);
     }
     let v;
-    try { v = parseArgs({ args: flags, options: { server: { type: "string" }, token: { type: "string" },
+    try { v = parseArgs({ args: flags, options: { server: { type: "string" }, username: { type: "string" },
+      token: { type: "string" }, code: { type: "string" },
       name: { type: "string" }, root: { type: "string", multiple: true } } }).values; }
     catch { throw new Error("配对参数无效，参见 --help"); }
-    if (!v.server || !v.token) throw new Error("需要 --server 和 --token");
-    const c = pair(dir, v.server, v.token, v.name, v.root);
+    if (!v.server) throw new Error("需要 --server");
+    const options = { dir, server: v.server, name: v.name, roots: v.root };
+    if (cmd === "login") {
+      if (!v.username) throw new Error("需要 --username");
+      if (v.token !== undefined || v.code !== undefined) throw new Error("login 仅接受账号密码");
+      const { config } = await loginDevice({ ...options, username: v.username, password: await readPassword() });
+      console.log("已保存配对配置", config.name, config.nodeId); return;
+    }
+    if (v.username !== undefined) throw new Error("--username 仅用于 login");
+    if ((v.token === undefined) === (v.code === undefined) || !(v.token || v.code)) throw new Error("需要且只接受 --token 或 --code");
+    const c = v.code ? (await pairDevice({ ...options, code: v.code })).config : pair(dir, v.server, v.token!, v.name, v.root);
     console.log("已保存配对配置", c.name, c.nodeId); return;
   }
   if (cmd === "harness") {
