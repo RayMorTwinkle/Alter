@@ -141,6 +141,13 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       return serveStatic(options.dist ?? defaultDist, path === "/app" ? "/index.html" : path, res);
     }
     res.setHeader("Cache-Control", "no-store");
+    if (path === "/api/internal/node-token") {
+      if (!trusted) throw new HttpError(401, "Gateway authentication required");
+      if (method !== "POST") throw new HttpError(405, "Method not allowed");
+      const token = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization ?? "")?.[1];
+      if (!token || !await app.nodes.authenticate(token)) throw new HttpError(401, "Unauthorized node");
+      return res.writeHead(204).end();
+    }
     const route = extensions().flatMap(web => web.routes ?? []).find(r =>
       r.method === method && (typeof r.path === "string" ? r.path === path : r.path.test(path)));
     const activity = () => app.main.commit(tx => interacted(tx, app.now()), context);

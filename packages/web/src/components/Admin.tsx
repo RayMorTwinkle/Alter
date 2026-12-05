@@ -1,13 +1,25 @@
 import { useEffect, useState } from "react";
 import { gatewayApi } from "../api.ts";
-import { clock } from "../format.ts";
+import { clock, compactNumber } from "../format.ts";
 import { useT } from "../i18n.tsx";
-import type { GatewayAdminUser, GatewayInvite } from "../types.ts";
+import type { GatewayAdminUser, GatewayInvite, GatewayUsage } from "../types.ts";
 import { Sheet } from "./Sheets.tsx";
 
 const megabytes = (bytes: number | null) => bytes == null ? "—" : `${Math.round(bytes / 1048576)} MB`;
+type UserUsage = GatewayUsage["users"][number];
 
-function UserCard({ user, self, onChange }: { user: GatewayAdminUser; self: boolean; onChange: (next: GatewayAdminUser) => void }) {
+// "2M", "500k" or a plain integer; blank means unlimited. Returns undefined when the input is not a quota.
+export function parseQuota(input: string): number | null | undefined {
+  const match = /^\s*(\d+(?:\.\d+)?)\s*([km]?)\s*$/i.exec(input);
+  if (!input.trim()) return null;
+  if (!match) return undefined;
+  const value = Number(match[1]) * ({ k: 1e3, m: 1e6 }[match[2]!.toLowerCase() as "k" | "m"] ?? 1);
+  return Number.isSafeInteger(Math.round(value)) ? Math.round(value) : undefined;
+}
+
+function UserCard({ user, usage, self, onChange }: {
+  user: GatewayAdminUser; usage?: UserUsage; self: boolean; onChange: (next: GatewayAdminUser) => void;
+}) {
   const t = useT().gw;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -21,6 +33,13 @@ function UserCard({ user, self, onChange }: { user: GatewayAdminUser; self: bool
   const resetPassword = () => {
     const password = prompt(t.newPassword);
     if (password) void run(() => gatewayApi.updateUser(user.id, { password }));
+  };
+  const setQuota = () => {
+    const input = prompt(t.quotaPrompt, usage?.quota == null ? "" : String(usage.quota));
+    if (input === null) return;
+    const tokenQuota = parseQuota(input);
+    if (tokenQuota === undefined) { setError(t.quotaInvalid); return; }
+    void run(() => gatewayApi.updateUser(user.id, { tokenQuota }));
   };
   return (
     <div className={`adapter${user.disabled ? " muted" : ""}`}>
@@ -36,10 +55,17 @@ function UserCard({ user, self, onChange }: { user: GatewayAdminUser; self: bool
         <span>{t.lastLogin} {user.lastLoginAt ? clock(user.lastLoginAt) : t.never}</span>
         {user.port && <span>:{user.port}</span>}
       </div>
+      {usage && (
+        <div className="row-meta">
+          <span>{t.usageLine(compactNumber(usage.inputTokens + usage.outputTokens), usage.mode === "own" || usage.quota === null ? null : compactNumber(usage.quota))}</span>
+          {usage.mode === "own" && <span className="effect">{t.ownKey}</span>}
+        </div>
+      )}
       {error && <p className="form-error">{error}</p>}
       <div className="form-actions">
         {user.instance.managed && <button className="text-btn" disabled={busy} onClick={() => void run(() => gatewayApi.restartUser(user.id))}>{t.restart}</button>}
         <button className="text-btn" disabled={busy} onClick={resetPassword}>{t.resetPassword}</button>
+        {user.role !== "admin" && <button className="text-btn" disabled={busy} onClick={setQuota}>{t.setQuota}</button>}
         {/* The founding admin is bound to the production instance and cannot be disabled. */}
         {!self && user.instance.managed && (
           <button className="text-btn" disabled={busy} onClick={() => void run(() => gatewayApi.updateUser(user.id, { disabled: !user.disabled }))}>
@@ -68,14 +94,19 @@ export function AdminPanel({ selfId }: { selfId: string }) {
   const [code, setCode] = useState("");
   const [copied, setCopied] = useState("");
   const [error, setError] = useState("");
+  const [usage, setUsage] = useState<GatewayUsage | null>(null);
   const load = () => {
     gatewayApi.users().then(setUsers, err => setError((err as Error).message));
+    gatewayApi.usage().then(setUsage, () => {});
     gatewayApi.invites().then(setInvites, () => {});
   };
   useEffect(load, []);
   // Instance memory and status move on their own; refresh while the sheet is open.
   useEffect(() => {
-    const timer = setInterval(() => gatewayApi.users().then(setUsers, () => {}), 10_000);
+    const timer = setInterval(() => {
+      gatewayApi.users().then(setUsers, () => {});
+      gatewayApi.usage().then(setUsage, () => {});
+    }, 10_000);
     return () => clearInterval(timer);
   }, []);
 
@@ -104,8 +135,11 @@ export function AdminPanel({ selfId }: { selfId: string }) {
         <h3>{t.users}</h3>
         {!users && !error && <p className="empty">…</p>}
         {users?.map(user => (
-          <UserCard key={user.id} user={user} self={user.id === selfId}
-            onChange={next => setUsers(list => list?.map(item => item.id === next.id ? next : item) ?? null)} />
+          <UserCard key={user.id} user={user} usage={usage?.users.find(u => u.id === user.id)} self={user.id === selfId}
+            onChange={next => {
+              setUsers(list => list?.map(item => item.id === next.id ? next : item) ?? null);
+              gatewayApi.usage().then(setUsage, () => {});
+            }} />
         ))}
       </section>
       <section className="settings-block">

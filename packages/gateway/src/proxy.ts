@@ -1,13 +1,21 @@
 import { request, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
-import type { User } from "./accounts.ts";
+import type { Accounts, User } from "./accounts.ts";
 import type { Target } from "./instances.ts";
 import { json } from "../../server/src/http.ts";
 import { HttpError } from "../../server/src/static.ts";
 import { parseNodeToken } from "@alter/node-protocol";
 
-function gatewayHeaders(user: User, target: Target) {
+export function gatewayHeaders(user: User, target: Target) {
   return { "x-alter-gateway-secret": target.secret, "x-alter-user": user.id, "x-alter-username": user.username };
+}
+
+export function nodeUser(token: string, accounts: Accounts) {
+  const node = parseNodeToken(token);
+  if (!node) return;
+  // The external Brain defaults to "admin" without ALTER_USER_ID.
+  const user = accounts.find(node.userId) ?? (node.userId === "admin" ? accounts.primaryAdmin() : undefined);
+  return user && !user.disabled ? user : undefined;
 }
 
 export async function createNodePairing(user: User, target: Target, name: string, origin: string) {

@@ -16,7 +16,7 @@ node packages/gateway/src/main.ts
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `ALTER_GATEWAY_HOST` | `127.0.0.1` | 网关监听地址 |
+| `ALTER_GATEWAY_HOST` | `127.0.0.1` | 网关监听地址。受管实例通过 `127.0.0.1` 调用模型代理 |
 | `ALTER_GATEWAY_PORT` | `4300` | 网关监听端口 |
 | `ALTER_GATEWAY_DATA` | `<仓库>/data/gateway` | 账号库 `accounts.sqlite` 和共享密钥文件目录。相对路径从仓库根目录解析 |
 | `ALTER_GATEWAY_PAGES` | `<网关数据目录>/pages` | 私密页面根目录。相对路径从仓库根目录解析 |
@@ -26,6 +26,9 @@ node packages/gateway/src/main.ts
 | `ALTER_WEB_PASSWORD` | 首次初始化必填 | 用于创建网关初始账号。此后网关密码保存在账号库内，正式实例直连的密码仍从环境读取 |
 | `ALTER_GATEWAY_SECRET` | 自动生成 | 网关与正式实例共享的密钥。显式配置时，两进程须使用相同值 |
 | `ALTER_INSTANCE_BASE_PORT` | `4400` | 新用户端口从此处递增，跳过网关和正式实例的端口。已有分配保存在账号库中 |
+| `ALTER_DEFAULT_TOKEN_QUOTA` | 不限 | 普通账号的月度套餐额度，接受非负整数。首次迁移时初始化已有普通账号，此后用于新账号 |
+| `ALTER_FAKE_IP_RANGES` | 空 | 本机代理的 fake-ip 网段（逗号分隔的 CIDR，如 `198.18.0.0/15,fdfe:dcba:9876::/64`）。用户托管的模型地址解析到这些网段时仍视为公网；直接写这些 IP 仍会被拒绝 |
+| `ALTER_TZ` | `Asia/Shanghai` | 模型用量按自然月统计时使用的时区 |
 
 每个用户的数据目录为网关数据目录的同级目录 `users/<userId>/`，默认是 `data/users/<userId>/`。备份时同时保存账号库、密钥文件和各实例的数据目录，以保持账号、会话、端口与业务数据的对应关系。
 
@@ -48,7 +51,7 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 - 未登录访问网页时，网关提供 `packages/web/dist` 的静态文件和 SPA 回退，访问 `/api/*` 返回 JSON 错误。已登录的 HTTP、SSE 和 WebSocket 直接流式转发。网关剥离客户端携带的三个身份头，以及网关和实例的会话 Cookie，再向实例写入 `X-Alter-User`、`X-Alter-Username` 和 `X-Alter-Gateway-Secret`。
 - 网关与正式实例优先使用环境密钥。未配置时，网关在数据目录生成权限为 `0600` 的 `secret`，正式实例按需读取同一路径，因此两者使用相同的 `ALTER_GATEWAY_DATA`。网关按用户 ID 从主密钥派生子实例密钥，各子实例只接收自己的值。
 - `ALTER_AUTH=gateway` 的实例对静态文件、API 和升级请求均校验本机 IPv4 回环对端与密钥。通过认证后，内置的 `/api/login` 和 `/api/logout` 返回 `404`。密码模式的正式实例同时接受本机网关密钥和原有密码会话。
-- 网关在首次登录或路由请求时拉起用户实例，继承模型配置，设置 `ALTER_USER_ID`、独立的 `ALTER_DATA_DIR` 和 `ALTER_WEB_PORT`，监听 `127.0.0.1`。子进程完成插件启动后通过 IPC 报告就绪。短时间内连续退出会以 0.5、1、2 秒等间隔重试，上限 60 秒。运行超过一分钟后重置退避。空闲实例持续运行，网关退出会收回子进程。
+- 网关在首次登录或路由请求时拉起用户实例，继承模型链配置，设置 `ALTER_USER_ID`、独立的 `ALTER_DATA_DIR` 和 `ALTER_WEB_PORT`，监听 `127.0.0.1`。子进程完成插件启动后通过 IPC 报告就绪。短时间内连续退出会以 0.5、1、2 秒等间隔重试，上限 60 秒。运行超过一分钟后重置退避。空闲实例持续运行，网关退出会收回子进程。
 - 受管实例始终使用 `ALTER_ROLE=user` 和 `ALTER_BROWSER=off`。飞书、ego 浏览器、CLI/MCP/HTTP 转接器、自写插件和宿主机服务管理不可用，相关接口返回 `403`。用户仍可配置自己的邮件和消息来源。子进程会清除继承的管理员邮箱与飞书配置。
 - 网关角色控制账号和邀请码管理。晋升账号保留其个人实例和数据；宿主机专属能力属于最初绑定的正式实例。初始管理员必须保持启用且保留 admin 角色。正式实例的生命周期仍由原服务管理。
 - `/api/node/connect` 的 WebSocket 升级使用 `Authorization: Bearer <userId>.<secret>`。网关按令牌里的用户 ID 找到启用账号，转发原始 Authorization、握手和后续双向数据。`admin.` 是外部正式实例的默认前缀，若未匹配账号 ID，则路由到 `port` 为 `null` 的管理员账号。实例负责验证节点密钥。实际节点握手依赖实例侧 #149；同一路径的 HTTP 请求也按节点令牌路由，缺少令牌时返回 `401`。见[节点协议](node-protocol.md)。
@@ -73,8 +76,8 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 | `POST /gateway/device/pair` | `{ code, name }` | `200`，返回设备凭证，设置 Cookie |
 | `POST /gateway/logout` | `{}` | `204`，清除 Cookie |
 | `GET /gateway/me` | 已登录 | `200`，返回 `{ id, username, role }` |
-| `GET /gateway/admin/users` | 管理员 | 用户数组，含 `disabled, createdAt, lastLoginAt, port, instance` |
-| `PATCH /gateway/admin/users/:id` | `{ disabled?, role?, password? }` | 更新后的用户及实例状态 |
+| `GET /gateway/admin/users` | 管理员 | 用户数组，含 `disabled, createdAt, lastLoginAt, port, tokenQuota, instance` |
+| `PATCH /gateway/admin/users/:id` | `{ disabled?, role?, password?, tokenQuota? }` | 更新后的用户及实例状态。仅修改额度时保留现有会话 |
 | `POST /gateway/admin/users/:id/restart` | `{}` | `204`，受管实例已就绪。对正式实例、停用账号返回 `409` |
 | `GET /gateway/admin/invites` | 管理员 | 邀请码数组 |
 | `POST /gateway/admin/invites` | `{ days? }`，正整数，默认 7 | `201`，新邀请码记录 |
@@ -91,6 +94,32 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 配对码形如 `ABCD-EFGH`，有效期 10 分钟，输入时大小写和连字符均可忽略。网关只保存码的哈希，在同一 SQLite 事务中校验、消费并创建会话。过期、无效和已消费的码均返回 `400`。设备密码登录与网页登录共用限流，错误密码返回 `401`。兑换配对码独立按 IP 限流，每个滚动分钟允许十次失败，达到上限返回 `429`。
 
 网关用当前用户的身份请求其 Brain 创建节点。名称重复时尝试追加 ` (2)`、` (3)` 等后缀。如果 Brain 注册失败，网关注销刚创建的会话，使用配对码的用户需要重新生成码。通过 `DELETE /api/nodes/:id` 可撤销节点令牌并断开节点连接。网页会话可通过 `POST /gateway/logout` 注销。
+
+### 模型代理
+
+节点和受管 Brain 通过 `/gateway/llm/v1` 调用 OpenAI 兼容接口，使用 `Authorization: Bearer <token>`。节点沿用配对令牌。网关根据令牌前缀找到 Brain，通过 `POST /api/internal/node-token` 校验，成功和失败结果均缓存 60 秒。删除节点后，已缓存的令牌最多继续通过 60 秒的新请求认证。内部接口只接收带网关信任密钥的回环请求，公网网关对该路径返回 `404`。
+
+受管 Brain 启动时，网关把 `ALTER_LLM_BASE_URL` 设为本机代理地址，把 `ALTER_LLM_API_KEY` 设为按账号派生的实例令牌。实例令牌只在运行时派生和传递。管理员的外部 Brain 继续使用自己的模型配置，其直连调用不进入网关账本。
+
+| 方法与路径 | 行为 |
+| --- | --- |
+| `GET /gateway/llm/v1/models` | 返回 `{ object: "list", data: [{ id, object: "model" }] }`。套餐模式对任务链和主会话链依次去重，托管模式列出用户配置的单个模型 |
+| `POST /gateway/llm/v1/chat/completions` | 套餐模式使用网关环境里的 `ALTER_LLM_BASE_URL` 和 `ALTER_LLM_API_KEY`。托管模式使用用户配置的上游和密钥，所有请求统一改写为所配置的模型 |
+
+代理逐块转发 SSE。客户端断开时取消上游请求。流式请求省略 `stream_options` 时，网关补上 `{ "include_usage": true }`。上游返回错误时，保持原状态码和响应体。对话请求的 JSON 请求体上限为 32 MiB。
+
+`accounts.sqlite` 按账号、自然月、实际转发模型和调用来源（`node` 或 `instance`）累计请求数与输入、输出 token。取不到 `usage` 时只记请求数。请求归到开始转发时所在的月份。套餐普通账号发送请求前检查已完成统计的用量，已用量达到 `tokenQuota` 时返回 OpenAI 格式的 `429 quota_exceeded`。已放行的并发请求仍可能把账面用量推过额度。管理员和托管模式照常记账并免于额度检查。`tokenQuota` 可设置为非负整数或 `null`（不限）。
+
+| 方法与路径 | 请求 | 成功响应 |
+| --- | --- | --- |
+| `GET /gateway/me/model` | 已登录 | `{ mode, own, usage, quota }` |
+| `PUT /gateway/me/model` | `{ baseUrl, apiKey, model }` | 验证成功后保存，返回与读取相同的结构 |
+| `DELETE /gateway/me/model` | 已登录 | 恢复套餐，返回与读取相同的结构 |
+| `GET /gateway/admin/usage` | 管理员 | `{ month, users: [{ id, username, role, mode, quota, inputTokens, outputTokens, requests }] }` |
+
+`mode` 为 `plan` 或 `own`。`own` 为 `{ baseUrl, model, keyHint }` 或 `null`，`keyHint` 显示密钥末四位，四位及以下完全遮盖。数据库使用由网关密钥派生的 AES-256-GCM 密钥加密供应商密钥。托管地址支持公网 HTTP(S)，保存时优先请求 `/models`，供应商不支持时用一次小型对话验证。`usage` 包含 `{ month, inputTokens, outputTokens, requests, byModel }`，其中 `month` 形如 `2026-12`，`byModel` 的每项包含 `model, inputTokens, outputTokens, requests`。`quota` 始终显示账号配置值。
+
+恢复托管配置须同时恢复网关主密钥和账号库。部署决策见 [ADR-0032](../adr/0032-model-proxy-in-gateway.md)。
 
 ### Mac App 分发
 

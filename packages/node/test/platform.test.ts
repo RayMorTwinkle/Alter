@@ -88,7 +88,7 @@ test("probes only the supplied executables, including .cmd shims on Windows", as
   const detected = await detectHarnesses({ PATH: f.bin, PATHEXT: ".PS1;.CMD;.EXE" });
   expect(detected).toMatchObject([{ id: "claude-code", available: true, version: "1.2.3" },
     { id: "codex", available: true, version: "1.2.3" }, { id: "opencode", available: true, sessions: true, version: "1.2.3" },
-    { id: "dsh", available: true, sessions: true, version: "1.2.3" }]);
+    { id: "dsh", available: true, sessions: true, version: "1.2.3" }, { id: "pi", available: false }]);
   expect((await detectHarnesses({ PATH: "" }, undefined, {}, async () => [])).every(h => !h.available && h.detail)).toBe(true);
 });
 

@@ -332,7 +332,11 @@ export function timelineEntries(entry: EntryRecord, turn: Turn): TimelineItem[] 
         }
       }
     }
-    if (msg.errorMessage) items.push({ kind: "notice", id: `${id}-error`, at, text: `[模型错误] ${msg.model} · ${msg.errorMessage}` });
+    if (msg.errorMessage) {
+      // The gateway's quota refusal already reads as a sentence for the user; show it without the raw JSON.
+      const quota = /"code":"quota_exceeded"/.test(msg.errorMessage) && /"message":"((?:[^"\\]|\\.)*)"/.exec(msg.errorMessage)?.[1];
+      items.push({ kind: "notice", id: `${id}-error`, at, text: quota ? JSON.parse(`"${quota}"`) as string : `[模型错误] ${msg.model} · ${msg.errorMessage}` });
+    }
   }
   return items;
 }

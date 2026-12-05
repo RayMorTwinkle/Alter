@@ -1,4 +1,4 @@
-import type { GatewayAdminUser, GatewayInvite, GatewayUser, GatewayUserPatch } from "./types.ts";
+import type { GatewayAdminUser, GatewayInvite, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage } from "./types.ts";
 import type { Node, NodeAdapterSummary, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery } from "./types.ts";
 import type { Action } from "./store.ts";
 import type { AdapterCreate, AdapterPatch, AdapterPreset, AdapterPresetCreate, AdapterView, Agenda, AlwaysAllowedCapabilities, ApprovalDecision, ApprovalStats, ExtPluginView, FeedbackAnswer, FeedbackQuestion, FeedbackStats, FeedbackView, FeishuGuide, FeishuPairing, Funnel, HeartbeatView, ModelCapabilities, ModelOverrides, MemoryChange, MemoryPatch, MemoryView, PluginPatch, PluginView, ServiceFlag, ServiceState, Settings, SettingsPatch, Snapshot, SourceCreate, SourceCreateResult, SourcePatch, SourcePreview, SourcePreviewResult, SourceTemplate, SourceView, Stats, StatsRange, TranscriptItem, UsageRow } from "./types.ts";
@@ -26,6 +26,10 @@ export const gatewayApi = {
   logout: () => request<void>("/gateway/logout", { body: {} }),
   register: (username: string, password: string, invite: string) => request<GatewayUser>("/gateway/register", { body: { username, password, invite } }),
   me: () => request<GatewayUser>("/gateway/me"),
+  model: () => request<GatewayModel>("/gateway/me/model"),
+  saveModel: (input: { baseUrl: string; apiKey: string; model: string }) => request<GatewayModel>("/gateway/me/model", { method: "PUT", body: input }),
+  removeModel: () => request<GatewayModel>("/gateway/me/model", { method: "DELETE", body: {} }),
+  usage: () => request<GatewayUsage>("/gateway/admin/usage"),
   pairingCode: () => request<{ code: string; expiresAt: number }>("/gateway/pairing-codes", { body: {} }),
   users: () => request<GatewayAdminUser[]>("/gateway/admin/users"),
   updateUser: (id: string, patch: GatewayUserPatch) => request<GatewayAdminUser>(`/gateway/admin/users/${encodeURIComponent(id)}`, { method: "PATCH", body: patch }),

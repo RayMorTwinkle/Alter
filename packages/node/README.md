@@ -1,6 +1,6 @@
 # Alter 节点
 
-在运行编码代理的电脑上启动 `alter-node`。节点主动连接自己的 Alter hub，使用这台电脑上已经登录的代理，在授权的工作目录里接收任务。前台运行时请保持终端打开，也可以设置登录自启。
+在运行编码代理的电脑上启动 `alter-node`。节点主动连接自己的 Alter hub，可用内置 pi 或本机已有的代理，在授权的工作目录里接收任务。前台运行时请保持终端打开，也可以设置登录自启。
 
 ## 安装和配对
 
@@ -46,7 +46,7 @@ macOS 和 Linux 会把安装时 PATH 中的绝对目录写入登录配置。登�
 
 ## 代理和审批
 
-节点启动时在 PATH 中查找以下命令，用 `--version` 探测可用性。先在电脑上安装所需代理，并在代理自己的界面完成登录或模型供应商配置。Windows 的 npm 全局 `.cmd` 包装同样适用。
+节点启动时在 PATH 和受管工具目录查找以下命令，用 `--version` 探测可用性。使用外部代理前，在代理自己的界面完成登录或模型供应商配置。Windows 的 npm 全局 `.cmd` 包装同样适用。
 
 | 代理 | 节点启动方式 | 已有会话来源 |
 | --- | --- | --- |
@@ -54,6 +54,7 @@ macOS 和 Linux 会把安装时 PATH 中的绝对目录写入登录配置。登�
 | Codex（`codex`） | `codex app-server`，stdio v2 | `thread/list` |
 | DeepSeek Harness（`dsh`） | `dsh --profile acp`，stdio ACP v1 | `session/list`，标题取首条用户消息 |
 | opencode（`opencode`） | `opencode acp`，stdio ACP v1 | `session/list`，由代理提供标题与更新时间 |
+| 内置 pi（`pi`） | `pi --mode rpc`，stdio JSONL | 节点管理的 `pi-agent/sessions/` |
 
 ### 列出和续接已有会话
 
@@ -87,6 +88,21 @@ alter-node harness model dsh --clear
 授权范围由 hub 记忆。ACP 只选择代理提供的一次性允许或拒绝选项；缺少对应选项时回复取消。ACP 的标准权限响应没有传回拒绝附注的字段。ACP 客户端未开放文件和终端服务，代理通过自身工具操作。代理提供 `reasoning_effort` 时，节点会应用任务的 thinking 档位；选项只有 low 和 high 两个相邻档位时，medium 取 low。
 
 同一任务的补充消息按到达顺序排队，本轮结束后在同一会话开始下一轮。每个任务只结算一次，先取最后一轮的 `finish({summary, refs})`，其次取本轮最后的非空助手正文。两者均为空时报告失败。中断、崩溃或超时优先报告原因及已有输出。单个任务的总时限为 4 小时，包含审批等待时间。
+
+## 内置 pi
+
+已配对的 Mac App 在每次启动时检查 pi，需要时在后台安装一次。手动运行节点时，可用以下命令安装，再重启节点使其重新探测。
+
+```sh
+npm install --global @earendil-works/pi-coding-agent
+pi --version
+```
+
+`pi` 可来自 PATH、节点配置目录的 `tools/bin/` 或 Mac App 工具目录。给指定电脑派单时传 `runner.harness: "pi"`。该电脑只有内置 pi 可用时，可以省略 `runner.harness`。
+
+每次启动任务时，节点用配对令牌从网关的 `/gateway/llm/v1/models` 获取模型。默认使用第一项，也可运行 `alter-node harness model pi <模型 ID>` 为新会话指定列表中的模型。节点设置 `PI_CODING_AGENT_DIR` 指向其配置目录下的 `pi-agent/`（POSIX 权限 `0700`），写入 provider 为 `alter` 的 `models.json`。它使用 `openai-completions` 和 `$ALTER_PI_NODE_TOKEN`，pi 从进程环境取配对令牌，供应商密钥留在网关。网关超额度时，报告保留中文错误原因。
+
+节点用 `--mode rpc` 流式接收进度，在 `agent_settled` 后取最后一条非空助手正文作为报告。会话 JSONL 保存在 `pi-agent/sessions/`，可用 `continue_from` 或 `node_sessions` 续接。restricted 只提供 `read,grep,find,ls`。auto 与 full 都提供完整内置工具，包括 `bash,edit,write`，无需审批。配置格式与 CLI 实测结论见[节点协议](../../docs/architecture/node-protocol.md#内置-pi212)。
 
 ## 断线、退出与本地文件
 

@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createGatewayModels, gatewayConfig, openAlter, openNodeSqliteStorage } from "@alter/core";
 import { connectPath, protocolVersion, type Hello } from "@alter/node-protocol";
 import { afterEach, expect, test, vi } from "vitest";
+import { fakeGateway, say } from "../../core/test/fixtures/gateway.ts";
 import { createWebServer } from "../../server/src/server.ts";
 import { type User, openAccounts } from "../src/accounts.ts";
 import { manageInstances } from "../src/instances.ts";
@@ -85,10 +86,11 @@ async function fixture() {
   const dir = await temp(), adminPort = await adminServer();
   const accounts = await openAccounts(join(dir, "accounts.sqlite"), await unusedPort(), "admin", "password");
   cleanup.push(accounts.close);
-  const instances = manageInstances({ adminPort, env: {}, secret: "admin-secret", usersDir: dir,
+  const instances = manageInstances({ adminPort, gatewayPort: 4300, env: {}, secret: "admin-secret", usersDir: dir,
     entry: join(import.meta.dirname, "fixtures/instance.mjs"), backoffMs: 100 });
   await writeFile(join(dir, "index.html"), "login app");
-  const web = gatewayServer(accounts, instances, dir, join(dir, "desktop"), join(dir, "pages"));
+  const web = gatewayServer(accounts, instances, { env: {}, secret: "admin-secret", dist: dir,
+    desktopReleases: join(dir, "desktop"), pages: join(dir, "pages") });
   const port = await listen(web.server);
   cleanup.push(web.close);
   return { ...client(port), dir, accounts };
@@ -324,7 +326,8 @@ test("token pairing and both device credential flows connect to the external Bra
   const database = join(dir, "accounts.sqlite");
   const accounts = await openAccounts(database, await unusedPort(), "owner", "password");
   cleanup.push(accounts.close);
-  const web = gatewayServer(accounts, manageInstances({ adminPort, env: {}, secret, usersDir: dir }), gatewayDist);
+  const web = gatewayServer(accounts, manageInstances({ adminPort, gatewayPort: 4300, env: {}, secret, usersDir: dir }),
+    { env: { ALTER_TASK_MODEL: "offline/task", ALTER_MAIN_MODEL: "offline/main" }, secret, dist: gatewayDist });
   cleanup.push(web.close);
   const { base, call, login } = client(await listen(web.server));
   const cookie = await login("owner", "password");
@@ -341,6 +344,11 @@ test("token pairing and both device credential flows connect to the external Bra
   expect(response.status).toBe(201);
   const { token } = await response.json();
   expect(token).toMatch(/^admin\./);
+  expect((await call("/gateway/llm/v1/models", "GET", undefined, "", { Authorization: "Bearer " + token })).status).toBe(200);
+  expect((await call("/api/internal/node-token", "POST", {}, cookie, { Authorization: "Bearer " + token })).status).toBe(404);
+  expect((await fetch(`http://127.0.0.1:${adminPort}/api/internal/node-token`, {
+    method: "POST", headers: { Authorization: "Bearer " + token },
+  })).status).toBe(401);
 
   async function handshake(token: string, online?: (ws: WebSocket) => Promise<void>) {
     const ws = websocket(base + connectPath, { Authorization: "Bearer " + token });
@@ -423,7 +431,8 @@ test("device login shares the web login limiter and pairing limits failed codes 
   const dir = await temp(), adminPort = await adminServer();
   const accounts = await openAccounts(join(dir, "accounts.sqlite"), await unusedPort(), "owner", "password");
   cleanup.push(accounts.close);
-  const web = gatewayServer(accounts, manageInstances({ adminPort, env: {}, secret: "test-secret", usersDir: dir }));
+  const web = gatewayServer(accounts, manageInstances({ adminPort, gatewayPort: 4300, env: {}, secret: "test-secret", usersDir: dir }),
+    { env: {}, secret: "test-secret" });
   cleanup.push(web.close);
   const { call } = client(await listen(web.server));
   const request = { username: "owner", password: "wrong", name: "Laptop" };
@@ -440,13 +449,16 @@ test("device login shares the web login limiter and pairing limits failed codes 
 
 test("production gateway starts a real restricted server, reopens accounts and retains the shared secret", async () => {
   const dir = await temp(), adminPort = await adminServer();
+  const upstream = await fakeGateway(({ model }, res) => say(res, model === "offline/task" ? '{"inScope":true,"reason":"测试"}' : "收到"));
+  cleanup.push(upstream.close);
   const port = await unusedPort(), childPort = await twoInstancePorts();
   const pages = join(dir, "private-pages");
   await mkdir(join(pages, "fixture"), { recursive: true });
   await writeFile(join(pages, "fixture/index.html"), "custom pages directory");
   const env = { ALTER_GATEWAY_DATA: join(dir, "gateway"), ALTER_GATEWAY_PORT: String(port), ALTER_INSTANCE_BASE_PORT: String(childPort),
     ALTER_ADMIN_INSTANCE: "http://127.0.0.1:" + adminPort, ALTER_WEB_PASSWORD: "password", ALTER_HEARTBEAT: "off", ALTER_GATEWAY_PAGES: pages,
-    ALTER_LLM_BASE_URL: "http://127.0.0.1:" + adminPort + "/v1", ALTER_LLM_API_KEY: "fake", ALTER_MAIN_MODEL: "offline/main", ALTER_TASK_MODEL: "offline/task" };
+    ALTER_DEFAULT_TOKEN_QUOTA: "1234",
+    ALTER_LLM_BASE_URL: upstream.baseUrl, ALTER_LLM_API_KEY: "offline-key", ALTER_MAIN_MODEL: "offline/main", ALTER_TASK_MODEL: "offline/task" };
   let web = await openGateway(env);
   cleanup.push(() => web.close());
   const { call, login, register } = client(port);
@@ -475,6 +487,13 @@ test("production gateway starts a real restricted server, reopens accounts and r
   const { user: owner, nodeId: id, nodeToken: token } = await paired.json();
   expect(owner).toEqual(user);
   expect(token).toMatch(new RegExp("^" + user.id + "\\."));
+  expect(await (await call("/gateway/llm/v1/models", "GET", undefined, "", { Authorization: "Bearer " + token })).json())
+    .toEqual({ object: "list", data: [{ id: "offline/task", object: "model" }, { id: "offline/main", object: "model" }] });
+  expect(await (await call("/gateway/me/model", "GET", undefined, cookie)).json()).toMatchObject({ quota: 1234 });
+  expect((await call("/api/messages", "POST", { text: "你好" }, cookie)).status).toBe(202);
+  await expect.poll(async () => (await (await call("/gateway/me/model", "GET", undefined, cookie)).json()).usage.inputTokens,
+    { timeout: 5000 }).toBeGreaterThan(0);
+  expect(upstream.requests.length).toBeGreaterThan(0);
   const node = fork(join(import.meta.dirname, "fixtures/adapter-node.mjs"), [], { execArgv: [] });
   const ended = once(node, "exit");
   cleanup.push(async () => { if (node.connected) node.disconnect(); await ended; });

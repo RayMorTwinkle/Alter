@@ -20,8 +20,8 @@ add reads a create or preset JSON object from stdin by default.
 Online commands use the running local node. Offline changes apply on next start.
 alter-node status
 alter-node roots list | add <目录> | remove <目录>
-alter-node harness model <claude-code|codex|opencode|dsh> [<值>|--clear]
-alter-node harness path <claude-code|codex|opencode|dsh> [<可执行文件>|--clear]
+alter-node harness model <claude-code|codex|opencode|dsh|pi> [<值>|--clear]
+alter-node harness path <claude-code|codex|opencode|dsh|pi> [<可执行文件>|--clear]
 alter-node install-service | uninstall-service`;
 
 async function readPassword() {
@@ -140,6 +140,7 @@ async function main([cmd, ...args]: string[]) {
   try {
     await initializeLoginPath();
     const prefix = process.env.ALTER_NODE_PATH_PREFIX;
+    process.env.PATH = prependSearchPath(path.join(dir, "tools", "bin"));
     if (prefix) process.env.PATH = prependSearchPath(prefix);
     const harnesses = await detectHarnesses(process.env, controller.signal, loadConfig(dir).paths);
     if (controller.signal.aborted) return;

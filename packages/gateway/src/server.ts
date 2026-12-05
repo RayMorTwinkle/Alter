@@ -3,14 +3,16 @@ import { realpath } from "node:fs/promises";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { join } from "node:path";
-import { connectPath, parseNodeToken } from "@alter/node-protocol";
+import { connectPath } from "@alter/node-protocol";
 import { body, json, readCookie, requestOrigin } from "../../server/src/http.ts";
 import { gatewayDirectory, repoRoot } from "../../server/src/gateway-trust.ts";
 import { HttpError, requestPath, serveStatic } from "../../server/src/static.ts";
 import { identity, loginLimiter, sessionLifetime, type Accounts, type User } from "./accounts.ts";
 import { serveDesktop } from "./desktop.ts";
 import type { Instances } from "./instances.ts";
-import { createNodePairing, failUpgrade, proxyHttp, proxyUpgrade } from "./proxy.ts";
+import { modelProxyPath } from "./model-credentials.ts";
+import { modelProxy, type ModelOptions } from "./model-proxy.ts";
+import { createNodePairing, failUpgrade, nodeUser, proxyHttp, proxyUpgrade } from "./proxy.ts";
 
 const cookieName = (req: IncomingMessage) => "alter_gw_" + req.socket.localPort;
 function cookie(req: IncomingMessage, token: string) {
@@ -52,8 +54,12 @@ async function servePage(dir: string, path: string, res: ServerResponse) {
   }
 }
 
-export function gatewayServer(accounts: Accounts, instances: Instances, dist = join(repoRoot, "packages/web/dist"),
-    desktopReleases = join(gatewayDirectory({}), "desktop"), pages = join(gatewayDirectory({}), "pages")) {
+export function gatewayServer(accounts: Accounts, instances: Instances, options: ModelOptions & {
+  dist?: string; desktopReleases?: string; pages?: string;
+}) {
+  const { dist = join(repoRoot, "packages/web/dist"), desktopReleases = join(gatewayDirectory({}), "desktop"),
+    pages = join(gatewayDirectory({}), "pages") } = options;
+  const models = modelProxy(accounts, instances, options);
   const limit = loginLimiter();
   const limitPairing = loginLimiter();
   const streams = new Set<{ id: string; token: string; stream: ServerResponse | Duplex }>();
@@ -97,18 +103,14 @@ export function gatewayServer(accounts: Accounts, instances: Instances, dist = j
   }
 
   function route(req: IncomingMessage, path: string) {
+    if (path === "/api/internal" || path.startsWith("/api/internal/")) throw new HttpError(404, "Unknown endpoint");
     if (path !== connectPath) {
       const token = session(req);
       return { user: current(token), token };
     }
-    const bearer = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization ?? "");
-    const node = bearer && parseNodeToken(bearer[1]!);
-    let user = node ? accounts.find(node.userId) : undefined;
-    // The external Brain defaults to "admin" without ALTER_USER_ID.
-    if (!user && node?.userId === "admin") {
-      user = accounts.users().find(u => u.port === null && u.role === "admin");
-    }
-    if (!user || user.disabled) throw new HttpError(401, "Unauthorized node");
+    const bearer = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization ?? "")?.[1];
+    const user = bearer && nodeUser(bearer, accounts);
+    if (!user) throw new HttpError(401, "Unauthorized node");
     return { user, token: "" };
   }
 
@@ -139,11 +141,14 @@ export function gatewayServer(accounts: Accounts, instances: Instances, dist = j
     }
     res.setHeader("Cache-Control", "no-store");
     if (path.startsWith("/gateway/desktop/")) return serveDesktop(req, res, path.slice("/gateway/desktop".length), desktopReleases);
+    if (path === modelProxyPath || path.startsWith(modelProxyPath + "/")) return models.proxy(req, res, path, clientIp(req), user => track(user.id, "", res));
+    if (path === "/gateway/me/model") return models.account(req, res, () => current(token));
     if (path.startsWith("/gateway/admin/")) accounts.checkAdmin(token);
     if (path === "/gateway/pairing-codes" && method === "POST" && !current(token)) throw new HttpError(401, "Login required");
     if (method !== "GET" && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       throw new HttpError(415, "Content-Type must be application/json");
     }
+    if (path === "/gateway/admin/usage" && method === "GET") return json(res, 200, models.adminUsage());
     if (path === "/gateway/register" && method === "POST") {
       return json(res, 201, identity(await accounts.register(await body(req))));
     }
@@ -185,8 +190,9 @@ export function gatewayServer(accounts: Accounts, instances: Instances, dist = j
     }
     const match = /^\/gateway\/admin\/users\/([^/]+)(\/restart)?$/.exec(path);
     if (match && !match[2] && method === "PATCH") {
-      const user = await accounts.patch(token, match[1]!, await body(req));
-      disconnect(user.id);
+      const input = await body(req);
+      const user = await accounts.patch(token, match[1]!, input);
+      if ("role" in input || "disabled" in input || "password" in input) disconnect(user.id);
       if (user.disabled) await instances.stop(user.id);
       return json(res, 200, { ...user, instance: await instances.info(user) });
     }

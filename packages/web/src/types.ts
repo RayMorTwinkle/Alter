@@ -399,7 +399,13 @@ export type GatewayInstance = {
 export type GatewayAdminUser = GatewayUser & {
   disabled: boolean; createdAt: number; lastLoginAt: number | null; port: number | null; instance: GatewayInstance;
 };
-export type GatewayUserPatch = { disabled?: boolean; role?: GatewayRole; password?: string };
+export type GatewayUserPatch = { disabled?: boolean; role?: GatewayRole; password?: string; tokenQuota?: number | null };
+export type ModelUsage = { inputTokens: number; outputTokens: number; requests: number };
+export type GatewayModel = {
+  mode: "plan" | "own"; own: { baseUrl: string; model: string; keyHint: string } | null;
+  usage: ModelUsage & { month: string; byModel: (ModelUsage & { model: string })[] }; quota: number | null;
+};
+export type GatewayUsage = { month: string; users: (ModelUsage & { id: string; username: string; role: GatewayRole; mode: "plan" | "own"; quota: number | null })[] };
 export type GatewayInvite = {
   code: string; createdBy: string; createdAt: number; expiresAt: number; usedBy: string | null; usedAt: number | null; revoked: boolean; uses: number; maxUses: number;
 };

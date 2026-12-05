@@ -66,7 +66,7 @@ async function report(tx: Tx, main: ConversationHandle, task: TaskRecord, taskId
 
 export async function endNodeTask(tx: Tx, main: ConversationHandle, taskId: string, task: TaskRecord, at: number,
   status: TaskEnd["status"], result: TaskEnd["report"], source: TaskEnd["reportSource"]) {
-  const summary = unescapeNewlines(result.summary);
+  const summary = task.runner?.harness === "pi" && source === "failure" ? result.summary : unescapeNewlines(result.summary);
   if (!settleTask(task, status, at, status === "completed" ? undefined : summary)) return;
   task.reportSource = source;
   await withdrawNodeRequests(tx, main.id, taskId);
@@ -283,10 +283,10 @@ const autoReport = "。结束后报告会自动送回并唤醒你，本轮直接
 
 export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, nodes: NodeHub) {
   return withStrictToolArguments(defineTool({
-    name: "dispatch_task", description: "Always specify context and permission for new Alter tasks (for a node runner they default to fresh and restricted). New tasks get a workspace. Pass an absolute cwd to work in an existing project. Set runner.session to a sessionId from node_sessions to resume the user's conversation. Use continue_from to continue an ended Alter task in its existing directory; omit context, permission, runner and cwd.",
+    name: "dispatch_task", description: "Always specify context and permission for new Alter tasks (for a node runner they default to fresh and restricted). Set runner.harness to pi to use the built-in pi agent, or omit it when pi is the only available agent on the named node. New tasks get a workspace. Pass an absolute cwd to work in an existing project. Set runner.session to a sessionId from node_sessions to resume the user's conversation. Use continue_from to continue an ended Alter task in its existing directory; omit context, permission, runner and cwd.",
     parameters: obj({
       brief: nonempty, context: opt(oneOf(["fork", "fresh"])), permission: opt(oneOf(["restricted", "auto", "full"])),
-      runner: opt(obj({ node: nonempty, harness: harnessSchema, session: opt(nonempty) })), cwd: opt(nonempty),
+      runner: opt(obj({ node: nonempty, harness: opt(harnessSchema), session: opt(nonempty) })), cwd: opt(nonempty),
       continue_from: opt(nonempty), thinking: opt(oneOf(["low", "medium", "high", "max"])),
     }),
     replay: "safe",
@@ -313,11 +313,15 @@ export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, node
       // The external agent still asks before acting; restricted routes every ask to approval.
       if (runner && !permission) permission = "restricted";
       const result = await api.commit(async tx => {
-        if (runner || target) {
-          const name = (runner ?? target)!.node;
+        const requested = runner ?? target;
+        if (requested) {
+          const name = requested.node;
           const node = (await nodes.list(tx)).find(n => n.id === name || n.name === name);
           if (!node) return reply("Unknown node: " + name, true);
-          target = { ...(runner ?? target)!, node: node.id };
+          const available = node.harnesses.filter(h => h.available);
+          const harness = requested.harness ?? (available.length === 1 && available[0]!.id === "pi" ? "pi" : undefined);
+          if (!harness) return reply("请指定 runner.harness。仅当节点上只有内置 pi 可用时才可省略。", true);
+          target = { ...requested, node: node.id, harness };
         }
         const args = { brief, thinking, context: context!, permission: permission!, continuedFrom: continue_from, runner: target, cwd };
         try { await dispatch(tx, api.conversationId, taskId, args); }

@@ -31,13 +31,13 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 - hub 发 `task.start`。节点检查代理可用，显式 `cwd` 必须解析为 `roots` 内的既有目录。新任务省略 `cwd` 时，在第一个授权目录下创建 `AlterWorkspace/YYYY-MM-DD-短名`，短名带随机后缀以区分同名任务。启动条件不满足时回 `task.end{status:"failed"}`。
 - 运行中节点发 `task.event`（文本、思考、工具调用、工具结果、状态）。每个任务内 `seq` 从 1 递增，覆盖该任务的所有节点消息（event、approval.request、task.end）。
 - hub 对收到的消息回 `ack{taskId, seq}`。节点把未确认的消息存在本地（配置目录下 `outbox/<taskId>.jsonl`），重连后按 `welcome.ackSeq` 补发。hub 按 `seq` 去重，因此重发安全。
-- `task.message`：任务运行中补充要求（Claude 用流式输入追加用户消息；Codex 用 `turn/steer` 或下一轮 `turn/start`；ACP 代理在本轮结束后再发一次 `session/prompt`）。
-- `task.stop`：中断（Claude `interrupt()`；Codex `turn/interrupt`；ACP `session/cancel`），之后必须发 `task.end{status:"interrupted"}`。
-- `resume`：`continue_from` 时 hub 带上次 `task.end.nativeSessionId` 和任务实际 `cwd`，节点用代理的原生会话续接（Claude `resume`；Codex `thread/resume`；ACP `session/resume` 或 `session/load`）。接续原先在代理界面建立的会话时，省略 `cwd` 会优先使用会话原有目录。
+- `task.message`：任务运行中补充要求（Claude 用流式输入追加用户消息；Codex 用 `turn/steer` 或下一轮 `turn/start`；ACP 和 pi 在本轮结束后再发一次提示）。
+- `task.stop`：中断（Claude `interrupt()`；Codex `turn/interrupt`；ACP `session/cancel`；pi RPC `abort`），之后必须发 `task.end{status:"interrupted"}`。
+- `resume`：`continue_from` 时 hub 带上次 `task.end.nativeSessionId` 和任务实际 `cwd`，节点用代理的原生会话续接（Claude `resume`；Codex `thread/resume`；ACP `session/resume` 或 `session/load`；pi `--session`）。省略 `cwd` 时优先使用会话原有目录。
 
 ### 报告（一定产生）
 
-1. 节点通过 MCP（本地 stdio 服务器，节点自己实现）向代理暴露 `finish({summary, refs})`。代理调用时记下报告，`reportSource: "finish"`。
+1. 支持该集成的代理通过本地 stdio MCP 调用 `finish({summary, refs})`。节点记下报告，`reportSource: "finish"`。内置 pi 的报告取最后一条非空助手正文。
 2. 代理一轮结束但没调用 `finish`：取本轮最后一条非空助手正文，`reportSource: "last_message"`。
 3. 失败、中断、代理进程退出、超时：`status` 为 `failed` / `interrupted`，报告写明原因并附最后的输出，`reportSource: "failure"`。
 4. 一个任务默认只跑一轮；`task.message` 触发的后续轮次结束后再发一次 `task.end` 不允许——节点只在任务真正结束时发一次 `task.end`。任务内多轮时，以最后一轮为准。
@@ -59,18 +59,27 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 - 节点断线期间挂起的审批：重连后重发；hub 端审批超时按现有规则处理。
 - 权限档位映射（节点按此配置代理）：
 
-| Alter | Claude Code | Codex | ACP（dsh、opencode） |
-|---|---|---|---|
-| restricted | `permissionMode: "default"`，所有工具经 `canUseTool` | `approvalPolicy: "untrusted"`，sandbox `read-only` | 每个 `session/request_permission` 都问 |
-| auto | `permissionMode: "acceptEdits"`，命令经 `canUseTool` | `approvalPolicy: "on-request"`，sandbox `workspace-write` | read/edit 类自动允许一次，其余问 |
-| full | `permissionMode: "bypassPermissions"` | `approvalPolicy: "never"`，sandbox `workspace-write` | 全部自动允许一次 |
+| Alter | Claude Code | Codex | ACP（dsh、opencode） | 内置 pi |
+|---|---|---|---|---|
+| restricted | `permissionMode: "default"`，所有工具经 `canUseTool` | `approvalPolicy: "untrusted"`，sandbox `read-only` | 每个 `session/request_permission` 都问 | `read,grep,find,ls` |
+| auto | `permissionMode: "acceptEdits"`，命令经 `canUseTool` | `approvalPolicy: "on-request"`，sandbox `workspace-write` | read/edit 类自动允许一次，其余问 | 只读工具加 `bash,edit,write`，无审批 |
+| full | `permissionMode: "bypassPermissions"` | `approvalPolicy: "never"`，sandbox `workspace-write` | 全部自动允许一次 | 与 auto 相同 |
 
 ## 主会话视角
 
 - 主会话能力列表里出现「我的电脑」：每个节点的名称、在线状态、可用代理。
-- `dispatch_task` 增加可选 `runner: { node: <节点名或 id>, harness: "claude-code" | "codex" | "opencode" | "dsh", session?: <已有会话 id> }`，可选 `cwd`。主会话用 `node_sessions` 工具列出某代理的已有会话。不填 `runner` 时照旧用内置任务。
+- `dispatch_task` 接受 `runner: { node: <节点名或 id>, harness?: "claude-code" | "codex" | "opencode" | "dsh" | "pi", session?: <已有会话 id> }` 和可选 `cwd`。选定的节点只有 pi 可用时，省略 `runner.harness` 会使用 pi。未提供 `runner` 时由 Brain 执行原有内置任务。主会话用 `node_sessions` 列出指定代理的已有会话。
 - 节点离线：任务状态为 `queued`，主会话收到"已排队，电脑上线后开始"；节点 `hello` 后 hub 按派发顺序发 `task.start`。
 - 节点事件写进任务记录，网页任务详情与内置任务一样显示；`task.end` 照常形成任务报告唤醒主会话。
+
+## 内置 pi（#212）
+
+- 节点在 PATH、`<节点配置目录>/tools/bin` 和 Mac App 的受管工具目录探测 `pi`，通过 `pi --version` 后上报可用。Brain 需要先升级到接受 `pi` 枚举的版本。启动 Mac App 时若已配对且 pi 不可用，App 用现有队列后台安装一次 `@earendil-works/pi-coding-agent`，成功后重启节点刷新能力。失败写日志，下次启动再尝试。
+- 节点每次启动 pi 任务前，用配对令牌请求 `GET <server>/gateway/llm/v1/models`。返回列表的首项是默认模型，新会话也可通过 `alter-node harness model pi <模型 ID>` 选择列表内的模型。续接保留仍可用的原模型，否则使用网关默认模型。模型目录只提供 ID，pi 使用其默认模型参数。
+- 节点设置 `PI_CODING_AGENT_DIR=<节点配置目录>/pi-agent`，在该目录原子更新 `models.json`。POSIX 下目录为 `0700`，配置文件为 `0600`。结构为 `{"providers":{"alter":{"baseUrl":"<server>/gateway/llm/v1","api":"openai-completions","apiKey":"$ALTER_PI_NODE_TOKEN","models":[{"id":"provider/model"}]}}}`。pi 支持 `$变量名` 取值，子进程用环境变量接收节点令牌，发出 `Authorization: Bearer <节点令牌>`。节点生成的 pi 配置不保存令牌，模型供应商密钥由网关持有。
+- 已验证 npm 包 1.8.0 的无头模式。`-p` 输出最终正文，`--mode json` 单次运行并输出 JSONL，节点使用常驻的 `--mode rpc` 通过 stdin/stdout 交换 JSONL。用 `get_state` 取会话 ID，`prompt` 发任务，`message_update` 和 `tool_execution_*` 转发进度，`message_end` 取最终正文和错误。等 `agent_settled` 后结算或发下一轮。停任务发 `abort` 后回收进程树。任务关闭 pi 的模型自动重试，网关返回 429 时，报告保留响应的中文 `error.message`。
+- `--session-dir` 将节点管理的 pi 会话保存为 `pi-agent/sessions/<时间戳>_<会话 ID>.jsonl`，使用 `--session <文件>` 原地续写。列表只包含节点管理目录中、工作目录仍在授权 roots 内的会话。用户其他 pi 配置目录下的会话保持独立。
+- pi 以 `--tools` 限定工具，关闭项目扩展、MCP、技能与提示模板。restricted 的限制来自工具白名单和任务工作目录检查。auto 与 full 均可执行本机命令，沿用节点进程的操作系统权限。
 
 ## 节点转接器（#172，协议 1 扩展）
 

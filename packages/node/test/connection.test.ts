@@ -211,6 +211,9 @@ test("CLI run advertises detected shims, reports live status and drains on shutd
   await once(hub, "listening");
   const dir = configDir(process.platform, f.base, f.base);
   pair(dir, "http://127.0.0.1:" + (hub.address() as AddressInfo).port, "user.fake-secret", "CLI", [f.root]);
+  const tools = path.join(dir, "tools", "bin"), win = process.platform === "win32";
+  mkdirSync(tools, { recursive: true });
+  writeFileSync(path.join(tools, win ? "pi.cmd" : "pi"), win ? "@echo 1.8.0\r\n" : "#!/bin/sh\necho 1.8.0\n", { mode: 0o700 });
   const wire: NodeMessage[] = [];
   hub.on("connection", socket => socket.on("message", raw => {
     const m: NodeMessage = JSON.parse(raw.toString()); wire.push(m);
@@ -224,7 +227,8 @@ test("CLI run advertises detected shims, reports live status and drains on shutd
   try {
     await until(() => wire.find(m => m.type === "task.event" && m.text === "等待"));
     expect(wire[0]).toMatchObject({ type: "hello", harnesses: [{ available: true, version: "1.2.3" },
-      { available: true, version: "1.2.3" }, { available: true, sessions: true, version: "1.2.3" }, { available: true, sessions: true, version: "1.2.3" }] });
+      { available: true, version: "1.2.3" }, { available: true, sessions: true, version: "1.2.3" }, { available: true, sessions: true, version: "1.2.3" },
+      { id: "pi", available: true, sessions: true, version: "1.8.0" }] });
     expect(JSON.parse(execFileSync(process.execPath, [cli, "status"], { env, encoding: "utf8" })).state).toBe("在线");
     // Windows child.kill is a hard termination. A hub rejection exercises the CLI shutdown path.
     if (process.platform === "win32") {

@@ -13,10 +13,10 @@ export type HarnessInfo = { id: HarnessId; name: string; installed: boolean; ver
 export type HarnessProgress = { id: string; line: string };
 
 const names: Record<HarnessId, string> = {
-  "claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", dsh: "DeepSeek Harness",
+  "claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", dsh: "DeepSeek Harness", pi: "内置 pi",
 };
 export const harnessPackages: Partial<Record<HarnessId, string>> = {
-  "claude-code": "@anthropic-ai/claude-code", codex: "@openai/codex", opencode: "opencode-ai",
+  "claude-code": "@anthropic-ai/claude-code", codex: "@openai/codex", opencode: "opencode-ai", pi: "@earendil-works/pi-coding-agent",
 };
 
 function nodeShim(program: string) {
@@ -33,8 +33,13 @@ export function writeNodeShim(tools: string, program: string) {
   } finally { rmSync(tmp, { force: true }); }
 }
 
-export async function listHarnesses(tools: string, paths?: Config["paths"]): Promise<HarnessInfo[]> {
-  const env = { ...process.env, PATH: prependSearchPath(path.join(tools, "bin")) };
+function harnessEnvironment(tools: string, nodeHome?: string) {
+  const nodePath = nodeHome ? prependSearchPath(path.join(nodeHome, "tools", "bin")) : process.env.PATH;
+  return { ...process.env, PATH: prependSearchPath(path.join(tools, "bin"), nodePath) };
+}
+
+export async function listHarnesses(tools: string, paths?: Config["paths"], nodeHome?: string): Promise<HarnessInfo[]> {
+  const env = harnessEnvironment(tools, nodeHome);
   return (await detectHarnesses(env, undefined, paths)).map(({ id, executable, version }) => ({
     id, name: names[id], installed: !!executable, version: version ?? null, path: executable ?? null,
     managed: !!executable && inside(tools, executable), installable: Object.hasOwn(harnessPackages, id),
@@ -96,4 +101,14 @@ export async function installHarness(input: unknown, options: InstallOptions) {
   }).finally(() => { installing.delete(id); });
   installQueue = install.catch(() => {});
   return install;
+}
+
+export async function installPiOnStartup(nodeHome: string, config: Config | undefined, options: Omit<InstallOptions, "progress">) {
+  if (!config) return;
+  try {
+    const env = harnessEnvironment(options.tools, nodeHome);
+    const file = config.paths?.pi ?? resolveCommand("pi", env);
+    if (file && await probeHarnessVersion(file, env).catch(() => undefined)) return;
+    await installHarness("pi", { ...options, progress: update => console.info(update.line) });
+  } catch (error) { console.error("启动时安装内置 pi 失败", error); }
 }

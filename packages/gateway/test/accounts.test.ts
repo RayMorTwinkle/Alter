@@ -52,8 +52,10 @@ test("named invites admit up to their slot count, and old databases migrate", as
     INSERT INTO users VALUES ('a','admin','x','admin',0,0,NULL,NULL), ('u','old','x','user',0,0,NULL,10000);
     INSERT INTO invites VALUES ('spent','a',0,9999999999999,'u',0,0), ('fresh','a',0,9999999999999,NULL,NULL,0);`);
   old.close();
-  const db = await openAccounts(path, 10000, "admin");
+  const db = await openAccounts(path, 10000, "admin", undefined, [], 500);
   try {
+    expect(db.find("a")?.tokenQuota).toBeNull();
+    expect(db.find("u")?.tokenQuota).toBe(500);
     const inputs = { password: "abcdefgh" };
     await expect(db.register({ ...inputs, username: "late", invite: "spent" })).rejects.toThrow(/invite/);
     expect(db.invites().find(i => i.code === "fresh")).toMatchObject({ uses: 0, maxUses: 1 });
@@ -63,6 +65,7 @@ test("named invites admit up to their slot count, and old databases migrate", as
     db.invite("a", 7, "cybhandsome", 3);
     const uses = await Promise.allSettled(["room1", "room2", "room3", "room4"].map(username => db.register({ ...inputs, username, invite: "cybhandsome" })));
     expect(uses.filter(r => r.status === "fulfilled")).toHaveLength(3);
+    expect(uses.flatMap(r => r.status === "fulfilled" ? [r.value.tokenQuota] : [])).toEqual([500, 500, 500]);
     expect(db.invites().find(i => i.code === "cybhandsome")).toMatchObject({ uses: 3, maxUses: 3 });
   } finally { db.close(); await rm(dir, { recursive: true, force: true }); }
 });

@@ -4,7 +4,7 @@ import path from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { atomicWrite, configDir, loadConfig, pair } from "../../node/src/config.ts";
 import { initializeLoginPath, prependSearchPath } from "@alter/task-workspace/login-path";
-import { installHarness, listHarnesses, writeNodeShim } from "./harnesses.ts";
+import { installHarness, installPiOnStartup, listHarnesses, writeNodeShim } from "./harnesses.ts";
 import { defaultLabel, loadOptions, loadPendingRoots, nodeState, savePendingRoots, setRoots, startNode, stopNode, trayStatus,
   updateOptions, type Helper, type Options } from "./helper.ts";
 import { startReplacement } from "./update-install.ts";
@@ -102,7 +102,7 @@ function bridge(updates: ReturnType<typeof createUpdater>) {
   handle("desktop:update-status", () => updates.status());
   handle("desktop:update-check", () => updates.check());
   handle("desktop:update-install", () => updates.install().then(() => null, (error: Error) => error.message));
-  handle("desktop:harness-list", () => listHarnesses(tools, paired()?.paths));
+  handle("desktop:harness-list", () => listHarnesses(tools, paired()?.paths, dir));
   handle("desktop:harness-install", (event, id: unknown) => installHarness(id, {
     tools, program: process.execPath, npmCli: resource("npm", "bin", "npm-cli.js"),
     progress: update => {
@@ -229,6 +229,10 @@ app.whenReady().then(async () => {
   const updates = startUpdater();
   bridge(updates);
   await startPairedNode().catch(error => console.error("启动节点或记录 App 版本失败", error));
+  void installPiOnStartup(dir, paired(), {
+    tools, program: process.execPath, npmCli: resource("npm", "bin", "npm-cli.js"),
+    refresh: async () => { if (paired()) await startNode(helper(), loadOptions(dir), true); },
+  });
   if (process.platform === "darwin") {
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       { role: "appMenu" }, { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" },

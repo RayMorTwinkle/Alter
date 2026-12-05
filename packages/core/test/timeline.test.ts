@@ -28,3 +28,12 @@ it.each([
   if (detail === undefined) expect(settled).not.toHaveProperty("errorDetail");
   else expect(settled?.errorDetail).toBe(detail);
 });
+
+it("shows the gateway's quota refusal as its sentence, other model errors with their model", () => {
+  type Entry = Parameters<typeof timelineEntries>[0];
+  const quota = '429: {"message":"本月模型额度已用完（已用 52424 / 额度 1000 tokens）。","type":"quota_exceeded","code":"quota_exceeded"}';
+  const entry = (errorMessage: string) => ({ id: 9, kind: "pi.turn",
+    model: [{ role: "assistant", content: [], model: "p/m", errorMessage, timestamp: 42 }] }) as unknown as Entry;
+  expect(timelineEntries(entry(quota), {}).find(item => item.kind === "notice")?.text).toBe("本月模型额度已用完（已用 52424 / 额度 1000 tokens）。");
+  expect(timelineEntries(entry("500: upstream down"), {}).find(item => item.kind === "notice")?.text).toBe("[模型错误] p/m · 500: upstream down");
+});

@@ -13,6 +13,7 @@ import type { Detected } from "./spawn.ts";
 import { acp } from "./adapters/acp.ts";
 import { claude } from "./adapters/claude.ts";
 import { codex } from "./adapters/codex.ts";
+import { startPi } from "./adapters/pi.ts";
 import type { Outcome, RunningTask, Sink } from "./adapters/types.ts";
 
 function effect(tool: string): Effect {
@@ -24,8 +25,8 @@ const occupiedSession = /(?:session|thread)[^\n]*(?:already (?:owned|active|open
 type Settlement = Pick<TaskEnd, "status" | "report" | "reportSource">;
 type JournalBody = Parameters<Outbox["append"]>[1];
 
-function saveLongReport(report: Report) {
-  const { summary } = formatTaskReport(unescapeNewlines(report.summary), report);
+function saveLongReport(report: Report, preserveText = false) {
+  const { summary } = formatTaskReport(preserveText ? report.summary : unescapeNewlines(report.summary), report);
   if (summary.length <= maxTaskReportLength) return;
   return saveTaskReport(summary).then(path => { report.fullReportPath = path; });
 }
@@ -134,7 +135,7 @@ export class Tasks {
         }
         if (cwd && baseline !== undefined) Object.assign(result.report, await workspaceChanges(cwd, baseline));
         try {
-          await saveLongReport(result.report);
+          await saveLongReport(result.report, task.harness === "pi" && result.reportSource === "failure");
           publishArtifactBatches(result.report, publish);
           publish({ type: "task.end", ...result, cwd, nativeSessionId: session, usage: outcome.usage });
         }
@@ -194,9 +195,10 @@ export class Tasks {
       if (closing) return;
       this.box.saveWorkspace(id, cwd, baseline);
       folder = mkdtempSync(path.join(tmpdir(), "alter-finish-")); reportFile = path.join(folder, "report.json");
-      const adapter = { codex, "claude-code": claude, dsh: acp, opencode: acp }[task.harness];
       const model = task.resume ? undefined : config.models?.[task.harness];
-      handle = adapter.start({ ...task, cwd, executable, model, finish: { command: process.execPath, args: [cliScript, "finish-mcp", reportFile] } }, sink);
+      const input = { ...task, cwd, executable, model, finish: { command: process.execPath, args: [cliScript, "finish-mcp", reportFile] } };
+      handle = task.harness === "pi" ? startPi(input, sink, this.dir, config)
+        : { codex, "claude-code": claude, dsh: acp, opencode: acp }[task.harness].start(input, sink);
     } catch (err) { void stop({ status: "failed", reason: String(err) }); } })();
   }
 
