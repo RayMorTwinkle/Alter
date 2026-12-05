@@ -15,9 +15,9 @@ export type HarnessProgress = { id: string; line: string };
 const names: Record<HarnessId, string> = {
   "claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", dsh: "DeepSeek Harness", pi: "内置 pi",
 };
-export const harnessPackages: Partial<Record<HarnessId, string>> = {
-  "claude-code": "@anthropic-ai/claude-code", codex: "@openai/codex", opencode: "opencode-ai", pi: "@earendil-works/pi-coding-agent",
-};
+// The app installs only its built-in pi, pinned to the version the adapter is tested with.
+// Other agents are used when the user already has them.
+export const harnessPackages: Partial<Record<HarnessId, string>> = { pi: "@earendil-works/pi-coding-agent@1.8.0" };
 
 function nodeShim(program: string) {
   return `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec '${program.replaceAll("'", "'\\''")}' "$@"\n`;
@@ -51,7 +51,7 @@ type InstallOptions = { tools: string; program: string; npmCli: string; progress
 
 function runNpm(id: HarnessId, pkg: string, { tools, program, npmCli, progress }: InstallOptions, env: NodeJS.ProcessEnv) {
   return new Promise<void>((resolve, reject) => {
-    const child = spawn(program, [npmCli, "install", "-g", "--prefix", tools, "--no-progress", "--no-color", `${pkg}@latest`], {
+    const child = spawn(program, [npmCli, "install", "-g", "--prefix", tools, "--no-progress", "--no-color", pkg], {
       cwd: tools, env: { ...env, ELECTRON_RUN_AS_NODE: "1" }, stdio: ["ignore", "pipe", "pipe"],
     });
     let errorCode: string | undefined;

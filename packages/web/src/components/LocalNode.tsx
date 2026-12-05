@@ -57,7 +57,8 @@ function Agents({ compact }: { compact?: boolean }) {
     <>
       {!items && !error && <p className="local-hint">{t.checking}</p>}
       <ul className={`agent-grid${compact ? " compact" : ""}`}>
-        {items?.map(h => (
+        {/* Built-in pi is always listed; other agents only when this Mac already has them. */}
+        {items?.filter(h => h.installed || h.installable).map(h => (
           <li key={h.id} className={h.installed ? "ready" : ""}>
             <b>{h.name}</b>
             <small title={h.path ?? undefined}>

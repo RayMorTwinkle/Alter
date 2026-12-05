@@ -175,8 +175,8 @@ export function NodesSheet({
   gateway?: boolean;
 }) {
   const t = useT().nodes;
-  // Pairing codes come from the gateway, so the app route exists only behind it.
-  const [via, setVia] = useState<"app" | "command">(gateway ? "app" : "command");
+  // Behind the gateway computers join through the Mac app; a standalone Brain has no pairing codes, so it keeps the command.
+  const via = gateway ? "app" : "command";
   const [nodes, setNodes] = useState<Node[] | null>(liveNodes ?? null);
   const [presets, setPresets] = useState<AdapterPreset[]>([]);
   const [name, setName] = useState("");
@@ -212,13 +212,6 @@ export function NodesSheet({
       </section>
       <section className="settings-block">
         <h3>{t.add}</h3>
-        {gateway && !created && (
-          <div className="seg" role="radiogroup">
-            {(["app", "command"] as const).map(v => (
-              <button key={v} role="radio" aria-checked={via === v} className={via === v ? "active" : ""} onClick={() => setVia(v)}>{t.via[v]}</button>
-            ))}
-          </div>
-        )}
         {via === "app" && !created ? <>
           <p className="download-links">
             <a className="btn" href="/gateway/desktop/download/dmg">{t.downloadDmg}</a>
