@@ -16,6 +16,7 @@ const oneOf = (v: unknown, ...choices: string[]) => string(v) && choices.include
 function valid(m: unknown): m is NodeMessage {
   if (!record(m)) return false;
   if (m.type === "hello") return m.protocol === protocolVersion && id(m.nodeId) && id(m.name) && (m.adapters === undefined || validAdapters(m.adapters)) &&
+    (m.cloud === undefined || typeof m.cloud === "boolean") &&
     (m.capabilities === undefined || Array.isArray(m.capabilities) && m.capabilities.length <= 128 && m.capabilities.every(id)) &&
     oneOf(m.platform, "darwin", "linux", "win32") && string(m.nodeVersion) &&
     Array.isArray(m.roots) && m.roots.every(string) && Array.isArray(m.harnesses) && m.harnesses.every(h =>

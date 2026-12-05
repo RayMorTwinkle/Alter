@@ -5,7 +5,7 @@
 ## 角色
 
 - **hub**：某个用户自己的 Alter 实例（大脑）。管理员的 hub 是正式实例；其他用户的 hub 由网关拉起。
-- **节点（node）**：用户电脑上的 `packages/node` 进程。一个用户可以有多个节点（宿舍台式、笔记本）。
+- **节点（node）**：运行 `packages/node` 的电脑或云端容器。一个用户可以有多个节点（宿舍台式、笔记本、云端节点）。
 - **网关**：对外入口。节点连接经网关按 token 中的 `userId` 转发到该用户的 hub。
 
 ## 配对与连接
@@ -21,10 +21,12 @@
 配置目录在 macOS 为 `~/Library/Application Support/alter-node/`，Windows 为 `%APPDATA%\alter-node\`，Linux 为 `~/.config/alter-node/`。`config.json` 保存节点令牌和稳定的本机 UUID，用作 `hello.nodeId`。网关返回的 `nodeId` 标识 Brain 的节点记录。网页会话令牌单独写入同目录的 `session`，POSIX 权限为 `0600`。
 
 1. `alter-node run` 打开 `wss://<域名>/api/node/connect`，请求头 `Authorization: Bearer <token>`。网关按 `userId` 转发（含 WebSocket upgrade），hub 校验 secret，失败回 `rejected` 并关闭。
-2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务以及可选的 `capabilities` 和 `adapters`），hub 回 `welcome`（含各任务已确认的 `ackSeq`）。
+2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务以及可选的 `capabilities` 和 `adapters`），hub 回 `welcome`（含各任务已确认的 `ackSeq`）。设置 `ALTER_NODE_CLOUD=1` 的节点上报 `cloud: true`，仅使用 `/work` 作为任务根目录，也不探测浏览器。
 3. hub 每 20 秒发送 `ping`，节点回 `pong`。60 秒无消息视为离线。节点断线后指数退避重连（1 秒起，上限 60 秒）。
 
 macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测和子进程使用。Windows 和 Linux 沿用启动环境的 PATH。
+
+通过环境启动节点时，`ALTER_NODE_SERVER` 和 `ALTER_NODE_TOKEN` 会在本地尚无配对配置时写入 `config.json`。云端节点默认名为「云端节点」，配对命令和卷配置见 [SM 部署手册](../../deploy/sm/README.md)。
 
 ## 任务
 
@@ -69,7 +71,7 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 
 - 主会话能力列表里出现「我的电脑」：每个节点的名称、在线状态、可用代理。
 - `dispatch_task` 接受 `runner: { node?: <节点名或 id>, harness?: "claude-code" | "codex" | "opencode" | "dsh" | "pi", session?: <已有会话 id> }` 和可选 `cwd`。省略 `runner` 时由 Brain 执行 Alter 任务。传 `runner: {}` 时，Brain 按最近 30 天任务数、最近使用时间、电脑名称排序选择在线节点。指定代理后仅考虑提供该代理的在线电脑。省略代理时优先使用该电脑近 30 天最常用且可用的代理，无历史则按上面的顺序选择。主会话用 `node_sessions` 列出指定代理已有的会话，续接时指定对应电脑。
-- 电脑全部离线时自动派发会排到最常用的配对电脑。任务回执和记录带所选电脑、代理和理由，排队状态为 `queued`，回执提示「已排队，电脑上线后开始」。节点 `hello` 后 hub 按派发顺序发 `task.start`。尚无配对记录时，自动派发返回错误。
+- 自动派发在任一用户电脑在线时仅考虑用户电脑。全部离线时，优先使用带有可用代理的在线云端节点，回执和记录显示「落到云端节点（你的电脑都不在线）」。没有符合条件的云端节点时，仍可排到最常用的配对电脑。排队状态为 `queued`，回执提示「已排队，电脑上线后开始」。节点 `hello` 后 hub 按派发顺序发 `task.start`。没有可选节点或电脑时，自动派发返回错误。
 - 节点事件写进任务记录，网页任务详情与内置任务一样显示；`task.end` 照常形成任务报告唤醒主会话。
 
 ## 内置 pi（#212）

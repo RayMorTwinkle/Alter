@@ -40,11 +40,11 @@ brief 写清目标、验收标准和以下要求：
 得到批准后，派 `Mac` 上的 Codex 执行一条命令，`cwd` 同上：
 
 ```
-scripts/ship.sh <PR编号> <获批SHA>
+ALTER_DEPLOY_TARGET=<local或sm> scripts/ship.sh <PR编号> <获批SHA>
 ```
 
-brief 要求直接申请提权运行，不要先在沙箱里试。脚本会核对 PR 头提交与获批 SHA，squash 合并，删除工作树和分支，再交给独立的 launchd 任务部署。脚本返回只表示部署已开始。
+将目标替换为获批的环境。未指定时沿用脚本的默认目标。brief 要求直接申请提权运行，不要先在沙箱里试。脚本会核对 PR 头提交与获批 SHA，squash 合并，删除工作树和分支，再交给独立的 launchd 任务部署。SM 目标会通过 Mac 上的 SSH 别名 `SM` 运行部署。脚本返回只表示部署已开始。
 
 ## 5. 上线结果
 
-等 Brain 的「部署结果」系统消息，再告诉用户成功、已回滚或回滚失败，以及当前提交。始终按实际收到的结果汇报。失败时完整输出在 `~/Library/Logs/Alter/deploy.log`。
+等目标 Brain 的「部署结果」系统消息，再告诉用户成功、已回滚或回滚失败，以及当前提交。始终按实际收到的结果汇报。本地部署完整输出在 Mac 的 `~/Library/Logs/Alter/deploy.log`。SM 部署结果在 SM 的 `~/app-configs/alter/data/deploy.log`，构建和部署输出在 Mac 的 `~/Library/Logs/Alter/deploy-sm.log`。

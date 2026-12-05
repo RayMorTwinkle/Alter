@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { contentText } from "@earendil-works/pi-ai";
@@ -19,6 +19,7 @@ beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "alter-deploy-"));
   vi.stubEnv("ALTER_USER_ID", undefined);
   vi.stubEnv("ALTER_ROLE", undefined);
+  vi.stubEnv("ALTER_DEPLOY_LOG", undefined);
 });
 afterEach(async () => {
   await app?.close();
@@ -76,6 +77,20 @@ it("wakes the Brain when the rollback result arrives after startup", async () =>
   const started = await open();
   await writeResult("rolled_back", before);
   await expect.poll(() => reports(started), { timeout: 4000 }).toMatchObject([{ data: { status: "rolled_back", after: before } }]);
+});
+
+it("watches the configured SM log and deduplicates the result across restart", async () => {
+  const path = join(dir, "custom-deploy.log");
+  vi.stubEnv("ALTER_DEPLOY_LOG", path);
+  const started = await open();
+  const at = "2026-12-05T12:00:00Z";
+  await appendFile(path, `${at} 部署 ID ${randomUUID()}\n${at} 结果 rolled_back，部署前 abcdef123456，当前 abcdef123456\n`);
+  await expect.poll(() => reports(started), { timeout: 4000 }).toMatchObject([{
+    data: { status: "rolled_back", before: "abcdef123456", after: "abcdef123456" },
+  }]);
+  await started.close();
+  const restarted = await open();
+  expect(await reports(restarted)).toHaveLength(1);
 });
 
 it("ignores deployment results and hides self-dev in ordinary user instances", async () => {

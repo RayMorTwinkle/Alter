@@ -75,7 +75,7 @@ export type AlterPlugin = {
 };
 
 export const ToolLocations = conversationDoc<{ byTask: Record<string, string> }>("tool-locations", () => ({ byTask: {} }));
-type CapabilityNode = { id: string; online: boolean; capabilities?: string[];
+type CapabilityNode = { id: string; online: boolean; cloud?: boolean; capabilities?: string[];
   adapters?: { capabilityId: string; enabled: boolean; state: string }[] };
 
 // Demos keep the CLI and offline tests self-contained. A real host turns them off so a
@@ -120,7 +120,7 @@ export function createCapabilityRegistry(plugins: readonly AlterPlugin[] = [], d
   async function locations(capability: Capability, nodes: CapabilityNode[]) {
     const server = capability.runsOn !== "node" && (await providers.get(capability.id)?.serverAvailable?.() ?? true);
     const eligible = capability.runsOn === "node" || capability.runsOn === "both"
-      ? nodes.filter(node => node.online && (node.capabilities?.includes(capability.id) ||
+      ? nodes.filter(node => node.online && (!node.cloud || capability.id !== "browser") && (node.capabilities?.includes(capability.id) ||
         node.adapters?.some(a => a.enabled && a.state === "ok" && a.capabilityId === capability.id))) : [];
     return { server, nodes: eligible.map(node => node.id) };
   }

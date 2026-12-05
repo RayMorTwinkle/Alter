@@ -3,8 +3,8 @@
 import type { Hello, HarnessId, NodeAdapterSummary, NodeAdapterToolSummary, TaskEnd } from "../../node-protocol/src/index.ts";
 
 export type { HarnessId, NativeSession, NodeAdapterSummary, NodeAdapterToolSummary } from "../../node-protocol/src/index.ts";
-export type NodeRunner = { node: string; harness: HarnessId; session?: string };
-export type Node = Pick<Hello, "name" | "roots" | "harnesses"> & {
+export type NodeRunner = { node: string; harness: HarnessId; session?: string; reason?: string };
+export type Node = Pick<Hello, "name" | "roots" | "harnesses" | "cloud"> & {
   id: string; platform: Hello["platform"] | null; online: boolean; createdAt: number; lastSeen: number | null;
   adapters?: NodeAdapterSummary[];
 };
@@ -45,7 +45,7 @@ export type ModelCapabilities = Omit<Required<ModelOverrides>, "thinkingLevelMap
   id: string; thinkingLevelMap: NonNullable<ModelOverrides["thinkingLevelMap"]> | null;
   sources: Record<keyof ModelOverrides, "catalog" | "manual" | "default">;
 };
-export type ServiceState = { supported: boolean; autostart: boolean; keepAlive: boolean; preventSleep: boolean; managed: boolean; restrictedCapabilities?: ("browser" | "adapters" | "ext-plugins" | "cli" | "feishu" | "service")[]; failedNode?: string };
+export type ServiceState = { supported: boolean; autostart: boolean; keepAlive: boolean; preventSleep: boolean; managed: boolean; runtime?: "container"; restrictedCapabilities?: ("browser" | "adapters" | "ext-plugins" | "cli" | "feishu" | "service")[]; failedNode?: string };
 export type ServiceFlag = "autostart" | "keepAlive" | "preventSleep";
 export type Settings = { compactAtTokens: number; approvalModel: "on" | "off"; heartbeat: HeartbeatSettings; workspaceRoot: string };
 export type SettingsPatch = { compactAtTokens?: number; approvalModel?: Settings["approvalModel"]; heartbeat?: Partial<HeartbeatSettings>; workspaceRoot?: string };

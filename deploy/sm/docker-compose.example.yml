@@ -1,0 +1,53 @@
+name: alter
+
+services:
+  brain:
+    image: alter:${ALTER_TAG:-bootstrap}
+    pull_policy: never
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:${ALTER_SM_PORT:-4300}:4300"
+    environment:
+      HOME: /data
+      ALTER_ADMIN_INSTANCE: http://127.0.0.1:4317
+      ALTER_ADMIN_USERNAME: ${ALTER_ADMIN_USERNAME:-admin}
+      ALTER_WEB_PASSWORD: ${ALTER_WEB_PASSWORD:-}
+      ALTER_LLM_BASE_URL: ${ALTER_LLM_BASE_URL:?required}
+      ALTER_LLM_API_KEY: ${ALTER_LLM_API_KEY:?required}
+      ALTER_MAIN_MODEL: ${ALTER_MAIN_MODEL:?required}
+      ALTER_TASK_MODEL: ${ALTER_TASK_MODEL:?required}
+      ALTER_FEISHU_APP_ID: ${ALTER_FEISHU_APP_ID:-}
+      ALTER_FEISHU_APP_SECRET: ${ALTER_FEISHU_APP_SECRET:-}
+      ALTER_FEISHU_REDIRECT_URI: ${ALTER_FEISHU_REDIRECT_URI:-}
+      ALTER_FEISHU_DOMAIN: ${ALTER_FEISHU_DOMAIN:-}
+      ALTER_DEFAULT_TOKEN_QUOTA: ${ALTER_DEFAULT_TOKEN_QUOTA:-}
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -qfsS http://127.0.0.1:4300/healthz && curl -qfsS http://127.0.0.1:4317/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    labels:
+      com.serverx.project: alter
+
+  cloud-node:
+    image: alter:${ALTER_TAG:-bootstrap}
+    pull_policy: never
+    profiles: [cloud]
+    init: true
+    restart: unless-stopped
+    command: ["node", "/app/packages/node/src/cli.ts", "run"]
+    working_dir: /work
+    environment:
+      HOME: /node
+      ALTER_NODE_CLOUD: "1"
+      ALTER_NODE_SERVER: ${ALTER_NODE_SERVER:-http://brain:4300}
+      ALTER_NODE_TOKEN: ${ALTER_NODE_TOKEN:-}
+    volumes:
+      - ./node:/node
+      - ./work:/work
+    labels:
+      com.serverx.project: alter

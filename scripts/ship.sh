@@ -12,6 +12,10 @@ if (($# != 2)); then
   exit 2
 fi
 pr=$1 sha=$2
+case ${ALTER_DEPLOY_TARGET:-local} in
+  local|sm) ;;
+  *) printf '%s\n' 'ALTER_DEPLOY_TARGET 必须是 local 或 sm。' >&2; exit 2 ;;
+esac
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd -- "$repo"

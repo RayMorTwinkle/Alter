@@ -22,6 +22,7 @@ export type ServiceOptions = {
   startSeconds?: number;
   spawn?: (command: string, args: string[], options: SpawnOptions) => ReturnType<typeof spawnChild>;
   shutdown?: () => void;
+  notifyRestart?: () => void;
 };
 
 function optionalFile(path: string) {
@@ -119,6 +120,19 @@ fi`;
 
 export function openService(dataDir: string, options: ServiceOptions = {}) {
   const env = options.env ?? process.env;
+  if (env.ALTER_RUNTIME === "container") {
+    const notify = options.notifyRestart ?? (process.connected && process.send
+      ? () => { process.send!({ type: "restart" }); } : undefined);
+    return {
+      state: () => ({ ...defaults, supported: !!notify, managed: true, runtime: "container" as const }),
+      update(_patch: unknown): never { throw new HttpError(409, "Docker manages background service settings"); },
+      restart() {
+        if (!notify) throw new HttpError(503, "Container supervisor is unavailable");
+        return notify;
+      },
+      close() {},
+    };
+  }
   const supported = (options.platform ?? process.platform) === "darwin";
   const managed = env.XPC_SERVICE_NAME === label;
   const agents = options.launchAgentsDir ?? join(options.home ?? homedir(), "Library", "LaunchAgents");

@@ -18,13 +18,14 @@ export function nodeUser(token: string, accounts: Accounts) {
   return user && !user.disabled ? user : undefined;
 }
 
-export async function createNodePairing(user: User, target: Target, name: string, origin: string) {
+export async function createNodePairing(user: User, target: Target, name: string, origin: string, cloud = false) {
   const signal = AbortSignal.timeout(15_000);
   for (let i = 1; i <= 100; i++) {
     const suffix = i === 1 ? "" : ` (${i})`;
     const candidate = name.slice(0, 128 - suffix.length).replace(/[\uD800-\uDBFF]$/u, "").trimEnd() + suffix;
     try {
-      const reply = await fetch(`http://127.0.0.1:${target.port}/api/nodes`, {
+      const path = cloud ? "/api/internal/cloud-node" : "/api/nodes";
+      const reply = await fetch(`http://127.0.0.1:${target.port}${path}`, {
         method: "POST", signal, redirect: "error",
         headers: { ...gatewayHeaders(user, target), "Content-Type": "application/json", Origin: origin },
         body: JSON.stringify({ name: candidate }),

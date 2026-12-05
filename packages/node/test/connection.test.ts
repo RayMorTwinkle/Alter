@@ -9,7 +9,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { ApprovalRequest, HarnessId, Hello, HubMessage, NodeMessage, TaskEnd, TaskStart } from "@alter/node-protocol";
 import type { EgoRunner } from "@alter/plugin-browser/ego";
 import { runNode } from "../src/connection.ts";
-import { configDir, directory, pair, saveConfig } from "../src/config.ts";
+import { configDir, directory, loadConfig, loadRunConfig, pair, saveConfig } from "../src/config.ts";
 import { workspace, until } from "./helpers.ts";
 import { killTree } from "../src/spawn.ts";
 
@@ -70,6 +70,24 @@ test("hello, ping, roots and unavailable harness", async () => {
   f.start("missing", "run", "opencode");
   expect((await f.end("missing")).report.summary).toContain("不可用");
   expect(existsSync(path.join(f.root, "trace.jsonl"))).toBe(false);
+});
+
+test("bootstraps cloud config once and sends cloud hello without probing a browser", async () => {
+  vi.stubEnv("ALTER_NODE_CLOUD", "1");
+  cleanup.unshift(async () => { vi.unstubAllEnvs(); });
+  const ego = vi.fn<EgoRunner>().mockResolvedValue("ALTER_EGO_READY true\n");
+  const f = await setup(undefined, 30, undefined, dir => {
+    const old = loadConfig(dir);
+    rmSync(path.join(dir, "config.json"));
+    const env = { ALTER_NODE_CLOUD: "1", ALTER_NODE_SERVER: old.server, ALTER_NODE_TOKEN: old.token };
+    const created = loadRunConfig(dir, env);
+    expect(loadConfig(dir, {})).toMatchObject({ name: "云端节点", roots: ["/work"], token: old.token, server: old.server });
+    expect(loadRunConfig(dir, { ...env, ALTER_NODE_TOKEN: "user.different" })).toEqual(created);
+    if (process.platform !== "win32") expect(statSync(path.join(dir, "config.json")).mode & 0o777).toBe(0o600);
+  }, ego);
+  expect(f.hello).toMatchObject({ cloud: true, name: "云端节点", roots: ["/work"] });
+  expect(f.hello.capabilities).toBeUndefined();
+  expect(ego).not.toHaveBeenCalled();
 });
 
 test("advertises ego on hello and executes a browser call on the node", async () => {

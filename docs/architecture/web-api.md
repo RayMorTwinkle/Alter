@@ -208,7 +208,8 @@ type TranscriptItem =
 | `POST` | `/api/stop` | 停止主会话当前回合 → `204` |
 | `GET` | `/api/funnel?days=7` | `Funnel`（v1.8）。需要登录，默认 7 个本地日，支持 1–366 天。非法或重复的 `days` 返回 `400` |
 | `GET` / `PATCH` | `/api/settings` | `Settings`，可分别修改审批模式、巡检与上下文压缩阈值，见 v1.15 |
-| `GET` / `PUT` | `/api/service` | 读取或修改 macOS 后台服务设置，见下文 |
+| `GET` / `PUT` | `/api/service` | 查询运行状态或修改 macOS 后台服务设置，见下文 |
+| `POST` | `/api/service/restart` | 容器管理员用 `{}` 请求重启 Brain，成功返回 `204` |
 | `GET` | `/api/approvals/stats` | `{ modelAllowed, askedUser, userApproved, userDenied }`。依次为模型直接放行、转问用户、用户批准和用户拒绝的次数 |
 | `GET` | `/api/stats?range=7d` | `Stats`（v1.11）。需要登录，默认 `7d`。支持 `day`、`7d`、`30d`、`all`；非法、空值或重复参数返回 `400` |
 | `GET` | `/api/heartbeat` | 返回巡检开关、下次时间、自适应间隔、采纳率、当前需求信号及最近 50 条巡检记录，见下文 |
@@ -245,10 +246,11 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 
 `timeline` 返回最近 200 条；更早的用 `GET /api/state?before=<id>` 分页（v1 可不实现）。
 
-## macOS 后台服务（#110）
+## 后台服务（#110、#215）
 
 - `GET /api/service` 返回 `{ supported, autostart, keepAlive, preventSleep, managed }`，字段均为布尔值。`supported` 表示当前实例可管理 macOS 后台服务。`managed` 表示当前进程由 launchd 以 `top.raymor.alter` 标签启动。
 - `PUT /api/service` 接受 `autostart`（用户登录时启动）、`keepAlive`（异常退出后重启）、`preventSleep`（阻止系统因空闲而睡眠）的任意子集。三个开关默认关闭，保存在数据目录的 `service.json` 中。省略的字段保留原值。未知字段、非布尔字段或非对象请求体返回 `400`，在非 macOS 平台提交有效设置返回 `409`。
+- 容器管理员实例的 `GET /api/service` 增加 `runtime: "container"`，`supported` 表示监督进程可接收重启请求，`managed` 为 `true`。容器中的 `PUT` 返回 `409`。`POST /api/service/restart` 先返回 `204`，随后通知监督进程重启 Brain。
 - 成功写入返回 `200`，响应结构与 GET 相同。`managed` 描述发出响应的进程。需要切换时，服务在响应发出后重启，客户端重连后可再次 GET 确认。关闭登录启动和异常重启两个开关会移除 LaunchAgent，切回普通进程。单独修改 `preventSleep` 会即时启停 `caffeinate`，无需重连。
 
 ## 定时任务（v1.13）
@@ -652,7 +654,7 @@ type AdapterView = Definition & {
 
 | 方法 | 路径 | 请求与响应 |
 |---|---|---|
-| GET | `/api/nodes` | 配对记录数组，每项含 `id, name, createdAt, online, platform, harnesses, roots, lastSeen`。首次连接前平台及最近在线时间为 `null`，两个列表为空。代理项沿用节点协议的 `Harness`，用 `available` 判断可用性。 |
+| GET | `/api/nodes` | 配对记录数组，每项含 `id, name, createdAt, online, platform, harnesses, roots, lastSeen`，云端节点还包含 `cloud: true`。首次连接前平台及最近在线时间为 `null`，两个列表为空。代理项沿用节点协议的 `Harness`，用 `available` 判断可用性。 |
 | POST | `/api/nodes` | 提交 `{name}`，成功返回 201 和 `{id, token, installCommand, pairCommand, pairCommandPowerShell, rootCommand, runCommand}`。名称重复返回 409。token 只在这次响应中提供。 |
 | DELETE | `/api/nodes/:id` | 204，立即吊销 token 并关闭连接，未结束的任务生成失败报告。未知 ID 返回 404。 |
 | WS | `/api/node/connect` | 使用 `Authorization: Bearer <userId>.<secret>`，校验通过后通过 hello / welcome 建立会话。无效 token 收到 rejected 后断开。 |

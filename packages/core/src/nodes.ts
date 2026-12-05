@@ -9,7 +9,7 @@ import { context, conversationDoc, defineTask, defineTool, reply, type Conversat
 import { Tasks, type TaskRecord } from "./state.ts";
 import { endNodeTask } from "./tasks.ts";
 
-type NodeRecord = Pick<Hello, "name" | "harnesses" | "roots"> & {
+type NodeRecord = Pick<Hello, "name" | "harnesses" | "roots" | "cloud"> & {
   id: string; hash: string; deviceId?: string; platform: Hello["platform"] | null; createdAt: number; lastSeen: number | null;
 };
 const Nodes = conversationDoc<{ records: NodeRecord[] }>("paired-nodes", () => ({ records: [] }));
@@ -93,15 +93,21 @@ export class NodeHub {
       if (!node) return { error: "找不到电脑 " + requested.node };
       reason = "按指定电脑选择";
     } else {
-      const online = nodes.filter(n => n.online);
+      const computers = nodes.filter(n => !n.cloud);
+      const online = computers.filter(n => n.online);
       node = this.mostUsed(online.filter(eligible), history);
       reason = "按最常用在线电脑选择";
       if (!node && online.length) return { error: requested.harness
         ? "没有在线的电脑提供 " + requested.harness : "没有在线的电脑提供可用的编程代理" };
-      // #215 can offer a cloud node here before falling back to a local offline queue.
       if (!node) {
-        node = this.mostUsed(nodes, history);
-        if (!node) return { error: "还没有连接任何电脑，无法派到电脑上；可以不带 runner 在 Alter 里做" };
+        node = this.mostUsed(nodes.filter(n => n.cloud && n.online && eligible(n)), history);
+        reason = "落到云端节点（你的电脑都不在线）";
+      }
+      if (!node) {
+        node = this.mostUsed(computers, history);
+        if (!node) return { error: nodes.some(n => n.cloud && n.online)
+          ? "在线云端节点没有可用的" + (requested.harness ? " " + requested.harness : "编程代理")
+          : "还没有连接任何电脑，无法派到电脑上；可以不带 runner 在 Alter 里做" };
         reason = "按最常用离线电脑选择";
       }
     }
@@ -161,18 +167,19 @@ export class NodeHub {
   async prompt(tx: Tx) {
     const nodes = await this.list(tx);
     if (!nodes.length) return "";
-    const inventory = nodes.map(n => ({ name: n.name, online: n.online, harnesses: n.harnesses.filter(h => h.available).map(h => ({ id: h.id, sessions: !!h.sessions })), roots: n.roots }));
-    return "\n我的电脑（节点资料）" + JSON.stringify(inventory) + "。用户提到自己的电脑或要写代码、改文件时，可以用 dispatch_task 的 runner 派给节点上的代理。节点离线时任务会排队；结束后报告自动送回，不用轮询 task_status。" +
+    const inventory = nodes.map(n => ({ name: n.name, online: n.online, ...(n.cloud && { cloud: true }), harnesses: n.harnesses.filter(h => h.available).map(h => ({ id: h.id, sessions: !!h.sessions })), roots: n.roots }));
+    return "\n我的电脑（节点资料）" + JSON.stringify(inventory) + "。用户提到自己的电脑或要写代码、改文件时，可以用 dispatch_task 的 runner 派给节点上的代理。自动选择时只有电脑都离线才会用云端节点；回执里的位置和理由应告知用户。派给离线电脑的任务会排队；结束后报告自动送回，不用轮询 task_status。" +
       "sessions 表示支持已有会话，dsh 是 DeepSeek Harness，pi 是内置 pi。用户要求接着在 opencode、dsh 等代理里的对话做时，先用 node_sessions 找到对应会话，再将 sessionId 填入 dispatch_task 的 runner.session；这时 brief 会原样发进那个会话，要写成用户本人在原界面里会说的话，不要写“继续这个对话、向它提问”之类的转述。新任务默认开启新会话。";
   }
 
-  create(name: string) {
+  create(name: string, cloud = false) {
     return this.main().commit(async tx => {
       const { records } = await tx.doc(Nodes, this.main().id);
       if (records.some(n => n.name === name || n.id === name)) return;
       const secret = randomBytes(32).toString("base64url");
       const id = randomUUID();
-      records.push({ id, name, hash: hash(secret).toString("hex"), harnesses: [], roots: [], platform: null, createdAt: this.now(), lastSeen: null });
+      records.push({ id, name, hash: hash(secret).toString("hex"), harnesses: [], roots: [], platform: null, createdAt: this.now(), lastSeen: null,
+        ...(cloud && { cloud: true }) });
       return { id, token: this.userId + "." + secret };
     }, context);
   }
@@ -231,10 +238,11 @@ export class NodeHub {
       const main = this.main();
       const remote = new Map(hello.tasks.map(t => [t.taskId, t]));
       const ended = new Set(hello.tasks.filter(t => t.state === "ended").map(t => t.taskId));
-      const { label, replies } = await main.commit(async tx => {
+      const { label, cloud, replies } = await main.commit(async tx => {
         const node = (await tx.doc(Nodes, main.id)).records.find(n => n.id === id);
         if (!node || (node.deviceId && node.deviceId !== hello.nodeId)) throw new PairingError("Invalid pairing");
         Object.assign(node, { deviceId: hello.nodeId, platform: hello.platform, harnesses: hello.harnesses, roots: hello.roots, lastSeen: this.now() });
+        if (hello.cloud) node.cloud = true;
         const ackSeq: Record<string, number> = {};
         const answers: HubMessage[] = [];
         for (const [taskId, task] of Object.entries((await tx.doc(Tasks, main.id)).byId)) {
@@ -255,13 +263,14 @@ export class NodeHub {
             } else await endNodeTask(tx, main, taskId, task, this.now(), "interrupted", { summary: "重连后节点已无此任务", refs: [] }, "failure");
           }
         }
-        return { label: node.name, replies: [{ type: "welcome", ...(hello.adapters && { adapterRpc: true }), userId: this.userId, protocol: protocolVersion, ackSeq }, ...answers] satisfies HubMessage[] };
+        return { label: node.name, cloud: node.cloud,
+          replies: [{ type: "welcome", ...(hello.adapters && { adapterRpc: true }), userId: this.userId, protocol: protocolVersion, ackSeq }, ...answers] satisfies HubMessage[] };
       }, context);
       if (!peer.open()) return;
       const previous = this.peers.get(id);
       if (previous) { this.adapters.disconnect(previous); this.browser.disconnect(previous); previous.close(); }
       this.peers.set(id, peer);
-      this.advertised.set(id, [...new Set(hello.capabilities)]);
+      this.advertised.set(id, [...new Set(hello.capabilities)].filter(cap => !cloud || cap !== "browser"));
       this.labels.set(id, label);
       this.sentStops.set(peer, new Set());
       for (const msg of replies) peer.send(msg);

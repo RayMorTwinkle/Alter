@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
-import { configDir, directory, inside, loadConfig, lock, pair, saveConfig } from "./config.ts";
+import { configDir, directory, inside, loadConfig, loadRunConfig, lock, pair, saveConfig } from "./config.ts";
 import { loginDevice, pairDevice } from "./pairing.ts";
 import type { HarnessId } from "@alter/node-protocol";
 import { initializeLoginPath, prependSearchPath } from "@alter/task-workspace/login-path";
@@ -122,8 +122,8 @@ async function main([cmd, ...args]: string[]) {
     console.log(cmd === "install-service" ? "已设置登录自启" : "已移除登录自启");
     return;
   }
-  const c = loadConfig(dir);
   if (cmd === "status") {
+    const c = loadConfig(dir);
     let state = "已停止";
     try { lock(dir, "run")(); } catch {
       const file = path.join(dir, "status.json");
@@ -142,7 +142,7 @@ async function main([cmd, ...args]: string[]) {
     const prefix = process.env.ALTER_NODE_PATH_PREFIX;
     process.env.PATH = prependSearchPath(path.join(dir, "tools", "bin"));
     if (prefix) process.env.PATH = prependSearchPath(prefix);
-    const harnesses = await detectHarnesses(process.env, controller.signal, loadConfig(dir).paths);
+    const harnesses = await detectHarnesses(process.env, controller.signal, loadRunConfig(dir).paths);
     if (controller.signal.aborted) return;
     runtime = runNode(dir, harnesses);
     await runtime.done;

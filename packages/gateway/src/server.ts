@@ -5,7 +5,7 @@ import type { Duplex } from "node:stream";
 import { join } from "node:path";
 import { connectPath } from "@alter/node-protocol";
 import { body, json, readCookie, requestOrigin } from "../../server/src/http.ts";
-import { gatewayDirectory, repoRoot } from "../../server/src/gateway-trust.ts";
+import { gatewayDirectory, repoRoot, trustedGateway } from "../../server/src/gateway-trust.ts";
 import { HttpError, requestPath, serveStatic } from "../../server/src/static.ts";
 import { identity, loginLimiter, sessionLifetime, type Accounts, type User } from "./accounts.ts";
 import { serveDesktop } from "./desktop.ts";
@@ -126,6 +126,18 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       return servePage(pages, path, res);
     }
     const path = requestPath(target), token = session(req);
+    if (method === "GET" && path === "/healthz") return res.writeHead(200).end();
+    if (path === "/gateway/internal/cloud-node") {
+      if (method !== "POST" || options.env.ALTER_RUNTIME !== "container" ||
+          !trustedGateway(req, { ALTER_GATEWAY_SECRET: options.secret })) throw new HttpError(404, "Unknown endpoint");
+      const { userId } = await body(req);
+      if (userId !== undefined && (typeof userId !== "string" || !userId)) throw new HttpError(400, "Invalid user ID");
+      const user = userId === undefined ? accounts.primaryAdmin() : accounts.find(userId);
+      if (!user || user.disabled) throw new HttpError(404, "User unavailable");
+      const instance = await instances.ready(user);
+      res.setHeader("Cache-Control", "no-store");
+      return json(res, 201, await createNodePairing(user, instance, "云端节点", requestOrigin(req), true));
+    }
     if (path !== "/gateway" && !path.startsWith("/gateway/")) {
       const { user, token } = route(req, path);
       if (user) {
