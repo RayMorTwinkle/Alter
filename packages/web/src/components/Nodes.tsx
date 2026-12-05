@@ -1,3 +1,4 @@
+import { CaretLeft, Plus } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { clock } from "../format.ts";
@@ -6,6 +7,8 @@ import type { AdapterPreset, CreatedNode, HarnessId, NativeSession, Node, NodeAd
 import { PairingCode } from "./Account.tsx";
 import { AdapterCard, AddAdapter, nodeAdapterDisplay, PresetCard } from "./Adapters.tsx";
 import { Sheet } from "./Sheets.tsx";
+import { LocalPage } from "./LocalNode.tsx";
+import { desktop } from "../desktop.ts";
 
 function Command({ text }: { text: string }) {
   const t = useT().nodes;
@@ -84,6 +87,7 @@ function NodeAdapters({ node, presets, onMutated }: { node: Node; presets: Adapt
     if (node.adapters) setAdapters(node.adapters);
   }, [node.adapters]);
 
+  useEffect(() => load(), [node.online]);
   function load() {
     if (!node.online || loaded) return;
     setError("");
@@ -102,12 +106,10 @@ function NodeAdapters({ node, presets, onMutated }: { node: Node; presets: Adapt
   };
 
   return (
-    <details className="node-sessions node-adapters" open={adapters.length > 0} onToggle={event => {
-      if ((event.target as HTMLDetailsElement).open) load();
-    }}>
-      <summary>{t.adapters}{adapters.length > 0 ? ` (${adapters.length})` : ""}</summary>
+    <>
+      <h2>{t.adapters}</h2>
       <div className="node-adapters-body">
-        <p className="settings-hint">{t.adaptersHint}</p>
+        <p className="local-hint">{t.adaptersHint}</p>
         {!node.online && <p className="settings-hint">{t.adaptersOffline}</p>}
         {error && <p className="form-error">{error}</p>}
         {adapters.map(adapter => (
@@ -122,12 +124,13 @@ function NodeAdapters({ node, presets, onMutated }: { node: Node; presets: Adapt
         ))}
         {node.online && <AddAdapter onCreate={async input => upsert(await api.createNodeAdapter(node.id, input))} />}
       </div>
-    </details>
+    </>
   );
 }
 
-function NodeCard({ node, presets, onRemoved, onRefresh }: {
-  node: Node; presets: AdapterPreset[]; onRemoved: () => void; onRefresh: () => void;
+// Details of one computer: the parts reported by its node, editable from any device.
+function NodeDetails({ node, presets, onRemoved, onRefresh, local }: {
+  node: Node; presets: AdapterPreset[]; onRemoved: () => void; onRefresh: () => void; local?: boolean;
 }) {
   const t = useT().nodes;
   const [error, setError] = useState("");
@@ -137,51 +140,119 @@ function NodeCard({ node, presets, onRemoved, onRefresh }: {
     try { await api.deleteNode(node.id); onRemoved(); } catch (err) { setError((err as Error).message); }
   }
   return (
-    <div className="adapter">
-      <header>
-        <b>{node.name}</b>
-        {node.platform && <code>{node.platform}</code>}
-        <span className={`node-state${node.online ? " online" : ""}`}><i />{node.online ? t.online : t.offline}</span>
-      </header>
-      <div className="row-meta">
-        <span>{t.harnesses}：{usable.length ? usable.map(h => t.harnessNames[h.id] + (h.version ? ` ${h.version}` : "") + (h.model ? `（${modelName(h.model)}）` : "")).join("、") : t.none}</span>
-      </div>
-      <div className="row-meta">
-        <span>{t.roots}：{node.roots.length ? node.roots.join("、") : t.noRoots}</span>
-      </div>
-      {node.online && usable.some(h => h.sessions) && <>
-        {usable.filter(h => h.sessions).map(h => <Sessions key={h.id} node={node} harness={h.id} />)}
-        <p className="settings-hint">{t.sessionsHint}</p>
+    <div className="detail-sections">
+      {!local && <>
+        <section className="local-section">
+          <h2>{t.harnesses}</h2>
+          <AgentChips node={node} full />
+        </section>
+        <section className="local-section">
+          <h2>{t.roots}</h2>
+          {node.roots.length ? <ul className="folder-list">{node.roots.map(root => <li key={root}><code>{root}</code></li>)}</ul>
+            : <p className="local-hint">{t.noRoots}</p>}
+        </section>
       </>}
-      {(node.online || (node.adapters && node.adapters.length > 0)) && (
-        <NodeAdapters node={node} presets={presets} onMutated={onRefresh} />
+      {node.online && usable.some(h => h.sessions) && (
+        <section className="local-section">
+          <h2>{t.sessions}</h2>
+          {usable.filter(h => h.sessions).map(h => <Sessions key={h.id} node={node} harness={h.id} />)}
+          <p className="local-hint">{t.sessionsHint}</p>
+        </section>
       )}
-      {!node.online && <div className="row-meta"><span>{t.lastSeen} {node.lastSeen ? clock(node.lastSeen) : t.never}</span></div>}
+      {(node.online || (node.adapters && node.adapters.length > 0)) && (
+        <section className="local-section"><NodeAdapters node={node} presets={presets} onMutated={onRefresh} /></section>
+      )}
       {error && <p className="form-error">{error}</p>}
-      <div className="form-actions"><button className="text-btn" onClick={() => void remove()}>{t.remove}</button></div>
+      <div className="form-actions"><button className="text-btn danger" onClick={() => void remove()}>{t.remove}</button></div>
     </div>
   );
 }
 
-export function NodesSheet({
-  liveNodes,
-  onNodesChanged,
-  onClose,
-  gateway,
-}: {
-  liveNodes?: Node[] | null;
-  onNodesChanged?: (nodes: Node[]) => void;
-  onClose: () => void;
-  gateway?: boolean;
-}) {
+function AgentChips({ node, full }: { node: Node; full?: boolean }) {
   const t = useT().nodes;
-  // Behind the gateway computers join through the Mac app; a standalone Brain has no pairing codes, so it keeps the command.
-  const via = gateway ? "app" : "command";
-  const [nodes, setNodes] = useState<Node[] | null>(liveNodes ?? null);
-  const [presets, setPresets] = useState<AdapterPreset[]>([]);
+  const usable = node.harnesses.filter(h => h.available);
+  if (!usable.length) return <p className="local-hint">{t.none}</p>;
+  return (
+    <div className="tags">
+      {usable.map(h => (
+        <span key={h.id} className="tag">
+          {t.harnessNames[h.id] ?? h.id}{full && h.version ? ` ${h.version}` : ""}{full && h.model ? ` · ${modelName(h.model)}` : ""}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function ComputerCard({ node, local, brain, onOpen }: { node: Node; local: boolean; brain: boolean; onOpen: () => void }) {
+  const all = useT();
+  const t = all.nodes;
+  const s = all.shell;
+  return (
+    <button className={`card computer-card${node.online ? " online" : ""}`} onClick={onOpen}>
+      <header>
+        <span className={`node-state${node.online ? " online" : ""}`}><i /></span>
+        <b>{node.name}</b>
+        {node.platform && <small>{node.platform}</small>}
+      </header>
+      <div className="tags">
+        {local && <span className="tag place">{s.thisMac}</span>}
+        {brain && <span className="tag place">{s.localBrain}</span>}
+      </div>
+      <AgentChips node={node} />
+      <footer>
+        <span>{node.roots.length ? s.folders(node.roots.length) : s.noFolders}</span>
+        <span>{node.online ? t.online : `${t.lastSeen} ${node.lastSeen ? clock(node.lastSeen) : t.never}`}</span>
+      </footer>
+    </button>
+  );
+}
+
+function AddComputer({ gateway, onCreated }: { gateway?: boolean; onCreated: () => void }) {
+  const all = useT();
+  const t = all.nodes;
   const [name, setName] = useState("");
   const [created, setCreated] = useState<CreatedNode | null>(null);
   const [error, setError] = useState("");
+  async function create() {
+    setError("");
+    try { setCreated(await api.createNode(name.trim())); setName(""); onCreated(); }
+    catch (err) { setError((err as Error).message); }
+  }
+  // Behind the gateway computers join through the Mac app; a standalone Brain has no pairing codes, so it keeps the command.
+  if (gateway) return <>
+    <p className="settings-hint">{all.shell.addComputerHint}</p>
+    <p className="download-links">
+      <a className="btn primary" href="/gateway/desktop/download/dmg">{t.downloadDmg}</a>
+      <a href="/gateway/desktop/download/pkg">{t.downloadPkg}</a>
+      <small>{t.downloadNote}</small>
+    </p>
+    <PairingCode />
+  </>;
+  return <>
+    {error && <p className="form-error">{error}</p>}
+    {created ? <Pairing created={created} onDone={() => setCreated(null)} /> : (
+      <div className="preset-options">
+        <input value={name} placeholder={t.namePlaceholder} aria-label={t.name} onChange={event => setName(event.target.value)}
+          onKeyDown={event => { if (event.key === "Enter" && name.trim()) void create(); }} />
+        <button className="btn primary" disabled={!name.trim()} onClick={() => void create()}>{t.create}</button>
+      </div>
+    )}
+  </>;
+}
+
+export function ComputersPage({ liveNodes, onNodesChanged, gateway }: {
+  liveNodes?: Node[] | null; onNodesChanged?: (nodes: Node[]) => void; gateway?: boolean;
+}) {
+  const all = useT();
+  const s = all.shell;
+  const [nodes, setNodes] = useState<Node[] | null>(liveNodes ?? null);
+  const [presets, setPresets] = useState<AdapterPreset[]>([]);
+  const [open, setOpen] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [error, setError] = useState("");
+  // Inside the Mac app the node named like this app's helper is this computer.
+  const [localName, setLocalName] = useState<string | null>(null);
+  const [localBrain, setLocalBrain] = useState(false);
   useEffect(() => {
     if (liveNodes) setNodes(liveNodes);
   }, [liveNodes]);
@@ -192,41 +263,44 @@ export function NodesSheet({
   useEffect(() => {
     load();
     api.nodeAdapterPresets().then(setPresets, () => {});
+    desktop?.node.status().then(status => setLocalName(status.name), () => {});
+    desktop?.brain?.status().then(status => setLocalBrain(status.enabled), () => {});
     const timer = setInterval(load, 10_000);
     return () => clearInterval(timer);
   }, []);
+  const ordered = [...nodes ?? []].sort((a, b) => Number(b.name === localName) - Number(a.name === localName) || Number(b.online) - Number(a.online));
+  const selected = ordered.find(node => node.id === open);
 
-  async function create() {
-    setError("");
-    try { setCreated(await api.createNode(name.trim())); setName(""); load(); }
-    catch (err) { setError((err as Error).message); }
+  if (selected) {
+    const local = !!desktop && selected.name === localName;
+    const details = <NodeDetails node={selected} presets={presets} local={local} onRefresh={load} onRemoved={() => { setOpen(null); load(); }} />;
+    return local ? <LocalPage onBack={() => setOpen(null)}>{details}</LocalPage> : (
+      <section className="page">
+        <header className="page-head detail-head">
+          <button className="text-btn back" onClick={() => setOpen(null)}><CaretLeft />{s.back}</button>
+          <h1><span className={`node-state${selected.online ? " online" : ""}`}><i /></span>{selected.name}</h1>
+          <p className="page-lead">{selected.platform}{selected.platform && " · "}{selected.online ? all.nodes.online
+            : `${all.nodes.lastSeen} ${selected.lastSeen ? clock(selected.lastSeen) : all.nodes.never}`}</p>
+        </header>
+        <div className="page-body">{details}</div>
+      </section>
+    );
   }
 
   return (
-    <Sheet title={t.title} onClose={onClose}>
-      <section className="settings-block">
-        <p className="settings-hint">{t.hint}</p>
+    <section className="page wide">
+      <header className="page-head"><h1>{s.computers}</h1><p className="page-lead">{s.computersLead}</p></header>
+      <div className="page-body">
         {error && <p className="form-error">{error}</p>}
-        {nodes?.length === 0 && !created && <p className="settings-hint">{t.empty}</p>}
-        {nodes?.map(node => <NodeCard key={node.id} node={node} presets={presets} onRemoved={load} onRefresh={load} />)}
-      </section>
-      <section className="settings-block">
-        <h3>{t.add}</h3>
-        {via === "app" && !created ? <>
-          <p className="download-links">
-            <a className="btn" href="/gateway/desktop/download/dmg">{t.downloadDmg}</a>
-            <a href="/gateway/desktop/download/pkg">{t.downloadPkg}</a>
-            <small>{t.downloadNote}</small>
-          </p>
-          <p className="settings-hint">{t.appHint}</p><PairingCode /></> :
-          created ? <Pairing created={created} onDone={() => setCreated(null)} /> : (
-          <div className="preset-options">
-            <input value={name} placeholder={t.namePlaceholder} aria-label={t.name} onChange={event => setName(event.target.value)}
-              onKeyDown={event => { if (event.key === "Enter" && name.trim()) void create(); }} />
-            <button className="btn primary" disabled={!name.trim()} onClick={() => void create()}>{t.create}</button>
-          </div>
-        )}
-      </section>
-    </Sheet>
+        <div className="card-grid">
+          {ordered.map(node => (
+            <ComputerCard key={node.id} node={node} local={!!desktop && node.name === localName}
+              brain={localBrain && node.name === localName} onOpen={() => setOpen(node.id)} />
+          ))}
+          <button className="card add-card" onClick={() => setAdding(true)}><Plus />{s.addComputer}</button>
+        </div>
+      </div>
+      {adding && <Sheet title={s.addComputer} onClose={() => setAdding(false)}><AddComputer gateway={gateway} onCreated={load} /></Sheet>}
+    </section>
   );
 }

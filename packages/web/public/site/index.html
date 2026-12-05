@@ -153,22 +153,22 @@
     <div>
       <p class="eyebrow"><i></i>主动的个人 AI 助手</p>
       <h1>事情交代一次，<br>剩下的它盯着。</h1>
-      <p class="lede">在一个对话里安排日程、交代任务、追问进展。耗时的活，Alter 派给你电脑上的 Claude Code、Codex 去做；需要你拍板的时候，才来找你。</p>
+      <p class="lede">在一个对话里安排日程、交代任务、追问进展。耗时的活，Alter 派给你电脑上的编程代理去做；需要你拍板的时候，才来找你。装上 Mac App，这台 Mac 就是它的大脑，记忆和对话都留在你自己的电脑上。</p>
       <div class="cta">
-        <a class="btn primary" href="/app">用邀请码注册</a>
-        <a class="btn" href="/gateway/desktop/download/dmg">下载 Mac App</a>
+        <a class="btn primary" href="/gateway/desktop/download/dmg">下载 Mac App</a>
+        <a class="btn" href="/app">登录网页版</a>
       </div>
-      <p class="fine">目前邀请制内测 · Mac App 适用于 Apple 芯片的 Mac</p>
+      <p class="fine">目前邀请制内测 · 适用于 Apple 芯片的 Mac</p>
     </div>
 
     <div class="window" role="img" aria-label="示意：Alter 的对话界面">
       <div class="w-side">
         <div class="lights"><i></i><i></i><i></i></div>
         <div class="item on">对话</div>
-        <div class="item">本机</div>
-        <div class="item">我的电脑 <b>2/2</b></div>
-        <div class="item">通知</div>
-        <div class="foot"><span class="dot"></span>本机在线</div>
+        <div class="item">电脑 <b>2/2</b></div>
+        <div class="item">能力</div>
+        <div class="item">设置</div>
+        <div class="foot"><span class="dot"></span>Brain 在这台 Mac</div>
       </div>
       <div class="w-chat">
         <div class="m user">周五前把作品集的项目页更新一下。另外帮我盯着那个 PR，CI 红了告诉我。</div>
@@ -216,19 +216,19 @@
     <div class="wrap split">
       <div>
         <p class="kicker">Mac App</p>
-        <h2>你的电脑，也能替你干活。</h2>
-        <p class="intro">装上 Mac App 并登录，这台电脑就成了 Alter 的一双手。对话里交代的写代码、改文件，会派到这里的编程代理去做。</p>
+        <h2>你的 Mac，就是它的大脑。</h2>
+        <p class="intro">装上 Mac App 并登录，Alter 的 Brain 就运行在这台 Mac 上：记忆、对话和任务记录只保存在这里。它同时也是 Alter 的一双手，对话里交代的写代码、改文件，派到这里的编程代理去做。</p>
         <ul class="checks">
+          <li><span><b>不在电脑前也能用。</b>用手机或别的电脑登录网页版，经 Alter 中转连回你家里的 Mac；Mac 关机时网页会提示它不在线。</span></li>
           <li><span><b>自带内置 pi。</b>装好就能写代码，pi 装在 App 自己的目录里，不碰系统；你已经装好的 Claude Code、Codex、OpenCode 也会直接用。</span></li>
           <li><span><b>只在你允许的文件夹里工作。</b>首次打开时挑好文件夹，之后随时增减。</span></li>
           <li><span><b>关机也不丢任务。</b>任务排队等电脑上线，开机后接着做，做完回到对话里汇报。</span></li>
         </ul>
       </div>
       <div class="agents" aria-label="示意：本机可用的编程代理">
+        <div class="agent"><b>内置 pi</b><small>App 自带</small><em>可用</em></div>
         <div class="agent"><b>Claude Code</b><small>系统已有</small><em>可用</em></div>
         <div class="agent"><b>Codex</b><small>系统已有</small><em>可用</em></div>
-        <div class="agent"><b>OpenCode</b><small>App 安装</small><em>可用</em></div>
-        <div class="agent"><b>DeepSeek Harness</b><small>未安装</small><em class="get">需手动安装</em></div>
       </div>
     </div>
   </section>
@@ -254,14 +254,13 @@
       <h2>三步上手。</h2>
       <ol class="steps">
         <li>
-          <h3>用邀请码注册</h3>
-          <p>目前邀请制内测。拿到邀请码后注册账号，网页上就能直接用。</p>
-          <a class="btn primary" href="/app">注册或登录</a>
+          <h3>下载 Mac App</h3>
+          <p>第一次打开如被拦截：系统设置 → 隐私与安全性 → 仍要打开。</p>
+          <a class="btn primary" href="/gateway/desktop/download/dmg">下载 Mac App</a>
         </li>
         <li>
-          <h3>装上 Mac App（可选）</h3>
-          <p>想让它在你电脑上写代码，就下载 App 用同一个账号登录。第一次打开如被拦截：系统设置 → 隐私与安全性 → 仍要打开。</p>
-          <a class="btn" href="/gateway/desktop/download/dmg">下载 Mac App</a>
+          <h3>用邀请码注册</h3>
+          <p>在 App 里注册并登录，这台 Mac 就成了你的 Brain。新账号送 1000 万 token 的模型额度，也可以填自己的 key。</p>
         </li>
         <li>
           <h3>交代第一件事</h3>
@@ -278,6 +277,7 @@
     <nav>
       <a href="https://github.com/RayMorTwinkle/Alter" rel="noopener">GitHub</a>
       <a href="/gateway/desktop/download/pkg">pkg 安装包</a>
+      <a href="https://github.com/RayMorTwinkle/Alter#readme" rel="noopener">自己部署服务器</a>
       <a href="/app">登录</a>
     </nav>
   </div>
