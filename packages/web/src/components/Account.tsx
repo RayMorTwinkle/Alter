@@ -3,6 +3,7 @@ import { gatewayApi } from "../api.ts";
 import { clock } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import type { GatewayUser } from "../types.ts";
+import { ModelAccount } from "./ModelAccount.tsx";
 import { Sheet } from "./Sheets.tsx";
 
 // One-time code for the Mac app's "use a pairing code" sign-in; redeeming it pairs that computer to this account.
@@ -41,6 +42,10 @@ export function AccountSheet({ user, onLogout, onClose }: { user: GatewayUser; o
       <section className="settings-block">
         <p className="settings-hint">{t.accountHint}</p>
         <PairingCode />
+      </section>
+      <section className="settings-block">
+        <h3>{t.model.title}</h3>
+        <ModelAccount />
       </section>
       <section className="settings-block">
         <button className="btn" onClick={onLogout}>{t.logout}</button>
