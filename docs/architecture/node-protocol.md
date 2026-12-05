@@ -4,7 +4,7 @@
 
 ## 角色
 
-- **hub**：某个用户自己的 Alter 实例（大脑）。管理员的 hub 是正式实例；其他用户的 hub 由网关拉起。
+- **hub**：某个用户自己的 Alter 实例（大脑）。管理员的 hub 是正式实例。普通账号可使用网关拉起的受管实例，或迁移到自己的电脑。
 - **节点（node）**：运行 `packages/node` 的电脑或云端容器。一个用户可以有多个节点（宿舍台式、笔记本、云端节点）。
 - **网关**：对外入口。节点连接经网关按 token 中的 `userId` 转发到该用户的 hub。
 
@@ -27,6 +27,17 @@
 macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测和子进程使用。Windows 和 Linux 沿用启动环境的 PATH。
 
 通过环境启动节点时，`ALTER_NODE_SERVER` 和 `ALTER_NODE_TOKEN` 会在本地尚无配对配置时写入 `config.json`。云端节点默认名为「云端节点」，配对命令和卷配置见 [SM 部署手册](../../deploy/sm/README.md)。
+
+## 本地 Brain 与中转（#216）
+
+1. 网页生成 Brain 用途的配对码。在目标电脑运行 `alter-node unpair` 清空已有配对，保留 roots、代理路径和模型配置。
+2. 运行 `alter-node brain enable --server https://<域名> --code ABCD-EFGH [--name <名称>]`。节点领取 Brain 凭据，下载并校验 SHA-256，导入云端数据，启动 Brain 完成健康检查和回环配对。
+3. 运行 `alter-node run` 或启动后台服务。节点监督 Brain 子进程、建立到网关的中转，并连接自己的回环端口。启动时检查运行包清单并更新。Brain 崩溃或中转断线时独立按指数退避重试。Mac App 完成迁移后会重启后台服务。
+4. `alter-node brain status` 可查看位置、进程、中转状态、运行包版本和端口。`alter-node brain disable` 停止本地 Brain 并将一致快照上传到云端。加 `--discard-local` 表示沿用此前的云端数据。完成后本机需要重新配对。
+
+`brain.json` 存在节点配置目录，权限为 `0600`。运行包按版本存入 `brain/runtime/`，迁入数据存入 `brain/data/`。本地 Brain 子进程用 `ALTER_DATA_DIR`、`ALTER_WEB_HOST`、`ALTER_WEB_PORT`、`ALTER_GATEWAY_SECRET` 与 `ALTER_LLM_API_KEY` 接收运行路径和凭据，Mac App 使用 `ELECTRON_RUN_AS_NODE=1` 启动同一运行包。
+
+网关分配非零流 ID，在一条 WebSocket 上复用多个 TCP 字节流。二进制帧是 `[type:u8][streamId:u32 BE][payload]`，类型值依次为 `1 OPEN`、`2 DATA`、`3 END`、`4 RESET`。网关发出 OPEN 后，节点连接本地回环端口。DATA 每帧最多 64 KiB。END 只关闭发送方向，RESET 结束整条流。WebSocket 缓冲超过 4 MiB 时各流暂停发送，低于阈值后恢复。WebSocket 断开时销毁其所有流。节点和网页沿用原有接口，见[网关接口](gateway.md#本地-brain)。
 
 ## 任务
 

@@ -1,4 +1,4 @@
-import { request, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
+import { request, type IncomingHttpHeaders, type IncomingMessage, type RequestOptions, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import type { Accounts, User } from "./accounts.ts";
 import type { Target } from "./instances.ts";
@@ -25,14 +25,16 @@ export async function createNodePairing(user: User, target: Target, name: string
     const candidate = name.slice(0, 128 - suffix.length).replace(/[\uD800-\uDBFF]$/u, "").trimEnd() + suffix;
     try {
       const path = cloud ? "/api/internal/cloud-node" : "/api/nodes";
-      const reply = await fetch(`http://127.0.0.1:${target.port}${path}`, {
-        method: "POST", signal, redirect: "error",
+      const reply = await targetRequest(target, { path, method: "POST", signal,
         headers: { ...gatewayHeaders(user, target), "Content-Type": "application/json", Origin: origin },
-        body: JSON.stringify({ name: candidate }),
-      });
-      if (reply.status === 409) { await reply.body?.cancel(); continue; }
-      if (reply.status !== 201) { await reply.body?.cancel(); break; }
-      const created = await reply.json();
+      }, JSON.stringify({ name: candidate }));
+      if (reply.statusCode !== 201) {
+        reply.resume();
+        if (reply.statusCode === 409) continue;
+        break;
+      }
+      const chunks = await reply.toArray();
+      const created = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       if (typeof created?.token === "string" && parseNodeToken(created.token) &&
           (created.id === undefined || typeof created.id === "string")) {
         return { nodeToken: created.token, nodeId: created.id as string | undefined };
@@ -53,6 +55,19 @@ function endToEnd(input: IncomingHttpHeaders) {
   return headers;
 }
 
+function targetOptions(target: Target): RequestOptions {
+  return { hostname: "127.0.0.1", port: target.port,
+    ...(target.connect ? { createConnection: target.connect } : { agent: false }) };
+}
+
+export function targetRequest(target: Target, options: RequestOptions, body?: string) {
+  return new Promise<IncomingMessage>((resolve, reject) => {
+    const outgoing = request({ ...targetOptions(target), ...options }, resolve);
+    outgoing.once("error", reject);
+    outgoing.end(body);
+  });
+}
+
 function upstream(req: IncomingMessage, user: User, target: Target, upgrade = false) {
   const headers = endToEnd(req.headers);
   if (headers.cookie) {
@@ -61,7 +76,7 @@ function upstream(req: IncomingMessage, user: User, target: Target, upgrade = fa
   }
   Object.assign(headers, gatewayHeaders(user, target));
   if (upgrade) { headers.connection = "Upgrade"; headers.upgrade = "websocket"; }
-  return request({ hostname: "127.0.0.1", port: target.port, method: req.method, path: req.url, headers, agent: false });
+  return request({ ...targetOptions(target), method: req.method, path: req.url, headers });
 }
 
 export function proxyHttp(req: IncomingMessage, res: ServerResponse, user: User, target: Target) {
@@ -82,8 +97,8 @@ export function proxyHttp(req: IncomingMessage, res: ServerResponse, user: User,
   req.pipe(outgoing);
 }
 
-export function failUpgrade(socket: Duplex, status: number) {
-  if (!socket.destroyed) socket.end(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
+export function failUpgrade(socket: Duplex, status: number, message = "") {
+  if (!socket.destroyed) socket.end(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(message)}\r\n\r\n${message}`, () => socket.destroy());
 }
 
 export function proxyUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, user: User, target: Target) {

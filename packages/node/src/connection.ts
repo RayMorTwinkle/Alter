@@ -4,7 +4,8 @@ import { serveAdapterCli } from "./adapter-cli.ts";
 import path from "node:path";
 import WebSocket from "ws";
 import { browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, type BrowserCall, type HubMessage, type NodeMessage } from "@alter/node-protocol";
-import { atomicWrite, loadRunConfig, lock, type Platform } from "./config.ts";
+import { loadBrain } from "./brain.ts";
+import { atomicWrite, loadRunConfig, lock, Unpaired, type Platform } from "./config.ts";
 import type { Detected } from "./spawn.ts";
 import { listSessions } from "./sessions.ts";
 import { Tasks } from "./tasks.ts";
@@ -39,15 +40,16 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
   let localCli: Promise<() => void>;
   let reportAdapters = false;
   const report = () => { if (online && reportAdapters) send({ type: "adapters.state", adapters: adapters.list() }); };
-  async function stop(error?: Error) {
+  let checkPairing: NodeJS.Timeout | undefined;
+  async function stop(error?: Error, unpaired = false) {
     if (closing) return done.promise;
     closing = true;
-    clearTimeout(retry); clearTimeout(idle);
+    clearTimeout(retry); clearTimeout(idle); clearInterval(checkPairing);
     try {
       shutdown.abort();
       await localCli?.then(close => close(), () => {});
       await Promise.all([tasks.shutdown(), adapters.close(), ...requests]);
-      status(error ? "配对被拒绝" : "已停止");
+      status(unpaired ? "未配对" : error ? "配对被拒绝" : "已停止");
     } catch (err) {
       done.reject(err);
     } finally {
@@ -61,7 +63,13 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
     const url = new URL(connectPath, config.server);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     status("正在连接");
-    const ws = new WebSocket(url, { headers: { Authorization: "Bearer " + config.token }, handshakeTimeout: 15000 });
+    const brain = loadBrain(dir);
+    const headers: Record<string, string> = { Authorization: "Bearer " + config.token };
+    if (brain && config.server === `http://127.0.0.1:${brain.port}`) {
+      headers["X-Alter-Gateway-Secret"] = brain.trustSecret;
+      headers["X-Alter-User"] = brain.userId;
+    }
+    const ws = new WebSocket(url, { headers, handshakeTimeout: 15000 });
     socket = ws;
     const disconnected = new AbortController();
     const calls = new Map<string, AbortController>();
@@ -179,19 +187,26 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
       if (closing) return;
       status("等待重连");
       retry = setTimeout(() => {
-        try { connect(); } catch { void stop(new Error("无法根据本地配置重连")).catch(() => {}); }
+        try { connect(); } catch (error) { connectionError(error); }
       }, delay);
       delay = Math.min(delay * 2, 60000);
     });
+  }
+  function connectionError(error: unknown) {
+    const unpaired = error instanceof Unpaired;
+    void stop(unpaired ? undefined : new Error("无法根据本地配置重连"), unpaired).catch(() => {});
   }
   try {
     tasks = new Tasks(dir, harnesses, entry => { if (online) send(entry); }, options.timeoutMs);
     adapters = nodeAdapters(dir);
     adapters.subscribe(report);
-    void tasks.ready.then(() => { if (!closing) connect(); }).catch(error => stop(error).catch(() => {}));
+    void tasks.ready.then(() => { if (!closing) connect(); }).catch(connectionError);
+    checkPairing = setInterval(() => {
+      try { loadRunConfig(dir); } catch (error) { connectionError(error); }
+    }, 1000).unref();
     void adapters.start().catch(() => {});
     localCli = serveAdapterCli(dir, adapters);
     void localCli.catch(() => console.warn("Local adapter CLI socket unavailable. Use the web API or stop the daemon before editing."));
-  } catch (err) { release(); throw err; }
+  } catch (err) { clearInterval(checkPairing); release(); throw err; }
   return { stop: () => stop(), done: done.promise };
 }

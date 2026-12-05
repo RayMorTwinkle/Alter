@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
+import type { BrainStatus } from "../../node/src/brain.ts";
 import type { HarnessInfo, HarnessProgress } from "./harnesses.ts";
 import type { Options } from "./helper.ts";
 import type { UpdateState } from "./updater.ts";
@@ -35,6 +36,11 @@ contextBridge.exposeInMainWorld("alterDesktop", {
     start: () => ipcRenderer.invoke("desktop:node-start"),
     stop: () => ipcRenderer.invoke("desktop:node-stop"),
     repair: () => ipcRenderer.invoke("desktop:node-repair"),
+  },
+  brain: {
+    status: (): Promise<BrainStatus> => ipcRenderer.invoke("desktop:brain-status"),
+    enable: (code: string): Promise<void> => ipcRenderer.invoke("desktop:brain-enable", code),
+    disable: (discardLocal?: boolean): Promise<void> => ipcRenderer.invoke("desktop:brain-disable", discardLocal),
   },
   updates: {
     status: (): Promise<UpdateState> => ipcRenderer.invoke("desktop:update-status"),

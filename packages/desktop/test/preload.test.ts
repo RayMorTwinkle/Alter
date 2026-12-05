@@ -40,3 +40,17 @@ it("delivers navigation sent during loading and stops delivering after unsubscri
   renderer.emit("desktop:navigate", {}, "chat");
   expect(navigate.mock.calls).toEqual([["local"], ["nodes"]]);
 });
+
+it("exposes Brain status and migration actions through IPC", async () => {
+  await import("../src/preload.ts");
+  const bridge = expose.mock.calls[0]![1];
+  const status = { enabled: true, running: true, relay: "connected", version: "test", port: 12345 };
+  invoke.mockResolvedValueOnce(status).mockResolvedValue(undefined);
+  expect(await bridge.brain.status()).toEqual(status);
+  await bridge.brain.enable("ABCD-EFGH");
+  await bridge.brain.disable(true);
+  await bridge.brain.disable();
+  expect(invoke.mock.calls).toEqual([
+    ["desktop:brain-status"], ["desktop:brain-enable", "ABCD-EFGH"], ["desktop:brain-disable", true], ["desktop:brain-disable", undefined],
+  ]);
+});

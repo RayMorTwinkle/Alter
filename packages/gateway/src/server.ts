@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { realpath } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { join } from "node:path";
@@ -9,7 +9,8 @@ import { gatewayDirectory, repoRoot, trustedGateway } from "../../server/src/gat
 import { HttpError, requestPath, serveStatic } from "../../server/src/static.ts";
 import { identity, loginLimiter, sessionLifetime, type Accounts, type User } from "./accounts.ts";
 import { serveDesktop } from "./desktop.ts";
-import type { Instances } from "./instances.ts";
+import { brainOffline, type Instances } from "./instances.ts";
+import { brainConnectPath, brainRoutes } from "./brain.ts";
 import { modelProxyPath } from "./model-credentials.ts";
 import { modelProxy, type ModelOptions } from "./model-proxy.ts";
 import { createNodePairing, failUpgrade, nodeUser, proxyHttp, proxyUpgrade } from "./proxy.ts";
@@ -73,6 +74,10 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       if ((!id || entry.id === id) && (!token || entry.token === token)) entry.stream.destroy();
     }
   }
+  const brain = brainRoutes(accounts, instances, options.env, options.secret, id => {
+    models.disconnectBrain(id);
+    disconnect(id);
+  });
   function errorStatus(error: unknown) {
     if (error instanceof HttpError) return error;
     console.error("Gateway request failed", error);
@@ -142,7 +147,16 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       const { user, token } = route(req, path);
       if (user) {
         track(user.id, token, res);
-        return proxyHttp(req, res, user, await instances.ready(user));
+        let instance;
+        try { instance = await instances.ready(user); }
+        catch (error) {
+          // A browser opening the app gets a page with a way back to the cloud, not a bare error.
+          if (errorStatus(error).message !== brainOffline || method !== "GET" || !req.headers.accept?.includes("text/html")) throw error;
+          const page = await readFile(join(dist, "site/brain-offline.html")).catch(() => undefined);
+          if (!page) throw error;
+          return res.writeHead(503, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }).end(page);
+        }
+        return proxyHttp(req, res, user, instance);
       }
       if (path === "/api" || path.startsWith("/api/")) throw new HttpError(401, "Login required");
       if (method !== "GET" && method !== "HEAD") throw new HttpError(405, "Method not allowed");
@@ -155,9 +169,16 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     if (path.startsWith("/gateway/desktop/")) return serveDesktop(req, res, path.slice("/gateway/desktop".length), desktopReleases);
     if (path === modelProxyPath || path.startsWith(modelProxyPath + "/")) return models.proxy(req, res, path, clientIp(req), user => track(user.id, "", res));
     if (path === "/gateway/me/model") return models.account(req, res, () => current(token));
+    if (path === "/gateway/brain/cloud" && method === "POST") return brain.cloud(req, res, () => current(token));
+    if (path === "/gateway/brain/export" && method === "GET") return brain.exportData(req, res);
+    if (method === "GET" && ["/gateway/brain/runtime.json", "/gateway/brain/runtime.tgz"].includes(path)) {
+      return brain.download(req, res, path.endsWith(".tgz"));
+    }
     if (path.startsWith("/gateway/admin/")) accounts.checkAdmin(token);
     if (path === "/gateway/pairing-codes" && method === "POST" && !current(token)) throw new HttpError(401, "Login required");
-    if (method !== "GET" && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+    if (method !== "GET" && !(path === "/gateway/pairing-codes" && method === "POST" &&
+        !req.headers["content-type"] && !req.headers["transfer-encoding"] && !Number(req.headers["content-length"])) &&
+        req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       throw new HttpError(415, "Content-Type must be application/json");
     }
     if (path === "/gateway/admin/usage" && method === "GET") return json(res, 200, models.adminUsage());
@@ -176,8 +197,18 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       return provision(req, res, await login(req, input), name, origin);
     }
     if (path === "/gateway/pairing-codes" && method === "POST") {
-      await body(req, true);
-      return json(res, 201, accounts.issuePairingCode(token));
+      const { purpose } = await body(req, true);
+      if (purpose !== undefined && purpose !== "brain") throw new HttpError(400, "Invalid pairing purpose");
+      return json(res, 201, accounts.issuePairingCode(token, purpose));
+    }
+    if (path === "/gateway/brain/claim" && method === "POST") {
+      const input = await body(req);
+      nodeName(input.name);
+      const origin = externalOrigin(req);
+      const success = limitPairing(undefined, clientIp(req));
+      const { user } = accounts.redeemPairingCode(input.code, "brain");
+      success();
+      return brain.claim(user, origin, res);
     }
     if (path === "/gateway/device/pair" && method === "POST") {
       const input = await body(req);
@@ -195,7 +226,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     if (path === "/gateway/me" && method === "GET") {
       const user = current(token);
       if (!user) throw new HttpError(401, "Login required");
-      return json(res, 200, identity(user));
+      return json(res, 200, { ...identity(user), brain: { location: user.brain, online: instances.online(user) } });
     }
     if (path === "/gateway/admin/users" && method === "GET") {
       return json(res, 200, await Promise.all(accounts.users().map(async u => ({ ...u, instance: await instances.info(u) }))));
@@ -205,13 +236,13 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       const input = await body(req);
       const user = await accounts.patch(token, match[1]!, input);
       if ("role" in input || "disabled" in input || "password" in input) disconnect(user.id);
-      if (user.disabled) await instances.stop(user.id);
+      if (user.disabled) { instances.disconnectRelay(user.id); await instances.stop(user.id); }
       return json(res, 200, { ...user, instance: await instances.info(user) });
     }
     if (match?.[2] && method === "POST") {
       const user = accounts.find(match[1]!);
       if (!user) throw new HttpError(404, "Unknown user");
-      if (!user.port || user.disabled) throw new HttpError(409, "Instance cannot be restarted");
+      if (!user.port || user.disabled || user.brain === "local") throw new HttpError(409, "Instance cannot be restarted");
       await instances.stop(user.id);
       accounts.checkAdmin(token);
       await instances.ready(accounts.find(user.id)!);
@@ -240,7 +271,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       const { status, message } = errorStatus(error);
       if (res.headersSent) res.destroy();
       else if (!res.destroyed) {
-        if (res.hasHeader("X-Robots-Tag")) res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" }).end(message);
+        if (message === brainOffline || res.hasHeader("X-Robots-Tag")) res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" }).end(message);
         else json(res, status, { error: message });
       }
     }));
@@ -248,6 +279,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
   async function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
     if (req.method !== "GET" || req.headers.upgrade?.toLowerCase() !== "websocket") throw new HttpError(400, "Expected WebSocket upgrade");
     const path = requestPath(req.url ?? "/");
+    if (path === brainConnectPath) return brain.upgrade(req, socket, head);
     if (path === "/gateway" || path.startsWith("/gateway/")) throw new HttpError(404, "Unknown endpoint");
     if (path !== connectPath && req.headers.origin && (!URL.canParse(req.headers.origin) ||
         new URL(req.headers.origin).host !== req.headers.host)) throw new HttpError(403, "Cross-origin upgrade");
@@ -260,7 +292,10 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
   server.on("connection", socket => { sockets.add(socket); socket.once("close", () => sockets.delete(socket)); });
   server.on("upgrade", (req, socket, head) => {
     socket.on("error", () => socket.destroy());
-    watch(upgrade(req, socket, head).catch(error => failUpgrade(socket, errorStatus(error).status)));
+    watch(upgrade(req, socket, head).catch(error => {
+      const { status, message } = errorStatus(error);
+      failUpgrade(socket, status, message === brainOffline ? message : "");
+    }));
   });
   return { server, async close() {
     const closed = new Promise<void>(resolve => server.close(() => resolve()));

@@ -391,13 +391,15 @@ export type DebugSchedule = {
 };
 
 export type GatewayRole = "admin" | "user";
-export type GatewayUser = { id: string; username: string; role: GatewayRole };
+export type BrainLocation = { location: "cloud" | "local"; online: boolean };
+export type GatewayUser = { id: string; username: string; role: GatewayRole; brain?: BrainLocation };
 export type GatewayInstance = {
   port: number; managed: boolean; rss: number | null;
   status: "starting" | "running" | "backoff" | "stopping" | "stopped" | "unavailable";
 };
 export type GatewayAdminUser = GatewayUser & {
   disabled: boolean; createdAt: number; lastLoginAt: number | null; port: number | null; instance: GatewayInstance;
+  brain?: "cloud" | "local";
 };
 export type GatewayUserPatch = { disabled?: boolean; role?: GatewayRole; password?: string; tokenQuota?: number | null };
 export type ModelUsage = { inputTokens: number; outputTokens: number; requests: number };

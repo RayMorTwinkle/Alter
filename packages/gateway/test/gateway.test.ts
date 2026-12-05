@@ -3,12 +3,15 @@ import { createHash, randomInt } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createGatewayModels, gatewayConfig, openAlter, openNodeSqliteStorage } from "@alter/core";
 import { connectPath, protocolVersion, type Hello } from "@alter/node-protocol";
+import { packBrainDirectory, unpackBrainArchive } from "@alter/node-protocol/brain-archive";
+import { relayClient, relayMaxPayload } from "@alter/node-protocol/relay";
+import { WebSocket as RelayWebSocket } from "ws";
 import { afterEach, expect, test, vi } from "vitest";
 import { fakeGateway, say } from "../../core/test/fixtures/gateway.ts";
 import { createWebServer } from "../../server/src/server.ts";
@@ -89,7 +92,7 @@ async function fixture() {
   const instances = manageInstances({ adminPort, gatewayPort: 4300, env: {}, secret: "admin-secret", usersDir: dir,
     entry: join(import.meta.dirname, "fixtures/instance.mjs"), backoffMs: 100 });
   await writeFile(join(dir, "index.html"), "login app");
-  const web = gatewayServer(accounts, instances, { env: {}, secret: "admin-secret", dist: dir,
+  const web = gatewayServer(accounts, instances, { env: { ALTER_GATEWAY_DATA: join(dir, "gateway") }, secret: "admin-secret", dist: dir,
     desktopReleases: join(dir, "desktop"), pages: join(dir, "pages") });
   const port = await listen(web.server);
   cleanup.push(web.close);
@@ -221,7 +224,7 @@ test("admin authorization, registration, revocation, login throttle and static l
   const admin = await login("admin", "password");
   const user = await register(admin, "roommate");
   const cookie = await login(user.username, "password");
-  expect(await (await call("/gateway/me", "GET", undefined, cookie)).json()).toEqual(user);
+  expect(await (await call("/gateway/me", "GET", undefined, cookie)).json()).toEqual({ ...user, brain: { location: "cloud", online: true } });
   const endpoint = "/gateway/admin/users/" + user.id;
   for (const [path, method] of [[endpoint, "PATCH"], [endpoint + "/restart", "POST"], ["/gateway/admin/users", "GET"],
     ["/gateway/admin/invites", "GET"], ["/gateway/admin/invites", "POST"], ["/gateway/admin/invites/nope", "DELETE"]] as const) {
@@ -378,14 +381,14 @@ test("token pairing and both device credential flows connect to the external Bra
   expect(loggedIn.statusCode).toBe(200);
   expect(loggedIn.headers["cache-control"]).toBe("no-store");
   const credentials = JSON.parse(await loggedIn.setEncoding("utf8").toArray().then((chunks: string[]) => chunks.join("")));
-  const owner = await (await call("/gateway/me", "GET", undefined, cookie)).json();
+  const { brain: _brain, ...owner } = await (await call("/gateway/me", "GET", undefined, cookie)).json();
   expect(credentials).toEqual({ user: owner, nodeId: expect.any(String), nodeToken: expect.stringMatching(/^admin\./),
     sessionToken: expect.any(String), server: "https://alter.example.test:8443" });
   const cookieHeader = loggedIn.headers["set-cookie"][0];
   const deviceCookie = cookieHeader.split(";")[0]!;
   expect(deviceCookie).toBe(cookie.split("=")[0] + "=" + credentials.sessionToken);
   expect(cookieHeader).toContain("; Secure");
-  expect(await (await call("/gateway/me", "GET", undefined, deviceCookie)).json()).toEqual(owner);
+  expect(await (await call("/gateway/me", "GET", undefined, deviceCookie)).json()).toEqual({ ...owner, brain: { location: "cloud", online: true } });
   expect(await handshake(credentials.nodeToken)).toMatchObject({ type: "welcome" });
 
   expect((await call("/gateway/pairing-codes", "POST", {})).status).toBe(401);
@@ -414,7 +417,7 @@ test("token pairing and both device credential flows connect to the external Bra
   const byCode = await paired.json();
   expect(byCode).toEqual({ user: owner, nodeId: expect.any(String), nodeToken: expect.stringMatching(/^admin\./),
     sessionToken: expect.any(String), server: base });
-  expect(await (await call("/gateway/me", "GET", undefined, paired.headers.get("set-cookie")!.split(";")[0])).json()).toEqual(owner);
+  expect(await (await call("/gateway/me", "GET", undefined, paired.headers.get("set-cookie")!.split(";")[0])).json()).toEqual({ ...owner, brain: { location: "cloud", online: true } });
   expect(await (await call("/api/nodes", "GET", undefined, cookie)).json()).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: credentials.nodeId, name: "Laptop (2)" }),
     expect.objectContaining({ id: byCode.nodeId, name: "Laptop (3)" }),
@@ -536,6 +539,138 @@ test("production gateway starts a real restricted server, reopens accounts and r
   await expect(fetch("http://127.0.0.1:" + childPort + "/api/state")).rejects.toThrow();
   web = await openGateway(env);
   expect(await readFile(secretPath, "utf8")).toBe(secret);
-  expect(await (await call("/gateway/me", "GET", undefined, cookie)).json()).toEqual(user);
+  expect(await (await call("/gateway/me", "GET", undefined, cookie)).json()).toEqual({ ...user, brain: { location: "cloud", online: true } });
   expect((await call("/api/state", "GET", undefined, cookie)).status).toBe(200);
 }, 30_000);
+
+test("moves a stopped Brain through an authenticated snapshot, relay, and archived return to cloud", async () => {
+  const { base, call, register, login, accounts, dir } = await fixture();
+  const admin = await login("admin", "password");
+  const code = async (cookie: string, purpose?: "brain") => {
+    const res = await call("/gateway/pairing-codes", "POST", purpose ? { purpose } : undefined, cookie);
+    expect(res.status).toBe(201);
+    return (await res.json()).code as string;
+  };
+  const blocked = await call("/gateway/pairing-codes", "POST", { purpose: "brain" }, admin);
+  expect(blocked.status).toBe(403);
+  expect(await blocked.json()).toEqual({ error: "管理员 Brain 只能在服务器上运行" });
+  expect((await call("/gateway/brain/cloud", "POST", {}, admin)).status).toBe(403);
+
+  const user = await register(admin, "brainowner");
+  const cookie = await login(user.username, "password");
+  const { pid } = await (await call("/api/state", "GET", undefined, cookie)).json();
+  const data = join(dir, user.id);
+  await mkdir(data);
+  const sqlite = new DatabaseSync(join(data, "main.sqlite"));
+  cleanup.push(() => sqlite.close());
+  sqlite.exec("PRAGMA journal_mode=WAL; CREATE TABLE sample(value TEXT); INSERT INTO sample VALUES ('in WAL')");
+  await writeFile(join(data, "brain.lock"), "not migrated");
+
+  const claim = (code: string) => call("/gateway/brain/claim", "POST", { code, name: "laptop" });
+  expect((await claim(await code(cookie))).status).toBe(400);
+  const brainCode = await code(cookie, "brain");
+  expect((await call("/gateway/device/pair", "POST", { code: brainCode, name: "laptop" })).status).toBe(400);
+  const claimed = await claim(brainCode);
+  expect(claimed.status).toBe(201);
+  const { userId, token, trustSecret, env } = await claimed.json();
+  expect(userId).toBe(user.id);
+  expect(token).toMatch(/^brain\.[\w-]+\.[\w-]{43}$/);
+  expect(env).toEqual({ ALTER_USER_ID: user.id, ALTER_AUTH: "gateway", ALTER_ROLE: "user", ALTER_BROWSER: "node",
+    ALTER_LLM_BASE_URL: base + "/gateway/llm/v1" });
+  expect(() => process.kill(pid, 0)).toThrow();
+  expect(accounts.find(user.id)?.brain).toBe("local");
+  expect((await claim(await code(cookie, "brain"))).status).toBe(409);
+  expect(await (await call("/gateway/me", "GET", undefined, cookie)).json()).toMatchObject({ brain: { location: "local", online: false } });
+  expect(await (await call("/gateway/admin/users", "GET", undefined, admin)).json()).toContainEqual(expect.objectContaining({ id: user.id, brain: "local" }));
+
+  const waitRejected = (path: string, credentials: string) => new Promise<{ status?: number; body: string }>((resolve, reject) => {
+    const ws = new RelayWebSocket(base.replace("http:", "ws:") + path, { headers: { Authorization: "Bearer " + credentials } });
+    ws.on("error", reject);
+    ws.on("unexpected-response", async (_req, response) => {
+      resolve({ status: response.statusCode, body: Buffer.concat(await response.toArray()).toString() });
+      ws.terminate();
+    });
+  });
+  const unavailable = await call("/api/state", "GET", undefined, cookie);
+  expect(unavailable.status).toBe(503);
+  expect(unavailable.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+  const message = "本地 Brain 不在线：请打开那台电脑上的 Alter";
+  expect(await unavailable.text()).toBe(message);
+  await mkdir(join(dir, "site"), { recursive: true });
+  await writeFile(join(dir, "site/brain-offline.html"), "<p>offline</p>");
+  const page = await fetch(base + "/app", { headers: { cookie, accept: "text/html" } });
+  expect(page.status).toBe(503);
+  expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
+  expect(await page.text()).toBe("<p>offline</p>");
+  expect(await waitRejected(connectPath, user.id + ".fake")).toEqual({ status: 503, body: message });
+  expect((await waitRejected("/gateway/brain/connect", user.id + ".fake")).status).toBe(401);
+
+  const get = (path: string, auth = token) => fetch(base + "/gateway/brain/" + path, { headers: { Authorization: "Bearer " + auth } });
+  expect((await get("export", user.id + ".fake")).status).toBe(401);
+  for (const item of ["runtime.json", "runtime.tgz"]) {
+    const missing = await get(item);
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: "服务器还没有准备 Brain 运行包" });
+  }
+  const snapshot = join(dir, "snapshot.tar.gz"), unpacked = join(dir, "unpacked");
+  const exported = await get("export");
+  expect(exported.status).toBe(200);
+  await writeFile(snapshot, Buffer.from(await exported.arrayBuffer()));
+  await mkdir(unpacked);
+  await unpackBrainArchive(snapshot, unpacked);
+  expect(await readdir(unpacked)).toEqual(["main.sqlite"]);
+  {
+    using db = new DatabaseSync(join(unpacked, "main.sqlite"));
+    expect(db.prepare("SELECT value FROM sample").get()?.value).toBe("in WAL");
+    db.exec("UPDATE sample SET value='from local'");
+  }
+
+  const local = createServer((req, res) => {
+    if (req.headers["x-alter-gateway-secret"] !== trustSecret || req.headers["x-alter-user"] !== user.id) {
+      res.writeHead(401).end();
+    } else res.end("local Brain");
+  });
+  const localPort = await listen(local);
+  cleanup.push(() => { local.close(); local.closeAllConnections(); });
+  async function attach() {
+    const ws = new RelayWebSocket(base.replace("http:", "ws:") + "/gateway/brain/connect",
+      { headers: { Authorization: "Bearer " + token }, maxPayload: relayMaxPayload });
+    relayClient(ws, () => connect({ port: localPort, host: "127.0.0.1", allowHalfOpen: true }));
+    cleanup.push(() => ws.terminate());
+    await once(ws, "open");
+    return ws;
+  }
+  const first = await attach();
+  const replaced = once(first, "close");
+  const second = await attach();
+  await replaced;
+  expect(await (await call("/api/state", "GET", undefined, cookie)).text()).toBe("local Brain");
+  expect(await (await call("/gateway/me", "GET", undefined, cookie)).json()).toMatchObject({ brain: { location: "local", online: true } });
+
+  const cloud = (body: Buffer) => fetch(base + "/gateway/brain/cloud", { method: "POST",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/gzip" }, body: Uint8Array.from(body) });
+  expect((await cloud(Buffer.from("bad data"))).status).toBe(400);
+  expect(accounts.find(user.id)?.brain).toBe("local");
+  const upload = join(dir, "upload.tar.gz");
+  await packBrainDirectory(unpacked, upload);
+  const disconnected = once(second, "close");
+  const returned = await cloud(await readFile(upload));
+  expect(returned.status).toBe(200);
+  expect(await returned.json()).toEqual({ brain: "cloud" });
+  await disconnected;
+  expect((await get("export")).status).toBe(401);
+  const archived = (await readdir(dir)).find(name => name.startsWith(user.id + ".archive-"))!;
+  expect(archived.slice(user.id.length)).toMatch(/^\.archive-\d+$/);
+  expect(await readFile(join(dir, archived, "brain.lock"), "utf8")).toBe("not migrated");
+  {
+    using db = new DatabaseSync(join(data, "main.sqlite"), { readOnly: true });
+    expect(db.prepare("SELECT value FROM sample").get()?.value).toBe("from local");
+  }
+  const restarted = await (await call("/api/state", "GET", undefined, cookie)).json();
+  expect(restarted.pid).not.toBe(pid);
+
+  const reclaimed = await claim(await code(cookie, "brain"));
+  expect(reclaimed.status).toBe(201);
+  expect(await (await call("/gateway/brain/cloud", "POST", {}, cookie)).json()).toEqual({ brain: "cloud" });
+  expect((await get("export", (await reclaimed.json()).token)).status).toBe(401);
+}, 15_000);

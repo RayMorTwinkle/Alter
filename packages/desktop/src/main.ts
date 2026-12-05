@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
-import { atomicWrite, configDir, loadConfig, pair } from "../../node/src/config.ts";
+import { atomicWrite, configDir, loadConfig, pair, saveConfig, unpair } from "../../node/src/config.ts";
+import { brainStatus, disableBrain, enableBrain, loadBrain } from "../../node/src/brain.ts";
 import { initializeLoginPath, prependSearchPath } from "@alter/task-workspace/login-path";
 import { installHarness, installPiOnStartup, listHarnesses, writeNodeShim } from "./harnesses.ts";
 import { defaultLabel, loadOptions, loadPendingRoots, nodeState, savePendingRoots, setRoots, startNode, stopNode, trayStatus,
@@ -15,10 +16,19 @@ const tools = path.join(homedir(), "Library/Application Support/Alter/tools");
 const label = process.env.ALTER_DESKTOP_LABEL || defaultLabel;
 const computer = hostname().replace(/\.local$/, "");
 
-function paired() {
-  try { return existsSync(path.join(dir, "config.json")) ? loadConfig(dir) : undefined; } catch { return undefined; }
+function storedConfig() {
+  try { return loadConfig(dir); } catch { return undefined; }
 }
-const server = () => process.env.ALTER_DESKTOP_SERVER || paired()?.server || "https://alter.raymor.top";
+function paired() {
+  const config = storedConfig();
+  return config?.token ? config : undefined;
+}
+let previousServer = "https://alter.raymor.top";
+function server() {
+  let brainServer: string | undefined;
+  try { brainServer = loadBrain(dir)?.server; } catch { /* The Brain status handler reports invalid configuration. */ }
+  return previousServer = process.env.ALTER_DESKTOP_SERVER || brainServer || paired()?.server || previousServer;
+}
 const resource = (...parts: string[]) => path.join(app.isPackaged ? process.resourcesPath : __dirname, ...parts);
 
 function helper(): Helper {
@@ -39,7 +49,7 @@ async function gateway(route: string, body: unknown) {
 // Both sign-in paths end here: the gateway issues a node token for this computer and sets the web session cookie.
 async function claim(code: string) {
   const result = await gateway("/gateway/device/pair", { code, name: computer });
-  const existing = paired();
+  const existing = storedConfig();
   const roots = existing?.roots.length ? undefined : loadPendingRoots(dir) ?? [homedir()];
   pair(dir, result.server || server(), result.nodeToken, result.name || computer, roots);
   rmSync(path.join(dir, "desktop-roots.json"), { force: true });
@@ -47,7 +57,9 @@ async function claim(code: string) {
 }
 
 let pairing: Promise<void> | undefined;
+let changingBrain: Promise<void> | undefined;
 async function ensureNode() {
+  if (changingBrain) return changingBrain;
   if (paired()) return startNode(helper(), loadOptions(dir));
   pairing ??= gateway("/gateway/pairing-codes", {}).then(({ code }) => claim(code)).finally(() => { pairing = undefined; });
   return pairing;
@@ -66,15 +78,62 @@ function handle(channel: string, fn: (event: IpcMainInvokeEvent, ...args: any[])
   });
 }
 
+function changeBrain(work: () => Promise<void>) {
+  if (changingBrain) throw new Error("Brain 正在迁移，请稍后重试");
+  changingBrain = work().finally(() => { changingBrain = undefined; });
+  return changingBrain;
+}
+
 function bridge(updates: ReturnType<typeof createUpdater>) {
+  handle("desktop:brain-status", () => brainStatus(dir));
+  handle("desktop:brain-enable", (_event, code: unknown) => {
+    if (typeof code !== "string" || !code.trim()) throw new Error("请输入配对码");
+    return changeBrain(async () => {
+      await pairing;
+      if (loadBrain(dir)) throw new Error("这台电脑已启用本地 Brain");
+      const origin = server(), original = paired();
+      const sessionFile = path.join(dir, "session");
+      const savedSession = existsSync(sessionFile) ? readFileSync(sessionFile, "utf8") : undefined;
+      await stopNode(label);
+      try {
+        unpair(dir);
+        await enableBrain(dir, { server: origin, code: code.trim(), name: original?.name ?? computer, electron: true,
+          roots: original?.roots.length ? undefined : loadPendingRoots(dir) ?? [homedir()] });
+      } catch (error) {
+        if (original) {
+          saveConfig(dir, original);
+          if (savedSession !== undefined) atomicWrite(sessionFile, savedSession, true);
+          await startNode(helper(), loadOptions(dir), true).catch(() => {});
+        }
+        throw error;
+      }
+      await startNode(helper(), loadOptions(dir), true);
+    });
+  });
+  handle("desktop:brain-disable", (_event, discardLocal: unknown) => {
+    if (discardLocal !== undefined && typeof discardLocal !== "boolean") throw new Error("无效的 Brain 迁移选项");
+    return changeBrain(async () => {
+      await pairing;
+      server();
+      await stopNode(label);
+      try { await disableBrain(dir, discardLocal); }
+      catch (error) {
+        if (paired()) await startNode(helper(), loadOptions(dir), true).catch(() => {});
+        throw error;
+      }
+      await startNode(helper(), loadOptions(dir), true);
+    });
+  });
   handle("desktop:signed-in", () => ensureNode());
   handle("desktop:pair-code", async (_event, code: unknown) => {
+    if (changingBrain) throw new Error("Brain 正在迁移，请稍后重试");
     if (typeof code !== "string" || !code.trim()) throw new Error("请输入配对码");
-    await claim(code.trim().toUpperCase());
+    pairing ??= claim(code.trim().toUpperCase()).finally(() => { pairing = undefined; });
+    await pairing;
   });
   handle("desktop:node-status", async () => {
     const config = paired();
-    return { paired: !!config, name: config?.name ?? null, server: server(), roots: config?.roots ?? loadPendingRoots(dir) ?? [],
+    return { paired: !!config, name: config?.name ?? null, server: server(), roots: storedConfig()?.roots ?? loadPendingRoots(dir) ?? [],
       version: app.getVersion(), options: loadOptions(dir), ...(await nodeState(label, dir)) };
   });
   handle("desktop:node-choose-folders", async event => {
@@ -92,10 +151,11 @@ function bridge(updates: ReturnType<typeof createUpdater>) {
   handle("desktop:node-start", () => startNode(helper(), loadOptions(dir)));
   // After the gateway revokes this computer, drop the stale pairing and claim a new one with the current session.
   handle("desktop:node-repair", async () => {
+    if (changingBrain || loadBrain(dir)) throw new Error("请先停止迁移或将 Brain 改回云端");
     await stopNode(label);
     const roots = paired()?.roots;
     if (roots?.length) savePendingRoots(dir, roots);
-    rmSync(path.join(dir, "config.json"), { force: true });
+    unpair(dir);
     await ensureNode();
   });
   handle("desktop:node-stop", () => stopNode(label));
@@ -196,13 +256,17 @@ function startTray() {
     const state = await nodeState(label, dir), isPaired = !!paired();
     const summary = trayStatus(isPaired, state);
     if (!tray.isDestroyed()) tray.setToolTip(`Alter · ${summary}`);
-    return { summary, isPaired, running: !!state.pid };
+    let brain: ReturnType<typeof brainStatus> | undefined;
+    try { brain = brainStatus(dir); } catch { /* Keep the rest of the tray available. */ }
+    return { summary, isPaired, running: !!state.pid, brain };
   }
   async function showMenu() {
-    const { summary, isPaired, running } = await refresh();
+    const { summary, isPaired, running, brain } = await refresh();
     if (tray.isDestroyed()) return;
     const items: MenuItemConstructorOptions[] = [
-      { label: summary, enabled: false }, { type: "separator" },
+      { label: summary, enabled: false },
+      ...(brain?.enabled ? [{ label: brain.relay === "connected" ? "本地 Brain：在线" : "本地 Brain：中转断开", enabled: false }] : []),
+      { type: "separator" },
       { label: "打开 Alter", click: () => showWindow() },
       { label: "本机设置…", click: () => showWindow("local") },
     ];

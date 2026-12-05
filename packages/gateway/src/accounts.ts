@@ -10,13 +10,20 @@ const random = (size: number) => randomBytes(size).toString("base64url");
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 const pairingAlphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const pairingPattern = new RegExp("^[" + pairingAlphabet + "]{4}-?[" + pairingAlphabet + "]{4}$");
+type PairingPurpose = "node" | "brain";
+export const adminBrainError = "管理员 Brain 只能在服务器上运行";
+export const localBrainConflict = "这个账号已经有本地 Brain，请先改回云端";
+export function requireBrainUser(user: User) {
+  if (user.port === null || user.role === "admin") throw new HttpError(403, adminBrainError);
+}
+
 const pairingLifetime = 10 * 60_000;
 
 export type User = {
   id: string; username: string; role: "admin" | "user"; disabled: boolean;
-  createdAt: number; lastLoginAt: number | null; port: number | null; tokenQuota: number | null;
+  createdAt: number; lastLoginAt: number | null; port: number | null; tokenQuota: number | null; brain: "cloud" | "local";
 };
-export type ModelSource = "node" | "instance";
+export type ModelSource = "node" | "instance" | "brain";
 export type TokenUsage = { inputTokens: number; outputTokens: number };
 type Usage = TokenUsage & { requests: number };
 type OwnModelView = { baseUrl: string; model: string; keyHint: string };
@@ -71,7 +78,7 @@ export async function openAccounts(path: string, basePort: number, adminName: st
       );
       CREATE TABLE IF NOT EXISTS modelUsage (
         userId TEXT NOT NULL REFERENCES users(id), month TEXT NOT NULL, model TEXT NOT NULL,
-        source TEXT NOT NULL CHECK(source IN ('node','instance')), requests INTEGER NOT NULL DEFAULT 0,
+        source TEXT NOT NULL CHECK(source IN ('node','instance','brain')), requests INTEGER NOT NULL DEFAULT 0,
         inputTokens INTEGER NOT NULL DEFAULT 0, outputTokens INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (month, userId, model, source)
       );
@@ -87,6 +94,25 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         db.exec("ALTER TABLE users ADD COLUMN tokenQuota INTEGER CHECK(tokenQuota >= 0)");
         db.prepare("UPDATE users SET tokenQuota=? WHERE role='user'").run(defaultTokenQuota);
       }
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='brain'").get()) db.exec(`
+        ALTER TABLE users ADD COLUMN brain TEXT NOT NULL DEFAULT 'cloud' CHECK(brain IN ('cloud','local'));
+        ALTER TABLE users ADD COLUMN brainTokenHash TEXT;
+        ALTER TABLE users ADD COLUMN brainTrust TEXT;
+      `);
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('pairingCodes') WHERE name='purpose'").get()) {
+        db.exec("ALTER TABLE pairingCodes ADD COLUMN purpose TEXT NOT NULL DEFAULT 'node'");
+      }
+      if (!String(db.prepare("SELECT sql FROM sqlite_schema WHERE name='modelUsage'").get()?.sql).includes("'brain'")) db.exec(`
+        ALTER TABLE modelUsage RENAME TO oldModelUsage;
+        CREATE TABLE modelUsage (
+          userId TEXT NOT NULL REFERENCES users(id), month TEXT NOT NULL, model TEXT NOT NULL,
+          source TEXT NOT NULL CHECK(source IN ('node','instance','brain')), requests INTEGER NOT NULL DEFAULT 0,
+          inputTokens INTEGER NOT NULL DEFAULT 0, outputTokens INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (month, userId, model, source)
+        );
+        INSERT INTO modelUsage SELECT * FROM oldModelUsage;
+        DROP TABLE oldModelUsage;
+      `);
     });
     if (!db.prepare("SELECT 1 FROM users WHERE role='admin'").get()) {
       validName(adminName);
@@ -97,7 +123,7 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         .run(random(9), adminName, passwordHash, Date.now());
     }
   } catch (error) { db.close(); throw error; }
-  const fields = "id, username, role, disabled, createdAt, lastLoginAt, port, tokenQuota";
+  const fields = "id, username, role, disabled, createdAt, lastLoginAt, port, tokenQuota, brain";
   function user(row: Record<string, unknown>): User {
     return { ...row, disabled: !!row.disabled } as User;
   }
@@ -195,29 +221,50 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         return createSession(id, now);
       });
     },
-    issuePairingCode(token: string) {
+    brainUser(token: string) {
+      const id = /^brain\.([\w-]+)\.([\w-]{43})$/.exec(token)?.[1];
+      if (!id) return;
+      const row = db.prepare("SELECT brainTokenHash, brainTrust FROM users WHERE id=? AND brain='local' AND disabled=0").get(id);
+      if (typeof row?.brainTokenHash !== "string" || typeof row.brainTrust !== "string" ||
+          !timingSafeEqual(Buffer.from(row.brainTokenHash, "hex"), Buffer.from(digest(token), "hex"))) return;
+      const owner = find(id)!;
+      requireBrainUser(owner);
+      return { user: owner, encryptedTrust: row.brainTrust };
+    },
+    setLocalBrain(id: string, token: string, encryptedTrust: string) {
+      const owner = find(id);
+      if (!owner || owner.disabled) throw new HttpError(401, "User unavailable");
+      requireBrainUser(owner);
+      if (owner.brain === "local") throw new HttpError(409, localBrainConflict);
+      db.prepare("UPDATE users SET brain='local',brainTokenHash=?,brainTrust=? WHERE id=?").run(digest(token), encryptedTrust, id);
+    },
+    setCloudBrain(id: string) {
+      db.prepare("UPDATE users SET brain='cloud',brainTokenHash=NULL,brainTrust=NULL WHERE id=?").run(id);
+    },
+    issuePairingCode(token: string, purpose: PairingPurpose = "node") {
       return transaction(() => {
         const owner = sessionUser(token);
         if (!owner) throw new HttpError(401, "Login required");
+        if (purpose === "brain") requireBrainUser(owner);
         const now = Date.now(), expiresAt = now + pairingLifetime;
         db.prepare("DELETE FROM pairingCodes WHERE expiresAt<=?").run(now);
-        const insert = db.prepare("INSERT INTO pairingCodes(codeHash,userId,expiresAt) VALUES(?,?,?) ON CONFLICT(codeHash) DO NOTHING");
+        const insert = db.prepare("INSERT INTO pairingCodes(codeHash,userId,expiresAt,purpose) VALUES(?,?,?,?) ON CONFLICT(codeHash) DO NOTHING");
         for (;;) {
           const code = Array.from({ length: 8 }, () => pairingAlphabet[randomInt(pairingAlphabet.length)]).join("");
-          if (insert.run(digest(code), owner.id, expiresAt).changes) return { code: code.slice(0, 4) + "-" + code.slice(4), expiresAt };
+          if (insert.run(digest(code), owner.id, expiresAt, purpose).changes) return { code: code.slice(0, 4) + "-" + code.slice(4), expiresAt };
         }
       });
     },
-    redeemPairingCode(input: unknown) {
+    redeemPairingCode(input: unknown, purpose: PairingPurpose = "node") {
       const code = typeof input === "string" ? input.trim().toUpperCase() : "";
       const invalid = () => new HttpError(400, "Invalid or expired pairing code");
       if (!pairingPattern.test(code)) throw invalid();
       return transaction(() => {
         const now = Date.now();
-        const row = db.prepare(`UPDATE pairingCodes SET used=1 WHERE codeHash=? AND expiresAt>? AND used=0
-          AND userId IN (SELECT id FROM users WHERE disabled=0) RETURNING userId`).get(digest(code.replace("-", "")), now);
+        const row = db.prepare(`UPDATE pairingCodes SET used=1 WHERE codeHash=? AND expiresAt>? AND used=0 AND purpose=?
+          AND userId IN (SELECT id FROM users WHERE disabled=0) RETURNING userId`).get(digest(code.replace("-", "")), now, purpose);
         if (!row) throw invalid();
-        return createSession(String(row.userId), now);
+        return purpose === "brain" ? { user: find(String(row.userId))!, token: "" } : createSession(String(row.userId), now);
       });
     },
     logout(token: string) { db.prepare("DELETE FROM sessions WHERE tokenHash=?").run(digest(token)); },
@@ -235,6 +282,7 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         const target = find(id);
         if (!target) throw new HttpError(404, "Unknown user");
         if (target.port === null && (input.role === "user" || input.disabled)) throw new HttpError(409, "Primary administrator must stay active");
+        if (target.brain === "local" && input.role === "admin") throw new HttpError(409, "请先将本地 Brain 改回云端");
         db.prepare("UPDATE users SET role=?,disabled=?,passwordHash=COALESCE(?,passwordHash),tokenQuota=? WHERE id=?")
           .run(String(input.role ?? target.role), Number(input.disabled ?? target.disabled), passwordHash,
             quota === undefined ? target.tokenQuota : quota, id);

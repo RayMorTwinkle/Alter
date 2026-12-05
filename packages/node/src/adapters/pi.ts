@@ -1,3 +1,4 @@
+import { loadBrain } from "../brain.ts";
 import { chmodSync, lstatSync, mkdirSync } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import path from "node:path";
@@ -162,8 +163,10 @@ export function startPi(task: Input, sink: Sink, dir: string, config: Config): R
 
   void (async () => {
     const signal = shutdown.signal;
-    const baseUrl = new URL("/gateway/llm/v1", serverOrigin(config.server)).href;
-    const models = await gatewayModels(baseUrl, config.token, signal);
+    const brain = loadBrain(dir);
+    const credentials = brain && config.server === `http://127.0.0.1:${brain.port}` ? brain : config;
+    const baseUrl = new URL("/gateway/llm/v1", serverOrigin(credentials.server)).href;
+    const models = await gatewayModels(baseUrl, credentials.token, signal);
     signal.throwIfAborted();
     const modelId = task.model ?? models[0]!;
     if (!models.includes(modelId)) throw new Error("节点配置的内置 pi 模型不在网关允许的列表中：" + modelId);
@@ -196,7 +199,7 @@ export function startPi(task: Input, sink: Sink, dir: string, config: Config): R
     const args = ["--mode", "rpc", "--offline", "--no-approve", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates",
       "--session-dir", sessions, "--tools", tools, ...(resumeFile ? ["--session", resumeFile] : ["--provider", "alter", "--model", modelId])];
     const running = child = spawnTree(task.executable, args, task.cwd,
-      { ...process.env, PI_CODING_AGENT_DIR: agent, [tokenEnv]: config.token });
+      { ...process.env, PI_CODING_AGENT_DIR: agent, [tokenEnv]: credentials.token });
     running.stderr.setEncoding("utf8").on("data", text => { stderr = (stderr + text).slice(-2000); });
     let remaining = "";
     // Pi frames are delimited by LF only. readline also splits at Unicode separators.

@@ -9,7 +9,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { ApprovalRequest, HarnessId, Hello, HubMessage, NodeMessage, TaskEnd, TaskStart } from "@alter/node-protocol";
 import type { EgoRunner } from "@alter/plugin-browser/ego";
 import { runNode } from "../src/connection.ts";
-import { configDir, directory, loadConfig, loadRunConfig, pair, saveConfig } from "../src/config.ts";
+import { configDir, directory, loadConfig, loadRunConfig, pair, saveConfig, unpair } from "../src/config.ts";
 import { workspace, until } from "./helpers.ts";
 import { killTree } from "../src/spawn.ts";
 
@@ -70,6 +70,15 @@ test("hello, ping, roots and unavailable harness", async () => {
   f.start("missing", "run", "opencode");
   expect((await f.end("missing")).report.summary).toContain("不可用");
   expect(existsSync(path.join(f.root, "trace.jsonl"))).toBe(false);
+});
+
+test("an online node stops as unpaired when its token is removed", async () => {
+  const f = await setup();
+  unpair(f.dir);
+  await f.node.done;
+  const status = JSON.parse(readFileSync(path.join(f.dir, "status.json"), "utf8"));
+  expect(status.state).toBe("未配对");
+  expect(loadConfig(f.dir)).toMatchObject({ roots: f.config.roots, nodeId: f.config.nodeId, token: "", server: "" });
 });
 
 test("bootstraps cloud config once and sends cloud hello without probing a browser", async () => {

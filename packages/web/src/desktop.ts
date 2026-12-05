@@ -3,6 +3,9 @@ export type DesktopNodeStatus = {
   paired: boolean; name: string | null; server: string; roots: string[]; options: DesktopOptions;
   loaded: boolean; pid: number | null; state: string | null; version?: string;
 };
+export type DesktopBrainStatus = {
+  enabled: boolean; running: boolean; relay: "connected" | "connecting" | "offline"; version?: string; port?: number;
+};
 export type HarnessInfo = {
   id: "claude-code" | "codex" | "opencode" | "dsh"; name: string; installed: boolean;
   version: string | null; path: string | null; managed: boolean; installable: boolean;
@@ -23,6 +26,11 @@ export type DesktopBridge = {
     repair?(): Promise<void>;
     chooseFolders?(): Promise<string[]>;
     setRoots?(roots: string[]): Promise<string[]>;
+  };
+  brain?: {
+    status(): Promise<DesktopBrainStatus>;
+    enable(code: string): Promise<void>;
+    disable(discardLocal?: boolean): Promise<void>;
   };
   onNavigate?(cb: (view: "chat" | "local" | "nodes") => void): () => void;
   version?: string;

@@ -1,0 +1,84 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { parseArgs } from "node:util";
+import { packBrainDirectory } from "../packages/node-protocol/src/brain-archive.ts";
+
+const root = resolve(import.meta.dirname, "..");
+const entry = "packages/server/src/main.ts";
+const { values } = parseArgs({ options: { "web-dist": { type: "string" } } });
+const gateway = resolve(root, process.env.ALTER_GATEWAY_DATA || "data/gateway");
+const output = resolve(root, process.env.ALTER_BRAIN_RUNTIME || join(gateway, "brain-runtime"));
+const web = resolve(root, values["web-dist"] || "packages/web/dist");
+await stat(join(web, "index.html"));
+await mkdir(output, { recursive: true });
+const temp = await mkdtemp(join(output, ".build-"));
+const stage = join(temp, "runtime");
+const packages = new Map();
+const readJson = async file => JSON.parse(await readFile(file, "utf8"));
+
+async function dependency(from, name) {
+  for (let parent = from; ; parent = dirname(parent)) {
+    if (basename(parent) !== "node_modules") {
+      try { return await realpath(join(parent, "node_modules", name)); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+    }
+    if (parent === root || parent === dirname(parent)) return;
+  }
+}
+
+// Recreate the installed production dependency graph, including resolved peer variants.
+// Keep workspace sources outside node_modules so Node can strip their TypeScript types.
+async function copyPackage(source) {
+  const known = packages.get(source);
+  if (known) return known;
+  const meta = await readJson(join(source, "package.json"));
+  const location = relative(root, source);
+  const workspace = !isAbsolute(location) && /^packages[/\\][^/\\]+$/.test(location);
+  const target = join(stage, workspace ? location : join("node_modules", ".brain", String(packages.size), "node_modules", meta.name));
+  packages.set(source, target);
+  await cp(source, target, { recursive: true, verbatimSymlinks: true, filter: file => {
+    const parts = relative(source, file).split(sep);
+    if (parts.some(part => part === "node_modules" || /^\.env(?:\.|$)/i.test(part))) return false;
+    if (!workspace) return true;
+    return !parts[0] || parts[0] === "package.json" || (parts[0] === "src" &&
+      !parts.some(part => /^(?:test|tests|__tests__|__fixtures__)$|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(part)));
+  } });
+  const required = { ...meta.dependencies, ...meta.peerDependencies };
+  const optional = meta.optionalDependencies ?? {};
+  for (const name of Object.keys({ ...required, ...optional }).sort()) {
+    const installed = await dependency(source, name);
+    if (!installed) {
+      if (name in optional || meta.peerDependenciesMeta?.[name]?.optional) continue;
+      throw new Error(`Missing production dependency ${meta.name} → ${name}`);
+    }
+    const dep = await copyPackage(installed);
+    const link = join(target, "node_modules", name);
+    await mkdir(dirname(link), { recursive: true });
+    await symlink(relative(dirname(link), dep), link, "dir");
+  }
+  return target;
+}
+
+try {
+  await copyPackage(join(root, "packages/server"));
+  await cp(web, join(stage, "packages/web/dist"), { recursive: true,
+    filter: file => !/^\.env(?:\.|$)/i.test(basename(file)) });
+  const archive = join(temp, "runtime.tgz");
+  await packBrainDirectory(stage, archive);
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(archive)) hash.update(chunk);
+  const sha256 = hash.digest("hex");
+  let revision;
+  try { revision = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" }).trim(); }
+  catch { revision = (await readJson(join(root, "packages/server/package.json"))).version; }
+  const version = revision;
+  await chmod(archive, 0o644);
+  const { size } = await stat(archive);
+  await writeFile(join(temp, "runtime.json"), JSON.stringify({ version, sha256, size, entry }, null, 2) + "\n");
+  await rename(archive, join(output, "runtime.tgz"));
+  await rename(join(temp, "runtime.json"), join(output, "runtime.json"));
+  console.log(`Brain runtime ${version}: ${size} bytes (${(size / 1024 / 1024).toFixed(2)} MiB)`);
+} finally { await rm(temp, { recursive: true, force: true }); }
