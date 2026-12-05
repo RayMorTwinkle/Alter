@@ -24,6 +24,7 @@ import { Ledger, Tasks, type Permission } from "../src/state.ts";
 import { observeSurface, stopMainTurn } from "../src/observe.ts";
 import { defaultWorkspaceRoot } from "@alter/task-workspace";
 import { unescapeNewlines } from "@alter/task-workspace/report";
+import { protocolVersion, type Harness, type HubMessage } from "@alter/node-protocol";
 
 type Alter = Awaited<ReturnType<typeof openAlter>>;
 type Route = (text: string, last: Message, history: Message[], offered: string[], signal?: AbortSignal) => AssistantMessage | Promise<AssistantMessage>;
@@ -982,6 +983,42 @@ it("rejects invalid arguments for controls, memory and dynamically installed too
   expect(describe).not.toHaveBeenCalled();
   expect((await app.harness.snapshot(Requests, app.main.id, context))?.pending).toEqual({});
   expect((await app.harness.snapshot(Tasks, app.main.id, context))?.byId).toEqual({});
+});
+
+it("dispatches to explicit pi and only defaults to pi on a named node with no available external agent", async () => {
+  const app = await open((text, last) => {
+    if (last.role !== "user") return say("done");
+    if (text === "explicit") return call("dispatch_task", { brief: text, runner: { node: "mixed", harness: "pi" } });
+    if (text === "no harness") return call("dispatch_task", { brief: text, runner: { node: "mixed" } });
+    if (text === "pi only") return call("dispatch_task", { brief: text, runner: { node: "pi-only" } });
+    return say("done");
+  });
+  const attach = async (name: string, harnesses: Harness[]) => {
+    const node = (await app.nodes.create(name))!;
+    const frames: HubMessage[] = [];
+    const peer = { open: () => true, send: (frame: HubMessage) => { frames.push(frame); }, close() {} };
+    await app.nodes.hello(node.id, peer, { type: "hello", protocol: protocolVersion, nodeId: node.id, nodeVersion: "24",
+      name, harnesses, platform: "darwin", roots: ["/work"], tasks: [] });
+    return { id: node.id, peer, frames };
+  };
+  const pi = { id: "pi", available: true, sessions: true } as const;
+  const mixed = await attach("mixed", [pi, { id: "codex", available: true }]);
+  const only = await attach("pi-only", [pi, { id: "codex", available: false }]);
+  await input(app, "explicit");
+  await input(app, "no harness");
+  await input(app, "pi only");
+
+  const explicit = mixed.frames.filter(frame => frame.type === "task.start");
+  expect(explicit).toMatchObject([{ brief: "explicit", harness: "pi", permission: "restricted" }]);
+  expect(only.frames.filter(frame => frame.type === "task.start")).toMatchObject([{ brief: "pi only", harness: "pi", permission: "restricted" }]);
+  const page = await app.main.entries({ order: "ascending" }, 200, undefined, context);
+  expect(page.items.flatMap(entry => entry.model ?? []).some(msg => msg.role === "toolResult" && msg.isError &&
+    contentText(msg.content).includes("请指定 runner.harness"))).toBe(true);
+  const summary = "额度已用完。\\n请联系管理员。";
+  const taskId = explicit[0]!.taskId;
+  await app.nodes.receive(mixed.id, mixed.peer, { type: "task.end", taskId, status: "failed", at: 1, seq: 1,
+    report: { summary, refs: [] }, reportSource: "failure" });
+  expect(await ledger(app)).toContainEqual(expect.objectContaining({ taskId, summary }));
 });
 
 it.each(["send", "delete", "run"])("requires user approval for a restricted task's remote_%s", async action => {

@@ -6,7 +6,7 @@ export const protocolVersion = 1;
 /** Path the node opens a WebSocket to, relative to the gateway origin. */
 export const connectPath = "/api/node/connect";
 
-export type HarnessId = "claude-code" | "codex" | "opencode" | "dsh";
+export type HarnessId = "claude-code" | "codex" | "opencode" | "dsh" | "pi";
 export type Permission = "restricted" | "auto" | "full";
 export type Effect = "read" | "write" | "irreversible";
 export type TaskStatus = "completed" | "failed" | "interrupted";

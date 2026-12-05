@@ -76,7 +76,7 @@ export function probeHarnessVersion(file: string, env = process.env, signal?: Ab
 }
 
 export type Detected = Harness & { executable?: string };
-export const harnessCommands = { "claude-code": "claude", codex: "codex", opencode: "opencode", dsh: "dsh" } satisfies Record<HarnessId, string>;
+export const harnessCommands = { "claude-code": "claude", codex: "codex", opencode: "opencode", dsh: "dsh", pi: "pi" } satisfies Record<HarnessId, string>;
 
 function existingFile(file: string) {
   try { return statSync(file).isFile() ? file : undefined; } catch { return undefined; }
