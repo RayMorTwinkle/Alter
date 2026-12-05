@@ -2,11 +2,18 @@ FROM node:24-bookworm-slim AS build
 WORKDIR /app
 ENV CI=true ELECTRON_SKIP_BINARY_DOWNLOAD=1 ALTER_BRAIN_RUNTIME=/opt/alter/brain-runtime
 RUN npm install --global pnpm@11.3.0
+# Download packages from the lockfile alone so this layer stays cached until dependencies change.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN pnpm fetch
 ARG ALTER_COMMIT
 COPY . .
-RUN pnpm --filter '@alter/gateway...' --filter '@alter/web...' --filter '@alter/node...' install --frozen-lockfile \
+RUN pnpm --filter '@alter/gateway...' --filter '@alter/web...' --filter '@alter/node...' install --frozen-lockfile --offline \
     && pnpm -C packages/web build \
-    && node scripts/build-brain-runtime.mjs
+    && node scripts/build-brain-runtime.mjs \
+    # The runtime needs only production dependencies of the gateway, Brain and node; the web app is already built.
+    && rm -rf node_modules packages/*/node_modules \
+    && pnpm --filter '@alter/gateway...' --filter '@alter/node...' install --frozen-lockfile --prod --offline \
+    && rm -rf packages/desktop packages/evals packages/*/test
 
 FROM node:24-bookworm-slim
 RUN apt-get update \
