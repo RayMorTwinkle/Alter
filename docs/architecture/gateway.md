@@ -23,6 +23,7 @@ node packages/gateway/src/main.ts
 | `ALTER_GATEWAY_HOST` | `127.0.0.1` | 网关监听地址。受管实例通过 `127.0.0.1` 调用模型代理 |
 | `ALTER_GATEWAY_PORT` | `4300` | 网关监听端口 |
 | `ALTER_GATEWAY_DATA` | `<仓库>/data/gateway` | 账号库 `accounts.sqlite` 和共享密钥文件目录。相对路径从仓库根目录解析 |
+| `ALTER_BRAIN_RUNTIME` | `<网关数据目录>/brain-runtime` | 本地 Brain 的清单与运行包目录。镜像默认指向 `/opt/alter/brain-runtime` |
 | `ALTER_GATEWAY_PAGES` | `<网关数据目录>/pages` | 私密页面根目录。相对路径从仓库根目录解析 |
 | `ALTER_DESKTOP_RELEASES` | `<网关数据目录>/desktop` | Mac App 发布目录。相对路径从仓库根目录解析 |
 | `ALTER_ADMIN_INSTANCE` | `http://127.0.0.1:4317` | 本机已有管理员实例的 HTTP 地址 |
@@ -79,7 +80,7 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 | `POST /gateway/pairing-codes` | 已登录，`{}` | `201`，返回 `{ code, expiresAt }` |
 | `POST /gateway/device/pair` | `{ code, name }` | `200`，返回设备凭证，设置 Cookie |
 | `POST /gateway/logout` | `{}` | `204`，清除 Cookie |
-| `GET /gateway/me` | 已登录 | `200`，返回 `{ id, username, role }` |
+| `GET /gateway/me` | 已登录 | `200`，返回 `{ id, username, role, brain: { location, online } }`。云端位置的 `online` 为 `true` |
 | `GET /gateway/admin/users` | 管理员 | 用户数组，含 `disabled, createdAt, lastLoginAt, port, tokenQuota, instance` |
 | `PATCH /gateway/admin/users/:id` | `{ disabled?, role?, password?, tokenQuota? }` | 更新后的用户及实例状态。仅修改额度时保留现有会话 |
 | `POST /gateway/admin/users/:id/restart` | `{}` | `204`，受管实例已就绪。对正式实例、停用账号返回 `409` |
@@ -99,9 +100,27 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 
 网关用当前用户的身份请求其 Brain 创建节点。名称重复时尝试追加 ` (2)`、` (3)` 等后缀。如果 Brain 注册失败，网关注销刚创建的会话，使用配对码的用户需要重新生成码。通过 `DELETE /api/nodes/:id` 可撤销节点令牌并断开节点连接。网页会话可通过 `POST /gateway/logout` 注销。
 
+### 本地 Brain
+
+普通账号可把 Brain 搬到一台已安装 Alter 的电脑。管理员 Brain 始终运行在服务器。网关停止并等待受管进程退出后签发 `brain.<userId>.<secret>`，账号库保存摘要和经 AES-256-GCM 加密的账号专用信任密钥。用户电脑在回环端口运行 Brain，主动建立到网关的 WebSocket。网关通过中转代理原有 HTTP、SSE 和 WebSocket，请求由本地 Brain 按回环地址和信任头鉴权。中转离线时，网页和节点升级请求收到 `503`，响应正文为「本地 Brain 不在线：请打开那台电脑上的 Alter」。管理员用户列表的 `brain` 字段显示账号位置。
+
+| 接口 | 认证 | 请求与响应 |
+| --- | --- | --- |
+| `POST /gateway/pairing-codes` | 网页会话 | 可传 `{ purpose: "brain" }` 签发 Brain 配对码。省略时签发节点配对码。两种配对码只能由对应接口兑换 |
+| `POST /gateway/brain/claim` | Brain 配对码 | 接收 `{ code, name }`，按设备配对规则限流。`201` 返回 `{ userId, token, trustSecret, env }`。账号已有本地 Brain 时返回 `409` |
+| `GET /gateway/brain/export` | Brain Bearer 令牌 | 云端受管进程停止后，返回用户数据的 `application/gzip` 字节流。SQLite 文件使用一致快照，跳过日志边车文件、锁文件和符号链接 |
+| `POST /gateway/brain/cloud` | Brain Bearer 令牌或网页会话 | Brain 可上传 `Content-Type: application/gzip` 的数据包，必须包含有效的 `main.sqlite`。无包时沿用现有云端数据，网页会话只能使用此方式。完成后撤销 Brain 令牌和中转连接，返回 `{ brain: "cloud" }` |
+| `GET /gateway/brain/connect` | Brain Bearer 令牌 | WebSocket 升级。同账号的新连接替换旧连接 |
+| `GET /gateway/brain/runtime.json` | Brain Bearer 令牌 | 返回 `{ version, sha256, size, entry }`，`size` 单位为字节 |
+| `GET /gateway/brain/runtime.tgz` | Brain Bearer 令牌 | 返回 gzip 压缩的运行包。清单或运行包缺失时返回 `404` |
+
+`env` 使用受管实例同源的模型等配置，筛除密钥、令牌、密码、飞书、邮件和管理员环境变量，并将 `ALTER_LLM_BASE_URL` 指向网关对外的 `/gateway/llm/v1`。节点启动时再注入 Brain 令牌、信任密钥、回环地址和数据目录。切回云端时先在临时目录校验压缩包，再将原 `users/<userId>` 保留为 `users/<userId>.archive-<时间戳>` 形式的归档，并换入上传数据。归档由管理员清理。详见 [ADR-0033](../adr/0033-local-brain-and-relay.md)。
+
+容器镜像构建时生成包。手动部署在构建 Web 资源后，用 Node 24 在仓库根目录运行 `node scripts/build-brain-runtime.mjs`，也可传 `--web-dist <目录>` 读取已构建的静态资源。脚本按已安装的生产依赖关系打包工作区源码和静态资源。
+
 ### 模型代理
 
-节点和受管 Brain 通过 `/gateway/llm/v1` 调用 OpenAI 兼容接口，使用 `Authorization: Bearer <token>`。节点沿用配对令牌。网关根据令牌前缀找到 Brain，通过 `POST /api/internal/node-token` 校验，成功和失败结果均缓存 60 秒。删除节点后，已缓存的令牌最多继续通过 60 秒的新请求认证。内部接口只接收带网关信任密钥的回环请求，公网网关对该路径返回 `404`。
+节点、受管 Brain 和本地 Brain 通过 `/gateway/llm/v1` 调用 OpenAI 兼容接口，使用 `Authorization: Bearer <token>`。节点沿用配对令牌。本地 Brain 使用 Brain 令牌，沿用同一账号的套餐、额度与托管密钥，用量来源记录为 `brain`。对本地账号，节点令牌校验请求也经过中转。网关根据令牌前缀找到 Brain，通过 `POST /api/internal/node-token` 校验，成功和失败结果均缓存 60 秒。删除节点后，已缓存的令牌最多继续通过 60 秒的新请求认证。内部接口只接收带网关信任密钥的回环请求，公网网关对该路径返回 `404`。
 
 受管 Brain 启动时，网关把 `ALTER_LLM_BASE_URL` 设为本机代理地址，把 `ALTER_LLM_API_KEY` 设为按账号派生的实例令牌。实例令牌只在运行时派生和传递。管理员的外部 Brain 继续使用自己的模型配置，其直连调用不进入网关账本。
 

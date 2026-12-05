@@ -271,3 +271,25 @@ test("fake-ip ranges parse IPv4 and IPv6 CIDRs and reject junk", async () => {
   expect(fakeIpRanges(undefined).check("198.18.1.64", "ipv4")).toBe(false);
   expect(() => fakeIpRanges("198.18.0.0")).toThrow("ALTER_FAKE_IP_RANGES");
 });
+
+test("uses the plan quota and records usage for authenticated Brain credentials", async () => {
+  const f = await fixture({ quota: 5 });
+  const { randomBytes } = await import("node:crypto");
+  const token = `brain.${f.member.user.id}.${randomBytes(32).toString("base64url")}`;
+  f.accounts.setLocalBrain(f.member.user.id, token, "encrypted");
+  expect((await f.models(token + "x")).status).toBe(401);
+  expect((await f.models(f.instance)).status).toBe(401);
+  expect(await (await f.models(token)).json()).toEqual(planModels);
+  const chat = await f.chat(token);
+  expect(chat.status).toBe(200);
+  await chat.text();
+  expect(f.calls.at(-1)?.headers.authorization).toBe("Bearer " + planKey);
+  expect((await f.chat(token)).status).toBe(429);
+  {
+    using db = new DatabaseSync(f.path, { readOnly: true });
+    expect(db.prepare("SELECT source, requests, inputTokens, outputTokens FROM modelUsage").get())
+      .toEqual({ source: "brain", requests: 1, inputTokens: 2, outputTokens: 3 });
+  }
+  f.accounts.setCloudBrain(f.member.user.id);
+  expect((await f.models(token)).status).toBe(401);
+});

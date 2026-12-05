@@ -8,7 +8,7 @@ import { loginLimiter, type Accounts, type ModelSource, type TokenUsage, type Us
 import type { Instances } from "./instances.ts";
 import { instanceModelToken, modelProxyPath, ownModelKeys } from "./model-credentials.ts";
 import { fetchPublicModel, modelEndpoint, validateOwnModel, type ModelFetch } from "./model-upstream.ts";
-import { gatewayHeaders, nodeUser } from "./proxy.ts";
+import { gatewayHeaders, nodeUser, targetRequest } from "./proxy.ts";
 
 export type ModelOptions = { secret: string; env: NodeJS.ProcessEnv; ownFetch?: ModelFetch; now?: () => number };
 const cacheLifetime = 60_000;
@@ -88,41 +88,46 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
   const planUrl = URL.parse(env.ALTER_LLM_BASE_URL?.trim() ?? "");
   if (planUrl?.pathname === "/") planUrl.pathname = "/v1";
   const planKey = env.ALTER_LLM_API_KEY?.trim();
-  const nodeCache = new Map<string, { expires: number; valid: Promise<boolean> }>();
+  const nodeCache = new Map<string, { userId: string; expires: number; valid: Promise<boolean> }>();
   const limit = loginLimiter(now);
 
   async function authenticate(req: IncomingMessage, ip: string): Promise<{ user: User; source: ModelSource }> {
     const unauthorized = new HttpError(401, "Invalid model proxy token");
     const token = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization ?? "")?.[1];
     if (!token) throw unauthorized;
+    if (token.startsWith("brain.")) {
+      const brain = accounts.brainUser(token);
+      if (!brain) throw unauthorized;
+      return { user: brain.user, source: "brain" };
+    }
     const instance = /^instance\.([\w-]+)\.([\w-]{43})$/.exec(token);
     if (instance) {
       const user = accounts.find(instance[1]!);
-      if (!user || user.disabled || user.port === null ||
+      if (!user || user.disabled || user.port === null || user.brain === "local" ||
           !timingSafeEqual(Buffer.from(token), Buffer.from(instanceModelToken(secret, user.id)))) throw unauthorized;
       return { user, source: "instance" };
     }
     const owner = nodeUser(token, accounts);
     if (!owner) throw unauthorized;
-    const hash = createHash("sha256").update(token).digest("hex");
+    const hash = createHash("sha256").update(owner.brain + ":" + token).digest("hex");
     const time = now();
     let cached = nodeCache.get(hash);
     if (!cached || cached.expires <= time) {
       const release = limit(undefined, ip, "Too many node token attempts");
       const valid = (async () => {
         const target = await instances.ready(owner);
-        const reply = await fetch(`http://127.0.0.1:${target.port}/api/internal/node-token`, {
+        const reply = await targetRequest(target, { path: "/api/internal/node-token",
           method: "POST", headers: { ...gatewayHeaders(owner, target), authorization: "Bearer " + token },
-          redirect: "error", signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.timeout(5000),
         });
-        await reply.body?.cancel();
-        if (reply.status === 401) return false;
-        if (reply.status !== 204) throw new Error("Node token validation unavailable");
+        reply.resume();
+        if (reply.statusCode === 401) return false;
+        if (reply.statusCode !== 204) throw new Error("Node token validation unavailable");
         release();
         return true;
       })().catch(error => { release(); throw error; });
       if (nodeCache.size >= maxCache) nodeCache.delete(nodeCache.keys().next().value!);
-      cached = { expires: time + cacheLifetime, valid };
+      cached = { userId: owner.id, expires: time + cacheLifetime, valid };
       nodeCache.set(hash, cached);
     }
     let valid: boolean;
@@ -132,7 +137,7 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
       throw new HttpError(503, "Node token validation unavailable");
     }
     const user = accounts.find(owner.id);
-    if (!valid || !user || user.disabled) throw unauthorized;
+    if (!valid || !user || user.disabled || user.brain !== owner.brain) throw unauthorized;
     return { user, source: "node" };
   }
 
@@ -143,6 +148,9 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
   }
 
   return {
+    disconnectBrain(id: string) {
+      for (const [hash, cached] of nodeCache) if (cached.userId === id) nodeCache.delete(hash);
+    },
     adminUsage: () => accounts.adminUsage(month()),
     async account(req: IncomingMessage, res: ServerResponse, current: () => User | undefined) {
       const user = current();

@@ -1,6 +1,7 @@
 import { Check, FolderSimple, Plus, X } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
-import { desktop, desktopError, type DesktopNodeStatus, type DesktopOptions, type HarnessInfo, type UpdateState } from "../desktop.ts";
+import { gatewayApi } from "../api.ts";
+import { desktop, desktopError, type DesktopBrainStatus, type DesktopNodeStatus, type DesktopOptions, type HarnessInfo, type UpdateState } from "../desktop.ts";
 import { useT } from "../i18n.tsx";
 
 // Everything here runs only inside the Mac app, where `desktop` is defined.
@@ -161,6 +162,56 @@ function Updates() {
   );
 }
 
+// Run this account's Brain on this Mac instead of the server. Moving it carries the data both ways.
+function LocalBrain() {
+  const t = useT().local.brain;
+  const brain = bridge().brain!;
+  const [status, setStatus] = useState<DesktopBrainStatus | null>(null);
+  const [admin, setAdmin] = useState(true);
+  const [busy, setBusy] = useState<"" | "enable" | "disable">("");
+  const [error, setError] = useState("");
+  const refresh = () => brain.status().then(setStatus, err => setError(desktopError(err)));
+  useEffect(() => {
+    gatewayApi.me().then(me => setAdmin(me.role === "admin"), () => {});
+    void refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => clearInterval(timer);
+  }, []);
+  if (!status || admin && !status.enabled) return null;
+
+  async function move(kind: "enable" | "disable") {
+    if (!confirm(kind === "enable" ? t.enableConfirm : t.disableConfirm)) return;
+    setBusy(kind);
+    setError("");
+    try {
+      if (kind === "enable") await brain.enable((await gatewayApi.pairingCode("brain")).code);
+      else { await brain.disable(); await bridge().signedIn(); }
+      // The page itself is served by whichever Brain now owns the account.
+      location.reload();
+    } catch (err) { setError(desktopError(err)); setBusy(""); void refresh(); }
+  }
+  return (
+    <section className="local-section">
+      <h2>{t.title}</h2>
+      <p className="local-hint">{t.lead}</p>
+      {status.enabled ? (
+        <div className="brain-status">
+          <span className={`brain-state ${status.running ? "on" : "off"}`}>{status.running ? t.running : t.stopped}</span>
+          <span className={`brain-state ${status.relay === "connected" ? "on" : status.relay === "connecting" ? "" : "off"}`}>{t.relay[status.relay]}</span>
+          {status.version && <small>{t.version(status.version)}</small>}
+        </div>
+      ) : <p className="local-hint">{t.caveat}</p>}
+      {busy && <p className="settings-hint">{busy === "enable" ? t.enabling : t.disabling}</p>}
+      {error && <p className="form-error">{error}</p>}
+      <div>
+        {status.enabled
+          ? <button className="btn" disabled={!!busy} onClick={() => void move("disable")}>{t.disable}</button>
+          : <button className="btn" disabled={!!busy} onClick={() => void move("enable")}>{t.enable}</button>}
+      </div>
+    </section>
+  );
+}
+
 function Switch({ checked, disabled, onChange, label, help }: {
   checked: boolean; disabled?: boolean; onChange: (value: boolean) => void; label: string; help: string;
 }) {
@@ -225,6 +276,8 @@ export function LocalPage() {
           <Folders roots={status.roots} onChange={roots => setStatus({ ...status, roots })} />
         </section>
       )}
+
+      {bridge().brain && <LocalBrain />}
 
       {status && (
         <section className="local-section">

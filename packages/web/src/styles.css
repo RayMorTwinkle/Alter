@@ -217,6 +217,14 @@ a.btn { color: inherit; text-decoration: none; display: inline-flex; align-items
 .model-account { display: grid; gap: 14px; }
 .model-source { display: grid; gap: 4px; }
 .model-source small { color: var(--muted); font-size: 13px; }
+.brain-state { margin-left: 8px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.brain-state::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; background: currentColor; }
+.brain-state.on { color: var(--ink); }
+.brain-state.off { color: var(--accent); }
+.brain-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 4px 0 12px; }
+.brain-status .brain-state { margin-left: 0; font-size: 13px; }
+.brain-status small { color: var(--muted); font-size: 12px; }
+.brain-place { display: grid; gap: 8px; justify-items: start; }
 .model-source code { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .model-usage { display: grid; gap: 6px; background: var(--paper); border-radius: var(--radius); padding: 12px 14px; }
 .model-usage-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }

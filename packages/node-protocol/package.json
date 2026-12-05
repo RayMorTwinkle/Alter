@@ -5,9 +5,18 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "echo \"no tests\""
+    "test": "vitest run"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./relay": "./src/relay.ts",
+    "./brain-archive": "./src/brain-archive.ts"
+  },
+  "dependencies": {
+    "tar": "7.5.24"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.1",
+    "ws": "8.23.0"
   }
 }

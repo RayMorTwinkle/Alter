@@ -7,8 +7,8 @@ export function instanceModelToken(secret: string, userId: string) {
   return `instance.${userId}.${signature}`;
 }
 
-export function ownModelKeys(secret: string) {
-  const key = createHmac("sha256", secret).update("model-proxy:own-key").digest();
+export function ownModelKeys(secret: string, scope = "model-proxy:own-key") {
+  const key = createHmac("sha256", secret).update(scope).digest();
   return {
     encrypt(userId: string, plaintext: string) {
       const iv = randomBytes(12);

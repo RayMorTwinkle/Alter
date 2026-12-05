@@ -11,6 +11,10 @@
   "dependencies": {
     "@alter/core": "workspace:*",
     "@alter/node-protocol": "workspace:*",
-    "@alter/server": "workspace:*"
+    "@alter/server": "workspace:*",
+    "ws": "8.23.0"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.1"
   }
 }

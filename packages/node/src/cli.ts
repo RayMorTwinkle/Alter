@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
-import { configDir, directory, inside, loadConfig, loadRunConfig, lock, pair, saveConfig } from "./config.ts";
+import { configDir, directory, inside, loadConfig, loadRunConfig, lock, pair, saveConfig, unpair, Unpaired } from "./config.ts";
 import { loginDevice, pairDevice } from "./pairing.ts";
 import type { HarnessId } from "@alter/node-protocol";
 import { initializeLoginPath, prependSearchPath } from "@alter/task-workspace/login-path";
@@ -11,6 +11,10 @@ import { detectHarnesses, harnessCommands } from "./spawn.ts";
 
 const help = `alter-node login --server <url> --username <用户名> [--name <名称>] [--root <目录> ...]
 alter-node pair --server <url> (--token <token> | --code <配对码>) [--name <名称>] [--root <目录> ...]
+alter-node unpair
+alter-node brain enable --server <url> --code <配对码> [--name <名称>]
+alter-node brain disable [--discard-local]
+alter-node brain status
 alter-node run
 alter-node adapter list | presets [--dir DIR]
 alter-node adapter add [--preset ID] [--file JSON_FILE|-] [--dir DIR]
@@ -49,6 +53,31 @@ async function main([cmd, ...args]: string[]) {
     console.log(JSON.stringify(await adapterCli(args, dir), null, 2));
     return;
   }
+  if (cmd === "brain") {
+    const { enableBrain, disableBrain, brainStatus } = await import("./brain.ts");
+    const [action, ...flags] = args;
+    if (action === "status" && !flags.length) {
+      const status = brainStatus(dir);
+      console.log(JSON.stringify({ location: status.enabled ? "local" : "cloud", ...status }, null, 2));
+      return;
+    }
+    if (action === "enable") {
+      const { values: { server, code, name } } = parseArgs({ args: flags,
+        options: { server: { type: "string" }, code: { type: "string" }, name: { type: "string" } } });
+      if (!server || !code) throw new Error(help);
+      await enableBrain(dir, { server, code, name });
+      console.log("已启用本地 Brain。运行 alter-node run 保持本地 Brain 和中转在线。");
+      return;
+    }
+    if (action === "disable") {
+      const { values } = parseArgs({ args: flags, options: { "discard-local": { type: "boolean" } } });
+      await disableBrain(dir, values["discard-local"]);
+      console.log("Brain 已改回云端，请重新配对节点。");
+      return;
+    }
+    throw new Error(help);
+  }
+  if (cmd === "unpair" && !args.length) { unpair(dir); console.log("已解绑节点"); return; }
   if (cmd === "pair" || cmd === "login") {
     // Accept both repeated --root and several consecutive values after --root.
     const flags: string[] = [];
@@ -123,17 +152,23 @@ async function main([cmd, ...args]: string[]) {
     return;
   }
   if (cmd === "status") {
-    const c = loadConfig(dir);
-    let state = "已停止";
+    const { brainStatus } = await import("./brain.ts");
+    let c;
+    try { c = loadConfig(dir); }
+    catch (error) { if (!(error instanceof Unpaired)) throw error; }
+    let state = c?.token ? "已停止" : "未配对";
     try { lock(dir, "run")(); } catch {
       const file = path.join(dir, "status.json");
       state = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).state : "正在启动";
     }
-    console.log(JSON.stringify({ nodeId: c.nodeId, name: c.name, server: c.server, roots: c.roots, state }, null, 2)); return;
+    console.log(JSON.stringify({ nodeId: c?.nodeId, name: c?.name, server: c?.server, roots: c?.roots ?? [],
+      state, brain: brainStatus(dir) }, null, 2)); return;
   }
   if (cmd !== "run") throw new Error(help);
   const { runNode } = await import("./connection.ts");
+  const { loadBrain, superviseBrain } = await import("./brain.ts");
   const controller = new AbortController();
+  let brainWork: Promise<void> | undefined;
   let runtime: ReturnType<typeof runNode> | undefined;
   const stop = () => { controller.abort(); void runtime?.stop().catch(() => {}); };
   process.once("SIGINT", stop); process.once("SIGTERM", stop);
@@ -142,11 +177,27 @@ async function main([cmd, ...args]: string[]) {
     const prefix = process.env.ALTER_NODE_PATH_PREFIX;
     process.env.PATH = prependSearchPath(path.join(dir, "tools", "bin"));
     if (prefix) process.env.PATH = prependSearchPath(prefix);
-    const harnesses = await detectHarnesses(process.env, controller.signal, loadRunConfig(dir).paths);
+    const config = loadRunConfig(dir);
+    const brain = loadBrain(dir);
+    const ready = Promise.withResolvers<void>();
+    if (brain) {
+      brainWork = superviseBrain(dir, brain, controller, ready.resolve);
+      void brainWork.catch(() => {});
+      controller.signal.addEventListener("abort", () => { void runtime?.stop().catch(() => {}); }, { once: true });
+    }
+    const harnesses = await detectHarnesses(process.env, controller.signal, config.paths);
+    if (brainWork) await Promise.race([ready.promise, brainWork]);
     if (controller.signal.aborted) return;
     runtime = runNode(dir, harnesses);
-    await runtime.done;
-  } finally { process.off("SIGINT", stop); process.off("SIGTERM", stop); }
+    await (brainWork ? Promise.race([runtime.done, brainWork]) : runtime.done);
+  } catch (error) {
+    if (!(error instanceof Unpaired)) throw error;
+    console.log("未配对");
+  } finally {
+    stop();
+    try { await Promise.allSettled([runtime?.done, brainWork]); }
+    finally { process.off("SIGINT", stop); process.off("SIGTERM", stop); }
+  }
 }
 
 main(process.argv.slice(2)).catch(async err => {

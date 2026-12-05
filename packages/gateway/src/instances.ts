@@ -1,3 +1,5 @@
+import type { Duplex } from "node:stream";
+import type { relayServer } from "@alter/node-protocol/relay";
 import { fork, type ChildProcess } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
@@ -7,7 +9,19 @@ import { HttpError } from "../../server/src/static.ts";
 import type { User } from "./accounts.ts";
 import { instanceModelToken, modelProxyPath } from "./model-credentials.ts";
 
-export type Target = { port: number; secret: string };
+export type Target = { port: number; secret: string; connect?: () => Duplex };
+export const brainOffline = "本地 Brain 不在线：请打开那台电脑上的 Alter";
+
+function instanceSettings(env: NodeJS.ProcessEnv, user: User, browser: string, modelUrl: string) {
+  return { ...env, ALTER_USER_ID: user.id, ALTER_AUTH: "gateway", ALTER_ROLE: "user", ALTER_BROWSER: browser, ALTER_LLM_BASE_URL: modelUrl };
+}
+
+export function brainEnv(env: NodeJS.ProcessEnv, user: User, origin: string) {
+  const settings = instanceSettings(env, user, "node", origin + modelProxyPath);
+  return Object.fromEntries(Object.entries(settings).filter(([key, value]) =>
+    value !== undefined && /^ALTER_/.test(key) && !/KEY|SECRET|PASSWORD|TOKEN|FEISHU|MAIL|ADMIN/.test(key) &&
+    !/^ALTER_(?:DATA_DIR|GATEWAY_|INSTANCE_|WEB_|DESKTOP_|DEPLOY_|BRAIN_RUNTIME|RUNTIME)/.test(key)));
+}
 export type InstanceOptions = {
   adminPort: number; gatewayPort: number; secret: string; usersDir: string; env: NodeJS.ProcessEnv;
   entry?: string; backoffMs?: number;
@@ -19,6 +33,8 @@ type Slot = {
 
 export function manageInstances(options: InstanceOptions) {
   const slots = new Map<string, Slot>();
+  const relays = new Map<string, { relay: ReturnType<typeof relayServer>; secret: string }>();
+  const transitions = new Set<string>();
   let closing = false;
   function target(user: User): Target {
     if (user.port === null) return { port: options.adminPort, secret: options.secret };
@@ -27,15 +43,13 @@ export function manageInstances(options: InstanceOptions) {
   function launch(user: User, slot: Slot) {
     const started = Date.now();
     slot.status = "starting";
-    const env = { ...options.env };
+    const browser = options.env.ALTER_BROWSER === "off" || options.env.ALTER_BROWSER === "local" ? "off" : "node";
+    const env: NodeJS.ProcessEnv = instanceSettings(options.env, user, browser, `http://127.0.0.1:${options.gatewayPort}${modelProxyPath}`);
     for (const key of Object.keys(env)) {
       if (/^ALTER_(FEISHU_|MAIL_|ADMIN_|WEB_PASSWORD$)/.test(key)) env[key] = "";
     }
-    const browser = env.ALTER_BROWSER === "off" || env.ALTER_BROWSER === "local" ? "off" : "node";
-    Object.assign(env, { ALTER_USER_ID: user.id, ALTER_DATA_DIR: join(options.usersDir, user.id),
-      ALTER_WEB_HOST: "127.0.0.1", ALTER_WEB_PORT: String(user.port), ALTER_AUTH: "gateway",
-      ALTER_ROLE: "user", ALTER_GATEWAY_SECRET: target(user).secret, ALTER_BROWSER: browser,
-      ALTER_LLM_BASE_URL: `http://127.0.0.1:${options.gatewayPort}${modelProxyPath}`,
+    Object.assign(env, { ALTER_DATA_DIR: join(options.usersDir, user.id),
+      ALTER_WEB_HOST: "127.0.0.1", ALTER_WEB_PORT: String(user.port), ALTER_GATEWAY_SECRET: target(user).secret,
       ALTER_LLM_API_KEY: instanceModelToken(options.secret, user.id) });
     const child = fork(options.entry ?? join(repoRoot, "packages/server/src/main.ts"), [], {
       execArgv: [], cwd: repoRoot, env, stdio: ["ignore", "inherit", "inherit", "ipc"],
@@ -62,7 +76,7 @@ export function manageInstances(options: InstanceOptions) {
   }
   function start(user: User) {
     if (closing || user.disabled) throw new HttpError(503, "Instance unavailable");
-    if (user.port === null) return;
+    if (user.port === null || user.brain === "local" || transitions.has(user.id)) return;
     let slot = slots.get(user.id);
     if (!slot) {
       slot = { status: "starting", failures: 0 };
@@ -84,9 +98,30 @@ export function manageInstances(options: InstanceOptions) {
     }
     if (slots.get(id) === slot) slots.delete(id);
   }
+  function disconnectRelay(id: string) { relays.get(id)?.relay.close(); }
   return {
-    start, stop,
+    start, stop, disconnectRelay, usersDir: options.usersDir,
+    stopped: (id: string) => !slots.has(id),
+    online: (user: User) => user.brain !== "local" || relays.has(user.id),
+    async transition<T>(id: string, work: () => Promise<T>) {
+      if (closing || transitions.has(id)) throw new HttpError(409, "Brain 正在迁移，请稍后重试");
+      transitions.add(id);
+      try { return await work(); } finally { transitions.delete(id); }
+    },
+    attachRelay(id: string, relay: ReturnType<typeof relayServer>, secret: string) {
+      if (closing || transitions.has(id)) { relay.close(); return; }
+      disconnectRelay(id);
+      relays.set(id, { relay, secret });
+      relay.onClose(() => { if (relays.get(id)?.relay === relay) relays.delete(id); });
+    },
     async ready(user: User) {
+      if (closing || user.disabled) throw new HttpError(503, "Instance unavailable");
+      if (user.brain === "local") {
+        const online = relays.get(user.id);
+        if (!online || transitions.has(user.id)) throw new HttpError(503, brainOffline);
+        return { port: user.port!, secret: online.secret, connect: online.relay.open };
+      }
+      if (transitions.has(user.id)) throw new HttpError(503, "Brain 正在迁移，请稍后重试");
       const slot = start(user);
       if (slot) {
         const deadline = Date.now() + 15_000;
@@ -96,6 +131,7 @@ export function manageInstances(options: InstanceOptions) {
       return target(user);
     },
     async info(user: User) {
+      if (user.brain === "local") return { port: user.port, status: relays.has(user.id) ? "running" : "unavailable", rss: null, managed: false };
       const { port, secret } = target(user);
       let status = user.port === null ? "external" : slots.get(user.id)?.status ?? "stopped";
       let rss: number | null = null;
@@ -113,7 +149,7 @@ export function manageInstances(options: InstanceOptions) {
       }
       return { port, status, rss, managed: user.port !== null };
     },
-    async close() { closing = true; await Promise.all([...slots.keys()].map(stop)); },
+    async close() { closing = true; for (const id of relays.keys()) disconnectRelay(id); await Promise.all([...slots.keys()].map(stop)); },
   };
 }
 export type Instances = ReturnType<typeof manageInstances>;

@@ -53,14 +53,16 @@ export function lock(dir: string, name: string) {
   return () => db.close();
 }
 
+export class Unpaired extends Error {}
+
 export function loadConfig(dir: string, env = process.env): Config {
   const file = path.join(dir, "config.json");
-  if (!existsSync(file)) throw new Error("请先运行 alter-node pair");
+  if (!existsSync(file)) throw new Unpaired("请先运行 alter-node pair");
   const text = readFileSync(file, "utf8");
   try {
     const c = JSON.parse(text);
     if (typeof c?.nodeId === "string" && typeof c.name === "string" && typeof c.server === "string" &&
-      typeof c.token === "string" && parseNodeToken(c.token) && Array.isArray(c.roots) &&
+      typeof c.token === "string" && (parseNodeToken(c.token) || (!c.token && !c.server)) && Array.isArray(c.roots) &&
       [c.models, c.paths].every(map => map === undefined || (map !== null && typeof map === "object" && !Array.isArray(map) &&
         Object.values(map).every(value => typeof value === "string" && value.trim()))) &&
       c.roots.every((r: unknown) => typeof r === "string" && path.isAbsolute(r))) {
@@ -120,6 +122,7 @@ export function loadRunConfig(dir: string, env = process.env): Config {
   const config = !existsSync(file) && server && token
     ? savePairing(dir, server, token, cloud ? "云端节点" : undefined, undefined, undefined, { cloud })
     : loadConfig(dir, env);
+  if (!config.token) throw new Unpaired("请先运行 alter-node pair");
   return cloud ? { ...config, roots: [cloudRoot] } : config;
 }
 
@@ -135,7 +138,7 @@ function savePairing(dir: string, server: string, token: string, name?: string, 
     if (bootstrap && old) return old;
     if (!parseNodeToken(token) || /[^\x21-\x7e]/.test(token)) throw new Error("token 格式无效");
     const origin = serverOrigin(server);
-    if (old && (old.server !== origin || parseNodeToken(old.token)?.userId !== parseNodeToken(token)?.userId))
+    if (old?.token && (old.server !== origin || parseNodeToken(old.token)?.userId !== parseNodeToken(token)?.userId))
       throw new Error("此目录已与其他网关或用户配对");
     const config = { models: old?.models, paths: old?.paths, server: origin, token, nodeId: old?.nodeId ?? randomUUID(), name: name || old?.name || hostname(),
       roots: bootstrap?.cloud ? [cloudRoot] : roots ? directories(roots) : old?.roots ?? [] };
@@ -149,5 +152,14 @@ function savePairing(dir: string, server: string, token: string, name?: string, 
       }
     }
     return config;
+  } finally { release(); }
+}
+
+export function unpair(dir: string) {
+  const release = lock(dir, "config");
+  try {
+    const file = path.join(dir, "config.json");
+    if (existsSync(file)) saveConfig(dir, { ...loadConfig(dir), server: "", token: "" });
+    rmSync(path.join(dir, "session"), { force: true });
   } finally { release(); }
 }
