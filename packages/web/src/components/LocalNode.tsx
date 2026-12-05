@@ -74,7 +74,8 @@ export function LocalNodeSheet({ onClose }: { onClose: () => void }) {
   }
   const setOption = (key: keyof DesktopOptions, value: boolean) => act(() => desktop!.node.setOptions({ [key]: value }));
   const running = !!status?.pid;
-  const state = !status?.paired ? t.unpaired : !running ? t.stopped : status.state ?? t.startingNode;
+  const rejected = !running && status?.state === "配对被拒绝";
+  const state = !status?.paired ? t.unpaired : rejected ? t.rejected : !running ? t.stopped : status.state ?? t.startingNode;
 
   return (
     <Sheet title={t.title} onClose={onClose}>
@@ -87,7 +88,9 @@ export function LocalNodeSheet({ onClose }: { onClose: () => void }) {
         {status && <p className="settings-hint">{t.server} {status.server}</p>}
         {status?.paired && (
           <div className="form-actions">
-            {running
+            {rejected && desktop!.node.repair
+              ? <button className="btn primary" disabled={busy} onClick={() => void act(() => desktop!.node.repair!())}>{t.repair}</button>
+              : running
               ? <button className="btn" disabled={busy} onClick={() => void act(() => desktop!.node.stop())}>{t.stop}</button>
               : <button className="btn primary" disabled={busy} onClick={() => void act(() => desktop!.node.start())}>{t.start}</button>}
           </div>

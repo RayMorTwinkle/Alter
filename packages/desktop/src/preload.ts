@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld("alterDesktop", {
     setOptions: (options: { autostart?: boolean; keepAlive?: boolean }) => ipcRenderer.invoke("desktop:node-options", options),
     start: () => ipcRenderer.invoke("desktop:node-start"),
     stop: () => ipcRenderer.invoke("desktop:node-stop"),
+    repair: () => ipcRenderer.invoke("desktop:node-repair"),
   },
   harnesses: {
     list: (): Promise<HarnessInfo[]> => ipcRenderer.invoke("desktop:harness-list"),

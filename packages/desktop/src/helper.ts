@@ -71,15 +71,15 @@ export async function stopNode(label: string) {
 }
 
 export async function nodeState(label: string, dir: string): Promise<NodeState> {
-  let printed = "";
+  let printed = "", loaded = true;
   try { printed = (await run("/bin/launchctl", ["print", `${domain()}/${label}`])).stdout; }
-  catch { return { loaded: false, pid: null, state: null }; }
+  catch { loaded = false; }
   const pid = Number(/^\s*pid = (\d+)/m.exec(printed)?.[1]) || null;
   let state: string | null = null;
   try {
-    // status.json outlives the process; trust it only when it was written by the running pid.
+    // status.json outlives the process: while running, trust only the running pid's; when stopped, it holds the final state.
     const status = JSON.parse(readFileSync(path.join(dir, "status.json"), "utf8"));
-    if (pid && status.pid === pid) state = status.state ?? null;
+    if (!pid || status.pid === pid) state = status.state ?? null;
   } catch {}
-  return { loaded: true, pid, state };
+  return { loaded, pid, state };
 }

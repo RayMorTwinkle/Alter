@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { app, BrowserWindow, ipcMain, Menu, net, session, shell, type IpcMainInvokeEvent } from "electron";
@@ -79,6 +79,12 @@ function bridge() {
     return options;
   });
   handle("desktop:node-start", () => startNode(helper(), loadOptions(dir)));
+  // After the gateway revokes this computer, drop the stale pairing and claim a new one with the current session.
+  handle("desktop:node-repair", async () => {
+    await stopNode(label);
+    rmSync(path.join(dir, "config.json"), { force: true });
+    await ensureNode();
+  });
   handle("desktop:node-stop", () => stopNode(label));
   handle("desktop:harness-list", () => listHarnesses(tools, paired()?.paths));
   handle("desktop:harness-install", (event, id: unknown) => installHarness(id, {

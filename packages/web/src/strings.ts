@@ -293,7 +293,7 @@ const hant = {
   },
   local: {
     title: "本機節點", open: "本機", thisComputer: "這台電腦", server: "連接到",
-    unpaired: "未配對", stopped: "已停止", startingNode: "正在啟動", start: "啟動節點", stop: "停止節點",
+    unpaired: "未配對", stopped: "已停止", rejected: "配對已失效（這台電腦可能已在網頁上被移除）", repair: "重新配對", startingNode: "正在啟動", start: "啟動節點", stop: "停止節點",
     background: "後台運行", autostart: "開機自啟", autostartHelp: "登入這台 Mac 後自動啟動節點。",
     keepAlive: "保活", keepAliveHelp: "節點被意外結束或崩潰時自動拉起；在這裡點「停止節點」不會被拉起。",
     roots: "可工作的目錄", noRoots: "未授權目錄，任務會被拒絕。",
@@ -758,7 +758,7 @@ const hans: Strings = {
   },
   local: {
     title: "本机节点", open: "本机", thisComputer: "这台电脑", server: "连接到",
-    unpaired: "未配对", stopped: "已停止", startingNode: "正在启动", start: "启动节点", stop: "停止节点",
+    unpaired: "未配对", stopped: "已停止", rejected: "配对已失效（这台电脑可能已在网页上被移除）", repair: "重新配对", startingNode: "正在启动", start: "启动节点", stop: "停止节点",
     background: "后台运行", autostart: "开机自启", autostartHelp: "登录这台 Mac 后自动启动节点。",
     keepAlive: "保活", keepAliveHelp: "节点被意外结束或崩溃时自动拉起；在这里点「停止节点」不会被拉起。",
     roots: "可工作的目录", noRoots: "未授权目录，任务会被拒绝。",

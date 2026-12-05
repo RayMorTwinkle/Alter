@@ -148,7 +148,9 @@ async function main([cmd, ...args]: string[]) {
   } finally { process.off("SIGINT", stop); process.off("SIGTERM", stop); }
 }
 
-main(process.argv.slice(2)).catch(err => {
+main(process.argv.slice(2)).catch(async err => {
   console.error(err instanceof SyntaxError ? "配置文件格式无效" : err instanceof Error ? err.message : "节点运行失败");
-  process.exitCode = 1;
+  // Exit cleanly on rejection so a keepalive service manager stops restarting a node that cannot reconnect.
+  const { PairingRejected } = await import("./connection.ts");
+  process.exitCode = err instanceof PairingRejected ? 0 : 1;
 });

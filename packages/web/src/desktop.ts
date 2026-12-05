@@ -15,6 +15,7 @@ export type DesktopBridge = {
     setOptions(options: Partial<DesktopOptions>): Promise<DesktopOptions>;
     start(): Promise<void>;
     stop(): Promise<void>;
+    repair?(): Promise<void>;
   };
   harnesses?: {
     list(): Promise<HarnessInfo[]>;
