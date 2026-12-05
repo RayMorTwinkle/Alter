@@ -14,13 +14,14 @@ export type WebPluginManager = PluginManager & { ext?: ReturnType<typeof externa
 
 export function installedPlugins(app: AlterApp, dataDir: string, env = process.env, options: Parameters<typeof openSources>[2] = {}) {
   const { restricted, allowsPlugin } = hostPolicy(env);
+  const mode = restricted || env.ALTER_BROWSER === "node" ? "node" : env.ALTER_BROWSER === "local" ? "local" : "auto";
   const secrets = openSecrets(dataDir);
   const sources = openSources(secrets, app.timeZone, { now: app.now, ...options });
   const definitions: PluginDefinition[] = [
     { description: calendarDescription, open: () => calendarInstance(dataDir, app.timeZone) },
     { description: feishuDescription, setupWeb: feishuSetupWeb, open: (config, changed) => feishuInstance(config, dataDir, changed, env) },
     { description: mailDescription, open: mailInstance },
-    { description: browserDescription, enabled: env.ALTER_BROWSER !== "off", open: () => browserInstance() },
+    { description: browserDescription, disabled: env.ALTER_BROWSER === "off", open: () => browserInstance(undefined, { mode, nodes: app.nodes }) },
     { description: sources.description, setupWeb: () => sourcesWeb(sources), open: () => ({ plugin: sources.plugin, status: () => ({ state: "ok" }) }) },
   ];
   const manager = createPluginManager(app, dataDir, definitions.filter(def => allowsPlugin(def.description.id)), env, secrets);

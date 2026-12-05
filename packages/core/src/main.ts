@@ -90,7 +90,7 @@ export async function openAlter(
     ...capabilities.activeDemos.filter(cap => demo.tools.some(tool => tool.name.startsWith(cap.id + "_")))
       .map(cap => cap.summary ?? cap.id),
     ...plugins.filter(p => p.capability.actions.length).map(describe)];
-  const leaseDescription = ({ capability }: AlterPlugin) => {
+  const leaseDescription = (capability: AlterPlugin["capability"]) => {
     const label = capability.summary ?? capability.id;
     return capability.id === "memory" ? label : label + " [" + capability.actions.map(a => a.name).join(", ") + "]";
   };
@@ -99,8 +99,17 @@ export async function openAlter(
     const description = tool.description.trim().split(/\n|(?<=[。！？])|(?<=[.!?])\s/, 1)[0] || tool.name;
     return capability.id + " — " + description.slice(0, 120);
   });
-  const prompt = memoryPrompt(memory, async tx => "可用能力有 " + available(leaseDescription).join("、") + "。" +
-    (leasing ? "一两步、结果短、需要对话上下文或用户正在等时，用 enable_tool 启用；可指定 action 单租只读工具。" : "") + await nodes.prompt(tx));
+  const prompt = memoryPrompt(memory, async tx => {
+    const inventory = await nodes.list(tx);
+    const descriptions = await Promise.all(capabilities.manifests.filter(cap => cap.actions.length).map(async cap => {
+      const location = await capabilities.locations(cap, inventory);
+      const hosts = [...(location.server ? ["Brain"] : []),
+        ...inventory.filter(node => location.nodes.includes(node.id)).map(node => node.name)];
+      return leaseDescription(cap) + "（" + (hosts.length ? "在 " + hosts.join("、") + " 上" : "没有在线位置") + "）";
+    }));
+    return "可用能力有 " + descriptions.join("、") + "。" +
+      (leasing ? "一两步、结果短、需要对话上下文或用户正在等时，用 enable_tool 启用；可指定 action 单租只读工具。" : "") + await nodes.prompt(tx);
+  });
   const mainInstructions = "你是用户的个人主动型助理，最大的特色是能完成用户现有的目标、尝试用户提到过的事、猜测用户可能需要什么并主动去做，给用户带来惊喜。" +
     "你是 Alter 的主助手，负责与用户对话，默认跟随用户的语言。每条输入的第一行标明来源：[用户消息 · 渠道 · 时间] 是用户本人说的话，一般都要回复；[系统消息 · 类型 · 时间] 是任务报告、巡检、定时安排、近况报告等框架唤醒，不是用户在说话。最后的正文就是发给用户的回复。直接回答问题、汇报结果。用户要求不用回，或巡检等主动回合没有值得提醒的事时，调用 stay_silent，本轮正文只作为网页静默草稿。" +
     "你认为以后可能用得上的信息（用户是谁、偏好、正在推进的目标、兴趣、账号与资源等）都直接用 memory_write 记下，不必先核实；发现记错了就修改或取代。用户说“记住”或纠正你时更要立即记。" + memoryWriteGuidance +
@@ -166,7 +175,7 @@ export async function openAlter(
     async (statement, call, owner, metadata) => {
       const preferences = await harness.snapshot(Preferences, main.id, context);
       return judge(auxiliaryModels(currentModels(), dir, now, "judge", owner), taskModel, statement, call, metadata, preferences?.permissionNotes[call.tool]);
-    }, (id, answer) => nodes.send(id, answer));
+    }, (id, answer) => nodes.send(id, answer), tx => nodes.list(tx));
   const nodes: NodeHub = new NodeHub(() => main, now, request, replacePlugin);
   const taskExtensions = [extension, TaskTools, broker];
   const dispatch = createDispatcher(taskExtensions, taskModel, clock, (requested = thinking.task ?? "high") => {

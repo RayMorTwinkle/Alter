@@ -4,7 +4,7 @@ export { FeedbackError, pickQuestions, type FeedbackQuestion, type Issued as Iss
 export { Preferences, type FeedbackSettings } from "./feedback-settings.ts";
 export { approvalStats, choices, isApprovalDecision, parseApprovalDecision, type ApprovalDecision, answerUserPermission, Audit, Requests, type PermissionState } from "./broker.ts";
 export {
-  createCapabilityRegistry, permitsBorrow, demoManifests as manifests, toolActions,
+  createCapabilityRegistry, permitsBorrow, demoManifests as manifests, toolActions, ToolLocations,
   type AlterPlugin, type Capability, type CapabilityRegistry, type ScheduleEvents, type Effect, type ExternalEvent, type WatchWhere, type WatchSource, type PluginHost,
 } from "./capabilities.ts";
 export { dataDirectory, gatewayConfig, loadRepoEnv, proactiveConfig } from "./config.ts";

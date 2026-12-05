@@ -1,8 +1,9 @@
 import { nodeAdapters } from "./node-adapters.ts";
+import { probeEgo, runEgo, screenshotView, type EgoRunner } from "@alter/plugin-browser/ego";
 import { serveAdapterCli } from "./adapter-cli.ts";
 import path from "node:path";
 import WebSocket from "ws";
-import { connectPath, parseNodeToken, protocolVersion, type HubMessage, type NodeMessage } from "@alter/node-protocol";
+import { browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, type BrowserCall, type HubMessage, type NodeMessage } from "@alter/node-protocol";
 import { atomicWrite, loadConfig, lock, type Platform } from "./config.ts";
 import type { Detected } from "./spawn.ts";
 import { listSessions } from "./sessions.ts";
@@ -11,7 +12,17 @@ import { Tasks } from "./tasks.ts";
 // A revoked or unknown token never recovers by retrying, so callers treat it as a final state.
 export class PairingRejected extends Error {}
 
-export function runNode(dir: string, harnesses: Detected[], options: { retryMs?: number; idleMs?: number; timeoutMs?: number; listTimeoutMs?: number } = {}) {
+async function executeBrowser({ operation, timeoutMs }: BrowserCall, runner: EgoRunner, signal: AbortSignal) {
+  if (operation.command === "screenshot") {
+    const { name, id, label, limit } = operation;
+    return JSON.stringify(await screenshotView(runner, name, id, label, limit, { timeoutMs, signal }, 6 * 1024 * 1024));
+  }
+  const { command, script } = operation;
+  if ((command !== "nodejs" && command !== "skill") || typeof script !== "string") throw new Error("无效的浏览器操作");
+  return runner(script, { command, timeoutMs, signal });
+}
+
+export function runNode(dir: string, harnesses: Detected[], options: { retryMs?: number; idleMs?: number; timeoutMs?: number; listTimeoutMs?: number; egoRunner?: EgoRunner } = {}) {
   const release = lock(dir, "run");
   let socket: WebSocket | undefined, online = false, closing = false, retry: NodeJS.Timeout | undefined, idle: NodeJS.Timeout | undefined;
   const initial = options.retryMs ?? 1000;
@@ -21,6 +32,7 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
   const send = (m: NodeMessage) => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(m)); };
   const requests = new Set<Promise<void>>();
   const shutdown = new AbortController();
+  const egoRunner = options.egoRunner ?? runEgo;
   let tasks: Tasks;
   let adapters: ReturnType<typeof nodeAdapters>;
   let localCli: Promise<() => void>;
@@ -52,6 +64,8 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
     socket = ws;
     const disconnected = new AbortController();
     const calls = new Map<string, AbortController>();
+    const browserCalls = new Map<string, AbortController>();
+    let browserAvailable = false;
     // Remote management carries credentials. Advertise it only over TLS or local loopback.
     const supportsAdapters = url.protocol === "wss:" || ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
     function heartbeat() {
@@ -60,9 +74,15 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
     }
     ws.on("open", () => {
       heartbeat();
-      send({ type: "hello", protocol: protocolVersion, nodeId: config.nodeId, name: config.name, platform: process.platform as Platform,
-        ...(supportsAdapters && { adapters: adapters.list() }), nodeVersion: process.version, roots: config.roots, tasks: tasks.box.tasks(),
-        harnesses: harnesses.map(({ executable: _, ...h }) => ({ ...h, model: config.models?.[h.id] })) });
+      const signal = AbortSignal.any([shutdown.signal, disconnected.signal]);
+      void probeEgo(egoRunner, signal).then(available => {
+        if (signal.aborted) return;
+        browserAvailable = available;
+        send({ type: "hello", protocol: protocolVersion, nodeId: config.nodeId, name: config.name, platform: process.platform as Platform,
+          ...(supportsAdapters && { adapters: adapters.list() }), ...(available && { capabilities: ["browser"] }),
+          nodeVersion: process.version, roots: config.roots, tasks: tasks.box.tasks(),
+          harnesses: harnesses.map(({ executable: _, ...h }) => ({ ...h, model: config.models?.[h.id] })) });
+      });
     });
     ws.on("message", raw => {
       if (closing) return;
@@ -82,6 +102,37 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
       }
       if (!online) { ws.close(1002); return; }
       switch (m.type) {
+        case "browser.cancel": browserCalls.get(m.callId)?.abort(); break;
+        case "browser.call": {
+          if (!browserAvailable || typeof m.callId !== "string" || !m.callId || browserCalls.has(m.callId) ||
+              !Number.isSafeInteger(m.timeoutMs) || m.timeoutMs < 1 || m.timeoutMs > browserTimeoutMs || !m.operation) {
+            ws.close(1002); return;
+          }
+          const controller = new AbortController();
+          browserCalls.set(m.callId, controller);
+          const deadline = AbortSignal.timeout(m.timeoutMs);
+          const signal = AbortSignal.any([shutdown.signal, disconnected.signal, controller.signal, deadline]);
+          const sendResult = (result: NodeMessage) => {
+            if (!closing && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(result));
+          };
+          const work = executeBrowser(m, egoRunner, signal).then(output => {
+            if (output.length > browserOutputLimit) throw new Error("浏览器响应过大");
+            // Keep each JSON frame below the socket payload limit even after escaping.
+            const size = 80_000;
+            for (let i = 0; ; i += size) {
+              const more = i + size < output.length;
+              sendResult({ type: "browser.result", callId: m.callId, output: output.slice(i, i + size), ...(more && { more: true }) });
+              if (!more) break;
+            }
+          }).catch((error: unknown) => {
+            const message = deadline.aborted ? "电脑上的浏览器执行超时" : controller.signal.aborted ? "浏览器调用已取消" :
+              error instanceof Error ? error.message : String(error);
+            sendResult({ type: "browser.result", callId: m.callId, error: message.slice(0, 2048) });
+          });
+          requests.add(work);
+          void work.finally(() => { requests.delete(work); browserCalls.delete(m.callId); }).catch(() => {});
+          break;
+        }
         case "tool.cancel": calls.get(m.callId)?.abort(); break;
         case "tool.call":
         case "adapters.manage": {

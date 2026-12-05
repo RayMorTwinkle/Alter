@@ -197,7 +197,7 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     const brief = inspection && !args.heartbeatId ? args.brief + "\n" + proactivePrinciple : args.brief;
     const previous = args.continuedFrom ? tasks.byId[args.continuedFrom] : undefined;
     const goal = previous?.goal; // Preserve read-only scope when resuming historical research.
-    const runner = previous?.runner ? { node: previous.runner.node, harness: previous.runner.harness } : args.runner;
+    const runner = previous?.runner ? { node: previous.runner.node, harness: previous.runner.harness, reason: "沿用原任务的电脑和代理" } : args.runner;
     let cwd = previous?.cwd ?? args.cwd;
     if (!runner) {
       try {
@@ -283,18 +283,24 @@ const autoReport = "。结束后报告会自动送回并唤醒你，本轮直接
 
 export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, nodes: NodeHub) {
   return withStrictToolArguments(defineTool({
-    name: "dispatch_task", description: "Always specify context and permission for new Alter tasks (for a node runner they default to fresh and restricted). Set runner.harness to pi to use the built-in pi agent, or omit it when pi is the only available agent on the named node. New tasks get a workspace. Pass an absolute cwd to work in an existing project. Set runner.session to a sessionId from node_sessions to resume the user's conversation. Use continue_from to continue an ended Alter task in its existing directory; omit context, permission, runner and cwd.",
+    name: "dispatch_task", description: "写代码、改文件或使用电脑上的编程代理时，传 runner: {} 自动选择电脑和代理，也可指定 runner.node 或 runner.harness。使用日历、邮件等 Alter 能力时省略 runner，并提供 context 和 permission。节点任务默认 fresh 和 restricted。新任务会创建工作目录，也可传绝对路径 cwd 使用现有目录。续接 node_sessions 查到的会话时指定 runner.node、runner.harness 和 runner.session。续接已结束的 Alter 任务时用 continue_from，并省略 context、permission、runner 和 cwd。",
     parameters: obj({
       brief: nonempty, context: opt(oneOf(["fork", "fresh"])), permission: opt(oneOf(["restricted", "auto", "full"])),
-      runner: opt(obj({ node: nonempty, harness: opt(harnessSchema), session: opt(nonempty) })), cwd: opt(nonempty),
+      runner: opt(obj({ node: opt(nonempty), harness: opt(harnessSchema), session: opt(nonempty) })), cwd: opt(nonempty),
       continue_from: opt(nonempty), thinking: opt(oneOf(["low", "medium", "high", "max"])),
     }),
     replay: "safe",
     async execute({ brief, context, permission, continue_from, thinking, runner, cwd }, api, ctx) {
       const taskId = `task-${api.taskId}`;
       const tasks = (await api.snapshot(Tasks, api.conversationId, ctx))!.byId;
-      const receipt = (queued: boolean) => reply(taskId + (queued ? " 已排队，电脑上线后开始" : " 已开始") + autoReport);
-      if (tasks[taskId]) return receipt(tasks[taskId].status === "queued");
+      const receipt = async (task: TaskRecord) => {
+        if (!task.runner) return reply(taskId);
+        const { node, harness, reason } = task.runner;
+        const label = (await nodes.all()).find(n => n.id === node)?.name ?? node;
+        return reply(taskId + (task.status === "queued" ? " 已排队，电脑上线后开始。" : " 已开始。") +
+          `${label} / ${harness}${reason ? "，" + reason : ""}` + autoReport);
+      };
+      if (tasks[taskId]) return receipt(tasks[taskId]);
       let target: NodeRunner | undefined;
       if (continue_from) {
         const previous = lookup(tasks, continue_from);
@@ -313,15 +319,12 @@ export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, node
       // The external agent still asks before acting; restricted routes every ask to approval.
       if (runner && !permission) permission = "restricted";
       const result = await api.commit(async tx => {
-        const requested = runner ?? target;
-        if (requested) {
-          const name = requested.node;
-          const node = (await nodes.list(tx)).find(n => n.id === name || n.name === name);
-          if (!node) return reply("Unknown node: " + name, true);
-          const available = node.harnesses.filter(h => h.available);
-          const harness = requested.harness ?? (available.length === 1 && available[0]!.id === "pi" ? "pi" : undefined);
-          if (!harness) return reply("请指定 runner.harness。仅当节点上只有内置 pi 可用时才可省略。", true);
-          target = { ...requested, node: node.id, harness };
+        if (runner) {
+          const selected = await nodes.selectRunner(tx, runner);
+          if ("error" in selected) return reply(selected.error, true);
+          target = selected.runner;
+        } else if (target && !(await nodes.list(tx)).some(n => n.id === target!.node)) {
+          return reply("找不到原任务的电脑", true);
         }
         const args = { brief, thinking, context: context!, permission: permission!, continuedFrom: continue_from, runner: target, cwd };
         try { await dispatch(tx, api.conversationId, taskId, args); }
@@ -336,7 +339,7 @@ export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, node
       if (result) return result;
       if (target) {
         await nodes.flush(target.node);
-        return receipt((await api.snapshot(Tasks, api.conversationId, ctx))!.byId[taskId]!.status === "queued");
+        return receipt((await api.snapshot(Tasks, api.conversationId, ctx))!.byId[taskId]!);
       }
       return reply(taskId);
     },
@@ -346,7 +349,10 @@ export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, node
       if (args.cwd !== undefined) return 'omit "cwd" when "continue_from" is provided (the task directory is inherited)';
       return;
     }
-    if (args.runner !== undefined) return;
+    if (args.runner !== undefined) {
+      if (args.runner.session && !args.runner.node) return 'provide "runner.node" when resuming "runner.session"';
+      return;
+    }
     return missingArguments(args, ["context", "permission"], 'when creating a new task without "continue_from" or "runner"');
   });
 }

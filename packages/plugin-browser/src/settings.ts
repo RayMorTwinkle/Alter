@@ -1,16 +1,19 @@
 import type { PluginDescription, PluginStatus } from "@alter/core";
-import { runEgo } from "./ego.ts";
-import { createBrowserPlugin } from "./index.ts";
+import { probeEgo, runEgo } from "./ego.ts";
+import { createBrowserPlugin, type BrowserRouting } from "./index.ts";
 
 export const browserDescription: PluginDescription = { id: "browser", name: "浏览器",
   provides: { channels: [], capabilities: ["browser"], sources: [] }, settings: [] };
 
-export function browserInstance(runner = runEgo) {
-  return { plugin: createBrowserPlugin({ runner }),
+export function browserInstance(runner = runEgo, routing?: BrowserRouting) {
+  const plugin = createBrowserPlugin({ runner, routing });
+  return { plugin,
     async status(): Promise<PluginStatus> {
-      const ok = await runner('console.log("ALTER_EGO_READY " + Array.isArray(await listTaskSpaces()))')
-        .then(out => out.split(/\r?\n/).includes("ALTER_EGO_READY true"), () => false);
-      return { state: ok ? "ok" : "error", ...(!ok && { detail: "无法连接 ego-browser，请检查安装和运行状态。" }),
+      const online = routing && routing.mode !== "local" ?
+        (await routing.nodes.all()).filter(node => node.online && node.capabilities?.includes("browser")) : [];
+      const ok = online.length > 0 || (routing ? await plugin.serverAvailable!() : await probeEgo(runner));
+      return { state: ok ? "ok" : "error", ...(!ok && { detail: routing?.mode === "node" ? "没有在线的电脑提供浏览器" :
+        "无法连接 ego-browser，请检查安装和运行状态。" }),
         checks: [{ id: "ego", label: "ego-browser 可用", ok }] };
     },
   };

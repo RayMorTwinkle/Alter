@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import { afterEach, expect, test, vi } from "vitest";
 import type { ApprovalRequest, HarnessId, Hello, HubMessage, NodeMessage, TaskEnd, TaskStart } from "@alter/node-protocol";
+import type { EgoRunner } from "@alter/plugin-browser/ego";
 import { runNode } from "../src/connection.ts";
 import { configDir, directory, pair, saveConfig } from "../src/config.ts";
 import { workspace, until } from "./helpers.ts";
@@ -21,7 +22,8 @@ function processExited(pid: number) {
     throw err;
   }
 }
-async function setup(timeoutMs?: number, retryMs = 30, listTimeoutMs?: number, prepare?: (dir: string) => void) {
+const noEgo: EgoRunner = async () => { throw new Error("ego-browser unavailable"); };
+async function setup(timeoutMs?: number, retryMs = 30, listTimeoutMs?: number, prepare?: (dir: string) => void, egoRunner = noEgo) {
   const f = workspace();
   const hub = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(hub, "listening");
@@ -39,7 +41,7 @@ async function setup(timeoutMs?: number, retryMs = 30, listTimeoutMs?: number, p
     });
   });
   prepare?.(f.dir);
-  const node = runNode(f.dir, f.harnesses, { retryMs, timeoutMs, listTimeoutMs });
+  const node = runNode(f.dir, f.harnesses, { retryMs, timeoutMs, listTimeoutMs, egoRunner });
   cleanup.push(async () => {
     await node.stop();
     for (const s of hub.clients) s.terminate();
@@ -59,6 +61,7 @@ test("hello, ping, roots and unavailable harness", async () => {
   const f = await setup();
   expect(f.connections).toEqual([{ path: "/api/node/connect", auth: "Bearer user.fake-secret" }]);
   expect(f.hello).toMatchObject({ protocol: 1, nodeId: f.config.nodeId, roots: f.config.roots, tasks: [] });
+  expect(f.hello.capabilities).toBeUndefined();
   expect(JSON.stringify(f.hello)).not.toContain("executable");
   f.send({ type: "ping", at: 123 }); await until(() => f.messages.find(m => m.type === "pong" && m.at === 123));
   f.start("escape", "run", "codex", { cwd: f.base });
@@ -67,6 +70,17 @@ test("hello, ping, roots and unavailable harness", async () => {
   f.start("missing", "run", "opencode");
   expect((await f.end("missing")).report.summary).toContain("不可用");
   expect(existsSync(path.join(f.root, "trace.jsonl"))).toBe(false);
+});
+
+test("advertises ego on hello and executes a browser call on the node", async () => {
+  const ego = vi.fn<EgoRunner>().mockResolvedValueOnce("ALTER_EGO_READY true\n").mockResolvedValueOnce("guide from this node");
+  const f = await setup(undefined, 30, undefined, undefined, ego);
+  expect(f.hello.capabilities).toEqual(["browser"]);
+  f.send({ type: "browser.call", callId: "guide", timeoutMs: 1000, operation: { command: "skill", script: "" } });
+  expect(await until(() => f.messages.find(msg => msg.type === "browser.result"))).toEqual({
+    type: "browser.result", callId: "guide", output: "guide from this node",
+  });
+  expect(ego).toHaveBeenLastCalledWith("", { command: "skill", timeoutMs: 1000, signal: expect.any(AbortSignal) });
 });
 
 test("Codex bridges approval, replays the pending request with its original seq, queues the next turn and resumes", async () => {
@@ -186,7 +200,7 @@ test("silent hub triggers reconnect and rejection terminates without leaking the
     hub.on("connection", socket => socket.once("message", () => {
       if (++handshakes === 2) socket.send(JSON.stringify({ type: "rejected", reason: "user.secret" }));
     }));
-    const node = runNode(f.dir, f.harnesses, { retryMs: 10, idleMs: 50 });
+    const node = runNode(f.dir, f.harnesses, { retryMs: 10, idleMs: 50, egoRunner: noEgo });
     const failure = await node.done.then(() => "", err => String(err));
     expect(failure).toContain("拒绝"); expect(failure).not.toContain("user.secret");
     expect(handshakes).toBe(2);

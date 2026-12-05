@@ -54,7 +54,12 @@ flowchart TB
 | 主会话 | 唯一对话入口，派任务，租用高频工具 | [0002](../adr/0002-main-session-control-plane-and-leases.md) |
 | Surface / Connector | 区分指令与数据 | [0003](../adr/0003-surface-vs-connector.md) |
 | Capability Broker | 统一能力清单与三档权限 | [0004](../adr/0004-capabilities-and-permission-tiers.md) |
+| 节点 | 运行电脑上的编程代理、浏览器和节点转接器 | [0031](../adr/0031-nodes-as-capability-hosts.md) |
 | 记忆 | 分层记忆与强制任务账本 | [0005](../adr/0005-memory-and-task-ledger.md) |
+
+能力声明用 `runsOn` 指定执行位置，默认为 `server`，也可用 `node` 或 `both`。目录记录 Brain 是否可用以及在线节点 ID，主会话提示显示对应电脑名称。每种能力沿用一套工具和原有租约，节点上下线更新可用位置。已启用的能力没有执行位置时，调用返回明确错误。节点转接器仍按其各自的配置注册和收回工具。
+
+`dispatch_task` 省略 `runner` 时在 Brain 执行 Alter 任务，传 `runner: {}` 时自动选择节点和代理。浏览器通过同一套工具访问本机或在线节点，Broker 在 Brain 审批，批准的调用绑定到选定位置。参见[节点协议](node-protocol.md)。
 
 ## 主动功能（设计中）
 

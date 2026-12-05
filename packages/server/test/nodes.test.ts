@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { connectPath, protocolVersion, type Hello, type HubMessage, type NodeMessage, type TaskEnd } from "@alter/node-protocol";
-import { context } from "@alter/core";
+import { context, Tasks } from "@alter/core";
 import { defaultWorkspaceRoot } from "@alter/task-workspace";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import { cleanup, setup } from "./web-fixture.ts";
@@ -30,18 +30,21 @@ async function socket(web: Pick<Web, "base">, token: string) {
     return frames.splice(frames.findIndex(matches), 1)[0] as Extract<HubMessage, { type: K }>;
   }
   const send = (m: NodeMessage) => ws.send(JSON.stringify(m));
-  const hello = async (tasks: Hello["tasks"] = []) => { send({ ...device, tasks }); return take("welcome"); };
+  const hello = async (tasks: Hello["tasks"] = [], fields: Partial<Hello> = {}) => { send({ ...device, tasks, ...fields }); return take("welcome"); };
   return { send, take, hello, frames, closed, close: async () => { ws.close(); await closed; } };
 }
 
 async function fixture() {
   const modelInputs: string[] = [];
-  const web = await setup(({ model, messages }, res) => {
+  const modelTools: string[][] = [];
+  const web = await setup(({ model, messages, tools }, res) => {
     const last = messages.at(-1)!;
     modelInputs.push(JSON.stringify(messages));
-    if (model === "offline/task") return say(res, '{"inScope":true,"reason":"用户已要求"}');
+    if (model === "offline/task") return tools?.some(t => t.function.name === "finish")
+      ? toolCall(res, "finish", { summary: "Alter 任务完成", refs: [] }) : say(res, '{"inScope":true,"reason":"用户已要求"}');
     const command = last.role === "user" && /\nCALL (\{.*\})$/.exec(last.content);
     if (command) {
+      modelTools.push(tools?.map(t => t.function.name) ?? []);
       const { tool, args } = JSON.parse(command[1]!);
       return toolCall(res, tool, args);
     }
@@ -61,8 +64,63 @@ async function fixture() {
   const dispatch = (brief: string, node = device.name) => call("dispatch_task", {
     brief, permission: "restricted", context: "fresh", runner: { node, harness: "codex" }, cwd: "/work", thinking: "low",
   });
-  return { ...web, created, call, dispatch, modelInputs };
+  return { ...web, created, call, dispatch, modelInputs, modelTools };
 }
+
+it("automatically places computer tasks by eligible node and recent use while keeping Alter dispatch separate", async () => {
+  const web = await fixture();
+  const dispatch = (brief: string, runner: object) => web.call("dispatch_task", { brief, runner });
+  await web.call("dispatch_task", { brief: "Alter 任务", context: "fresh", permission: "restricted" });
+  expect((await web.state()).tasks.find(t => t.brief === "Alter 任务")?.runner).toBeUndefined();
+  const before = web.modelTools[0];
+  const laptop = await socket(web, web.created.token);
+  await laptop.hello([], { harnesses: [...device.harnesses, { id: "pi", available: true }] });
+  const desktop = (await web.app.nodes.create("Desktop"))!;
+  const mac = await socket(web, desktop.token);
+  await mac.hello([], { nodeId: randomUUID(), harnesses: [
+    { id: "pi", available: true }, { id: "opencode", available: true }, { id: "claude-code", available: true },
+  ] });
+
+  await dispatch("名称平手", {});
+  expect(await mac.take("task.start")).toMatchObject({ brief: "名称平手", harness: "claude-code" });
+  expect(web.modelTools.at(-1)).toEqual(before);
+  await dispatch("指定电脑", { node: "laptop" });
+  expect(await laptop.take("task.start")).toMatchObject({ brief: "指定电脑", harness: "codex" });
+  await dispatch("平手取最近", {});
+  expect(await laptop.take("task.start")).toMatchObject({ brief: "平手取最近", harness: "codex" });
+  await dispatch("仅指定代理", { harness: "opencode" });
+  expect(await mac.take("task.start")).toMatchObject({ brief: "仅指定代理", harness: "opencode" });
+  await dispatch("继续增加使用次数", { node: web.created.id, harness: "dsh" });
+  await laptop.take("task.start");
+  await dispatch("近期更常用的代理", { node: web.created.id, harness: "dsh" });
+  await laptop.take("task.start");
+  await dispatch("按频次选位置", {});
+  expect(await laptop.take("task.start")).toMatchObject({ brief: "按频次选位置", harness: "dsh" });
+  await web.app.main.commit(async tx => {
+    const { byId } = await tx.doc(Tasks, web.app.main.id);
+    for (const task of Object.values(byId)) if (task.runner?.node === web.created.id) task.createdAt -= 31 * 86_400_000;
+  }, context);
+  await dispatch("超过三十天不计", {});
+  expect(await mac.take("task.start")).toMatchObject({ brief: "超过三十天不计", harness: "opencode" });
+
+  await laptop.close();
+  await mac.close();
+  await dispatch("离线排队", {});
+  const state = await web.state();
+  const queued = state.tasks.find(t => t.brief === "离线排队")!;
+  expect(queued).toMatchObject({ status: "queued", runner: { node: desktop.id, harness: "opencode", reason: "按最常用离线电脑选择" } });
+  expect(state.timeline.find(i => i.taskId === queued.taskId && i.tool === "dispatch_task")).toMatchObject({ runner: queued.runner });
+  expect(web.modelInputs.some(input => input.includes("已排队，电脑上线后开始。Desktop / opencode，按最常用离线电脑选择"))).toBe(true);
+  expect(web.modelInputs.some(input => input.includes("laptop / dsh，按最常用在线电脑选择"))).toBe(true);
+}, 20_000);
+
+it("returns a clear alternative when runner requests a computer and none are paired", async () => {
+  const web = await fixture();
+  await web.app.nodes.revoke(web.created.id);
+  await web.call("dispatch_task", { brief: "修改项目", runner: {} });
+  expect((await web.state()).tasks).toEqual([]);
+  expect(web.modelInputs.some(input => input.includes("还没有连接任何电脑，无法派到电脑上；可以不带 runner 在 Alter 里做"))).toBe(true);
+});
 
 it("authenticates the instance token separately from browser login, binds the device and revokes live connections", async () => {
   vi.stubEnv("ALTER_USER_ID", "roommate");
