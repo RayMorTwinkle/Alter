@@ -1,5 +1,7 @@
-// Bundles the Electron main and preload scripts, plus the single-file node the helper runs.
+// Bundles the Electron scripts and stages the helper and npm runtime.
 import { execFileSync } from "node:child_process";
+import { cpSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "rolldown";
@@ -16,3 +18,7 @@ for (const name of ["main", "preload"]) {
   });
 }
 execFileSync(process.execPath, [join(here, "../node/build.mjs"), dist], { stdio: "inherit" });
+const npmSource = dirname(createRequire(import.meta.url).resolve("npm/package.json"));
+const npmDist = join(dist, "npm");
+rmSync(npmDist, { recursive: true, force: true });
+cpSync(npmSource, npmDist, { recursive: true, verbatimSymlinks: true });

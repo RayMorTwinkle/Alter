@@ -7,11 +7,21 @@ Alter 的 Mac App（Electron）。窗口加载网关上的同一套网页前端�
 - **保活与自启**：`KeepAlive.SuccessfulExit=false`，被杀或崩溃会被拉起，正常退出不拉起；`RunAtLoad` 对应开机自启。两项保存在配置目录的 `desktop.json`，每次启动重写 plist，App 移动或更新后仍指向当前二进制。
 - **网页桥接**：preload 暴露 `window.alterDesktop`，仅接受来自所配置网关 origin 的调用。
 
+## 代理检测与安装
+
+`window.alterDesktop.harnesses` 提供 `list()`、`install(id)` 和 `onProgress(callback)`。列表沿用节点的检测逻辑，优先使用已配置的代理路径，再查找 App 工具目录、登录 shell 的 PATH 和受支持的桌面应用内置 CLI。检测到可执行文件时会在 5 秒内尝试读取版本，读取失败时版本为 `null`。
+
+App 可安装 Claude Code、Codex 和 OpenCode 的 npm `latest` 版本。DeepSeek Harness 支持检测，需要手动安装。npm 将工具装到 `~/Library/Application Support/Alter/tools`，App 在每次启动时重写 `tools/bin/node`，让 CLI 通过 Electron 内置的 Node 运行。helper 优先搜索 `tools/bin`。
+
+安装使用共享目录，按请求顺序执行，同一代理的重复请求会被拒绝。`onProgress` 逐行收到 npm 的输出，返回的函数可取消订阅。确认新 CLI 可运行后，App 会重启已配对的 helper，让节点重新探测并上报，重启会打断运行中的节点任务。安装或重启失败时，`install` 会拒绝并返回中文原因。
+
 ## 开发
 
 ```sh
 pnpm -C packages/desktop dev
 ```
+
+`pnpm -C packages/desktop build` 把固定版本的 npm 复制到 `dist/npm/`。打包时将整个 `dist/npm/` 目录复制到 `Alter.app/Contents/Resources/npm/`，与 `Resources/alter-node.mjs` 放在一起，并保留 Electron 的 `RunAsNode` fuse。开发版从 `dist/` 读取这两项资源。
 
 环境变量：`ALTER_DESKTOP_SERVER`（默认 `https://alter.raymor.top`）、`ALTER_NODE_HOME`（独立配置目录）、`ALTER_DESKTOP_LABEL`（独立 LaunchAgent 标签）。不要在开发时用默认标签，否则会替换本机正在使用的节点。
 

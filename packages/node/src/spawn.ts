@@ -1,8 +1,9 @@
+/// <reference path="./cross-spawn.d.ts" />
 import { constants, accessSync, statSync } from "node:fs";
 import { execFile, type ChildProcessWithoutNullStreams } from "node:child_process";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { promisify } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 import type { Harness, HarnessId } from "@alter/node-protocol";
 import crossSpawn from "cross-spawn";
 
@@ -49,22 +50,27 @@ export async function killTree(child: ChildProcessWithoutNullStreams, interrupt?
   }
 }
 
-function version(file: string, signal?: AbortSignal) {
+export function parseHarnessVersion(output: string) {
+  return stripVTControlCharacters(output).match(/\bv?(\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?)/i)?.[1];
+}
+
+export function probeHarnessVersion(file: string, env = process.env, signal?: AbortSignal) {
   signal?.throwIfAborted();
-  const child = spawnTree(file, ["--version"]);
+  const child = spawnTree(file, ["--version"], undefined, env);
+  child.stdin.end();
   return new Promise<string>((resolve, reject) => {
-    let output = "";
+    let stdout = "", stderr = "";
     const abort = () => { void killTree(child).catch(() => {}); reject(new Error("版本探测已取消或超时")); };
     const timer = setTimeout(abort, 5000);
     signal?.addEventListener("abort", abort, { once: true });
     const cleanup = () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); };
-    child.stdout.setEncoding("utf8").on("data", s => { output = (output + s).slice(-2048); });
-    child.stderr.resume();
+    child.stdout.setEncoding("utf8").on("data", s => { stdout = (stdout + s).slice(-2048); });
+    child.stderr.setEncoding("utf8").on("data", s => { stderr = (stderr + s).slice(-2048); });
     child.on("error", err => { cleanup(); reject(err); });
     child.on("close", code => {
       cleanup();
-      const match = output.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/);
-      if (code === 0 && match) resolve(match[0]); else reject(new Error("无法读取版本"));
+      const version = parseHarnessVersion(stdout) ?? parseHarnessVersion(stderr);
+      if (code === 0 && version) resolve(version); else reject(new Error("无法读取版本"));
     });
   });
 }
@@ -123,8 +129,8 @@ export async function detectHarnesses(env = process.env, signal?: AbortSignal,
     for (const file of executable ? [] : await desktop(id, env)) if ((executable = existingFile(file))) break;
     if (!executable) return { id, available: false, detail: "未安装 " + command };
     try {
-      const v = await version(executable, signal);
+      const v = await probeHarnessVersion(executable, env, signal);
       return { id, version: v, executable, available: true, sessions: true };
-    } catch { return { id, available: false, detail: command + " 版本探测失败" }; }
+    } catch { return { id, executable, available: false, detail: command + " 版本探测失败" }; }
   }));
 }
