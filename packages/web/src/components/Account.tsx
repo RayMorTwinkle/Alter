@@ -29,31 +29,19 @@ export function PairingCode() {
   );
 }
 
-// Where this account's Brain runs. Switching to local happens in the Mac app; switching back can happen anywhere,
-// so a lost or offline local Brain never locks the account out.
 function BrainPlace({ user }: { user: GatewayUser }) {
   const t = useT().gw.brain;
   const [brain, setBrain] = useState<BrainLocation>(user.brain ?? { location: "cloud", online: true });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   useEffect(() => { gatewayApi.me().then(me => me.brain && setBrain(me.brain), () => {}); }, []);
-  async function toCloud() {
-    if (!confirm(t.toCloudConfirm)) return;
-    setBusy(true);
-    setError("");
-    try { await gatewayApi.brainToCloud(); location.reload(); }
-    catch (err) { setError((err as Error).message); setBusy(false); }
-  }
   const local = brain.location === "local";
   return (
     <div className="brain-place">
       <div className="model-source">
-        <b>{local ? t.local : t.cloud}{local && <span className={`brain-state ${brain.online ? "on" : "off"}`}>{brain.online ? t.online : t.offline}</span>}</b>
-        <small>{local ? (brain.online ? t.localHint : t.offlineHint) : t.cloudHint}</small>
+        <b>{t[brain.location]}{local && <span className={`brain-state ${brain.online ? "on" : "off"}`}>{brain.online ? t.online : t.offline}</span>}</b>
+        <small>{brain.location === "none" ? t.setupHint : local ? (brain.online ? t.localHint : t.offlineHint) : t.cloudHint}</small>
       </div>
-      {!local && <p className="settings-hint">{user.role === "admin" ? t.adminHint : t.toLocalHint}</p>}
-      {error && <p className="form-error">{error}</p>}
-      {local && <button className="text-btn" disabled={busy} onClick={() => void toCloud()}>{t.toCloud}</button>}
+      {brain.location === "cloud" && <p className="settings-hint">{user.role === "admin" ? t.adminHint : t.toLocalHint}</p>}
+      {local && <p className="settings-hint">{t.cloudUnavailable}</p>}
     </div>
   );
 }

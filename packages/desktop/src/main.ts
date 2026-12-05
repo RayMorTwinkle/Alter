@@ -1,10 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { parseNodeToken } from "../../node-protocol/src/index.ts";
 import { atomicWrite, configDir, loadConfig, pair, saveConfig, unpair } from "../../node/src/config.ts";
-import { brainStatus, disableBrain, enableBrain, loadBrain } from "../../node/src/brain.ts";
+import { brainStatus, disableBrain, enableBrain, hasPendingBrain, loadBrain } from "../../node/src/brain.ts";
 import { initializeLoginPath, prependSearchPath } from "@alter/task-workspace/login-path";
 import { installHarness, installPiOnStartup, listHarnesses, writeNodeShim } from "./harnesses.ts";
 import { defaultLabel, loadOptions, loadPendingRoots, nodeState, savePendingRoots, setRoots, startNode, stopNode, trayStatus,
@@ -51,19 +52,27 @@ function helper(): Helper {
     searchPath: prependSearchPath(pathPrefix), pathPrefix, serviceDir: isolated ? dir : undefined };
 }
 
-async function gateway(route: string, body: unknown) {
+async function gateway(route: string, body?: unknown, signal = AbortSignal.timeout(45_000)) {
   const res = await net.fetch(new URL(route, server()).href, {
-    method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    credentials: "include", signal,
+    ...(body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
     ...(developmentLogin ? { redirect: "error" } : {}),
+  }).catch(error => {
+    throw new Error(signal.aborted ? "连接 Alter 网关超时" : "无法连接 Alter 网关，请检查网络", { cause: error });
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `请求失败（${res.status}）`);
+  if (!res.ok) throw new Error(data.error === "Brain offline" ? "你的 Mac 不在线，请先打开那台 Mac 上的 Alter" : data.error || `请求失败（${res.status}）`);
   return data;
 }
 
-// Both sign-in paths end here: the gateway issues a node token for this computer and sets the web session cookie.
-async function claim(code: string) {
+type GatewayAccount = { id: string; brain?: { location: "none" | "cloud" | "local"; online: boolean } };
+async function account(signal = AbortSignal.timeout(10_000)): Promise<GatewayAccount> {
+  return gateway("/gateway/me", undefined, signal);
+}
+
+async function claim(code: string): Promise<boolean | void> {
   const result = await gateway("/gateway/device/pair", { code, name: computer });
+  if (!result.nodeToken) return finishSignIn(await account());
   const existing = storedConfig();
   const roots = existing?.roots.length ? undefined : loadPendingRoots(dir) ?? [homedir()];
   pair(dir, result.server || server(), result.nodeToken, result.name || computer, roots);
@@ -81,12 +90,47 @@ function ensurePi() {
   });
 }
 
-let pairing: Promise<void> | undefined;
+let pairing: Promise<boolean | void> | undefined;
 let changingBrain: Promise<void> | undefined;
+async function waitForBrain(id: string) {
+  const signal = AbortSignal.timeout(60_000);
+  try {
+    for (;;) {
+      const user = await account(signal);
+      if (user.id !== id) throw new Error("登录账号已变化");
+      if (user.brain?.location === "local" && user.brain.online) return true;
+      await delay(500, undefined, { signal });
+    }
+  } catch (error) {
+    if (signal.aborted) throw new Error("本地 Brain 尚未连上中转，请检查网络后重试");
+    throw error;
+  }
+}
+
+async function finishSignIn(user: GatewayAccount): Promise<boolean | void> {
+  const config = paired();
+  if (!config && (user.brain?.location === "none" || hasPendingBrain(dir, new URL(server()).origin, user.id))) {
+    try {
+      const { code } = await gateway("/gateway/pairing-codes", { purpose: "brain" });
+      await activateBrain(code, user.id);
+      return await waitForBrain(user.id);
+    } catch (error) {
+      throw new Error(`启用本地 Brain 失败：${(error as Error).message}`);
+    }
+  }
+  if (config) {
+    if (user.brain?.location === "none") throw new Error("这台 Mac 已配对，请先解除原配对再启用本地 Brain");
+    await startNode(helper(), loadOptions(dir));
+    if (user.brain?.online === false && loadBrain(dir)?.userId === user.id) return waitForBrain(user.id);
+    return;
+  }
+  const { code } = await gateway("/gateway/pairing-codes", {});
+  return claim(code);
+}
+
 async function ensureNode() {
   if (changingBrain) return changingBrain;
-  if (paired()) return startNode(helper(), loadOptions(dir));
-  pairing ??= gateway("/gateway/pairing-codes", {}).then(({ code }) => claim(code)).finally(() => { pairing = undefined; });
+  pairing ??= account().then(finishSignIn).finally(() => { pairing = undefined; });
   return pairing;
 }
 
@@ -95,7 +139,7 @@ async function signInForDevelopment({ username, passwordFile }: NonNullable<Retu
   const password = readFileSync(passwordFile, "utf8").trimEnd();
   const user = await gateway("/gateway/login", { username, password });
   const config = paired();
-  if (config && (config.server !== new URL(server()).origin || parseNodeToken(config.token)?.userId !== user.id)) {
+  if (config && ((loadBrain(dir)?.server ?? config.server) !== new URL(server()).origin || parseNodeToken(config.token)?.userId !== user.id)) {
     await stopNode(label);
     unpair(dir);
   }
@@ -122,30 +166,37 @@ function changeBrain(work: () => Promise<void>) {
   return changingBrain;
 }
 
+async function activateBrain(code: string, userId?: string) {
+  const origin = server(), original = paired();
+  if (original && loadBrain(dir)) throw new Error("这台电脑已启用本地 Brain");
+  const sessionFile = path.join(dir, "session");
+  const savedSession = existsSync(sessionFile) ? readFileSync(sessionFile, "utf8") : undefined;
+  await stopNode(label);
+  try {
+    unpair(dir);
+    await enableBrain(dir, { server: origin, code, name: original?.name ?? computer, electron: true, userId,
+      roots: original?.roots.length ? undefined : loadPendingRoots(dir) ?? [homedir()] });
+  } catch (error) {
+    if (original) {
+      saveConfig(dir, original);
+      if (savedSession !== undefined) atomicWrite(sessionFile, savedSession, true);
+      await startNode(helper(), loadOptions(dir), true).catch(() => {});
+    }
+    throw error;
+  }
+  rmSync(path.join(dir, "desktop-roots.json"), { force: true });
+  await startNode(helper(), loadOptions(dir), true);
+}
+
 function bridge(updates: ReturnType<typeof createUpdater>) {
   handle("desktop:brain-status", () => brainStatus(dir));
   handle("desktop:brain-enable", (_event, code: unknown) => {
     if (typeof code !== "string" || !code.trim()) throw new Error("请输入配对码");
     return changeBrain(async () => {
       await pairing;
-      if (loadBrain(dir)) throw new Error("这台电脑已启用本地 Brain");
-      const origin = server(), original = paired();
-      const sessionFile = path.join(dir, "session");
-      const savedSession = existsSync(sessionFile) ? readFileSync(sessionFile, "utf8") : undefined;
-      await stopNode(label);
-      try {
-        unpair(dir);
-        await enableBrain(dir, { server: origin, code: code.trim(), name: original?.name ?? computer, electron: true,
-          roots: original?.roots.length ? undefined : loadPendingRoots(dir) ?? [homedir()] });
-      } catch (error) {
-        if (original) {
-          saveConfig(dir, original);
-          if (savedSession !== undefined) atomicWrite(sessionFile, savedSession, true);
-          await startNode(helper(), loadOptions(dir), true).catch(() => {});
-        }
-        throw error;
-      }
-      await startNode(helper(), loadOptions(dir), true);
+      await activateBrain(code.trim());
+      const brain = loadBrain(dir);
+      if (brain) await waitForBrain(brain.userId);
     });
   });
   handle("desktop:brain-disable", (_event, discardLocal: unknown) => {
@@ -167,7 +218,7 @@ function bridge(updates: ReturnType<typeof createUpdater>) {
     if (changingBrain) throw new Error("Brain 正在迁移，请稍后重试");
     if (typeof code !== "string" || !code.trim()) throw new Error("请输入配对码");
     pairing ??= claim(code.trim().toUpperCase()).finally(() => { pairing = undefined; });
-    await pairing;
+    return pairing;
   });
   handle("desktop:node-status", async () => {
     const config = paired();
@@ -268,7 +319,11 @@ function open(devUser?: string) {
   win.webContents.on("will-navigate", (event, url) => {
     if (URL.parse(url)?.origin !== origin) { event.preventDefault(); void shell.openExternal(url); }
   });
-  void win.loadURL(new URL("/app", server()).href).then(() => {
+  void account().catch(() => undefined).then(user => {
+    if (win.isDestroyed()) return;
+    const route = user?.brain?.online === false ? "/gateway/desktop/app" : "/app";
+    return win.loadURL(new URL(route, origin).href);
+  }).then(() => {
     if (developmentLogin) win.showInactive();
     if (devUser) atomicWrite(devUserFile, devUser + "\n", true);
   }).catch(error => {

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>本地 Brain 不在线 · Alter</title>
+<title>{{brain-title}} · Alter</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
   :root {
@@ -22,43 +22,37 @@
   h1 { font-size: 22px; font-weight: 650; margin: 0 0 12px; }
   p { margin: 0 0 12px; color: var(--muted); }
   .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
-  button { font: inherit; font-size: 15px; border-radius: 8px; padding: 8px 16px; cursor: pointer; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
-  button.primary { background: var(--ink); color: var(--on-ink); border-color: var(--ink); }
+  button, .actions a { font: inherit; font-size: 15px; border-radius: 8px; padding: 8px 16px; cursor: pointer; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+  .actions a { text-decoration: none; }
+  .primary { background: var(--ink); color: var(--on-ink); border-color: var(--ink); }
   button:disabled { opacity: .5; cursor: default; }
-  details { margin-top: 28px; border-top: 1px solid var(--line); padding-top: 16px; }
-  summary { cursor: pointer; color: var(--muted); font-size: 14px; }
   .error { color: var(--accent); font-size: 14px; margin-top: 12px; }
 </style>
 </head>
 <body>
 <main>
-  <h1><span class="dot" aria-hidden="true"></span>本地 Brain 不在线</h1>
-  <p>这个账号的 Brain 运行在你自己的电脑上，那台电脑现在没开、睡着了或没联网。</p>
-  <p>打开那台电脑上的 Alter，连上网后刷新这页即可。</p>
+  <h1><span class="dot" aria-hidden="true"></span>{{brain-title}}</h1>
+  <p>{{brain-hint}}</p>
   <div class="actions">
-    <button class="primary" onclick="location.reload()">刷新</button>
+    <a class="primary" href="/gateway/desktop/download/dmg">下载 Mac App</a>
+    <button onclick="location.reload()">刷新</button>
     <button onclick="logout()">退出登录</button>
   </div>
-  <details>
-    <summary>那台电脑用不了了？</summary>
-    <p style="margin-top:12px">可以改回云端运行。会使用切到本地之前留在服务器上的那份数据，之后在本地的新对话不会带回来。</p>
-    <button id="cloud" onclick="toCloud()">改回云端</button>
-    <p class="error" id="error" hidden></p>
-  </details>
+  <p class="error" id="error" hidden></p>
 </main>
 <script>
   async function post(path) {
     const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", credentials: "same-origin" });
     if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `请求失败（${res.status}）`);
   }
-  async function toCloud() {
-    if (!confirm("改回云端，使用服务器上那份旧数据？")) return;
-    const button = document.getElementById("cloud"), error = document.getElementById("error");
-    button.disabled = true; error.hidden = true;
-    try { await post("/gateway/brain/cloud"); location.href = "/app"; }
-    catch (e) { error.textContent = e.message; error.hidden = false; button.disabled = false; }
+  async function logout() {
+    try { await post("/gateway/logout"); location.replace("/"); }
+    catch (error) {
+      const message = document.getElementById("error");
+      message.textContent = error.message;
+      message.hidden = false;
+    }
   }
-  async function logout() { await post("/gateway/logout").catch(() => {}); location.href = "/"; }
 </script>
 </body>
 </html>

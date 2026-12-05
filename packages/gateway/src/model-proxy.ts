@@ -104,7 +104,7 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
     const instance = /^instance\.([\w-]+)\.([\w-]{43})$/.exec(token);
     if (instance) {
       const user = accounts.find(instance[1]!);
-      if (!user || user.disabled || user.port === null || user.brain === "local" ||
+      if (!user || user.disabled || user.port === null || user.brain !== "cloud" ||
           !timingSafeEqual(Buffer.from(token), Buffer.from(instanceModelToken(secret, user.id)))) throw unauthorized;
       return { user, source: "instance" };
     }

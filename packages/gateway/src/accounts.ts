@@ -13,16 +13,16 @@ const pairingAlphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const pairingPattern = new RegExp("^[" + pairingAlphabet + "]{4}-?[" + pairingAlphabet + "]{4}$");
 type PairingPurpose = "node" | "brain";
 export const adminBrainError = "管理员 Brain 只能在服务器上运行";
-export const localBrainConflict = "这个账号已经有本地 Brain，请先改回云端";
+export const localBrainConflict = "这个账号已经有本地 Brain";
 export function requireBrainUser(user: User) {
-  if (user.port === null || user.role === "admin") throw new HttpError(403, adminBrainError);
+  if (user.role === "admin") throw new HttpError(403, adminBrainError);
 }
 
 const pairingLifetime = 10 * 60_000;
 
 export type User = {
   id: string; username: string; role: "admin" | "user"; disabled: boolean;
-  createdAt: number; lastLoginAt: number | null; port: number | null; tokenQuota: number | null; brain: "cloud" | "local";
+  createdAt: number; lastLoginAt: number | null; port: number | null; tokenQuota: number | null; brain: "none" | "cloud" | "local";
 };
 export type ModelSource = "node" | "instance" | "brain";
 export type TokenUsage = { inputTokens: number; outputTokens: number };
@@ -95,10 +95,19 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         db.exec("ALTER TABLE users ADD COLUMN tokenQuota INTEGER CHECK(tokenQuota >= 0)");
       }
       if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='brain'").get()) db.exec(`
-        ALTER TABLE users ADD COLUMN brain TEXT NOT NULL DEFAULT 'cloud' CHECK(brain IN ('cloud','local'));
+        ALTER TABLE users ADD COLUMN brain TEXT NOT NULL DEFAULT 'cloud' CHECK(brain IN ('none','cloud','local'));
         ALTER TABLE users ADD COLUMN brainTokenHash TEXT;
         ALTER TABLE users ADD COLUMN brainTrust TEXT;
       `);
+      if (!String(db.prepare("SELECT sql FROM sqlite_schema WHERE name='users'").get()?.sql).includes("'none'")) db.exec(`
+        ALTER TABLE users RENAME COLUMN brain TO oldBrain;
+        ALTER TABLE users ADD COLUMN brain TEXT NOT NULL DEFAULT 'cloud' CHECK(brain IN ('none','cloud','local'));
+        UPDATE users SET brain=oldBrain;
+        ALTER TABLE users DROP COLUMN oldBrain;
+      `);
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='brainPrevious'").get()) {
+        db.exec("ALTER TABLE users ADD COLUMN brainPrevious TEXT CHECK(brainPrevious IN ('none','cloud'))");
+      }
       if (!db.prepare("SELECT 1 FROM pragma_table_info('pairingCodes') WHERE name='purpose'").get()) {
         db.exec("ALTER TABLE pairingCodes ADD COLUMN purpose TEXT NOT NULL DEFAULT 'node'");
       }
@@ -152,6 +161,13 @@ export async function openAccounts(path: string, basePort: number, adminName: st
     return { user: find(id)!, token };
   }
   function inviteView(row: Record<string, unknown>) { return { ...row, revoked: !!row.revoked } as Invite; }
+  function nextPort() {
+    const last = db.prepare("SELECT MAX(port) AS port FROM users").get()!;
+    let port = Math.max(basePort, Number(last.port) + 1);
+    while (reservedPorts.includes(port)) port++;
+    if (port > 65535) throw new HttpError(409, "No instance ports left");
+    return port;
+  }
   return {
     find, checkAdmin, sessionUser, close: () => db.close(),
     users: () => db.prepare("SELECT " + fields + " FROM users ORDER BY createdAt").all().map(user),
@@ -199,12 +215,8 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         checkInvite(invite);
         if (db.prepare("SELECT 1 FROM users WHERE username=?").get(username)) throw new HttpError(409, "Username already taken");
         const id = random(9), now = Date.now();
-        const last = db.prepare("SELECT MAX(port) AS port FROM users").get()!;
-        let port = Math.max(basePort, Number(last.port) + 1);
-        while (reservedPorts.includes(port)) port++;
-        if (port > 65535) throw new HttpError(409, "No instance ports left");
-        db.prepare("INSERT INTO users(id,username,passwordHash,role,createdAt,port,tokenQuota) VALUES(?,?,?,'user',?,?,?)")
-          .run(id, username, passwordHash, now, port, newUserQuota);
+        db.prepare("INSERT INTO users(id,username,passwordHash,role,createdAt,tokenQuota,brain) VALUES(?,?,?,'user',?,?,'none')")
+          .run(id, username, passwordHash, now, newUserQuota);
         db.prepare("UPDATE invites SET usedBy=?,usedAt=?,uses=uses+1 WHERE code=?").run(id, now, invite);
         return find(id)!;
       });
@@ -236,10 +248,16 @@ export async function openAccounts(path: string, basePort: number, adminName: st
       if (!owner || owner.disabled) throw new HttpError(401, "User unavailable");
       requireBrainUser(owner);
       if (owner.brain === "local") throw new HttpError(409, localBrainConflict);
-      db.prepare("UPDATE users SET brain='local',brainTokenHash=?,brainTrust=? WHERE id=?").run(digest(token), encryptedTrust, id);
+      db.prepare("UPDATE users SET brainPrevious=brain,brain='local',brainTokenHash=?,brainTrust=? WHERE id=?")
+        .run(digest(token), encryptedTrust, id);
     },
-    setCloudBrain(id: string) {
-      db.prepare("UPDATE users SET brain='cloud',brainTokenHash=NULL,brainTrust=NULL WHERE id=?").run(id);
+    finishBrainSetup(id: string) {
+      db.prepare("UPDATE users SET brainPrevious=NULL WHERE id=? AND brainPrevious IS NOT NULL").run(id);
+    },
+    cancelBrainSetup(id: string) {
+      const result = db.prepare(`UPDATE users SET brain=brainPrevious,brainPrevious=NULL,brainTokenHash=NULL,brainTrust=NULL
+        WHERE id=? AND brainPrevious IS NOT NULL`).run(id);
+      if (!result.changes) throw new HttpError(409, "Brain 已完成设置");
     },
     issuePairingCode(token: string, purpose: PairingPurpose = "node") {
       return transaction(() => {
@@ -281,11 +299,14 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         checkAdmin(token);
         const target = find(id);
         if (!target) throw new HttpError(404, "Unknown user");
-        if (target.port === null && (input.role === "user" || input.disabled)) throw new HttpError(409, "Primary administrator must stay active");
-        if (target.brain === "local" && input.role === "admin") throw new HttpError(409, "请先将本地 Brain 改回云端");
-        db.prepare("UPDATE users SET role=?,disabled=?,passwordHash=COALESCE(?,passwordHash),tokenQuota=? WHERE id=?")
+        if (target.port === null && target.role === "admin" && (input.role === "user" || input.disabled)) {
+          throw new HttpError(409, "Primary administrator must stay active");
+        }
+        if (target.brain === "local" && input.role === "admin") throw new HttpError(409, "运行本地 Brain 的账号无法晋升为管理员");
+        const promote = target.brain === "none" && input.role === "admin";
+        db.prepare("UPDATE users SET role=?,disabled=?,passwordHash=COALESCE(?,passwordHash),tokenQuota=?,port=?,brain=? WHERE id=?")
           .run(String(input.role ?? target.role), Number(input.disabled ?? target.disabled), passwordHash,
-            quota === undefined ? target.tokenQuota : quota, id);
+            quota === undefined ? target.tokenQuota : quota, promote ? nextPort() : target.port, promote ? "cloud" : target.brain, id);
         if ("role" in input || "disabled" in input || "password" in input) {
           db.prepare("DELETE FROM sessions WHERE userId=?").run(id);
           db.prepare("UPDATE pairingCodes SET used=1 WHERE userId=? AND used=0").run(id);

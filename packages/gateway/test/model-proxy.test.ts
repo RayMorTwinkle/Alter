@@ -69,6 +69,10 @@ async function fixture(options: {
   cleanups.push(accounts.close);
   const admin = await accounts.login("admin", "password");
   await accounts.register({ username: "roommate", password: "password", invite: accounts.invite(admin.user.id).code });
+  {
+    using db = new DatabaseSync(path);
+    db.prepare("UPDATE users SET brain='cloud',port=4700 WHERE username=?").run("roommate");
+  }
   const member = await accounts.login("roommate", "password");
   const web = gatewayServer(accounts, manageInstances({ adminPort, gatewayPort: 4300, env, secret, usersDir: dir }),
     { env, secret, now: () => now, ownFetch: options.ownFetch });
@@ -292,6 +296,6 @@ test("uses the plan quota and records usage for authenticated Brain credentials"
     expect(db.prepare("SELECT source, requests, inputTokens, outputTokens FROM modelUsage").get())
       .toEqual({ source: "brain", requests: 1, inputTokens: 2, outputTokens: 3 });
   }
-  f.accounts.setCloudBrain(f.member.user.id);
+  f.accounts.cancelBrainSetup(f.member.user.id);
   expect((await f.models(token)).status).toBe(401);
 });

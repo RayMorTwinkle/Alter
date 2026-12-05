@@ -1,6 +1,6 @@
 # 多用户网关
 
-网关负责登录、邀请码和实例路由。初始管理员沿用已有的 Alter 数据和正式实例。通过邀请码注册的账号各有一个进程，一个 SQLite 业务库和一个固定端口。设计背景见 [ADR-0026](../adr/0026-gateway-and-nodes.md)。
+网关负责账号、邀请码、设备配对、中转和模型代理。初始管理员沿用服务器上的正式实例和已有数据。新注册的普通账号处于「未设置」，在 Mac App 首次登录后启用本地 Brain。已有云端账号继续使用原实例、端口和数据。见 [ADR-0034](../adr/0034-local-brain-first.md)。
 
 ## 在 SM 部署
 
@@ -30,12 +30,12 @@ node packages/gateway/src/main.ts
 | `ALTER_ADMIN_USERNAME` | `admin` | 初始管理员用户名，使用与注册相同的用户名格式 |
 | `ALTER_WEB_PASSWORD` | 首次初始化必填 | 用于创建网关初始账号。此后网关密码保存在账号库内，正式实例直连的密码仍从环境读取 |
 | `ALTER_GATEWAY_SECRET` | 自动生成 | 网关与正式实例共享的密钥。显式配置时，两进程须使用相同值 |
-| `ALTER_INSTANCE_BASE_PORT` | `4400` | 新用户端口从此处递增，跳过网关和正式实例的端口。已有分配保存在账号库中 |
+| `ALTER_INSTANCE_BASE_PORT` | `4400` | 晋升未设置 Brain 的账号时，从此处为该管理员分配受管实例端口，跳过网关和正式实例的端口。普通用户注册不占用端口 |
 | `ALTER_DEFAULT_TOKEN_QUOTA` | 10,000,000 token | 新注册普通账号的月度套餐额度，接受非负整数。空字符串或 `unlimited` 表示不限。已有账号保留原额度，管理员免限额 |
 | `ALTER_FAKE_IP_RANGES` | 空 | 本机代理的 fake-ip 网段（逗号分隔的 CIDR，如 `198.18.0.0/15,fdfe:dcba:9876::/64`）。用户托管的模型地址解析到这些网段时仍视为公网；直接写这些 IP 仍会被拒绝 |
 | `ALTER_TZ` | `Asia/Shanghai` | 模型用量按自然月统计时使用的时区 |
 
-每个用户的数据目录为网关数据目录的同级目录 `users/<userId>/`，默认是 `data/users/<userId>/`。备份时同时保存账号库、密钥文件和各实例的数据目录，以保持账号、会话、端口与业务数据的对应关系。
+已有受管实例的数据目录为网关数据目录的同级目录 `users/<userId>/`，默认是 `data/users/<userId>/`。备份时同时保存账号库、密钥文件和各实例的数据目录，以保持账号、会话、端口与业务数据的对应关系。
 
 ### launchd
 
@@ -53,18 +53,18 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 
 - 网关用随机盐和 scrypt 保存密码。会话令牌仅以 SHA-256 摘要写入 SQLite，有效期一年。Cookie 为 `alter_gw_<网关端口>`，属性为 `Path=/; HttpOnly; SameSite=Lax`。HTTPS 反代须覆盖 `X-Forwarded-Proto` 为 `https`，网关据此加上 `Secure`。
 - 登录限速独立统计用户名和来源 IP，每个滚动分钟各允许十次失败。达到任一上限返回 `429`。本机反代可通过覆盖 `X-Real-IP` 传入真实来源；网关忽略非回环对端提供的该头。退出会话会关闭该会话已有的代理连接。管理员修改账号会撤销其所有会话并关闭已有连接，停用还会结束受管实例。
-- 未登录访问网页时，网关提供 `packages/web/dist` 的静态文件和 SPA 回退，访问 `/api/*` 返回 JSON 错误。已登录的 HTTP、SSE 和 WebSocket 直接流式转发。网关剥离客户端携带的三个身份头，以及网关和实例的会话 Cookie，再向实例写入 `X-Alter-User`、`X-Alter-Username` 和 `X-Alter-Gateway-Secret`。
+- 未登录访问网页时，网关提供 `packages/web/dist` 的静态文件和 SPA 回退，访问 `/api/*` 返回 JSON 错误。Brain 在线时，已登录的 HTTP、SSE 和 WebSocket 直接流式转发。网关剥离客户端携带的三个身份头，以及网关和实例的会话 Cookie，再向实例写入 `X-Alter-User`、`X-Alter-Username` 和 `X-Alter-Gateway-Secret`。
 - 网关与正式实例优先使用环境密钥。未配置时，网关在数据目录生成权限为 `0600` 的 `secret`，正式实例按需读取同一路径，因此两者使用相同的 `ALTER_GATEWAY_DATA`。网关按用户 ID 从主密钥派生子实例密钥，各子实例只接收自己的值。
 - `ALTER_AUTH=gateway` 的实例对静态文件、API 和升级请求均校验本机 IPv4 回环对端与密钥。通过认证后，内置的 `/api/login` 和 `/api/logout` 返回 `404`。密码模式的正式实例同时接受本机网关密钥和原有密码会话。
-- 网关在首次登录或路由请求时拉起用户实例，继承模型链配置，设置 `ALTER_USER_ID`、独立的 `ALTER_DATA_DIR` 和 `ALTER_WEB_PORT`，监听 `127.0.0.1`。子进程完成插件启动后通过 IPC 报告就绪。短时间内连续退出会以 0.5、1、2 秒等间隔重试，上限 60 秒。运行超过一分钟后重置退避。空闲实例持续运行，网关退出会收回子进程。
+- 对已有云端账号，网关在首次登录或路由请求时拉起受管实例，继承模型链配置，设置 `ALTER_USER_ID`、独立的 `ALTER_DATA_DIR` 和 `ALTER_WEB_PORT`，监听 `127.0.0.1`。子进程完成插件启动后通过 IPC 报告就绪。短时间内连续退出会以 0.5、1、2 秒等间隔重试，上限 60 秒。运行超过一分钟后重置退避。空闲实例持续运行，网关退出会收回子进程。
 - 受管实例始终使用 `ALTER_ROLE=user`，浏览器固定使用本账号配对的在线节点。网关配置 `ALTER_BROWSER=off` 或 `local` 时，受管实例关闭浏览器。宿主机的飞书、CLI/MCP/HTTP 转接器、自写插件和服务管理接口返回 `403`。用户仍可配置自己的邮件和消息来源。子进程会清除继承的管理员邮箱与飞书配置。
-- 网关角色控制账号和邀请码管理。晋升账号保留其个人实例和数据；宿主机专属能力属于最初绑定的正式实例。初始管理员必须保持启用且保留 admin 角色。正式实例的生命周期仍由原服务管理。
+- 网关角色控制账号和邀请码管理。晋升已有云端账号时保留其个人实例和数据。晋升未设置 Brain 的账号时为其分配受管实例。本地 Brain 账号不能直接晋升。宿主机专属能力属于最初绑定的正式实例。初始管理员必须保持启用且保留 admin 角色。正式实例的生命周期仍由原服务管理。
 - `/api/node/connect` 的 WebSocket 升级使用 `Authorization: Bearer <userId>.<secret>`。网关按令牌里的用户 ID 找到启用账号，转发原始 Authorization、握手和后续双向数据。`admin.` 是外部正式实例的默认前缀，若未匹配账号 ID，则路由到 `port` 为 `null` 的管理员账号。实例负责验证节点密钥。实际节点握手依赖实例侧 #149；同一路径的 HTTP 请求也按节点令牌路由，缺少令牌时返回 `401`。见[节点协议](node-protocol.md)。
 
 ### 网页入口
 
-- `GET` 或 `HEAD /` 在无有效网关会话时优先提供 `packages/web/dist/site/index.html`，缺少官网文件时回退到 SPA。有有效会话时转发到用户实例。
-- `GET` 或 `HEAD /app` 加载 SPA。无有效会话时由网关提供登录入口，有有效会话时由用户实例提供应用入口。
+- `GET` 或 `HEAD /` 在无有效网关会话时优先提供 `packages/web/dist/site/index.html`，缺少官网文件时回退到 SPA。Brain 在线时转发到用户实例。
+- `GET` 或 `HEAD /app` 加载 SPA。无有效会话时由网关提供登录入口，Brain 在线时由用户实例提供应用入口。未设置或本地 Brain 离线时由网关返回对应的离线页。
 - 网关和实例的静态目录请求优先读取该目录下的 `index.html`。例如 `/site/` 可直接加载官网目录索引。缺少索引时沿用 SPA 回退。
 - `GET` 或 `HEAD /p/<slug>/…` 直接读取私密页面目录，无需登录。`slug` 仅允许 6 至 64 个小写英文字母、数字或连字符。目录请求读取本目录的 `index.html`，缺少文件或索引时返回纯文本 `404`。响应均带有 `X-Robots-Tag: noindex, nofollow` 和 `Cache-Control: no-store`。任何持有链接的人都可以访问。
 
@@ -75,26 +75,26 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 | 方法与路径 | 请求 | 成功响应 |
 | --- | --- | --- |
 | `POST /gateway/register` | `{ username, password, invite }` | `201`，返回身份。注册后调用登录获得会话 |
-| `POST /gateway/login` | `{ username, password }` | `200`，返回身份，设置 Cookie |
+| `POST /gateway/login` | `{ username, password }` | `200`，返回身份和 Brain 状态，设置 Cookie |
 | `POST /gateway/device/login` | `{ username, password, name }` | `200`，返回设备凭证，设置 Cookie |
 | `POST /gateway/pairing-codes` | 已登录，`{}` | `201`，返回 `{ code, expiresAt }` |
 | `POST /gateway/device/pair` | `{ code, name }` | `200`，返回设备凭证，设置 Cookie |
 | `POST /gateway/logout` | `{}` | `204`，清除 Cookie |
 | `GET /gateway/me` | 已登录 | `200`，返回 `{ id, username, role, brain: { location, online } }`。云端位置的 `online` 为 `true` |
-| `GET /gateway/admin/users` | 管理员 | 用户数组，含 `disabled, createdAt, lastLoginAt, port, tokenQuota, instance` |
+| `GET /gateway/admin/users` | 管理员 | 用户数组，含 `disabled, createdAt, lastLoginAt, port, tokenQuota, brain, instance` |
 | `PATCH /gateway/admin/users/:id` | `{ disabled?, role?, password?, tokenQuota? }` | 更新后的用户及实例状态。仅修改额度时保留现有会话 |
-| `POST /gateway/admin/users/:id/restart` | `{}` | `204`，受管实例已就绪。对正式实例、停用账号返回 `409` |
+| `POST /gateway/admin/users/:id/restart` | `{}` | `204`，受管实例已就绪。对正式实例、停用账号和没有云端实例的账号返回 `409` |
 | `GET /gateway/admin/invites` | 管理员 | 邀请码数组 |
 | `POST /gateway/admin/invites` | `{ days? }`，正整数，默认 7 | `201`，新邀请码记录 |
 | `DELETE /gateway/admin/invites/:code` | 管理员 | `204`，撤销邀请码并保留记录 |
 
 用户名区分大小写，限 3–20 位英文字母、数字或下划线。注册密码至少 8 位。注册与消费邀请码在同一 SQLite 事务内完成。重名返回 `409`，邀请码过期、撤销或已使用返回 `400`。管理接口未登录返回 `401`，普通账号返回 `403`。
 
-用户记录的 `port` 是持久化的分配值，正式实例为 `null`。展示端口请读 `instance.port`。`instance` 包含 `managed`、`port`、`rss`（字节，无法取得时为 `null`）和 `status`（`stopped | starting | running | backoff | stopping | unavailable`）。列表读取不会启动空闲实例。邀请码记录包含 `code, createdBy, createdAt, expiresAt, usedBy, usedAt, revoked`。
+用户记录的 `brain` 为 `none`（未设置）、`local`（本地）或 `cloud`（云端）。`port` 是持久化的云端端口，正式实例和没有分配云端端口的账号为 `null`。展示端口请读 `instance.port`。`instance` 包含 `managed`、`port`、`rss`（字节，无法取得时为 `null`）和 `status`（`stopped | starting | running | backoff | stopping | unavailable`）。列表读取不会启动空闲实例。邀请码记录包含 `code, createdBy, createdAt, expiresAt, usedBy, usedAt, revoked`。
 
 ### 设备配对
 
-两种设备入口都返回 `{ user, nodeToken, nodeId?, sessionToken, server }`。`user` 为 `{ id, username, role }`，`nodeId` 是 Brain 的节点记录 ID。`nodeToken` 用于节点连接。`sessionToken` 是普通网关会话，App 可以根据响应的 `Set-Cookie` 为内嵌网页设置会话。Cookie 名中的端口是网关监听端口。网关根据请求的 `Host` 和反代设置的 `X-Forwarded-Proto` 返回外部 `server` origin。
+两种设备入口都返回 `{ user, nodeToken?, nodeId?, sessionToken, server }`。账号未设置 Brain 时只建立网关会话，省略节点令牌和 ID，Mac App 随后启用本地 Brain。`user` 为 `{ id, username, role }`，`nodeId` 是 Brain 的节点记录 ID。`nodeToken` 用于节点连接。`sessionToken` 是普通网关会话，App 可以根据响应的 `Set-Cookie` 为内嵌网页设置会话。Cookie 名中的端口是网关监听端口。网关根据请求的 `Host` 和反代设置的 `X-Forwarded-Proto` 返回外部 `server` origin。
 
 配对码形如 `ABCD-EFGH`，有效期 10 分钟，输入时大小写和连字符均可忽略。网关只保存码的哈希，在同一 SQLite 事务中校验、消费并创建会话。过期、无效和已消费的码均返回 `400`。设备密码登录与网页登录共用限流，错误密码返回 `401`。兑换配对码独立按 IP 限流，每个滚动分钟允许十次失败，达到上限返回 `429`。
 
@@ -102,19 +102,24 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 
 ### 本地 Brain
 
-普通账号可把 Brain 搬到一台已安装 Alter 的电脑。管理员 Brain 始终运行在服务器。网关停止并等待受管进程退出后签发 `brain.<userId>.<secret>`，账号库保存摘要和经 AES-256-GCM 加密的账号专用信任密钥。用户电脑在回环端口运行 Brain，主动建立到网关的 WebSocket。网关通过中转代理原有 HTTP、SSE 和 WebSocket，请求由本地 Brain 按回环地址和信任头鉴权。中转离线时，网页和节点升级请求收到 `503`，响应正文为「本地 Brain 不在线：请打开那台电脑上的 Alter」。管理员用户列表的 `brain` 字段显示账号位置。
+新注册的普通账号没有 Brain 和受管实例。未配对的 Mac 登录后，App 领取 Brain 配对码、下载运行包并启动本地 Brain，再把这台 Mac 配对为节点。首次中转上线后，窗口加载应用页。设置失败时可在「电脑 → 这台 Mac」重试。账号已有本地 Brain 时，后续电脑作为普通节点配对。已有云端 Brain 的普通账号仍可将它搬到 Mac。
+
+网关停止已有受管进程后签发 `brain.<userId>.<secret>`，账号库保存摘要和经 AES-256-GCM 加密的账号专用信任密钥。Mac 在回环端口运行 Brain，主动建立到网关的 WebSocket。网关通过中转代理 HTTP、SSE 和 WebSocket，本地 Brain 校验回环地址和信任头。
+
+账号未设置 Brain 或本地中转离线时，网关对网页导航返回 `503` 离线页，分别提示下载 App 设置 Brain 或打开原来的 Mac，页面可下载 App、刷新和退出登录。对 `/api/*` 返回 `503 {"error":"Brain offline"}`，`/gateway/*` 的账号、配对和模型接口继续由网关处理。Mac App 可从 `/gateway/desktop/app` 打开本机设置。
 
 | 接口 | 认证 | 请求与响应 |
 | --- | --- | --- |
 | `POST /gateway/pairing-codes` | 网页会话 | 可传 `{ purpose: "brain" }` 签发 Brain 配对码。省略时签发节点配对码。两种配对码只能由对应接口兑换 |
-| `POST /gateway/brain/claim` | Brain 配对码 | 接收 `{ code, name }`，按设备配对规则限流。`201` 返回 `{ userId, token, trustSecret, env }`。账号已有本地 Brain 时返回 `409` |
+| `POST /gateway/brain/claim` | Brain 配对码 | 接收 `{ code, name, setupToken? }`，按设备配对规则限流。App 可预先生成本次设置令牌，以便响应丢失时仍可撤销。`201` 返回 `{ userId, token, trustSecret, env }`。账号已有本地 Brain 时返回 `409` |
 | `GET /gateway/brain/export` | Brain Bearer 令牌 | 云端受管进程停止后，返回用户数据的 `application/gzip` 字节流。SQLite 文件使用一致快照，跳过日志边车文件、锁文件和符号链接 |
-| `POST /gateway/brain/cloud` | Brain Bearer 令牌或网页会话 | Brain 可上传 `Content-Type: application/gzip` 的数据包，必须包含有效的 `main.sqlite`。无包时沿用现有云端数据，网页会话只能使用此方式。完成后撤销 Brain 令牌和中转连接，返回 `{ brain: "cloud" }` |
+| `POST /gateway/brain/cloud` | Brain Bearer 令牌或网页会话 | 普通账号返回 `403`「云端 Brain 暂未开放」 |
+| `POST /gateway/brain/cancel-setup` | Brain Bearer 令牌 | 首次中转上线前可撤销本次设置，恢复原账号状态并吊销本次 Brain 令牌。成功返回 `204` |
 | `GET /gateway/brain/connect` | Brain Bearer 令牌 | WebSocket 升级。同账号的新连接替换旧连接 |
 | `GET /gateway/brain/runtime.json` | Brain Bearer 令牌 | 返回 `{ version, sha256, size, entry }`，`size` 单位为字节 |
 | `GET /gateway/brain/runtime.tgz` | Brain Bearer 令牌 | 返回 gzip 压缩的运行包。清单或运行包缺失时返回 `404` |
 
-`env` 使用受管实例同源的模型等配置，筛除密钥、令牌、密码、飞书、邮件和管理员环境变量，并将 `ALTER_LLM_BASE_URL` 指向网关对外的 `/gateway/llm/v1`。节点启动时再注入 Brain 令牌、信任密钥、回环地址和数据目录。切回云端时先在临时目录校验压缩包，再将原 `users/<userId>` 保留为 `users/<userId>.archive-<时间戳>` 形式的归档，并换入上传数据。归档由管理员清理。详见 [ADR-0033](../adr/0033-local-brain-and-relay.md)。
+`env` 使用受管实例同源的模型等配置，筛除密钥、令牌、密码、飞书、邮件和管理员环境变量，并将 `ALTER_LLM_BASE_URL` 指向网关对外的 `/gateway/llm/v1`。节点启动时再注入 Brain 令牌、信任密钥、回环地址和数据目录。本地 Brain 和中转协议见 [ADR-0033](../adr/0033-local-brain-and-relay.md)。
 
 容器镜像构建时生成包。手动部署在构建 Web 资源后，用 Node 24 在仓库根目录运行 `node scripts/build-brain-runtime.mjs`，也可传 `--web-dist <目录>` 读取已构建的静态资源。脚本按已安装的生产依赖关系打包工作区源码和静态资源。
 

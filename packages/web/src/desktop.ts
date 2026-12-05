@@ -16,8 +16,8 @@ export type UpdateState = {
   version: string | null; notes: string | null; progress: number | null; checkedAt: number | null; error: string | null;
 };
 export type DesktopBridge = {
-  signedIn(): Promise<void>;
-  pairWithCode(code: string): Promise<void>;
+  signedIn(): Promise<boolean | void>;
+  pairWithCode(code: string): Promise<boolean | void>;
   node: {
     status(): Promise<DesktopNodeStatus>;
     setOptions(options: Partial<DesktopOptions>): Promise<DesktopOptions>;

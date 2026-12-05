@@ -85,6 +85,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
   }
   const session = (req: IncomingMessage) => readCookie(req, cookieName(req)) ?? "";
   const current = (token: string) => token ? accounts.sessionUser(token) : undefined;
+  const userView = (user: User) => ({ ...identity(user), brain: { location: user.brain, online: instances.online(user) } });
 
   async function login(req: IncomingMessage, { username, password }: Record<string, unknown>) {
     if (typeof username !== "string" || typeof password !== "string") throw new HttpError(400, "Expected username and password");
@@ -95,6 +96,10 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
   }
   async function provision(req: IncomingMessage, res: ServerResponse, { user, token }: { user: User; token: string }, name: string, server: string) {
     try {
+      if (user.brain === "none") {
+        res.setHeader("Set-Cookie", cookie(req, token));
+        return json(res, 200, { user: identity(user), sessionToken: token, server });
+      }
       const target = await instances.ready(user);
       if (!current(token)) throw new HttpError(401, "Login required");
       const pairing = await createNodePairing(user, target, name, server);
@@ -143,23 +148,36 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       res.setHeader("Cache-Control", "no-store");
       return json(res, 201, await createNodePairing(user, instance, "云端节点", requestOrigin(req), true));
     }
+    const pageRequest = method === "GET" || method === "HEAD";
+    if (path === "/gateway/desktop/app" && pageRequest) {
+      res.setHeader("Cache-Control", "no-store");
+      return serveStatic(dist, "/index.html", res, false);
+    }
     if (path !== "/gateway" && !path.startsWith("/gateway/")) {
+      const api = path === "/api" || path.startsWith("/api/");
       const { user, token } = route(req, path);
       if (user) {
         track(user.id, token, res);
         let instance;
         try { instance = await instances.ready(user); }
         catch (error) {
-          // A browser opening the app gets a page with a way back to the cloud, not a bare error.
-          if (errorStatus(error).message !== brainOffline || method !== "GET" || !req.headers.accept?.includes("text/html")) throw error;
-          const page = await readFile(join(dist, "site/brain-offline.html")).catch(() => undefined);
+          if (!(error instanceof HttpError) || error.message !== brainOffline || api || !pageRequest) throw error;
+          if (!req.headers.accept?.includes("text/html")) {
+            if (path.startsWith("/assets/") || path === "/favicon.svg") return serveStatic(dist, path, res, false);
+            throw error;
+          }
+          const page = await readFile(join(dist, "site/brain-offline.html"), "utf8").catch(() => undefined);
           if (!page) throw error;
-          return res.writeHead(503, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }).end(page);
+          const unset = user.brain === "none";
+          const html = page
+            .replaceAll("{{brain-title}}", unset ? "还没有 Brain" : "你的 Mac 不在线")
+            .replace("{{brain-hint}}", unset ? "下载 Mac App 并登录，这台 Mac 就是你的 Brain。" : "打开那台 Mac 上的 Alter，连上网后刷新这页。");
+          return res.writeHead(503, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }).end(html);
         }
         return proxyHttp(req, res, user, instance);
       }
-      if (path === "/api" || path.startsWith("/api/")) throw new HttpError(401, "Login required");
-      if (method !== "GET" && method !== "HEAD") throw new HttpError(405, "Method not allowed");
+      if (api) throw new HttpError(401, "Login required");
+      if (!pageRequest) throw new HttpError(405, "Method not allowed");
       // Logged out, the root is the public site; invite links shared before it existed (/?invite=) still open the app.
       const site = path === "/" && !new URLSearchParams(target.split("?")[1] ?? "").has("invite");
       if (path === "/") res.setHeader("Cache-Control", "no-store");
@@ -169,7 +187,8 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     if (path.startsWith("/gateway/desktop/")) return serveDesktop(req, res, path.slice("/gateway/desktop".length), desktopReleases);
     if (path === modelProxyPath || path.startsWith(modelProxyPath + "/")) return models.proxy(req, res, path, clientIp(req), user => track(user.id, "", res));
     if (path === "/gateway/me/model") return models.account(req, res, () => current(token));
-    if (path === "/gateway/brain/cloud" && method === "POST") return brain.cloud(req, res, () => current(token));
+    if (path === "/gateway/brain/cloud" && method === "POST") return brain.cloud(req, () => current(token));
+    if (path === "/gateway/brain/cancel-setup" && method === "POST") return brain.cancelSetup(req, res);
     if (path === "/gateway/brain/export" && method === "GET") return brain.exportData(req, res);
     if (method === "GET" && ["/gateway/brain/runtime.json", "/gateway/brain/runtime.tgz"].includes(path)) {
       return brain.download(req, res, path.endsWith(".tgz"));
@@ -189,7 +208,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       const result = await login(req, await body(req));
       instances.start(result.user);
       res.setHeader("Set-Cookie", cookie(req, result.token));
-      return json(res, 200, identity(result.user));
+      return json(res, 200, userView(result.user));
     }
     if (path === "/gateway/device/login" && method === "POST") {
       const input = await body(req);
@@ -208,7 +227,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       const success = limitPairing(undefined, clientIp(req));
       const { user } = accounts.redeemPairingCode(input.code, "brain");
       success();
-      return brain.claim(user, origin, res);
+      return brain.claim(user, origin, res, input.setupToken);
     }
     if (path === "/gateway/device/pair" && method === "POST") {
       const input = await body(req);
@@ -226,7 +245,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     if (path === "/gateway/me" && method === "GET") {
       const user = current(token);
       if (!user) throw new HttpError(401, "Login required");
-      return json(res, 200, { ...identity(user), brain: { location: user.brain, online: instances.online(user) } });
+      return json(res, 200, userView(user));
     }
     if (path === "/gateway/admin/users" && method === "GET") {
       return json(res, 200, await Promise.all(accounts.users().map(async u => ({ ...u, instance: await instances.info(u) }))));
@@ -242,7 +261,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     if (match?.[2] && method === "POST") {
       const user = accounts.find(match[1]!);
       if (!user) throw new HttpError(404, "Unknown user");
-      if ((user.port === null && options.env.ALTER_RUNTIME !== "development") || user.disabled || user.brain === "local") {
+      if ((user.port === null && options.env.ALTER_RUNTIME !== "development") || user.disabled || user.brain !== "cloud") {
         throw new HttpError(409, "Instance cannot be restarted");
       }
       await instances.stop(user.id);
@@ -273,7 +292,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       const { status, message } = errorStatus(error);
       if (res.headersSent) res.destroy();
       else if (!res.destroyed) {
-        if (message === brainOffline || res.hasHeader("X-Robots-Tag")) res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" }).end(message);
+        if (res.hasHeader("X-Robots-Tag")) res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" }).end(message);
         else json(res, status, { error: message });
       }
     }));
@@ -296,7 +315,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     socket.on("error", () => socket.destroy());
     watch(upgrade(req, socket, head).catch(error => {
       const { status, message } = errorStatus(error);
-      failUpgrade(socket, status, message === brainOffline ? message : "");
+      failUpgrade(socket, status, message === brainOffline ? "本地 Brain 不在线：请打开那台电脑上的 Alter" : "");
     }));
   });
   return { server, async close() {
