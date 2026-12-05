@@ -3,6 +3,7 @@ import { api } from "../api.ts";
 import { clock } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import type { AdapterPreset, CreatedNode, HarnessId, NativeSession, Node, NodeAdapterSummary } from "../types.ts";
+import { PairingCode } from "./Account.tsx";
 import { AdapterCard, AddAdapter, nodeAdapterDisplay, PresetCard } from "./Adapters.tsx";
 import { Sheet } from "./Sheets.tsx";
 
@@ -166,12 +167,16 @@ export function NodesSheet({
   liveNodes,
   onNodesChanged,
   onClose,
+  gateway,
 }: {
   liveNodes?: Node[] | null;
   onNodesChanged?: (nodes: Node[]) => void;
   onClose: () => void;
+  gateway?: boolean;
 }) {
   const t = useT().nodes;
+  // Pairing codes come from the gateway, so the app route exists only behind it.
+  const [via, setVia] = useState<"app" | "command">(gateway ? "app" : "command");
   const [nodes, setNodes] = useState<Node[] | null>(liveNodes ?? null);
   const [presets, setPresets] = useState<AdapterPreset[]>([]);
   const [name, setName] = useState("");
@@ -207,7 +212,15 @@ export function NodesSheet({
       </section>
       <section className="settings-block">
         <h3>{t.add}</h3>
-        {created ? <Pairing created={created} onDone={() => setCreated(null)} /> : (
+        {gateway && !created && (
+          <div className="seg" role="radiogroup">
+            {(["app", "command"] as const).map(v => (
+              <button key={v} role="radio" aria-checked={via === v} className={via === v ? "active" : ""} onClick={() => setVia(v)}>{t.via[v]}</button>
+            ))}
+          </div>
+        )}
+        {via === "app" && !created ? <><p className="settings-hint">{t.appHint}</p><PairingCode /></> :
+          created ? <Pairing created={created} onDone={() => setCreated(null)} /> : (
           <div className="preset-options">
             <input value={name} placeholder={t.namePlaceholder} aria-label={t.name} onChange={event => setName(event.target.value)}
               onKeyDown={event => { if (event.key === "Enter" && name.trim()) void create(); }} />

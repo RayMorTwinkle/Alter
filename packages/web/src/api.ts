@@ -26,6 +26,7 @@ export const gatewayApi = {
   logout: () => request<void>("/gateway/logout", { body: {} }),
   register: (username: string, password: string, invite: string) => request<GatewayUser>("/gateway/register", { body: { username, password, invite } }),
   me: () => request<GatewayUser>("/gateway/me"),
+  pairingCode: () => request<{ code: string; expiresAt: number }>("/gateway/pairing-codes", { body: {} }),
   users: () => request<GatewayAdminUser[]>("/gateway/admin/users"),
   updateUser: (id: string, patch: GatewayUserPatch) => request<GatewayAdminUser>(`/gateway/admin/users/${encodeURIComponent(id)}`, { method: "PATCH", body: patch }),
   restartUser: (id: string) => request<void>(`/gateway/admin/users/${encodeURIComponent(id)}/restart`, { body: {} }),
