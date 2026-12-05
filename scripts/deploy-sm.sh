@@ -12,7 +12,7 @@ if (($# > 1)) || [[ ! $ref =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ ]]; then
 fi
 
 # The ref is validated before SSH passes it through the remote shell.
-ssh -o BatchMode=yes SM bash -s -- "$ref" <<'REMOTE'
+remote=$(cat <<'REMOTE'
 set -euo pipefail
 umask 077
 ref=$1
@@ -28,6 +28,9 @@ flock -n 9 || { printf '%s\n' 'SM 上已有部署或迁移正在运行。' >&2; 
 mkdir -p -- "$project/data"
 logfile="$project/data/deploy.log"
 touch -- "$logfile"
+# The container runs as node (UID 1000) and reads this log to report deployment results.
+chown 1000:1000 -- "$project/data" "$logfile"
+chmod 640 -- "$logfile"
 deploy_id=$(cat /proc/sys/kernel/random/uuid)
 
 log() {
@@ -142,3 +145,17 @@ else
   exit 1
 fi
 REMOTE
+)
+
+# SSH to SM sometimes drops during the handshake. Retry only when the remote script printed nothing,
+# so a deployment that already started is never run twice.
+out=$(mktemp)
+trap 'rm -f -- "$out"' EXIT
+for attempt in 1 2 3 4 5; do
+  status=0
+  ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 SM bash -s -- "$ref" <<<"$remote" | tee "$out" || status=$?
+  if ((status != 255)) || [[ -s $out ]]; then exit "$status"; fi
+  printf 'SSH 连接 SM 失败，第 %s 次重试\n' "$attempt" >&2
+  sleep 5
+done
+exit 255

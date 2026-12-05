@@ -12,7 +12,7 @@ source_dir=${ALTER_DATA_DIR:-"$repo/data"}
 [[ $source_dir == /* ]] || source_dir="$repo/$source_dir"
 if [[ ${1:-} == --dry-run ]]; then
   printf '%s\n' \
-    "将停止本机 top.raymor.alter-gateway 和 top.raymor.alter，节点继续运行。" \
+    "将停止并禁用本机 top.raymor.alter-gateway 和 top.raymor.alter（登录后不再自启），节点继续运行。" \
     "将从 $source_dir 为 SQLite 创建一致快照，再同步到 SM:app-configs/alter/data/。" \
     '将跳过环境文件和 SQLite WAL/SHM 文件。SM Brain 需要处于停止状态。'
   exit 0
@@ -62,6 +62,10 @@ for label in top.raymor.alter-gateway top.raymor.alter; do
     if [[ -n $pid ]]; then pids+=("$pid"); fi
     launchctl bootout "$domain/$label"
   fi
+  # Keep the old Mac services from returning at login and competing for the Feishu bot.
+  if [[ -f $HOME/Library/LaunchAgents/$label.plist ]]; then
+    launchctl disable "$domain/$label"
+  fi
 done
 for pid in "${pids[@]+${pids[@]}}"; do
   for ((attempt = 1; attempt <= 30; attempt++)); do
@@ -86,7 +90,9 @@ while IFS= read -r -d '' db; do
   relative=${db#"$source_dir/"}
   out="$stage/data/$relative"
   mkdir -p -- "$(dirname -- "$out")"
-  sqlite3 -batch -bail -readonly "$db" ".backup $stage/snapshot.sqlite"
+  # Services are stopped, so a read-write open is safe and lets SQLite recover a leftover WAL,
+  # which a read-only open refuses ("unable to open database file").
+  sqlite3 -batch -bail "$db" ".backup $stage/snapshot.sqlite"
   mv -- "$stage/snapshot.sqlite" "$out"
 done <"$stage/databases"
 

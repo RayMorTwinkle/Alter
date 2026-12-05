@@ -11,7 +11,7 @@ fi
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 domain="gui/$UID"
 label=top.raymor.alter-deploy
-target=${ALTER_DEPLOY_TARGET:-local}
+target=${ALTER_DEPLOY_TARGET:-sm}
 case $target in
   local) script=deploy.sh ;;
   sm) script=deploy-sm.sh; label=top.raymor.alter-deploy-sm ;;
