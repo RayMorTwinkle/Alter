@@ -1,0 +1,79 @@
+// Builds Alter.app, signs it with the fixed self-signed identity, and produces the DMG, pkg and update zip.
+// One-time setup: scripts/signing-identity.sh. Output: release/.
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { Arch, build, Platform } from "electron-builder";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const dist = join(here, "dist"), stage = join(here, "stage");
+const signing = process.env.ALTER_SIGNING_DIR || join(homedir(), ".alter-signing");
+const keychain = join(signing, "alter-signing.keychain-db");
+const identity = "Alter Self-Signed";
+if (!existsSync(keychain)) throw new Error("缺少签名身份，先运行 scripts/signing-identity.sh");
+
+execFileSync(process.execPath, [join(here, "build.mjs")], { stdio: "inherit" });
+
+// Package from a staging directory holding only the bundled scripts, so electron-builder does not
+// walk the pnpm workspace for dependencies that are already inlined.
+const electronDir = dirname(createRequire(import.meta.url).resolve("electron/package.json"));
+const { version } = JSON.parse(readFileSync(join(here, "package.json"), "utf8"));
+rmSync(stage, { recursive: true, force: true });
+mkdirSync(stage);
+for (const file of ["main.cjs", "preload.cjs"]) cpSync(join(dist, file), join(stage, file));
+// DMG contents must live under the project root; `files` below keeps it out of the app itself.
+cpSync(join(here, "build/安装说明.txt"), join(stage, "安装说明.txt"));
+writeFileSync(join(stage, "package.json"), JSON.stringify({ name: "alter", productName: "Alter", version, main: "main.cjs" }));
+
+function sign(app) {
+  execFileSync("security", ["unlock-keychain", "-p", readFileSync(join(signing, "password"), "utf8").trim(), keychain]);
+  // codesign only finds identities on the user's keychain search list; add ours just for the signature.
+  const searchList = execFileSync("security", ["list-keychains", "-d", "user"], { encoding: "utf8" })
+    .split("\n").map(line => line.trim().replace(/^"|"$/g, "")).filter(Boolean);
+  execFileSync("security", ["list-keychains", "-d", "user", "-s", ...searchList, keychain]);
+  try {
+    // --deep reaches the Electron frameworks and helper apps; one certificate for all keeps TCC grants stable.
+    execFileSync("codesign", ["--force", "--deep", "--timestamp=none", "--keychain", keychain, "--sign", identity, app], { stdio: "inherit" });
+  } finally {
+    execFileSync("security", ["list-keychains", "-d", "user", "-s", ...searchList]);
+  }
+  execFileSync("codesign", ["--verify", "--deep", "--strict", app], { stdio: "inherit" });
+}
+
+await build({
+  // Without this electron-builder collects packages/desktop's workspace dependencies (190 MB of agent SDK binaries).
+  projectDir: stage,
+  targets: Platform.MAC.createTarget(["dmg", "pkg", "zip"], Arch[process.env.ALTER_DESKTOP_ARCH || "arm64"]),
+  config: {
+    appId: "top.raymor.alter",
+    productName: "Alter",
+    directories: { output: join(here, "release"), buildResources: join(here, "build") },
+    extraResources: [{ from: join(dist, "alter-node.mjs"), to: "alter-node.mjs" }],
+    // Reuse the Electron already installed for development instead of downloading it again.
+    electronDist: join(electronDir, "dist"),
+    electronVersion: JSON.parse(readFileSync(join(electronDir, "package.json"), "utf8")).version,
+    files: ["main.cjs", "preload.cjs", "package.json"],
+    asar: true,
+    npmRebuild: false,
+    artifactName: "Alter-${version}-${arch}.${ext}",
+    mac: { icon: join(here, "build/icon.icns"), category: "public.app-category.productivity", identity: null,
+      hardenedRuntime: false, gatekeeperAssess: false, darkModeSupport: true },
+    afterPack: context => {
+      const app = join(context.appOutDir, "Alter.app");
+      // electron-builder always drops node_modules from extraResources, and npm needs its bundled ones.
+      cpSync(join(dist, "npm"), join(app, "Contents/Resources/npm"), { recursive: true, verbatimSymlinks: true });
+      sign(app);
+    },
+    dmg: {
+      title: "Alter", background: join(here, "build/background.tiff"), iconSize: 80,
+      window: { width: 540, height: 380 },
+      contents: [{ x: 140, y: 170, type: "file" }, { x: 400, y: 170, type: "link", path: "/Applications" },
+        { x: 480, y: 50, type: "file", path: join(stage, "安装说明.txt") }],
+    },
+    pkg: { installLocation: "/Applications", isRelocatable: false, isVersionChecked: false },
+    publish: null,
+  },
+});

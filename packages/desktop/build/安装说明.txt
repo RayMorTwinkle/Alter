@@ -1,0 +1,11 @@
+安装 Alter
+
+1. 把 Alter 拖到 Applications 文件夹。
+2. 打开 Alter。第一次打开若提示无法验证开发者：
+   打开 系统设置 → 隐私与安全性，在页面下方点「仍要打开」，再确认一次。
+
+如果仍然打不开（例如提示“已损坏”），打开“终端”，粘贴下面这行后回车：
+
+   xattr -dr com.apple.quarantine /Applications/Alter.app
+
+Alter 使用固定的自签名证书。以后的更新沿用同一证书，已授予的权限不需要重新授予。

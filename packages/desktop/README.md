@@ -21,8 +21,20 @@ App 可安装 Claude Code、Codex 和 OpenCode 的 npm `latest` 版本。DeepSee
 pnpm -C packages/desktop dev
 ```
 
-`pnpm -C packages/desktop build` 把固定版本的 npm 复制到 `dist/npm/`。打包时将整个 `dist/npm/` 目录复制到 `Alter.app/Contents/Resources/npm/`，与 `Resources/alter-node.mjs` 放在一起，并保留 Electron 的 `RunAsNode` fuse。开发版从 `dist/` 读取这两项资源。
+`pnpm -C packages/desktop build` 把固定版本的 npm 复制到 `dist/npm/`。打包时将 `dist/npm/` 复制到 `Alter.app/Contents/Resources/npm/`，与 `Resources/alter-node.mjs` 放在一起。开发版从 `dist/` 读取这两项资源。
 
 环境变量：`ALTER_DESKTOP_SERVER`（默认 `https://alter.raymor.top`）、`ALTER_NODE_HOME`（独立配置目录）、`ALTER_DESKTOP_LABEL`（独立 LaunchAgent 标签）。不要在开发时用默认标签，否则会替换本机正在使用的节点。
 
 macOS 隐私保护不允许 launchd 启动的程序读取 `~/Documents`。仓库放在 `~/Documents` 时，开发版的 helper 会卡住，需要把 `Electron.app` 和 `dist/` 复制到其他目录再运行；安装到 `/Applications` 的正式 App 不受影响。
+
+## 打包
+
+```sh
+packages/desktop/scripts/signing-identity.sh   # 一次性：创建自签名证书
+pnpm -C packages/desktop package               # 产出 release/ 下的 dmg、pkg、zip
+```
+
+- **签名**：不做 Apple 公证。所有构建都用同一张自签名证书（`~/.alter-signing`，独立钥匙串，不进仓库）签名。指定要求是 `identifier "top.raymor.alter" and certificate leaf = H"…"`，不含 cdhash，所以更新后 TCC 仍视为同一个 App，已授予的权限保留。证书丢失后，用户需要在下次更新后重新授权一次，记得备份该目录。
+- **首次打开**：Gatekeeper 会拦截。DMG 背景写了两步操作，另附 `安装说明.txt`，内含 `xattr -dr com.apple.quarantine` 兜底命令。
+- **打包内容**：electron-builder 只从 `stage/`（打包好的 `main.cjs`、`preload.cjs`）打包，不扫描工作区依赖。`alter-node.mjs` 作为 extraResources 放入；npm 在 `afterPack` 里复制，因为 electron-builder 会丢掉 extraResources 里的 `node_modules`。复制完成后再签名。
+- **图标与背景**：源文件在 `build/art/`。修改后运行 `./node_modules/.bin/electron build/art/render.cjs`（在 `packages/desktop` 下），重新生成 `build/icon.icns` 和 `build/background.tiff`，生成结果提交到仓库。

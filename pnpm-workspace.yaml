@@ -4,3 +4,4 @@ allowBuilds:
   "@google/genai": false
   protobufjs: false
   electron: true
+  electron-winstaller: false
