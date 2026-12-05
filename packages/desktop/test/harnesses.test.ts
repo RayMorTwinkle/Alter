@@ -16,8 +16,7 @@ function fixture(cleanup: (fn: () => void) => void) {
 afterEach(() => vi.unstubAllEnvs());
 
 it("only offers the supported npm packages", () => {
-  expect(harnessPackages).toEqual({ "claude-code": "@anthropic-ai/claude-code", codex: "@openai/codex", opencode: "opencode-ai",
-    pi: "@earendil-works/pi-coding-agent" });
+  expect(harnessPackages).toEqual({ pi: "@earendil-works/pi-coding-agent@1.8.0" });
 });
 
 it("puts the tools bin first and uses only absolute PATH entries", () => {
@@ -56,9 +55,9 @@ it.skipIf(process.platform === "win32")("detects managed and external commands w
   writeFileSync(claude, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
   const list = await listHarnesses(tools);
   expect(list).toEqual([
-    { id: "claude-code", name: "Claude Code", installed: true, version: null, path: claude, managed: false, installable: true },
-    { id: "codex", name: "Codex", installed: true, version: "1.2.3", path: codex, managed: true, installable: true },
-    { id: "opencode", name: "OpenCode", installed: false, version: null, path: null, managed: false, installable: true },
+    { id: "claude-code", name: "Claude Code", installed: true, version: null, path: claude, managed: false, installable: false },
+    { id: "codex", name: "Codex", installed: true, version: "1.2.3", path: codex, managed: true, installable: false },
+    { id: "opencode", name: "OpenCode", installed: false, version: null, path: null, managed: false, installable: false },
     expect.objectContaining({ id: "dsh", installable: false }),
     { id: "pi", name: "内置 pi", installed: false, version: null, path: null, managed: false, installable: true },
   ]);
@@ -90,7 +89,7 @@ it.skipIf(process.platform === "win32")("installs missing pi at paired startup a
   expect(existsSync(attempts)).toBe(false);
   await installPiOnStartup(nodeHome, config, options);
   expect(refresh).toHaveBeenCalledOnce();
-  expect(readFileSync(attempts, "utf8")).toBe("@earendil-works/pi-coding-agent@latest\n");
+  expect(readFileSync(attempts, "utf8")).toBe("@earendil-works/pi-coding-agent@1.8.0\n");
   expect((await listHarnesses(tools)).find(h => h.id === "pi")).toMatchObject({ installed: true, version: "1.8.0", managed: true });
 });
 
@@ -112,38 +111,34 @@ it.skipIf(process.platform === "win32")("logs a failed automatic install once an
   expect(readFileSync(path.join(tools, "attempts"), "utf8")).toBe("11");
 });
 
-it.skipIf(process.platform === "win32")("queues installs, streams output, and recovers after npm fails", async ({ onTestFinished }) => {
+it.skipIf(process.platform === "win32")("installs only pinned pi, streams output, and recovers after npm fails", async ({ onTestFinished }) => {
   const tools = fixture(onTestFinished), npmCli = path.join(tools, "npm.cjs");
   writeFileSync(npmCli, `
     const fs = require("node:fs"), path = require("node:path");
     const [, , verb, mode, flag, prefix, , , pkg] = process.argv;
     if (verb !== "install" || mode !== "-g" || flag !== "--prefix" || fs.realpathSync(prefix) !== process.cwd() ||
         process.env.ELECTRON_RUN_AS_NODE !== "1" || !process.env.PATH.startsWith(path.join(prefix, "bin") + ":")) process.exit(2);
-    if (pkg === "@openai/codex@latest" && !fs.existsSync("retry")) {
+    if (pkg !== "@earendil-works/pi-coding-agent@1.8.0") process.exit(3);
+    if (!fs.existsSync("retry")) {
       fs.writeFileSync("retry", "");
       console.error("npm error code EAI_AGAIN");
       process.exit(1);
     }
-    const name = { "@openai/codex@latest": "codex", "opencode-ai@latest": "opencode" }[pkg];
-    fs.writeFileSync(path.join(prefix, "bin", name), '#!/bin/sh\\necho 1.2.3\\n', { mode: 0o700 });
+    fs.writeFileSync(path.join(prefix, "bin", "pi"), '#!/bin/sh\\necho 1.8.0\\n', { mode: 0o700 });
     process.stdout.write("first\\r\\nlast");
   `);
   const progress = vi.fn(), refresh = vi.fn(async () => {});
   const options = { tools, program: process.execPath, npmCli, progress, refresh };
 
-  const first = expect(installHarness("codex", options)).rejects.toThrow("安装 Codex 失败（EAI_AGAIN）");
-  const second = installHarness("opencode", options);
-  await expect(installHarness("opencode", options)).rejects.toThrow("已在安装队列中");
-  await expect(installHarness("dsh", options)).rejects.toThrow("需要手动安装");
+  const first = expect(installHarness("pi", options)).rejects.toThrow("安装 内置 pi 失败（EAI_AGAIN）");
+  await expect(installHarness("pi", options)).rejects.toThrow("已在安装队列中");
+  for (const id of ["codex", "claude-code", "opencode", "dsh"]) await expect(installHarness(id, options)).rejects.toThrow("需要手动安装");
   await expect(installHarness("__proto__", options)).rejects.toThrow("未知的代理类型");
   await first;
-  await second;
-  await installHarness("codex", options);
+  await installHarness("pi", options);
 
   expect(progress.mock.calls.map(([p]) => p)).toEqual([
-    { id: "codex", line: "npm error code EAI_AGAIN" },
-    { id: "opencode", line: "first" }, { id: "opencode", line: "last" },
-    { id: "codex", line: "first" }, { id: "codex", line: "last" },
+    { id: "pi", line: "npm error code EAI_AGAIN" }, { id: "pi", line: "first" }, { id: "pi", line: "last" },
   ]);
-  expect(refresh).toHaveBeenCalledTimes(2);
+  expect(refresh).toHaveBeenCalledTimes(1);
 });

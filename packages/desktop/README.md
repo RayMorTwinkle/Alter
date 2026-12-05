@@ -22,7 +22,7 @@ Alter 的菜单栏图标显示本机节点状态，每 10 秒和每次打开菜�
 
 `window.alterDesktop.harnesses` 提供 `list()`、`install(id)` 和 `onProgress(callback)`。列表沿用节点的检测逻辑，优先使用已配置的代理路径，再查找 App 工具目录、登录 shell 的 PATH 和受支持的桌面应用内置 CLI。检测到可执行文件时会在 5 秒内尝试读取版本，读取失败时版本为 `null`。
 
-App 可安装 Claude Code、Codex 和 OpenCode 的 npm `latest` 版本。DeepSeek Harness 支持检测，需要手动安装。npm 将工具装到 `~/Library/Application Support/Alter/tools`，App 在每次启动时重写 `tools/bin/node`，让 CLI 通过 Electron 内置的 Node 运行。helper 优先搜索 `tools/bin`。
+App 只安装内置 pi（固定版本，启动时缺失就自动装）。Claude Code、Codex、OpenCode、DeepSeek Harness 只检测：用户本机已经装好的直接使用，App 不安装、也不提示安装。npm 将工具装到 `~/Library/Application Support/Alter/tools`，App 在每次启动时重写 `tools/bin/node`，让 CLI 通过 Electron 内置的 Node 运行。helper 优先搜索 `tools/bin`。
 
 安装使用共享目录，按请求顺序执行，同一代理的重复请求会被拒绝。`onProgress` 逐行收到 npm 的输出，返回的函数可取消订阅。确认新 CLI 可运行后，App 会重启已配对的 helper，让节点重新探测并上报，重启会打断运行中的节点任务。安装或重启失败时，`install` 会拒绝并返回中文原因。
 
