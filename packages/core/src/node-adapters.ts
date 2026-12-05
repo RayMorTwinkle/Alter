@@ -49,14 +49,14 @@ export class NodeAdapters {
         name: id.length + name.length < 64 ? name : name.slice(0, 46 - id.length) + "_" + digest(name), effect,
       }));
       await this.replace(id, {
-        capability: { id, summary: id + " (" + label + " / " + adapter.name + ")", actions },
+        capability: { id, summary: id + " (" + label + " / " + adapter.name + ")", runsOn: "node", actions },
         tools: adapter.tools.map((t, i) => defineTool({ name: id + "_" + actions[i]!.name,
           description: t.description, parameters: t.inputSchema ?? { type: "object", properties: {} },
           execute: async (args, _api, ctx) => {
             try {
               const current = this.online.get(node);
               if (current?.peer !== peer || !current.adapters.some(a => a.id === adapter.id && a.enabled && a.state === "ok" &&
-                a.tools.some(tool => tool.name === t.name && tool.effect === t.effect))) throw new Error("Node adapter changed");
+                a.tools.some(tool => tool.name === t.name && tool.effect === t.effect))) throw new Error("没有在线的电脑提供 " + adapter.name + "，或转接器配置已变更");
               const result = await this.call(peer, adapter.id, t.name, t.effect, args, ctx.abortSignal);
               return { ...reply(result.content ?? "", result.isError), details: { untrusted: true } };
             } catch (error) { return { ...reply(error instanceof Error ? error.message : "Node call failed", true), details: { untrusted: true } }; }

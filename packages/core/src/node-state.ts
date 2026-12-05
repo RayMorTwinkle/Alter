@@ -2,9 +2,10 @@ import type { ApprovalAnswer, HarnessId, TaskStart } from "@alter/node-protocol"
 import { compile, oneOf } from "@earendil-works/pi-schema";
 import { conversationDoc } from "./runtime.ts";
 
-export const harnessSchema = oneOf(["claude-code", "codex", "opencode", "dsh", "pi"] as const satisfies readonly HarnessId[]);
+export const harnessOrder = ["claude-code", "codex", "opencode", "dsh", "pi"] as const satisfies readonly HarnessId[];
+export const harnessSchema = oneOf(harnessOrder);
 export const validHarness = compile(harnessSchema);
-export type NodeRunner = { node: string; harness: HarnessId; session?: string };
+export type NodeRunner = { node: string; harness: HarnessId; session?: string; reason?: string };
 export type NodeRun = {
   ackSeq: number;
   start: TaskStart;

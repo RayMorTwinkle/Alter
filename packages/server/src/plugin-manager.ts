@@ -6,7 +6,7 @@ type Instance = PluginWebExtensions & {
   plugin: AlterPlugin; surface?: AlterSurface;
   status(probe: boolean): PluginStatus | Promise<PluginStatus>;
 };
-export type PluginDefinition = { description: PluginDescription; enabled?: boolean;
+export type PluginDefinition = { description: PluginDescription; enabled?: boolean; disabled?: boolean;
   /** Settings and setup endpoints may be used before the connection is configured. */
   setupWeb?(view: () => PluginView): PluginWebExtensions;
   open(env: NodeJS.ProcessEnv, changed: () => void): Instance };
@@ -38,7 +38,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
   const notify = () => { for (const listener of listeners) listener(); };
   let closed = false;
 
-  function manage({ description, enabled = true, open, setupWeb }: PluginDefinition) {
+  function manage({ description, enabled = true, disabled = false, open, setupWeb }: PluginDefinition) {
     const { id, settings } = description;
     let status: PluginStatus = { state: "connecting" };
     let current: Instance | undefined;
@@ -55,7 +55,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
       status = next;
       notify();
     }
-    const isEnabled = () => (secrets.get(id + ".enabled") ?? enabled) === true;
+    const isEnabled = () => !disabled && (secrets.get(id + ".enabled") ?? enabled) === true;
     function value(field: typeof settings[number]) {
       const saved = secrets.get(id + "." + field.key);
       if (saved !== undefined) return saved;
@@ -165,6 +165,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
     return { view, web: () => [activeWeb, setup].filter(web => web !== undefined), get current() { return current; }, close: () => ordered(unload), start: () => ordered(() => reload(true)),
       check: () => ordered(async () => { if (current) await refresh(true); else await reload(); return view(); }),
       patch(input: Record<string, unknown>) {
+        if (disabled && input.enabled === true) throw new HttpError(403, "插件已在服务配置中关闭");
         const changes = pluginChanges(description, input);
         return ordered(async () => {
           if (closed) throw new HttpError(503, "Server shutting down");

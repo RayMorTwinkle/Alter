@@ -3,7 +3,9 @@ export const RESTRICTED_HOST_CAPABILITIES = ["browser", "adapters", "ext-plugins
 export function hostPolicy(env = process.env) {
   const restricted = env.ALTER_ROLE === "user";
   function allowsPlugin(id: string) {
-    return !restricted || !(id === "browser" || id === "feishu" || /^(ext|cli|mcp|api)-/.test(id));
+    if (!restricted) return true;
+    if (id === "browser") return env.ALTER_BROWSER !== "off" && env.ALTER_BROWSER !== "local";
+    return id !== "feishu" && !/^(ext|cli|mcp|api)-/.test(id);
   }
   function allowsRoute(path: string, method?: string) {
     const [, api, resource, plugin] = path.split("/");

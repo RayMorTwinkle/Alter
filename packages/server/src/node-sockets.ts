@@ -16,6 +16,7 @@ const oneOf = (v: unknown, ...choices: string[]) => string(v) && choices.include
 function valid(m: unknown): m is NodeMessage {
   if (!record(m)) return false;
   if (m.type === "hello") return m.protocol === protocolVersion && id(m.nodeId) && id(m.name) && (m.adapters === undefined || validAdapters(m.adapters)) &&
+    (m.capabilities === undefined || Array.isArray(m.capabilities) && m.capabilities.length <= 128 && m.capabilities.every(id)) &&
     oneOf(m.platform, "darwin", "linux", "win32") && string(m.nodeVersion) &&
     Array.isArray(m.roots) && m.roots.every(string) && Array.isArray(m.harnesses) && m.harnesses.every(h =>
       record(h) && validHarness.check(h.id) && typeof h.available === "boolean" &&
@@ -31,6 +32,9 @@ function valid(m: unknown): m is NodeMessage {
     (m.status === undefined || integer(m.status)) && (m.error === undefined || string(m.error));
   if (m.type === "tool.result") return id(m.callId) && typeof m.ok === "boolean" && (m.content === undefined || string(m.content)) &&
     (m.isError === undefined || typeof m.isError === "boolean") && (m.error === undefined || string(m.error));
+  if (m.type === "browser.result") return id(m.callId) && (string(m.error)
+    ? m.output === undefined && m.more === undefined
+    : m.error === undefined && string(m.output) && (m.more === undefined || m.more === true && m.output.length > 0));
   if (!integer(m.at)) return false;
   if (m.type === "pong") return true;
   if (!id(m.taskId) || !integer(m.seq) || m.seq < 1) return false;
@@ -100,7 +104,7 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
     const closed = new Promise<void>(resolve => ws.once("close", () => {
       clearTimeout(idle);
       online.delete(ws);
-      void pending.then(() => node ? nodes.disconnect(node, peer) : undefined)
+      void Promise.all([pending, node ? nodes.disconnect(node, peer) : undefined])
         .catch(err => console.error("Node disconnect failed", err)).finally(resolve);
     }));
     draining.add(closed);

@@ -1,9 +1,10 @@
 import { NodeAdapters, NodeRpcError } from "./node-adapters.ts";
+import { NodeBrowser } from "./node-browser.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { parseNodeToken, protocolVersion, type AdapterManagement, type ApprovalRequest, type HarnessId, type Hello, type HubMessage, type NativeSession, type NodeMessage, type SessionsResult } from "@alter/node-protocol";
+import { parseNodeToken, protocolVersion, type AdapterManagement, type ApprovalRequest, type BrowserOperation, type HarnessId, type Hello, type HubMessage, type NativeSession, type NodeMessage, type SessionsResult } from "@alter/node-protocol";
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { harnessSchema, NodeRuns } from "./node-state.ts";
+import { harnessOrder, harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
 import { context, conversationDoc, defineTask, defineTool, reply, type Conversation, type JsonObject, type Tx } from "./runtime.ts";
 import { Tasks, type TaskRecord } from "./state.ts";
 import { endNodeTask } from "./tasks.ts";
@@ -18,6 +19,22 @@ export { NodeRpcError as NodeSessionsError };
 export type NodePeer = { send(message: HubMessage): void; close(): void; open(): boolean };
 type RequestApproval = (tx: Tx, task: TaskRecord, message: ApprovalRequest) => Promise<void>;
 
+const usageWindow = 30 * 24 * 60 * 60 * 1000;
+type Use = { count: number; recent: number };
+function compareUse(a: Use | undefined, b: Use | undefined) {
+  return (b?.count ?? 0) - (a?.count ?? 0) || (b?.recent ?? 0) - (a?.recent ?? 0);
+}
+function usage<K>(tasks: TaskRecord[], keyFor: (runner: NodeRunner) => K | undefined) {
+  const byKey = new Map<K, Use>();
+  for (const task of tasks) {
+    const key = task.runner && keyFor(task.runner);
+    if (key === undefined) continue;
+    const previous = byKey.get(key);
+    byKey.set(key, { count: (previous?.count ?? 0) + 1, recent: Math.max(previous?.recent ?? 0, task.createdAt) });
+  }
+  return byKey;
+}
+
 export class NodeHub {
   readonly userId = process.env.ALTER_USER_ID?.trim() || "admin";
   private peers = new Map<string, NodePeer>();
@@ -28,6 +45,8 @@ export class NodeHub {
   private now: () => number;
   private requestApproval: RequestApproval;
   readonly adapters: NodeAdapters;
+  private browser = new NodeBrowser();
+  private advertised = new Map<string, string[]>();
   private labels = new Map<string, string>();
   constructor(main: () => Conversation, now: () => number, requestApproval: RequestApproval, replace: ConstructorParameters<typeof NodeAdapters>[0]) {
     this.adapters = new NodeAdapters(replace);
@@ -48,11 +67,68 @@ export class NodeHub {
     return records.map(({ hash, deviceId, ...node }) => {
       const online = !!this.peers.get(node.id)?.open();
       const adapters = this.adapters.list(node.id);
+      const capabilities = online ? this.advertised.get(node.id) : undefined;
       return { ...node, online, roots: [...node.roots], harnesses: node.harnesses.map(h => ({ ...h })),
+        ...(capabilities?.length && { capabilities: [...capabilities] }),
         ...(online && adapters.length ? { adapters } : {}) };
     });
   }
   all() { return this.main().commit(tx => this.list(tx), context); }
+  private async recentTasks(tx: Tx) {
+    const at = this.now();
+    return Object.values((await tx.doc(Tasks, this.main().id)).byId)
+      .filter(task => task.runner && task.createdAt >= at - usageWindow && task.createdAt <= at);
+  }
+  private mostUsed<T extends { id: string; name: string }>(nodes: T[], tasks: TaskRecord[]) {
+    const byNode = usage(tasks, runner => runner.node);
+    return nodes.toSorted((a, b) => compareUse(byNode.get(a.id), byNode.get(b.id)) || a.name.localeCompare(b.name, "zh-CN"))[0];
+  }
+  async selectRunner(tx: Tx, requested: Partial<NodeRunner>): Promise<{ runner: NodeRunner } | { error: string }> {
+    const nodes = await this.list(tx);
+    const history = await this.recentTasks(tx);
+    const eligible = (node: typeof nodes[number]) => node.harnesses.some(h => h.available && (!requested.harness || h.id === requested.harness));
+    let node, reason;
+    if (requested.node) {
+      node = nodes.find(n => n.id === requested.node) ?? nodes.find(n => n.name === requested.node);
+      if (!node) return { error: "找不到电脑 " + requested.node };
+      reason = "按指定电脑选择";
+    } else {
+      const online = nodes.filter(n => n.online);
+      node = this.mostUsed(online.filter(eligible), history);
+      reason = "按最常用在线电脑选择";
+      if (!node && online.length) return { error: requested.harness
+        ? "没有在线的电脑提供 " + requested.harness : "没有在线的电脑提供可用的编程代理" };
+      // #215 can offer a cloud node here before falling back to a local offline queue.
+      if (!node) {
+        node = this.mostUsed(nodes, history);
+        if (!node) return { error: "还没有连接任何电脑，无法派到电脑上；可以不带 runner 在 Alter 里做" };
+        reason = "按最常用离线电脑选择";
+      }
+    }
+    const byHarness = usage(history, runner => runner.node === node.id ? runner.harness : undefined);
+    const harness = requested.harness ?? harnessOrder
+      .filter(id => node.harnesses.some(h => h.id === id && h.available))
+      .sort((a, b) => compareUse(byHarness.get(a), byHarness.get(b)))[0] ?? (!node.online ? "pi" : undefined);
+    if (!harness || (node.online && !eligible(node))) return { error: node.name + " 没有可用的" + (requested.harness ? " " + requested.harness : "编程代理") };
+    return { runner: { node: node.id, harness, reason, ...(requested.session && { session: requested.session }) } };
+  }
+  async selectBrowser(tx: Tx, target?: string) {
+    const nodes = await this.list(tx);
+    if (target !== undefined) {
+      const node = nodes.find(n => n.id === target) ?? nodes.find(n => n.name === target);
+      if (!node) throw new Error("找不到电脑 " + target);
+      if (!node.online) throw new Error(node.name + " 不在线，无法使用浏览器");
+      if (!node.capabilities?.includes("browser")) throw new Error(node.name + " 没有提供浏览器");
+      return node;
+    }
+    return this.mostUsed(nodes.filter(n => n.online && n.capabilities?.includes("browser")), await this.recentTasks(tx));
+  }
+  callBrowser(id: string, operation: BrowserOperation, timeoutMs: number, signal?: AbortSignal) {
+    const peer = this.peers.get(id);
+    if (!peer?.open()) throw new Error("电脑不在线，无法使用浏览器");
+    if (!this.advertised.get(id)?.includes("browser")) throw new Error("这台电脑没有提供浏览器");
+    return this.browser.call(peer, operation, timeoutMs, signal);
+  }
   async manageAdapters(id: string, command: AdapterManagement) {
     if (!(await this.all()).some(node => node.id === id)) throw new NodeRpcError(404, "Unknown node");
     const peer = this.peers.get(id);
@@ -129,11 +205,14 @@ export class NodeHub {
   }
   private async detach(id: string, peer: NodePeer) {
     this.adapters.disconnect(peer);
+    this.browser.disconnect(peer);
+    this.advertised.delete(id);
     this.peers.delete(id);
     this.labels.delete(id);
     await this.adapters.update(id, "", peer);
   }
   disconnect(id: string, peer: NodePeer) {
+    this.browser.disconnect(peer);
     return this.serial(async () => {
       if (this.peers.get(id) === peer) await this.detach(id, peer);
     });
@@ -180,8 +259,9 @@ export class NodeHub {
       }, context);
       if (!peer.open()) return;
       const previous = this.peers.get(id);
-      if (previous) { this.adapters.disconnect(previous); previous.close(); }
+      if (previous) { this.adapters.disconnect(previous); this.browser.disconnect(previous); previous.close(); }
       this.peers.set(id, peer);
+      this.advertised.set(id, [...new Set(hello.capabilities)]);
       this.labels.set(id, label);
       this.sentStops.set(peer, new Set());
       for (const msg of replies) peer.send(msg);
@@ -234,6 +314,7 @@ export class NodeHub {
       if (this.peers.get(id) !== peer) throw new Error("Stale connection");
       if (msg.type === "adapters.state") return this.adapters.update(id, this.labels.get(id)!, peer, msg.adapters);
       if (msg.type === "adapters.manage.result" || msg.type === "tool.result") return this.adapters.receive(peer, msg);
+      if (msg.type === "browser.result") return this.browser.receive(peer, msg);
       if (msg.type === "sessions.result") {
         const pending = this.pendingSessions.get(msg.requestId);
         if (pending?.peer === peer && pending.harness === msg.harness) pending.resolve(msg);

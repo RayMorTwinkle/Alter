@@ -12,6 +12,7 @@
     "@alter/core": "workspace:*"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./ego": "./src/ego.ts"
   }
 }

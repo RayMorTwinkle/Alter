@@ -985,7 +985,7 @@ it("rejects invalid arguments for controls, memory and dynamically installed too
   expect((await app.harness.snapshot(Tasks, app.main.id, context))?.byId).toEqual({});
 });
 
-it("dispatches to explicit pi and only defaults to pi on a named node with no available external agent", async () => {
+it("dispatches to explicit pi, reuses recent pi history, and falls back to pi on a node with no other available agent", async () => {
   const app = await open((text, last) => {
     if (last.role !== "user") return say("done");
     if (text === "explicit") return call("dispatch_task", { brief: text, runner: { node: "mixed", harness: "pi" } });
@@ -1009,11 +1009,14 @@ it("dispatches to explicit pi and only defaults to pi on a named node with no av
   await input(app, "pi only");
 
   const explicit = mixed.frames.filter(frame => frame.type === "task.start");
-  expect(explicit).toMatchObject([{ brief: "explicit", harness: "pi", permission: "restricted" }]);
+  expect(explicit).toMatchObject([
+    { brief: "explicit", harness: "pi", permission: "restricted" },
+    { brief: "no harness", harness: "pi", permission: "restricted" },
+  ]);
   expect(only.frames.filter(frame => frame.type === "task.start")).toMatchObject([{ brief: "pi only", harness: "pi", permission: "restricted" }]);
   const page = await app.main.entries({ order: "ascending" }, 200, undefined, context);
-  expect(page.items.flatMap(entry => entry.model ?? []).some(msg => msg.role === "toolResult" && msg.isError &&
-    contentText(msg.content).includes("请指定 runner.harness"))).toBe(true);
+  expect(page.items.flatMap(entry => entry.model ?? []).some(msg => msg.role === "toolResult" && !msg.isError &&
+    contentText(msg.content).includes("mixed / pi，按指定电脑选择"))).toBe(true);
   const summary = "额度已用完。\\n请联系管理员。";
   const taskId = explicit[0]!.taskId;
   await app.nodes.receive(mixed.id, mixed.peer, { type: "task.end", taskId, status: "failed", at: 1, seq: 1,

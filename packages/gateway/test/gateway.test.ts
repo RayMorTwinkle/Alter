@@ -471,13 +471,16 @@ test("production gateway starts a real restricted server, reopens accounts and r
   expect((await fetch("http://127.0.0.1:" + childPort + "/")).status).toBe(401);
   expect((await fetch("http://127.0.0.1:" + childPort + "/api/state", { headers: { "X-Alter-Gateway-Secret": "wrong", cookie } })).status).toBe(401);
   for (const path of ["/api/login", "/api/logout"]) expect((await call(path, "POST", {}, cookie)).status).toBe(404);
-  for (const path of ["/api/adapters/presets", "/api/ext-plugins", "/api/plugins/browser/check", "/api/plugins/cli-local/check",
+  for (const path of ["/api/adapters/presets", "/api/ext-plugins", "/api/plugins/cli-local/check",
     "/api/feishu", "/api/plugins/feishu/guide", "/api/feishu/oauth/callback"]) {
     expect((await call(path, "GET", undefined, cookie)).status).toBe(403);
   }
   expect((await call("/api/service", "PUT", { autostart: true }, cookie)).status).toBe(403);
   const plugins = await (await call("/api/plugins", "GET", undefined, cookie)).json();
-  expect(plugins.map((p: { id: string }) => p.id).sort()).toEqual(["calendar", "mail", "sources"]);
+  expect(plugins.map((p: { id: string }) => p.id).sort()).toEqual(["browser", "calendar", "mail", "sources"]);
+  expect(await (await call("/api/plugins/browser/check", "POST", {}, cookie)).json()).toMatchObject({
+    enabled: true, status: { state: "error", detail: "没有在线的电脑提供浏览器" },
+  });
   const server = "http://127.0.0.1:" + port;
   const issued = await call("/gateway/pairing-codes", "POST", {}, cookie);
   expect(issued.status).toBe(201);

@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 type RunOptions = { timeoutMs?: number; signal?: AbortSignal; command?: "nodejs" | "skill" };
 export type EgoRunner = (script: string, options?: RunOptions) => Promise<string>;
@@ -6,7 +9,8 @@ export type EgoRunner = (script: string, options?: RunOptions) => Promise<string
 // When spawned, ego-browser forwards the script's console output on stderr, so both streams carry frames.
 const outputLimit = 4 * 1024 * 1024;
 export const runEgo: EgoRunner = (script, { timeoutMs = 90_000, signal, command = "nodejs" } = {}) => new Promise((resolve, reject) => {
-  const child = spawn("ego-browser", [command], { stdio: "pipe", signal });
+  signal?.throwIfAborted();
+  const child = spawn("ego-browser", [command], { stdio: "pipe", ...(signal && { signal, killSignal: "SIGKILL" }) });
   let stdout = "";
   let stderr = "";
   const collect = (buffer: string, chunk: string) => command === "skill" ? buffer + chunk : (buffer + chunk).slice(-outputLimit);
@@ -28,11 +32,16 @@ export const runEgo: EgoRunner = (script, { timeoutMs = 90_000, signal, command 
   child.stdin.end(script);
 });
 
+export function probeEgo(runner: EgoRunner, signal?: AbortSignal) {
+  return runner('console.log("ALTER_EGO_READY " + Array.isArray(await listTaskSpaces()))', { timeoutMs: 2_000, signal })
+    .then(out => out.split(/\r?\n/).includes("ALTER_EGO_READY true"), () => false);
+}
+
 const guides = new WeakMap<EgoRunner, Promise<string>>();
-export function readGuide(runner: EgoRunner) {
+export function readGuide(runner: EgoRunner, signal?: AbortSignal) {
   const cached = guides.get(runner);
   if (cached) return cached;
-  const guide = runner("", { command: "skill" }).then(output => {
+  const guide = runner("", { command: "skill", ...(signal && { signal }) }).then(output => {
     if (!output.trim()) throw new Error("ego-browser skill returned an empty guide");
     return "在 Alter 中，task 是当前任务空间，page 是当前选中的标签页，两者均已就绪。\n"
       + "任务空间由插件管理，请勿自行创建或结束任务空间，也不要调用 finish。\n" + output;
@@ -66,8 +75,8 @@ function existingSpace(id: number, name: string, cleanup = false) {
   })()`;
 }
 
-export async function createSpace(runner: EgoRunner, name: string): Promise<number> {
-  const id = await run(runner, `const task = await taskSpace(${JSON.stringify(name)});\nreport(task.spaceId);`);
+export async function createSpace(runner: EgoRunner, name: string, signal?: AbortSignal): Promise<number> {
+  const id = await run(runner, `const task = await taskSpace(${JSON.stringify(name)});\nreport(task.spaceId);`, { signal });
   if (!Number.isSafeInteger(id) || id < 0) throw new Error("Invalid ego-browser space ID");
   return id;
 }
@@ -142,15 +151,34 @@ if (!task) {
     result = await run(runner, script, handoffTimeoutMs === undefined ? options : { ...options, timeoutMs: handoffTimeoutMs + 90_000 });
   } finally {
     // A timed-out CLI process cannot reclaim the space from inside its script.
-    if (handoffTimeoutMs !== undefined && result !== null && result?.isError !== false) {
-      await run(runner, `const task = ${existingSpace(id, name)}; report(Boolean(task));`);
+    if (handoffTimeoutMs !== undefined && result !== null && result?.isError !== false && !options.signal?.aborted) {
+      await run(runner, `const task = ${existingSpace(id, name)}; report(Boolean(task));`, { signal: options.signal });
     }
   }
+  return checkedView(result);
+}
+
+export function checkedView(result: (View & { image?: string }) | null) {
   if (result === null) return null;
-  if (typeof result?.text !== "string" || typeof result.url !== "string" || typeof result.isError !== "boolean" || typeof result.selected !== "string") {
+  if (typeof result?.text !== "string" || typeof result.url !== "string" || typeof result.isError !== "boolean" ||
+      typeof result.selected !== "string" || (result.image !== undefined && typeof result.image !== "string")) {
     throw new Error("Invalid ego-browser page response");
   }
   return result;
+}
+
+export async function screenshotView(runner: EgoRunner, name: string, id: number, label: string, limit: number,
+  options?: RunOptions, maxBytes = Infinity): Promise<(View & { image?: string }) | null> {
+  const dir = await mkdtemp(join(tmpdir(), "alter-browser-"));
+  try {
+    const path = join(dir, "viewport.png");
+    const result = await view(runner, name, id, actions.screenshot(path), limit, { ...options, label });
+    if (!result || result.isError) return result;
+    if ((await stat(path)).size > maxBytes) throw new Error("浏览器截图过大，无法从电脑传回");
+    return { ...result, image: await readFile(path, { encoding: "base64", signal: options?.signal }) };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 export async function finishSpace(runner: EgoRunner, name: string, id: number) {
@@ -199,7 +227,7 @@ function elementAttributes({ selector, focused }: { selector: string; focused: b
   return attributes;
 }
 
-export async function describePage(runner: EgoRunner, name: string, id: number, target?: string, focused = false, label = "p1") {
+export async function describePage(runner: EgoRunner, name: string, id: number, target?: string, focused = false, label = "p1", options?: RunOptions) {
   const result = await run(runner, `
 const task = ${existingSpace(id, name)};
 async function describe() {
@@ -222,7 +250,7 @@ async function describe() {
     ? await page.evaluate(${elementAttributes.toString()}, { selector, focused: ${focused} }) : {};
   return await page.url() === url ? { attributes, url, title } : null;
 }
-report(await describe());`);
+report(await describe());`, options);
   if (!result || typeof result.url !== "string" || typeof result.title !== "string") return;
   const metadata: Record<string, string> = { url: result.url, title: result.title };
   for (const key of ["tag", "type", "name", "placeholder", "aria-label"]) {

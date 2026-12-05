@@ -7,7 +7,7 @@ import { interacted } from "./feedback-settings.ts";
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import type { ApprovalCall, ApprovalContext, Judgment } from "./approval-model.ts";
 import { AllowedCapabilities, type ApprovalMode } from "./settings.ts";
-import { normalizeEffect, permitsBorrow, type CapabilityRegistry, type Effect, type ToolAction } from "./capabilities.ts";
+import { normalizeEffect, permitsBorrow, ToolLocations, type CapabilityRegistry, type Effect, type ToolAction } from "./capabilities.ts";
 import {
   context, conversationDoc, defineExtension, defineSignal, defineTask, hook, reply, ToolTask,
   type Context, type ToolExecutionApi, type Conversation, type ConversationId, type TaskId, type Tx,
@@ -222,7 +222,8 @@ async function expire(tx: Tx, main: Conversation, req: Request, at: number) {
 
 export function createBroker(getMain: () => Conversation, registry: CapabilityRegistry, timeout: number, defaultMs: number,
   mainControl: (name: string) => boolean, mode: () => ApprovalMode, judge: (statement: PermissionItem[], call: ApprovalCall, owner: { taskId?: string; wakeId?: string }, context?: ApprovalContext) => Promise<Judgment>,
-  sendAnswer: (node: string, answer: ApprovalAnswer) => void) {
+  sendAnswer: (node: string, answer: ApprovalAnswer) => void,
+  nodes: (tx: Tx) => Promise<Parameters<CapabilityRegistry["locations"]>[1]>) {
   const review = defineTask<{ id: string; conversationId?: ConversationId; taskId?: string; wakeId?: string; toolTask: TaskId; statement: PermissionItem[]; tool: string; argumentsJson: string },
     { phase: "review" }, null>({
     name: "alter.approval-review", version: 1, initial: () => ({ phase: "review" }),
@@ -232,6 +233,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       const { conversationId } = input;
       const metadata = conversationId === undefined ? undefined : await registry.describe(call, {
         conversationId, snapshot: doc => api.snapshot(doc, conversationId, ctx),
+        location: (await api.snapshot(ToolLocations, conversationId, ctx))?.byTask[input.toolTask],
       });
       const judgment = await judge(input.statement, call, { taskId: input.taskId, wakeId: input.wakeId }, metadata);
       await api.commit(async tx => {
@@ -311,6 +313,20 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       if (borrowed && (!descriptor || !permitsBorrow(borrowed[2]!, effect))) return block("Borrow exceeds calling effect");
       if (identity?.sourcePlugin && effect !== "read") return block("Message sources can only borrow read tools");
       if (task?.proactive && !control && (effect !== "read" || capability !== "browser")) return block("Proactive research is read-only");
+      const manifest = !remote && registry.manifests.find(cap => cap.id === capability);
+      if (manifest) {
+        const select = registry.selector(capability);
+        if (select) {
+          const { byTask } = await tx.doc(ToolLocations, api.conversationId);
+          if (!Object.hasOwn(byTask, api.taskId)) {
+            try { byTask[api.taskId] = await select(tx, call.arguments); }
+            catch (error) { return block(error instanceof Error ? error.message : String(error)); }
+          }
+        } else if (manifest.runsOn === "node" || manifest.runsOn === "both") {
+          const locations = await registry.locations(manifest, await nodes(tx));
+          if (!locations.server && !locations.nodes.length) return block("没有在线的电脑提供 " + capability);
+        }
+      }
       const { byId } = await tx.doc(Reviews, main.id);
       const result = byId[id];
       if (result?.ended) return block(result.ended === "expired" ? expiredMessage : deferredMessage);
@@ -431,6 +447,10 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       async afterTool(call, result, api, ctx) {
         const action = registry.toolActions.get(call.name);
         const main = getMain();
+        if (action && registry.selector(action.capability)) await main.commit(async tx => {
+          const { byTask } = await tx.doc(ToolLocations, api.conversationId);
+          delete byTask[api.taskId];
+        }, ctx);
         if (api.conversationId !== main.id || (!action && !result.isError)) return;
         await main.commit(async tx => {
           const id = `permission-${api.taskId}`;

@@ -1,7 +1,7 @@
 import type { Attachment, AttachmentStore, FileDelivery } from "./attachments.ts";
 import { obj, str } from "@earendil-works/pi-schema";
 import type { ApprovalCall, ApprovalContext } from "./approval-model.ts";
-import { defineExtension, defineTool, reply, type Conversation, type ConversationDocToken, type ConversationId, type JsonObject, type ToolRegistration } from "./runtime.ts";
+import { conversationDoc, defineExtension, defineTool, reply, type Conversation, type ConversationDocToken, type ConversationId, type JsonObject, type ToolRegistration, type Tx } from "./runtime.ts";
 
 export type Effect = "read" | "write" | "irreversible";
 const effects = ["read", "write", "irreversible"] as const;
@@ -19,6 +19,7 @@ export type ToolAction = ActionPolicy & { capability: string; action: string };
 export type Capability = {
   id: string;
   summary?: string;
+  runsOn?: "server" | "node" | "both";
   /** Legacy manifest field. Enabled plugin actions are leasable (ADR-0012). */
   mainLeasable?: boolean;
   actions: (ActionPolicy & { name: string })[];
@@ -47,6 +48,7 @@ export type PluginHost = { attachments?: AttachmentStore;
   watching?(event: ExternalEvent): Promise<boolean>; emit(event: ExternalEvent): Promise<void> };
 export type DescribeState = {
   conversationId: ConversationId;
+  location?: string;
   snapshot<T extends JsonObject>(doc: ConversationDocToken<T>): Promise<Readonly<T> | undefined>;
 };
 export type ScheduleEvents = {
@@ -56,6 +58,9 @@ export type ScheduleEvents = {
 export type AlterPlugin = {
   capability: Capability;
   tools: ToolRegistration[];
+  serverAvailable?(): boolean | Promise<boolean>;
+  // Pin an automatically routed tool to one host before the Broker reviews it.
+  selectLocation?(tx: Tx, args: unknown): Promise<string>;
   fileDelivery?: FileDelivery;
   // Return identifying metadata only. Never pass message bodies, snapshots or tool output.
   describe?(call: ApprovalCall, state: DescribeState): ApprovalContext | undefined | Promise<ApprovalContext | undefined>;
@@ -68,6 +73,10 @@ export type AlterPlugin = {
   onTaskEnd?(conversation: Pick<Conversation, "id" | "commit">): Promise<void>;
   start?(host: PluginHost): Promise<() => Promise<void>>;
 };
+
+export const ToolLocations = conversationDoc<{ byTask: Record<string, string> }>("tool-locations", () => ({ byTask: {} }));
+type CapabilityNode = { id: string; online: boolean; capabilities?: string[];
+  adapters?: { capabilityId: string; enabled: boolean; state: string }[] };
 
 // Demos keep the CLI and offline tests self-contained. A real host turns them off so a
 // simulated send is never an alternative to a real one.
@@ -89,6 +98,7 @@ export function createCapabilityRegistry(plugins: readonly AlterPlugin[] = [], d
     }
   }
   const descriptions = new Map<string, NonNullable<AlterPlugin["describe"]>>();
+  const providers = new Map(plugins.map(plugin => [plugin.capability.id, plugin]));
   for (const { capability, tools, describe } of plugins) {
     const names = new Set(tools.map(tool => tool.name));
     if (names.size !== tools.length || names.size !== capability.actions.length ||
@@ -107,7 +117,15 @@ export function createCapabilityRegistry(plugins: readonly AlterPlugin[] = [], d
     } catch { return undefined; }
     finally { clearTimeout(timer); }
   }
-  return { manifests, toolActions, activeDemos, describe };
+  async function locations(capability: Capability, nodes: CapabilityNode[]) {
+    const server = capability.runsOn !== "node" && (await providers.get(capability.id)?.serverAvailable?.() ?? true);
+    const eligible = capability.runsOn === "node" || capability.runsOn === "both"
+      ? nodes.filter(node => node.online && (node.capabilities?.includes(capability.id) ||
+        node.adapters?.some(a => a.enabled && a.state === "ok" && a.capabilityId === capability.id))) : [];
+    return { server, nodes: eligible.map(node => node.id) };
+  }
+  const selector = (id: string) => providers.get(id)?.selectLocation;
+  return { manifests, toolActions, activeDemos, describe, locations, selector };
 }
 export type CapabilityRegistry = ReturnType<typeof createCapabilityRegistry>;
 export const { toolActions } = createCapabilityRegistry();
