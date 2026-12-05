@@ -97,21 +97,33 @@ export function taskDirectory(roots: string[], requested = roots[0]) {
   return cwd;
 }
 
-export function pair(dir: string, server: string, token: string, name?: string, roots?: string[]) {
+export function serverOrigin(server: string) {
+  const url = URL.parse(server);
+  if (!url || !["https:", "http:", "wss:", "ws:"].includes(url.protocol) || url.username || url.password ||
+      url.search || url.hash || url.pathname !== "/") throw new Error("server 需要网关的 origin");
+  url.protocol = ["wss:", "https:"].includes(url.protocol) ? "https:" : "http:";
+  return url.origin;
+}
+
+export function pair(dir: string, server: string, token: string, name?: string, roots?: string[], sessionToken?: string) {
   const release = lock(dir, "config");
   try {
     if (!parseNodeToken(token) || /[^\x21-\x7e]/.test(token)) throw new Error("token 格式无效");
-    let url: URL;
-    try { url = new URL(server); } catch { throw new Error("server 地址无效"); }
-    if (!["https:", "http:", "wss:", "ws:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== "/")
-      throw new Error("server 需要网关的 origin");
-    url.protocol = ["wss:", "https:"].includes(url.protocol) ? "https:" : "http:";
-    const old = existsSync(path.join(dir, "config.json")) ? loadConfig(dir) : undefined;
-    if (old && (old.server !== url.origin || parseNodeToken(old.token)?.userId !== parseNodeToken(token)?.userId))
+    const origin = serverOrigin(server), file = path.join(dir, "config.json");
+    const old = existsSync(file) ? loadConfig(dir) : undefined;
+    if (old && (old.server !== origin || parseNodeToken(old.token)?.userId !== parseNodeToken(token)?.userId))
       throw new Error("此目录已与其他网关或用户配对");
-    const config = { models: old?.models, paths: old?.paths, server: url.origin, token, nodeId: old?.nodeId ?? randomUUID(), name: name || old?.name || hostname(),
+    const config = { models: old?.models, paths: old?.paths, server: origin, token, nodeId: old?.nodeId ?? randomUUID(), name: name || old?.name || hostname(),
       roots: roots ? [...new Set(roots.map(directory))] : old?.roots ?? [] };
     saveConfig(dir, config);
+    if (sessionToken !== undefined) {
+      try { atomicWrite(path.join(dir, "session"), sessionToken, true); }
+      catch (error) {
+        if (old) saveConfig(dir, old);
+        else rmSync(file);
+        throw error;
+      }
+    }
     return config;
   } finally { release(); }
 }

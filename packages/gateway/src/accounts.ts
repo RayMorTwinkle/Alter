@@ -1,4 +1,4 @@
-import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { HttpError } from "../../server/src/static.ts";
@@ -8,6 +8,9 @@ export const day = 86_400_000;
 export const sessionLifetime = 365 * day;
 const random = (size: number) => randomBytes(size).toString("base64url");
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
+const pairingAlphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const pairingPattern = new RegExp("^[" + pairingAlphabet + "]{4}-?[" + pairingAlphabet + "]{4}$");
+const pairingLifetime = 10 * 60_000;
 
 export type User = {
   id: string; username: string; role: "admin" | "user"; disabled: boolean;
@@ -50,6 +53,10 @@ export async function openAccounts(path: string, basePort: number, adminName: st
       CREATE TABLE IF NOT EXISTS sessions (
         tokenHash TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id), expiresAt INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS pairingCodes (
+        codeHash TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id), expiresAt INTEGER NOT NULL,
+        used INTEGER NOT NULL DEFAULT 0
+      );
     `);
     // usedBy keeps the latest registrant; uses/maxUses let one code admit several roommates.
     if (!db.prepare("SELECT 1 FROM pragma_table_info('invites') WHERE name='maxUses'").get()) db.exec(`
@@ -88,6 +95,12 @@ export async function openAccounts(path: string, basePort: number, adminName: st
     const row = db.prepare("SELECT " + fields + " FROM users WHERE disabled=0 AND id=(SELECT userId FROM sessions WHERE tokenHash=? AND expiresAt>?)").get(digest(token), Date.now());
     return row && user(row);
   }
+  function createSession(id: string, now: number) {
+    const token = random(32);
+    db.prepare("DELETE FROM sessions WHERE expiresAt<=?").run(now);
+    db.prepare("INSERT INTO sessions VALUES(?,?,?)").run(digest(token), id, now + sessionLifetime);
+    return { user: find(id)!, token };
+  }
   function inviteView(row: Record<string, unknown>) { return { ...row, revoked: !!row.revoked } as Invite; }
   return {
     find, checkAdmin, sessionUser, close: () => db.close(),
@@ -115,12 +128,35 @@ export async function openAccounts(path: string, basePort: number, adminName: st
       const [salt, key] = stored.split(".");
       const actual = await derive(password, salt!, 64) as Buffer;
       if (!timingSafeEqual(actual, Buffer.from(key!, "hex")) || !row) throw new HttpError(401, "Invalid credentials");
-      const now = Date.now(), token = random(32);
+      const now = Date.now(), id = String(row.id);
       return transaction(() => {
-        if (!db.prepare("UPDATE users SET lastLoginAt=? WHERE id=? AND passwordHash=? AND disabled=0").run(now, row.id!, stored).changes) throw new HttpError(401, "Invalid credentials");
-        db.prepare("DELETE FROM sessions WHERE expiresAt<=?").run(now);
-        db.prepare("INSERT INTO sessions VALUES(?,?,?)").run(digest(token), row.id!, now + sessionLifetime);
-        return { user: find(String(row.id))!, token };
+        if (!db.prepare("UPDATE users SET lastLoginAt=? WHERE id=? AND passwordHash=? AND disabled=0").run(now, id, stored).changes) throw new HttpError(401, "Invalid credentials");
+        return createSession(id, now);
+      });
+    },
+    issuePairingCode(token: string) {
+      return transaction(() => {
+        const owner = sessionUser(token);
+        if (!owner) throw new HttpError(401, "Login required");
+        const now = Date.now(), expiresAt = now + pairingLifetime;
+        db.prepare("DELETE FROM pairingCodes WHERE expiresAt<=?").run(now);
+        const insert = db.prepare("INSERT INTO pairingCodes(codeHash,userId,expiresAt) VALUES(?,?,?) ON CONFLICT(codeHash) DO NOTHING");
+        for (;;) {
+          const code = Array.from({ length: 8 }, () => pairingAlphabet[randomInt(pairingAlphabet.length)]).join("");
+          if (insert.run(digest(code), owner.id, expiresAt).changes) return { code: code.slice(0, 4) + "-" + code.slice(4), expiresAt };
+        }
+      });
+    },
+    redeemPairingCode(input: unknown) {
+      const code = typeof input === "string" ? input.trim().toUpperCase() : "";
+      const invalid = () => new HttpError(400, "Invalid or expired pairing code");
+      if (!pairingPattern.test(code)) throw invalid();
+      return transaction(() => {
+        const now = Date.now();
+        const row = db.prepare(`UPDATE pairingCodes SET used=1 WHERE codeHash=? AND expiresAt>? AND used=0
+          AND userId IN (SELECT id FROM users WHERE disabled=0) RETURNING userId`).get(digest(code.replace("-", "")), now);
+        if (!row) throw invalid();
+        return createSession(String(row.userId), now);
       });
     },
     logout(token: string) { db.prepare("DELETE FROM sessions WHERE tokenHash=?").run(digest(token)); },
@@ -137,6 +173,7 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         db.prepare("UPDATE users SET role=?,disabled=?,passwordHash=COALESCE(?,passwordHash) WHERE id=?")
           .run(String(input.role ?? target.role), Number(input.disabled ?? target.disabled), passwordHash, id);
         db.prepare("DELETE FROM sessions WHERE userId=?").run(id);
+        db.prepare("UPDATE pairingCodes SET used=1 WHERE userId=? AND used=0").run(id);
         return find(id)!;
       });
     },
@@ -161,14 +198,16 @@ export type Accounts = Awaited<ReturnType<typeof openAccounts>>;
 // Count in-flight guesses too, so concurrent attempts cannot all enter scrypt before the first failure.
 export function loginLimiter(now = Date.now) {
   const attempts = new Map<string, number[]>();
-  return (username: string, ip: string) => {
+  return (username: string | undefined, ip: string) => {
     const time = now();
     for (const [key, times] of attempts) {
       while (times.length && times[0]! <= time - 60_000) times.shift();
       if (!times.length) attempts.delete(key);
     }
-    const keys = ["name:" + username, "ip:" + ip];
-    if (keys.some(key => (attempts.get(key)?.length ?? 0) >= 10)) throw new HttpError(429, "Too many login attempts");
+    const keys = ["ip:" + ip];
+    if (username !== undefined) keys.push("name:" + username);
+    if (keys.some(key => (attempts.get(key)?.length ?? 0) >= 10))
+      throw new HttpError(429, username === undefined ? "Too many pairing attempts" : "Too many login attempts");
     for (const key of keys) {
       const times = attempts.get(key) ?? [];
       times.push(time);

@@ -3,12 +3,12 @@ import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { join } from "node:path";
 import { connectPath, parseNodeToken } from "@alter/node-protocol";
-import { body, json, readCookie } from "../../server/src/http.ts";
+import { body, json, readCookie, requestOrigin } from "../../server/src/http.ts";
 import { repoRoot } from "../../server/src/gateway-trust.ts";
 import { HttpError, requestPath, serveStatic } from "../../server/src/static.ts";
-import { identity, loginLimiter, sessionLifetime, type Accounts } from "./accounts.ts";
+import { identity, loginLimiter, sessionLifetime, type Accounts, type User } from "./accounts.ts";
 import type { Instances } from "./instances.ts";
-import { failUpgrade, proxyHttp, proxyUpgrade } from "./proxy.ts";
+import { createNodePairing, failUpgrade, proxyHttp, proxyUpgrade } from "./proxy.ts";
 
 const cookieName = (req: IncomingMessage) => "alter_gw_" + req.socket.localPort;
 function cookie(req: IncomingMessage, token: string) {
@@ -22,8 +22,22 @@ function clientIp(req: IncomingMessage) {
   return peer;
 }
 
+function externalOrigin(req: IncomingMessage) {
+  const direct = requestOrigin(req);
+  const url = URL.parse(req.headers["x-forwarded-proto"] === "https" ? direct.replace(/^http:/, "https:") : direct);
+  if (!url) throw new HttpError(400, "Invalid server origin");
+  return url.origin;
+}
+function nodeName(name: unknown) {
+  if (typeof name !== "string" || !name.trim() || name.length > 128 || /[\x00-\x1f\x7f]/.test(name)) {
+    throw new HttpError(400, "Invalid node name");
+  }
+  return name.trim();
+}
+
 export function gatewayServer(accounts: Accounts, instances: Instances, dist = join(repoRoot, "packages/web/dist")) {
   const limit = loginLimiter();
+  const limitPairing = loginLimiter();
   const streams = new Set<{ id: string; token: string; stream: ServerResponse | Duplex }>();
   function track(id: string, token: string, stream: ServerResponse | Duplex) {
     const entry = { id, token, stream };
@@ -42,6 +56,27 @@ export function gatewayServer(accounts: Accounts, instances: Instances, dist = j
   }
   const session = (req: IncomingMessage) => readCookie(req, cookieName(req)) ?? "";
   const current = (token: string) => token ? accounts.sessionUser(token) : undefined;
+
+  async function login(req: IncomingMessage, { username, password }: Record<string, unknown>) {
+    if (typeof username !== "string" || typeof password !== "string") throw new HttpError(400, "Expected username and password");
+    const success = limit(username, clientIp(req));
+    const result = await accounts.login(username, password);
+    success();
+    return result;
+  }
+  async function provision(req: IncomingMessage, res: ServerResponse, { user, token }: { user: User; token: string }, name: string, server: string) {
+    try {
+      const target = await instances.ready(user);
+      if (!current(token)) throw new HttpError(401, "Login required");
+      const pairing = await createNodePairing(user, target, name, server);
+      if (!current(token)) throw new HttpError(401, "Login required");
+      res.setHeader("Set-Cookie", cookie(req, token));
+      return json(res, 200, { user: identity(user), ...pairing, sessionToken: token, server });
+    } catch (error) {
+      accounts.logout(token);
+      throw error;
+    }
+  }
 
   function route(req: IncomingMessage, path: string) {
     if (path !== connectPath) {
@@ -74,6 +109,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, dist = j
     }
     res.setHeader("Cache-Control", "no-store");
     if (path.startsWith("/gateway/admin/")) accounts.checkAdmin(token);
+    if (path === "/gateway/pairing-codes" && method === "POST" && !current(token)) throw new HttpError(401, "Login required");
     if (method !== "GET" && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       throw new HttpError(415, "Content-Type must be application/json");
     }
@@ -81,14 +117,27 @@ export function gatewayServer(accounts: Accounts, instances: Instances, dist = j
       return json(res, 201, identity(await accounts.register(await body(req))));
     }
     if (path === "/gateway/login" && method === "POST") {
-      const { username, password } = await body(req);
-      if (typeof username !== "string" || typeof password !== "string") throw new HttpError(400, "Expected username and password");
-      const success = limit(username, clientIp(req));
-      const result = await accounts.login(username, password);
-      success();
+      const result = await login(req, await body(req));
       instances.start(result.user);
       res.setHeader("Set-Cookie", cookie(req, result.token));
       return json(res, 200, identity(result.user));
+    }
+    if (path === "/gateway/device/login" && method === "POST") {
+      const input = await body(req);
+      const name = nodeName(input.name), origin = externalOrigin(req);
+      return provision(req, res, await login(req, input), name, origin);
+    }
+    if (path === "/gateway/pairing-codes" && method === "POST") {
+      await body(req, true);
+      return json(res, 201, accounts.issuePairingCode(token));
+    }
+    if (path === "/gateway/device/pair" && method === "POST") {
+      const input = await body(req);
+      const name = nodeName(input.name), origin = externalOrigin(req);
+      const success = limitPairing(undefined, clientIp(req));
+      const result = accounts.redeemPairingCode(input.code);
+      success();
+      return provision(req, res, result, name, origin);
     }
     if (path === "/gateway/logout" && method === "POST") {
       if (token) { accounts.logout(token); disconnect(undefined, token); }

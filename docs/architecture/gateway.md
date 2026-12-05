@@ -59,6 +59,9 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 | --- | --- | --- |
 | `POST /gateway/register` | `{ username, password, invite }` | `201`，返回身份。注册后调用登录获得会话 |
 | `POST /gateway/login` | `{ username, password }` | `200`，返回身份，设置 Cookie |
+| `POST /gateway/device/login` | `{ username, password, name }` | `200`，返回设备凭证，设置 Cookie |
+| `POST /gateway/pairing-codes` | 已登录，`{}` | `201`，返回 `{ code, expiresAt }` |
+| `POST /gateway/device/pair` | `{ code, name }` | `200`，返回设备凭证，设置 Cookie |
 | `POST /gateway/logout` | `{}` | `204`，清除 Cookie |
 | `GET /gateway/me` | 已登录 | `200`，返回 `{ id, username, role }` |
 | `GET /gateway/admin/users` | 管理员 | 用户数组，含 `disabled, createdAt, lastLoginAt, port, instance` |
@@ -71,6 +74,14 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 用户名区分大小写，限 3–20 位英文字母、数字或下划线。注册密码至少 8 位。注册与消费邀请码在同一 SQLite 事务内完成。重名返回 `409`，邀请码过期、撤销或已使用返回 `400`。管理接口未登录返回 `401`，普通账号返回 `403`。
 
 用户记录的 `port` 是持久化的分配值，正式实例为 `null`。展示端口请读 `instance.port`。`instance` 包含 `managed`、`port`、`rss`（字节，无法取得时为 `null`）和 `status`（`stopped | starting | running | backoff | stopping | unavailable`）。列表读取不会启动空闲实例。邀请码记录包含 `code, createdBy, createdAt, expiresAt, usedBy, usedAt, revoked`。
+
+### 设备配对
+
+两种设备入口都返回 `{ user, nodeToken, nodeId?, sessionToken, server }`。`user` 为 `{ id, username, role }`，`nodeId` 是 Brain 的节点记录 ID。`nodeToken` 用于节点连接。`sessionToken` 是普通网关会话，App 可以根据响应的 `Set-Cookie` 为内嵌网页设置会话。Cookie 名中的端口是网关监听端口。网关根据请求的 `Host` 和反代设置的 `X-Forwarded-Proto` 返回外部 `server` origin。
+
+配对码形如 `ABCD-EFGH`，有效期 10 分钟，输入时大小写和连字符均可忽略。网关只保存码的哈希，在同一 SQLite 事务中校验、消费并创建会话。过期、无效和已消费的码均返回 `400`。设备密码登录与网页登录共用限流，错误密码返回 `401`。兑换配对码独立按 IP 限流，每个滚动分钟允许十次失败，达到上限返回 `429`。
+
+网关用当前用户的身份请求其 Brain 创建节点。名称重复时尝试追加 ` (2)`、` (3)` 等后缀。如果 Brain 注册失败，网关注销刚创建的会话，使用配对码的用户需要重新生成码。通过 `DELETE /api/nodes/:id` 可撤销节点令牌并断开节点连接。网页会话可通过 `POST /gateway/logout` 注销。
 
 ## nginx 与 frp
 

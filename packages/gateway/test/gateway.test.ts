@@ -1,11 +1,12 @@
 import { fork } from "node:child_process";
-import { randomInt } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { createServer, type Server } from "node:http";
+import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createGatewayModels, gatewayConfig, openAlter, openNodeSqliteStorage } from "@alter/core";
 import { connectPath, protocolVersion, type Hello } from "@alter/node-protocol";
 import { afterEach, expect, test, vi } from "vitest";
@@ -182,7 +183,7 @@ test("HTTP, incremental SSE, session and node WebSocket proxying and child recov
   expect((await call("/gateway/admin/users/" + user.id + "/restart", "POST", {}, admin)).status).toBe(204);
 }, 15_000);
 
-test("the external administrator's node token connects through the gateway", async () => {
+test("token pairing and both device credential flows connect to the external Brain", async () => {
   const dir = await temp(), secret = "admin-secret";
   vi.stubEnv("ALTER_USER_ID", undefined);
   vi.stubEnv("ALTER_AUTH", undefined);
@@ -198,7 +199,8 @@ test("the external administrator's node token connects through the gateway", asy
   const brain = await createWebServer(app, { password: "password", dataDir: dir });
   cleanup.push(brain.close);
   const adminPort = await listen(brain.server);
-  const accounts = await openAccounts(join(dir, "accounts.sqlite"), await unusedPort(), "owner", "password");
+  const database = join(dir, "accounts.sqlite");
+  const accounts = await openAccounts(database, await unusedPort(), "owner", "password");
   cleanup.push(accounts.close);
   const web = gatewayServer(accounts, manageInstances({ adminPort, env: {}, secret, usersDir: dir }));
   cleanup.push(web.close);
@@ -209,7 +211,7 @@ test("the external administrator's node token connects through the gateway", asy
   const { token } = await response.json();
   expect(token).toMatch(/^admin\./);
 
-  async function handshake(token: string) {
+  async function handshake(token: string, online?: (ws: WebSocket) => Promise<void>) {
     const ws = websocket(base + connectPath, { Authorization: "Bearer " + token });
     try {
       const frame = await new Promise<string>((resolve, reject) => {
@@ -219,11 +221,90 @@ test("the external administrator's node token connects through the gateway", asy
         ws.onopen = () => ws.send(JSON.stringify({ type: "hello", protocol: protocolVersion, nodeId: "laptop", name: "Laptop",
           platform: "darwin", nodeVersion: "24", roots: [], harnesses: [], tasks: [] } satisfies Hello));
       });
+      await online?.(ws);
       return JSON.parse(frame);
     } finally { ws.close(); }
   }
   expect(await handshake(token)).toMatchObject({ type: "welcome", protocol: protocolVersion, userId: "admin", ackSeq: {} });
   expect(await handshake("admin.invalid")).toMatchObject({ type: "rejected", reason: "Invalid node token" });
+  const request = { username: "owner", password: "password", name: "Laptop" };
+  expect((await call("/gateway/device/login", "POST", { ...request, password: "wrong" })).status).toBe(401);
+  const outgoing = httpRequest(base + "/gateway/device/login", {
+    method: "POST", headers: { "Content-Type": "application/json", Host: "alter.example.test:8443",
+      "X-Forwarded-Proto": "https", Origin: "https://ignored.example.test", "X-Alter-User": "forged", "X-Alter-Gateway-Secret": "forged" },
+  });
+  const pendingResponse = once(outgoing, "response");
+  outgoing.end(JSON.stringify(request));
+  const [loggedIn] = await pendingResponse;
+  expect(loggedIn.statusCode).toBe(200);
+  expect(loggedIn.headers["cache-control"]).toBe("no-store");
+  const credentials = JSON.parse(await loggedIn.setEncoding("utf8").toArray().then((chunks: string[]) => chunks.join("")));
+  const owner = await (await call("/gateway/me", "GET", undefined, cookie)).json();
+  expect(credentials).toEqual({ user: owner, nodeId: expect.any(String), nodeToken: expect.stringMatching(/^admin\./),
+    sessionToken: expect.any(String), server: "https://alter.example.test:8443" });
+  const cookieHeader = loggedIn.headers["set-cookie"][0];
+  const deviceCookie = cookieHeader.split(";")[0]!;
+  expect(deviceCookie).toBe(cookie.split("=")[0] + "=" + credentials.sessionToken);
+  expect(cookieHeader).toContain("; Secure");
+  expect(await (await call("/gateway/me", "GET", undefined, deviceCookie)).json()).toEqual(owner);
+  expect(await handshake(credentials.nodeToken)).toMatchObject({ type: "welcome" });
+
+  expect((await call("/gateway/pairing-codes", "POST", {})).status).toBe(401);
+  async function issueCode() {
+    const start = Date.now();
+    const issued = await call("/gateway/pairing-codes", "POST", {}, cookie);
+    expect(issued.status).toBe(201);
+    const { code, expiresAt } = await issued.json();
+    expect(code).toMatch(/^[ABCDEFGHJKMNPQRSTUVWXYZ2-9]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ2-9]{4}$/);
+    expect(expiresAt).toBeGreaterThanOrEqual(start + 600_000);
+    expect(expiresAt).toBeLessThanOrEqual(Date.now() + 600_000);
+    return code as string;
+  }
+  const codeHash = (code: string) => createHash("sha256").update(code.replace("-", "")).digest("hex");
+  const code = await issueCode(), expired = await issueCode();
+  const sql = new DatabaseSync(database);
+  try {
+    expect(sql.prepare("SELECT * FROM pairingCodes WHERE codeHash=?").get(codeHash(code))).toMatchObject({ userId: owner.id, used: 0 });
+    sql.prepare("UPDATE pairingCodes SET expiresAt=? WHERE codeHash=?").run(Date.now(), codeHash(expired));
+  } finally { sql.close(); }
+  const redeem = (code: string) => call("/gateway/device/pair", "POST", { code, name: "Laptop" });
+  expect((await redeem(expired)).status).toBe(400);
+  const attempts = await Promise.all([redeem(code.toLowerCase().replace("-", "")), redeem(code)]);
+  expect(attempts.map(r => r.status).sort()).toEqual([200, 400]);
+  const paired = attempts.find(r => r.ok)!;
+  const byCode = await paired.json();
+  expect(byCode).toEqual({ user: owner, nodeId: expect.any(String), nodeToken: expect.stringMatching(/^admin\./),
+    sessionToken: expect.any(String), server: base });
+  expect(await (await call("/gateway/me", "GET", undefined, paired.headers.get("set-cookie")!.split(";")[0])).json()).toEqual(owner);
+  expect(await (await call("/api/nodes", "GET", undefined, cookie)).json()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: credentials.nodeId, name: "Laptop (2)" }),
+    expect.objectContaining({ id: byCode.nodeId, name: "Laptop (3)" }),
+  ]));
+  expect(await handshake(byCode.nodeToken, async ws => {
+    const closed = new Promise<void>(resolve => ws.addEventListener("close", () => resolve(), { once: true }));
+    expect((await call("/api/nodes/" + byCode.nodeId, "DELETE", {}, cookie)).status).toBe(204);
+    await closed;
+  })).toMatchObject({ type: "welcome" });
+  expect(await handshake(byCode.nodeToken)).toMatchObject({ type: "rejected", reason: "Invalid node token" });
+});
+
+test("device login shares the web login limiter and pairing limits failed codes by IP", async () => {
+  const dir = await temp(), adminPort = await adminServer();
+  const accounts = await openAccounts(join(dir, "accounts.sqlite"), await unusedPort(), "owner", "password");
+  cleanup.push(accounts.close);
+  const web = gatewayServer(accounts, manageInstances({ adminPort, env: {}, secret: "test-secret", usersDir: dir }));
+  cleanup.push(web.close);
+  const { call } = client(await listen(web.server));
+  const request = { username: "owner", password: "wrong", name: "Laptop" };
+  for (let i = 0; i < 10; i++) {
+    const path = i % 2 ? "/gateway/device/login" : "/gateway/login";
+    expect((await call(path, "POST", request)).status).toBe(401);
+    expect((await call("/gateway/device/pair", "POST", { code: "wrong-" + i, name: "Laptop" })).status).toBe(400);
+  }
+  expect((await call("/gateway/device/login", "POST", { ...request, password: "password" })).status).toBe(429);
+  expect((await call("/gateway/login", "POST", request)).status).toBe(429);
+  expect((await call("/gateway/device/pair", "POST", { code: "wrong", name: "Laptop" })).status).toBe(429);
+  expect((await call("/gateway/device/pair", "POST", { code: "wrong", name: "Laptop" }, "", { "X-Real-IP": "192.0.2.1" })).status).toBe(400);
 });
 
 test("production gateway starts a real restricted server, reopens accounts and retains the shared secret", async () => {
@@ -251,7 +332,14 @@ test("production gateway starts a real restricted server, reopens accounts and r
   const plugins = await (await call("/api/plugins", "GET", undefined, cookie)).json();
   expect(plugins.map((p: { id: string }) => p.id).sort()).toEqual(["calendar", "mail", "sources"]);
   const server = "http://127.0.0.1:" + port;
-  const { id, token } = await (await call("/api/nodes", "POST", { name: "Laptop" }, cookie)).json();
+  const issued = await call("/gateway/pairing-codes", "POST", {}, cookie);
+  expect(issued.status).toBe(201);
+  const { code } = await issued.json();
+  const paired = await call("/gateway/device/pair", "POST", { code, name: "Laptop" }, admin);
+  expect(paired.status).toBe(200);
+  const { user: owner, nodeId: id, nodeToken: token } = await paired.json();
+  expect(owner).toEqual(user);
+  expect(token).toMatch(new RegExp("^" + user.id + "\\."));
   const node = fork(join(import.meta.dirname, "fixtures/adapter-node.mjs"), [], { execArgv: [] });
   const ended = once(node, "exit");
   cleanup.push(async () => { if (node.connected) node.disconnect(); await ended; });
