@@ -39,5 +39,15 @@ git branch -D -- "$branch" 2>/dev/null || true
 git push -q origin --delete -- "$branch" 2>/dev/null || true
 
 # SM 部署从 origin/main 构建；本机 main 也跟上，部署脚本本身和本机节点用的是这份代码。
-if [[ $ALTER_DEPLOY_TARGET == sm ]]; then git pull -q --ff-only origin main; fi
+if [[ $ALTER_DEPLOY_TARGET == sm ]]; then
+  git pull -q --ff-only origin main
+  pnpm install --frozen-lockfile --silent
+  # The Mac node runs from this checkout. Restart it only while it has no running task (no child processes).
+  node_pid=$(launchctl print "gui/$UID/org.alter.node" 2>/dev/null | awk '$1 == "pid" {print $3}')
+  if [[ -n $node_pid ]] && ! pgrep -P "$node_pid" >/dev/null; then
+    launchctl kickstart -k "gui/$UID/org.alter.node" && printf '%s\n' '本机节点已重启到新代码。'
+  elif [[ -n $node_pid ]]; then
+    printf '%s\n' '本机节点正在执行任务，未重启；空闲后运行 launchctl kickstart -k gui/$UID/org.alter.node。'
+  fi
+fi
 exec "$repo/scripts/deploy-detached.sh"
