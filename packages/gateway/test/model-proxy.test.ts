@@ -261,3 +261,13 @@ test("user-configured upstreams cannot connect to loopback or private DNS answer
   }
   expect(f.calls).toHaveLength(0);
 });
+
+test("fake-ip ranges parse IPv4 and IPv6 CIDRs and reject junk", async () => {
+  const { fakeIpRanges } = await import("../src/model-upstream.ts");
+  const list = fakeIpRanges("198.18.0.0/15, fdfe:dcba:9876::/64");
+  expect(list.check("198.18.1.64", "ipv4")).toBe(true);
+  expect(list.check("fdfe:dcba:9876::13f", "ipv6")).toBe(true);
+  expect(list.check("10.0.0.1", "ipv4")).toBe(false);
+  expect(fakeIpRanges(undefined).check("198.18.1.64", "ipv4")).toBe(false);
+  expect(() => fakeIpRanges("198.18.0.0")).toThrow("ALTER_FAKE_IP_RANGES");
+});

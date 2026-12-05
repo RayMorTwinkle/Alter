@@ -27,6 +27,7 @@ node packages/gateway/src/main.ts
 | `ALTER_GATEWAY_SECRET` | 自动生成 | 网关与正式实例共享的密钥。显式配置时，两进程须使用相同值 |
 | `ALTER_INSTANCE_BASE_PORT` | `4400` | 新用户端口从此处递增，跳过网关和正式实例的端口。已有分配保存在账号库中 |
 | `ALTER_DEFAULT_TOKEN_QUOTA` | 不限 | 普通账号的月度套餐额度，接受非负整数。首次迁移时初始化已有普通账号，此后用于新账号 |
+| `ALTER_FAKE_IP_RANGES` | 空 | 本机代理的 fake-ip 网段（逗号分隔的 CIDR，如 `198.18.0.0/15,fdfe:dcba:9876::/64`）。用户托管的模型地址解析到这些网段时仍视为公网；直接写这些 IP 仍会被拒绝 |
 | `ALTER_TZ` | `Asia/Shanghai` | 模型用量按自然月统计时使用的时区 |
 
 每个用户的数据目录为网关数据目录的同级目录 `users/<userId>/`，默认是 `data/users/<userId>/`。备份时同时保存账号库、密钥文件和各实例的数据目录，以保持账号、会话、端口与业务数据的对应关系。

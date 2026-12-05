@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
-import { isIP } from "node:net";
+import { BlockList, isIP } from "node:net";
 import { Readable } from "node:stream";
 import { publicAddress } from "../../plugin-runtime/src/http.ts";
 import { HttpError } from "../../server/src/static.ts";
@@ -14,10 +14,25 @@ export function modelEndpoint(baseUrl: string, path: string) {
   return url;
 }
 
+// A local fake-ip proxy (TUN mode) answers DNS with addresses from a reserved range and resolves the real host itself.
+// ALTER_FAKE_IP_RANGES lists those ranges (e.g. "198.18.0.0/15,fdfe:dcba:9876::/64") so hostnames still pass the check.
+export function fakeIpRanges(value = process.env.ALTER_FAKE_IP_RANGES) {
+  const list = new BlockList();
+  for (const range of (value ?? "").split(",").map(part => part.trim()).filter(Boolean)) {
+    const [ip, bits] = range.split("/");
+    const family = isIP(ip ?? "");
+    if (!family || !/^\d+$/.test(bits ?? "")) throw new Error(`ALTER_FAKE_IP_RANGES 格式不对：${range}`);
+    list.addSubnet(ip!, Number(bits), family === 4 ? "ipv4" : "ipv6");
+  }
+  return list;
+}
+
 export const fetchPublicModel: ModelFetch = async (url, init) => {
   const host = url.hostname.replace(/^\[|\]$/g, "");
   const privateAddress = () => new HttpError(400, "模型供应商地址必须指向公网");
   if (isIP(host) && !publicAddress(host)) throw privateAddress();
+  const fake = fakeIpRanges();
+  const resolvedPublic = (address: string) => publicAddress(address) || fake.check(address, isIP(address) === 4 ? "ipv4" : "ipv6");
   init.signal?.throwIfAborted();
   const transport = url.protocol === "https:" ? https : http;
   // Pin the checked address through connect while preserving the HTTP host and TLS name.
@@ -27,7 +42,7 @@ export const fetchPublicModel: ModelFetch = async (url, init) => {
       lookup: (hostname, options, cb) => {
         void lookup(hostname, { all: true }).then(addresses => {
           const first = addresses[0];
-          if (!first || !addresses.every(({ address }) => publicAddress(address))) cb(privateAddress(), "", 0);
+          if (!first || !addresses.every(({ address }) => resolvedPublic(address))) cb(privateAddress(), "", 0);
           else if (options.all) cb(null, addresses);
           else cb(null, first.address, first.family);
         }, error => cb(error, "", 0));

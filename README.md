@@ -129,6 +129,7 @@ pnpm -C packages/server start
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
 | `ALTER_DEFAULT_TOKEN_QUOTA` | 不限 | 普通套餐账号每个自然月的输入与输出 token 总额度，接受非负整数 |
+| `ALTER_FAKE_IP_RANGES` | 空 | 本机代理的 fake-ip 网段（逗号分隔的 CIDR，如 `198.18.0.0/15,fdfe:dcba:9876::/64`）。用户托管的模型地址解析到这些网段时仍视为公网；直接写这些 IP 仍会被拒绝 |
 
 ## 📚 延伸阅读 & 许可
 
