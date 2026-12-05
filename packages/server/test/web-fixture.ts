@@ -5,12 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect } from "vitest";
 import { createGatewayModels, gatewayConfig, openAlter, openNodeSqliteStorage,
-  type HeartbeatEvent, type MemoryItem, type SurfaceEvent, type SurfaceState } from "@alter/core";
+  type HeartbeatEvent, type MemoryItem, type SurfaceEvent } from "@alter/core";
 import { createCalendarPlugin } from "@alter/plugin-calendar";
 import type { createFeishuConnector, FeishuPairing } from "@alter/plugin-feishu";
 import { fakeGateway, say } from "../../core/test/fixtures/gateway.ts";
 import type { PluginManager } from "../src/plugin-manager.ts";
 import type { ServiceOptions } from "../src/service.ts";
+import type { WebSnapshot } from "../src/history.ts";
 import { createWebServer } from "../src/server.ts";
 
 export const cleanup: (() => void | Promise<void>)[] = [];
@@ -57,7 +58,7 @@ export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) 
     return {
       app, post, read, login, base, dist, dir, server: web.server, sessionCookie: () => cookie,
       async close() { await web.close(); await manager?.close(); await app.close(); },
-      async state(): Promise<SurfaceState> { return (await read("/api/state")).json(); },
+      async state(): Promise<WebSnapshot> { return (await read("/api/state")).json(); },
     };
   }
   return { ...await open(), reopen: open };
@@ -65,7 +66,7 @@ export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) 
 
 type Event<T> = SurfaceEvent | import("../../web/src/types.ts").ExtPluginsEvent
   | { event: "sources"; data: import("@alter/plugin-sources").SourceView[] } | { event: "plugins"; data: import("@alter/core").PluginView[] }
-  | { event: "heartbeat"; data: HeartbeatEvent } | { event: "snapshot"; data: SurfaceState }
+  | { event: "heartbeat"; data: HeartbeatEvent } | { event: "snapshot"; data: WebSnapshot }
   | { event: "calendar"; data: unknown } | { event: "memory"; data: T };
 
 export async function stream<T = MemoryItem[], Extra extends { event: string; data: unknown } = never>(read: (path: string) => Promise<Response>) {

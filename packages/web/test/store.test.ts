@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { initialState, reduce, userPending } from "../src/store.ts";
+import { initialState, mergeOlder, reduce, userPending } from "../src/store.ts";
 import type { PermissionRequest, TimelineItem } from "../src/types.ts";
 
 const item = (id: string, at: number, kind: TimelineItem["kind"] = "assistant"): TimelineItem => ({ id, kind, text: id, at });
@@ -30,10 +30,16 @@ describe("reduce", () => {
   it("rebuilds from a snapshot after reconnecting", () => {
     let state = reduce(initialState, { type: "delta", id: "x", text: "partial" });
     state = reduce(state, { type: "snapshot", snapshot: {
+      timeline: [item("2", 2)], tasks: [], pending: [], ledger: [], leases: [], busy: false, more: { timeline: "older" },
+    } });
+    expect(state.more).toEqual({ timeline: "older" });
+    state = reduce(state, { type: "delta", id: "y", text: "partial" });
+    state = reduce(state, { type: "snapshot", snapshot: {
       timeline: [item("1", 1)], tasks: [], pending: [], ledger: [], leases: [], busy: false,
     } });
     expect(state.draft).toBeNull();
-    expect(state.timeline).toHaveLength(1);
+    expect(state.timeline).toEqual([item("1", 1)]);
+    expect(state.more).toBeUndefined();
   });
 
   it("drops the draft when the main session stops", () => {
@@ -56,6 +62,24 @@ describe("reduce", () => {
     }] });
     expect(state.nodes).toHaveLength(1);
     expect(state.nodes?.[0]?.adapters?.[0]?.capabilityId).toBe("node-gh-1");
+  });
+});
+
+describe("mergeOlder", () => {
+  it("merges a descending page into chronological order and keeps the current item for overlapping IDs", () => {
+    const current = [item("current", 30), { ...item("overlap", 20), text: "latest" }];
+    const older = [item("overlap", 20), item("middle", 10), item("old", 5)];
+    const merged = mergeOlder(current, older);
+    expect(merged).toEqual([older[2], older[1], current[1], current[0]]);
+    expect(mergeOlder(merged, older)).toEqual(merged);
+    expect(current.map(row => row.at)).toEqual([30, 20]);
+    expect(older.map(row => row.at)).toEqual([20, 10, 5]);
+  });
+
+  it("keeps distinct ledger rows for the same task and timestamp", () => {
+    const first = { taskId: "main", at: 20, summary: "first", refs: [] };
+    const second = { ...first, summary: "second" };
+    expect(mergeOlder([second], [first, { ...second }])).toEqual([first, second]);
   });
 });
 
