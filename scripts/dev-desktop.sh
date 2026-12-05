@@ -145,8 +145,9 @@ try {
     await request("注册 devuser", "/gateway/register", { username: "devuser", password: password("devuser"), invite: code });
   }
   const devuser = await logIn("devuser");
+  // New accounts have no cloud Brain until the app enables one on this Mac, so only admin's page must load here.
+  await request("加载 admin 的应用页", "/app", undefined, admin);
   for (const [username, cookie] of Object.entries({ admin, devuser })) {
-    await request(`加载 ${username} 的应用页`, "/app", undefined, cookie);
     await request(`退出 ${username} 的验证会话`, "/gateway/logout", {}, cookie);
   }
 } catch (error) {
@@ -201,6 +202,9 @@ stage='构建 Web 和桌面端'
 cd -- "$repo"
 pnpm -C packages/web build
 pnpm -C packages/desktop build
+# The app downloads this bundle when it enables a Brain on this Mac, which a new account does at first sign-in.
+mkdir -p -- "$state/gateway/brain-runtime"
+ALTER_BRAIN_RUNTIME="$state/gateway/brain-runtime" node scripts/build-brain-runtime.mjs
 
 stage='初始化开发缓存和密码'
 mkdir -p -- "$state/node"
