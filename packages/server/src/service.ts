@@ -120,6 +120,14 @@ fi`;
 
 export function openService(dataDir: string, options: ServiceOptions = {}) {
   const env = options.env ?? process.env;
+  if (env.ALTER_RUNTIME === "development") {
+    return {
+      state: () => ({ ...defaults, supported: false, managed: true }),
+      update(_patch: unknown): never { throw new HttpError(409, "The development script manages this instance"); },
+      restart(): never { throw new HttpError(409, "The development script manages this instance"); },
+      close() {},
+    };
+  }
   if (env.ALTER_RUNTIME === "container") {
     const notify = options.notifyRestart ?? (process.connected && process.send
       ? () => { process.send!({ type: "restart" }); } : undefined);

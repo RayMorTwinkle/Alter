@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
+import { parseNodeToken } from "../../node-protocol/src/index.ts";
 import { atomicWrite, configDir, loadConfig, pair, saveConfig, unpair } from "../../node/src/config.ts";
 import { brainStatus, disableBrain, enableBrain, loadBrain } from "../../node/src/brain.ts";
 import { initializeLoginPath, prependSearchPath } from "@alter/task-workspace/login-path";
@@ -10,11 +11,24 @@ import { defaultLabel, loadOptions, loadPendingRoots, nodeState, savePendingRoot
   updateOptions, type Helper, type Options } from "./helper.ts";
 import { startReplacement } from "./update-install.ts";
 import { createUpdater } from "./updater.ts";
+import { devLogin } from "./dev-login.ts";
 
 const dir = configDir();
-const tools = path.join(homedir(), "Library/Application Support/Alter/tools");
 const label = process.env.ALTER_DESKTOP_LABEL || defaultLabel;
 const computer = hostname().replace(/\.local$/, "");
+const developmentLogin = app.isPackaged ? undefined : devLogin(process.env.ALTER_DESKTOP_SERVER, process.env.ALTER_DESKTOP_DEV_LOGIN);
+const isolated = !!developmentLogin;
+const tools = isolated ? path.join(dir, "tools") : path.join(homedir(), "Library/Application Support/Alter/tools");
+const devUserFile = path.join(dir, "desktop-dev-user");
+if (developmentLogin) {
+  if (!process.env.ALTER_NODE_HOME || dir === path.join(homedir(), "Library/Application Support/alter-node") || label === defaultLabel) {
+    throw new Error("开发登录需要独立的 ALTER_NODE_HOME 和 ALTER_DESKTOP_LABEL");
+  }
+  const profile = path.join(dir, "electron");
+  mkdirSync(profile, { recursive: true, mode: 0o700 });
+  app.setPath("userData", profile);
+  app.setPath("sessionData", profile);
+}
 
 function storedConfig() {
   try { return loadConfig(dir); } catch { return undefined; }
@@ -34,12 +48,13 @@ const resource = (...parts: string[]) => path.join(app.isPackaged ? process.reso
 function helper(): Helper {
   const pathPrefix = path.join(tools, "bin");
   return { label, program: process.execPath, script: resource("alter-node.mjs"), nodeHome: process.env.ALTER_NODE_HOME,
-    searchPath: prependSearchPath(pathPrefix), pathPrefix };
+    searchPath: prependSearchPath(pathPrefix), pathPrefix, serviceDir: isolated ? dir : undefined };
 }
 
 async function gateway(route: string, body: unknown) {
-  const res = await net.fetch(server() + route, {
+  const res = await net.fetch(new URL(route, server()).href, {
     method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    ...(developmentLogin ? { redirect: "error" } : {}),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `请求失败（${res.status}）`);
@@ -63,6 +78,18 @@ async function ensureNode() {
   if (paired()) return startNode(helper(), loadOptions(dir));
   pairing ??= gateway("/gateway/pairing-codes", {}).then(({ code }) => claim(code)).finally(() => { pairing = undefined; });
   return pairing;
+}
+
+async function signInForDevelopment({ username, passwordFile }: NonNullable<ReturnType<typeof devLogin>>) {
+  rmSync(devUserFile, { force: true });
+  const password = readFileSync(passwordFile, "utf8").trimEnd();
+  const user = await gateway("/gateway/login", { username, password });
+  const config = paired();
+  if (config && (config.server !== new URL(server()).origin || parseNodeToken(config.token)?.userId !== user.id)) {
+    await stopNode(label);
+    unpair(dir);
+  }
+  await ensureNode();
 }
 
 // Bridge calls are honoured only from the configured server's pages.
@@ -175,7 +202,7 @@ function bridge(updates: ReturnType<typeof createUpdater>) {
 }
 
 function startUpdater() {
-  const cache = path.join(homedir(), "Library/Caches/Alter/updates");
+  const cache = isolated ? path.join(dir, "updates") : path.join(homedir(), "Library/Caches/Alter/updates");
   const errorFile = path.join(dir, "desktop-update-error");
   let previousError: string | undefined;
   try {
@@ -215,10 +242,11 @@ async function startPairedNode() {
   }
 }
 
-function open() {
+function open(devUser?: string) {
   const win = new BrowserWindow({
     // Below 900 px the web app switches to its phone layout; the window keeps the sidebar layout.
     width: 1200, height: 820, minWidth: 900, minHeight: 560, title: "Alter",
+    show: !developmentLogin,
     titleBarStyle: "hiddenInset", trafficLightPosition: { x: 18, y: 20 }, vibrancy: "sidebar",
     visualEffectState: "followWindow", backgroundColor: "#00000000",
     webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true,
@@ -229,7 +257,13 @@ function open() {
   win.webContents.on("will-navigate", (event, url) => {
     if (URL.parse(url)?.origin !== origin) { event.preventDefault(); void shell.openExternal(url); }
   });
-  void win.loadURL(new URL("/app", server()).href).catch(error => console.error("加载 Alter 窗口失败", error));
+  void win.loadURL(new URL("/app", server()).href).then(() => {
+    if (developmentLogin) win.showInactive();
+    if (devUser) atomicWrite(devUserFile, devUser + "\n", true);
+  }).catch(error => {
+    console.error("加载 Alter 窗口失败", error);
+    if (devUser) app.exit(1);
+  });
   return win;
 }
 
@@ -292,18 +326,21 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, done) => done(false));
   const updates = startUpdater();
   bridge(updates);
-  await startPairedNode().catch(error => console.error("启动节点或记录 App 版本失败", error));
-  void installPiOnStartup(dir, paired(), {
-    tools, program: process.execPath, npmCli: resource("npm", "bin", "npm-cli.js"),
-    refresh: async () => { if (paired()) await startNode(helper(), loadOptions(dir), true); },
-  });
+  if (developmentLogin) await signInForDevelopment(developmentLogin);
+  else {
+    await startPairedNode().catch(error => console.error("启动节点或记录 App 版本失败", error));
+    void installPiOnStartup(dir, paired(), {
+      tools, program: process.execPath, npmCli: resource("npm", "bin", "npm-cli.js"),
+      refresh: async () => { if (paired()) await startNode(helper(), loadOptions(dir), true); },
+    });
+  }
   if (process.platform === "darwin") {
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       { role: "appMenu" }, { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" },
     ]));
     startTray();
   }
-  open();
+  open(developmentLogin?.username);
   if (process.env.ALTER_DESKTOP_UPDATES !== "off") {
     setTimeout(() => {
       void updates.check();
@@ -311,6 +348,9 @@ app.whenReady().then(async () => {
     }, 10_000).unref();
   }
   app.on("activate", () => { if (!BrowserWindow.getAllWindows().length) open(); });
+}).catch(error => {
+  console.error("启动 Alter 失败", error);
+  app.exit(1);
 });
 
 // Closing the window leaves the node running under launchd; quitting the app does too.

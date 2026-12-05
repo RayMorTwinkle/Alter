@@ -23,9 +23,10 @@ export async function listen(server: Server, port: number, host: string) {
 }
 
 async function start() {
-  const managed = process.env.ALTER_ROLE === "user" && process.env.ALTER_AUTH === "gateway" && !!process.send;
+  const development = process.env.ALTER_RUNTIME === "development";
+  const managed = (process.env.ALTER_ROLE === "user" || development) && process.env.ALTER_AUTH === "gateway" && !!process.send;
   await initializeLoginPath();
-  if (!managed && process.env.ALTER_RUNTIME !== "container") loadRepoEnv();
+  if (!managed && !development && process.env.ALTER_RUNTIME !== "container") loadRepoEnv();
   const password = process.env.ALTER_WEB_PASSWORD ?? "";
   if (process.env.ALTER_AUTH !== "gateway" && !password) throw new Error("Missing ALTER_WEB_PASSWORD");
   const host = process.env.ALTER_WEB_HOST || "127.0.0.1";
@@ -36,7 +37,7 @@ async function start() {
   await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
   const app = await openAlter(
     await openNodeSqliteStorage(join(config.dataDir, "main.sqlite")), models, mainModel, taskModel, thinking,
-    { demos: false, isolateWorkspace: process.env.ALTER_ROLE === "user", deferredLeases: true, timeZone: config.timeZone, approvalTimeoutMs: config.approvalTimeoutMs },
+    { demos: false, isolateWorkspace: process.env.ALTER_ROLE === "user" || development, deferredLeases: true, timeZone: config.timeZone, approvalTimeoutMs: config.approvalTimeoutMs },
   );
   try {
     const plugins = installedPlugins(app, config.dataDir);

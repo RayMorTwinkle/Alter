@@ -23,6 +23,18 @@ it("restarts the container Brain through its supervisor without changing launchd
   await expect.poll(() => notifyRestart.mock.calls.length).toBe(1);
   expect(spawn).not.toHaveBeenCalled();
 });
+
+it("blocks host service controls for the development Brain", async () => {
+  const f = await fixture(true);
+  const web = await api({ ...f.options, env: { ...f.options.env, ALTER_RUNTIME: "development" } });
+  await web.login();
+  expect(await (await web.read("/api/service")).json()).toMatchObject({ supported: false, managed: true });
+  expect((await web.put({ autostart: true })).status).toBe(409);
+  expect((await web.post("/api/service/restart", {})).status).toBe(409);
+  expect(f.spawn).not.toHaveBeenCalled();
+  expect(existsSync(f.plist)).toBe(false);
+});
+
 async function fixture(managed = false, listening = true) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "alter-service-")));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
