@@ -1,6 +1,7 @@
 import type { GatewayAdminUser, GatewayInvite, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage } from "./types.ts";
 import type { Node, NodeAdapterSummary, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery } from "./types.ts";
 import type { Action } from "./store.ts";
+import type { HistoryKind, HistoryPage } from "./types.ts";
 import type { AdapterCreate, AdapterPatch, AdapterPreset, AdapterPresetCreate, AdapterView, Agenda, AlwaysAllowedCapabilities, ApprovalDecision, ApprovalStats, ExtPluginView, FeedbackAnswer, FeedbackQuestion, FeedbackStats, FeedbackView, FeishuGuide, FeishuPairing, Funnel, HeartbeatView, ModelCapabilities, ModelOverrides, MemoryChange, MemoryPatch, MemoryView, PluginPatch, PluginView, ServiceFlag, ServiceState, Settings, SettingsPatch, Snapshot, SourceCreate, SourceCreateResult, SourcePatch, SourcePreview, SourcePreviewResult, SourceTemplate, SourceView, Stats, StatsRange, TranscriptItem, UsageRow } from "./types.ts";
 
 export class Unauthorized extends Error {}
@@ -69,6 +70,12 @@ export const api = {
   login: (password: string) => request<void>("/api/login", { body: { password } }),
   logout: () => request<void>("/api/logout", { method: "POST", body: {} }),
   state: () => request<Snapshot>("/api/state"),
+  history: <K extends HistoryKind>(kind: K, before?: string, limit?: number) => {
+    const query = new URLSearchParams();
+    if (before !== undefined) query.set("before", before);
+    if (limit !== undefined) query.set("limit", String(limit));
+    return request<HistoryPage<K>>(`/api/history/${kind}${query.size ? `?${query}` : ""}`);
+  },
   send: (text: string) => request<{ id: string }>("/api/messages", { body: { text } }),
   upload: async (file: File, text: string) => {
     const query = new URLSearchParams({ name: file.name, ...(file.type && { type: file.type }), ...(text && { text }) });

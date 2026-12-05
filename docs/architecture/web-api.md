@@ -201,7 +201,8 @@ type TranscriptItem =
 |---|---|---|
 | `GET` | `/api/watches` | `Watch[]`（v1.14） |
 | `DELETE` | `/api/watches/:id` | 取消盯梢（v1.14） |
-| `GET` | `/api/state` | `{ timeline: TimelineItem[], tasks: Task[], pending: PermissionRequest[], ledger: LedgerEntry[], schedules: ScheduledTask[], notifications: Notification[], watches: Watch[], leases: { capability: string; idleTurns: number; window: number }[], busy: boolean }` |
+| `GET` | `/api/state` | `{ timeline: TimelineItem[], tasks: Task[], pending: PermissionRequest[], ledger: LedgerEntry[], schedules: ScheduledTask[], notifications: Notification[], watches: Watch[], leases: { capability: string; idleTurns: number; window: number }[], busy: boolean, more?: { timeline?: string; tasks?: string; ledger?: string; notifications?: string } }` |
+| `GET` | `/api/history/:kind?before=<cursor>&limit=50` | `{ items, more?: string }`，按时间倒序读取实例保留的历史，见下文 |
 | `POST` | `/api/messages` | 请求 `{ text }` → `202 { id }`。消息打断仍在处理的主会话回合，并优先于已排队的系统唤醒。已开始的工具调用最多有 10 秒完成。 |
 | `POST` | `/api/permissions/:id` | 请求 `{ decision: "once" &#124; "capability" &#124; "always" &#124; "deny", note?: string }` → `204`。已处理或已到期返回 `409`。兼容旧决定 `task-full`（等同于 `capability`）和布尔字段 `allow`（`true` 等同于 `once`，`false` 等同于 `deny`） |
 | `GET` | `/api/tasks/:taskId/transcript` | `{ items: TranscriptItem[] }` |
@@ -244,7 +245,20 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 
 记忆接口使用登录会话。v1.19 保留旧 PATCH 字段 text、due 和 status。旧列表可以用 `?memory=legacy` 读取。现有浏览器页面发出的 `Sec-Fetch-Dest: empty`、`Accept: */*` 请求也使用旧列表。新客户端可显式请求 `?memory=entries`。读取时已过期的 active 目标转为 pending。条目 ID 为字符串，时间戳为 Unix 毫秒。后台整理允许通过 `ALTER_MEMORY_CONSOLIDATION_TURNS` 选择 200–300 轮，默认 250 轮，用户空闲满 30 分钟触发。
 
-`timeline` 返回最近 200 条；更早的用 `GET /api/state?before=<id>` 分页（v1 可不实现）。
+### 近期快照与历史分页
+
+`GET /api/state` 和 SSE 的 `snapshot` 使用相同的近期窗口。
+
+| `kind` | 快照窗口 | 分页排序时间 |
+|---|---|---|
+| `timeline` | 最近 200 条 | 条目的 `at` |
+| `tasks` | 全部 `running`、`queued` 任务，加最近结束的 50 个任务 | `endedAt`，缺失时用 `createdAt` |
+| `ledger` | 最近 50 条 | 账本记录的 `at` |
+| `notifications` | 全部未读通知，加最近的 50 条已读通知 | 通知的 `at` |
+
+快照中每个仍有历史的列表都在 `more` 中提供同名游标。四个列表都没有更早记录时省略 `more`。例如用 `snapshot.more.timeline` 发起 `GET /api/history/timeline?before=<cursor>`，再将响应中的 `more` 用于下一页，直至该字段省略。任务和通知从快照继续翻页时分别只返回已结束任务和已读通知。省略 `before` 则从该类全部保留记录的最新处开始分页。
+
+游标是字符串，须原样传回同一种 `kind` 并由客户端进行 URL 编码。每页按时间倒序返回，游标边界不包含在下一页中。同一毫秒的记录也可以跨页。分页读取请求时的状态，任务结算、标记已读和通知淘汰等变化可能影响后续页。`limit` 默认 50，接受 1–100 的整数。非法、空值或重复的 `limit` 或 `before` 返回 `400`，未知 `kind` 返回 `404`。认证与其他 `/api` 接口相同。窗口之外的任务仍可通过 `/api/tasks/:taskId/transcript` 查看记录。
 
 ## 后台服务（#110、#215）
 

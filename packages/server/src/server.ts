@@ -21,6 +21,7 @@ import { uploadAttachment, downloadAttachment } from "./attachments.ts";
 import { body, json, readCookie, requestOrigin } from "./http.ts";
 import { trustedGateway } from "./gateway-trust.ts";
 import { HttpError, requestPath, serveStatic } from "./static.ts";
+import { historyPage, webSnapshot } from "./history.ts";
 
 // Cookies ignore ports, so instances sharing a host (production and a smoke run) need their own name.
 const legacyCookie = "alter_session";
@@ -81,7 +82,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     const message = frame(event, data);
     for (const res of clients.keys()) write(res, message);
     if (event === "notifications" && clients.size) webDelivery(data);
-  });
+  }, { timelineHistory: true });
   const { plugins } = options;
   const fallback = legacyPluginWeb(options, !plugins, !restricted);
   const extensions = () => [...plugins?.web() ?? [], ...fallback];
@@ -268,7 +269,10 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     } else if (method === "GET" && path === "/api/debug/schedule") {
       return json(res, 200, await app.debugSchedule());
     } else if (method === "GET" && path === "/api/state") {
-      return json(res, 200, surface.snapshot());
+      return json(res, 200, webSnapshot(surface.snapshot(), surface.fullTimeline()));
+    } else if (method === "GET" && /^\/api\/history\/[^/]+$/.test(path)) {
+      const query = new URL(req.url!, "http://localhost").searchParams;
+      return json(res, 200, historyPage(path.split("/")[3]!, query, surface.snapshot(), surface.fullTimeline()));
     } else if (method === "GET" && path === "/api/events") {
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
       clients.set(res, token ?? "");
@@ -279,7 +283,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       res.on("close", () => { clients.delete(res); stopMemory(); });
       backlog.set(res, Infinity);
       const snapshot = surface.snapshot();
-      write(res, frame("snapshot", snapshot));
+      write(res, frame("snapshot", webSnapshot(snapshot, surface.fullTimeline())));
       if (clients.has(res)) webDelivery(snapshot.notifications);
       if (surface.partial) write(res, frame("delta", surface.partial));
       if (plugins) write(res, frame("plugins", plugins.list()));

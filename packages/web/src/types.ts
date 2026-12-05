@@ -86,6 +86,7 @@ export type Task = {
   failure?: string;
   conversationId: string;
   createdAt: number;
+  endedAt?: number;
   pending: PermissionRequest[];
 };
 
@@ -156,6 +157,10 @@ export type Watch = {
   status: "running" | "completed" | "cancelled" | "failed"; wakes: number; pollError?: string;
 };
 
+export type HistoryItems = { timeline: TimelineItem; tasks: Task; ledger: LedgerEntry; notifications: Notification };
+export type HistoryKind = keyof HistoryItems;
+export type HistoryPage<K extends HistoryKind> = { items: HistoryItems[K][]; more?: string };
+
 export type Snapshot = {
   schedules?: ScheduledTask[]; // Available from v1.13.
   watches?: Watch[]; // Available from v1.14.
@@ -166,6 +171,7 @@ export type Snapshot = {
   ledger: LedgerEntry[];
   leases: Lease[];
   busy: boolean;
+  more?: Partial<Record<HistoryKind, string>>;
 };
 
 export type FeishuPairing = ({ paired: true } | { paired: false; code: string; expiresAt: number })

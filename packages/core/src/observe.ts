@@ -43,10 +43,13 @@ export type SurfaceEvent = { [K in keyof Payloads]: { event: K; data: Payloads[K
 
 const limit = 200;
 
-// Both surfaces attach before resume. Seed the recent history once, then consume the
-// runtime's synchronous observations. HTTP clients can snapshot and subscribe in one tick.
-export async function observeSurface({ harness, main }: AlterApp, emit: (event: SurfaceEvent, inputSource?: string) => void) {
+// Surfaces attach before resume, then consume the runtime's synchronous observations.
+// HTTP clients can snapshot and subscribe in one tick.
+export async function observeSurface({ harness, main }: AlterApp, emit: (event: SurfaceEvent, inputSource?: string) => void, { timelineHistory = false } = {}) {
   const state: SurfaceState = { timeline: [], schedules: [], watches: [], notifications: [], tasks: [], pending: [], ledger: [], leases: [], busy: false };
+  const history = new Map<string, TimelineItem>();
+  let orderedHistory: TimelineItem[] | undefined;
+  const timelineLimit = timelineHistory ? Infinity : limit;
   const turn: Parameters<typeof timelineEntries>[1] = {};
   let partial: Delta | undefined;
   let records: Record<string, TaskRecord> = {};
@@ -58,10 +61,18 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
   function add(item: TimelineItem, publish = true) {
     const runner = item.taskId && records[item.taskId]?.runner;
     if (runner) item = { ...item, runner };
+    const replaces = (item.kind === "tool" && item.isError !== undefined) || item.kind === "message" || item.silent;
+    if (timelineHistory) {
+      if (!history.has(item.id) || replaces) {
+        history.set(item.id, item);
+        orderedHistory = undefined;
+      }
+      if (!publish) return;
+    }
     const timeline = state.timeline;
     const index = timeline.findIndex(old => old.id === item.id);
     if (index >= 0) {
-      if ((item.kind === "tool" && item.isError !== undefined) || item.kind === "message" || item.silent) {
+      if (replaces) {
         timeline[index] = item;
         if (publish) emit({ event: "timeline", data: item }, turn.source);
       }
@@ -112,7 +123,10 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
       const historyTurn = latest ? turn : {};
       const items = segment.reverse().flatMap(entry => timelineEntries(entry, historyTurn));
       const byId = new Map(items.map(item => [item.id, item]));
-      recent.push(...[...byId.values()].reverse().slice(0, limit - recent.length));
+      for (const item of [...byId.values()].reverse()) {
+        if (recent.length >= timelineLimit) break;
+        recent.push(item);
+      }
       segment.length = 0;
       latest = false;
     }
@@ -121,10 +135,10 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
       for (const entry of page.items) {
         segment.push(entry);
         if (startsTurn(entry)) readTurn();
-        if (recent.length >= limit) break;
+        if (recent.length >= timelineLimit) break;
       }
       cursor = page.next;
-    } while (cursor && recent.length < limit);
+    } while (cursor && recent.length < timelineLimit);
     if (segment.length) readTurn();
     await watch(Tasks, value => {
       records = value.byId;
@@ -149,13 +163,14 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
         count++;
       }
       if (seeding) {
-        for (let i = entries.length - 1; i >= 0 && count < limit; i--) permissionAt(i);
+        for (let i = entries.length - 1; i >= 0 && count < timelineLimit; i--) permissionAt(i);
       } else {
         for (let i = auditLength; i < entries.length; i++) permissionAt(i);
       }
       auditLength = entries.length;
     });
     seeding = false;
+    if (timelineHistory) state.timeline = fullTimeline().slice(-limit);
     await watch(Requests, value => {
       state.pending = Object.values(value.pending).filter(req => !req.checking && req.audience === "user").map(({ toolTask, wakeKey, checking, leaseId, argumentsJson, ...req }) => ({
         ...req, arguments: JSON.parse(argumentsJson),
@@ -198,7 +213,7 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
     subscriptions.push(harness.observeCommits({
       advance({ changes }) {
         // Placement and its transcript entry share a commit. Avoid a second echo
-        // even if 200 newer items already pushed this queued input out of the window.
+        // even if this queued input has already left the recent window.
         const placed = new Set<number>();
         for (const change of changes) {
           if (change.type !== "submission" || change.value.conversationId !== main.id) continue;
@@ -224,9 +239,14 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
     }));
     return {
       snapshot: (): SurfaceState => ({ ...state, timeline: [...state.timeline] }),
+      fullTimeline,
       get partial() { return partial; }, detach,
     };
   } catch (error) { detach(); throw error; }
+
+  function fullTimeline(): readonly TimelineItem[] {
+    return timelineHistory ? orderedHistory ??= [...history.values()].sort((a, b) => a.at - b.at) : [...state.timeline];
+  }
 }
 
 export async function stopMainTurn({ main, harness }: AlterApp) {

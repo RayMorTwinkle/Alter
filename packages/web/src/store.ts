@@ -1,4 +1,5 @@
 import type { FeedbackView, ExtPluginView, Agenda, LedgerEntry, MemoryView, Node, Notification, PermissionRequest, ScheduledTask, Snapshot, Watch, Task, TimelineItem } from "./types.ts";
+import type { HistoryItems, HistoryKind } from "./types.ts";
 
 export type State = Snapshot & {
   draft: { id: string; text: string } | null;
@@ -36,6 +37,21 @@ export const initialState: State = {
 
 const byTime = (a: TimelineItem, b: TimelineItem) => a.at - b.at;
 
+type HistoryItem = HistoryItems[HistoryKind];
+const historyTime = (item: HistoryItem) => "at" in item ? item.at : item.endedAt ?? item.createdAt ?? 0;
+function historyKey(item: HistoryItem) {
+  if ("id" in item) return item.id;
+  if ("createdAt" in item) return item.taskId;
+  // A ledger row has no ID and a task can contribute more than one row.
+  return JSON.stringify([item.taskId, item.at, item.summary, item.refs]);
+}
+
+export function mergeOlder<T extends HistoryItem>(list: readonly T[], items: readonly T[]): T[] {
+  const byId = new Map(items.map(item => [historyKey(item), item]));
+  for (const item of list) byId.set(historyKey(item), item);
+  return [...byId.values()].sort((a, b) => historyTime(a) - historyTime(b));
+}
+
 function upsert(timeline: TimelineItem[], item: TimelineItem) {
   const index = timeline.findIndex(existing => existing.id === item.id);
   if (index === -1) {
@@ -51,7 +67,7 @@ function upsert(timeline: TimelineItem[], item: TimelineItem) {
 export function reduce(state: State, action: Action): State {
   switch (action.type) {
     case "snapshot":
-      return { ...state, ...action.snapshot, timeline: [...action.snapshot.timeline].sort(byTime), draft: null };
+      return { ...state, ...action.snapshot, more: action.snapshot.more, timeline: [...action.snapshot.timeline].sort(byTime), draft: null };
     case "timeline": {
       const draft = state.draft?.id === action.item.id ? null : state.draft;
       return { ...state, timeline: upsert(state.timeline, action.item), draft };
