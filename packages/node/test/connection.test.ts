@@ -11,7 +11,7 @@ import type { EgoRunner } from "@alter/plugin-browser/ego";
 import { runNode } from "../src/connection.ts";
 import { configDir, directory, loadConfig, loadRunConfig, pair, saveConfig, unpair } from "../src/config.ts";
 import { workspace, until } from "./helpers.ts";
-import { killTree } from "../src/spawn.ts";
+import { detectGh, killTree } from "../src/spawn.ts";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
@@ -23,7 +23,7 @@ function processExited(pid: number) {
   }
 }
 const noEgo: EgoRunner = async () => { throw new Error("ego-browser unavailable"); };
-async function setup(timeoutMs?: number, retryMs = 30, listTimeoutMs?: number, prepare?: (dir: string) => void, egoRunner = noEgo) {
+async function setup(timeoutMs?: number, retryMs = 30, listTimeoutMs?: number, prepare?: (dir: string) => void, egoRunner = noEgo, ghVersion?: string) {
   const f = workspace();
   const hub = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(hub, "listening");
@@ -41,7 +41,7 @@ async function setup(timeoutMs?: number, retryMs = 30, listTimeoutMs?: number, p
     });
   });
   prepare?.(f.dir);
-  const node = runNode(f.dir, f.harnesses, { retryMs, timeoutMs, listTimeoutMs, egoRunner });
+  const node = runNode(f.dir, f.harnesses, { retryMs, timeoutMs, listTimeoutMs, egoRunner, ghVersion });
   cleanup.push(async () => {
     await node.stop();
     for (const s of hub.clients) s.terminate();
@@ -70,6 +70,23 @@ test("hello, ping, roots and unavailable harness", async () => {
   f.start("missing", "run", "opencode");
   expect((await f.end("missing")).report.summary).toContain("不可用");
   expect(existsSync(path.join(f.root, "trace.jsonl"))).toBe(false);
+});
+
+test.each([true, false])("reports and mentions gh only when detected (%s)", async available => {
+  const probe = workspace();
+  try {
+    const win = process.platform === "win32";
+    if (available) writeFileSync(path.join(probe.bin, win ? "gh.cmd" : "gh"),
+      win ? "@echo gh version 2.61.0\r\n" : "#!/bin/sh\necho gh version 2.61.0\n", { mode: 0o700 });
+    const version = await detectGh({ ...process.env, PATH: probe.bin });
+    expect(version).toBe(available ? "2.61.0" : undefined);
+    const f = await setup(undefined, 30, undefined, undefined, noEgo, version);
+    expect(f.hello.ghVersion).toBe(version);
+    f.start("gh-hint", "检查仓库", "opencode", { cwd: f.root });
+    const result = await f.end("gh-hint");
+    const hint = "环境里有 gh（GitHub CLI），需要时直接用；不熟悉的子命令先 `gh <命令> --help`。";
+    expect(result.report.summary).toBe("正文 检查仓库" + (available ? "\n\n" + hint : ""));
+  } finally { rmSync(probe.base, { recursive: true, force: true }); }
 });
 
 test("an online node stops as unpaired when its token is removed", async () => {
@@ -392,9 +409,9 @@ test("manages live node adapters through the socket and local CLI, redacts outpu
     f.send({ type: "adapters.manage", requestId, ...m });
     return until(() => f.messages.filter(m => m.type === "adapters.manage.result").find(m => m.requestId === requestId));
   }
-  async function call(expectedEffect: "read" | "write") {
+  async function call(expectedEffect: "read" | "write" | "irreversible", args: string[] = []) {
     const callId = crypto.randomUUID();
-    f.send({ type: "tool.call", callId, adapterId: "local", toolName: "run", expectedEffect, args: { args: [] } });
+    f.send({ type: "tool.call", callId, adapterId: "local", toolName: "run", expectedEffect, args: { args } });
     return until(() => f.messages.filter(m => m.type === "tool.result").find(m => m.callId === callId));
   }
   const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -407,18 +424,28 @@ test("manages live node adapters through the socket and local CLI, redacts outpu
   }
   const secret = "example-private-key";
   const payload = { id: "local", name: "Laptop", kind: "cli", config: { command: process.execPath,
-    help: "read token", env: { TOKEN: "{{secret:TOKEN}}" }, args: ["-p", "process.env.TOKEN"] }, secrets: { TOKEN: secret } };
+    help: "read token", env: { TOKEN: "{{secret:TOKEN}}" }, args: ["-p", "process.env.TOKEN", "--"],
+    effects: { read: [["view"]], irreversible: [["delete"]] } }, secrets: { TOKEN: secret } };
   expect(await manage({ action: "create", payload })).toMatchObject({ ok: true, data: { state: "ok", tools: [{ effect: "write" }] } });
+  expect(await until(() => f.messages.find(m => m.type === "adapters.state" && m.adapterCliEffects?.local))).toMatchObject({
+    adapterCliEffects: { local: { effects: payload.config.effects } },
+  });
+  expect(await call("read", ["view"])).toMatchObject({ ok: true, content: expect.stringContaining("[redacted]") });
+  expect(await call("write", ["delete"])).toMatchObject({ ok: false, error: "Adapter tool changed" });
+  expect(await call("irreversible", ["delete"])).toMatchObject({ ok: true });
   expect(await manage({ action: "list" })).toMatchObject({ data: [{ id: "local" }] });
   expect(await manage({ action: "presets" })).toMatchObject({ data: [{ id: "github" }] });
   expect(await manage({ action: "preset.create", presetId: "github", payload: { auth: "token" } })).toMatchObject({ status: 400 });
-  const github = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unavailable: " + secret));
+  const oldPath = process.env.PATH;
+  process.env.PATH = f.bin;
   try {
     expect(await manage({ action: "preset.create", presetId: "github", payload: { auth: "token", token: secret } }))
-      .toMatchObject({ ok: true, data: { id: "github", state: "error" } });
-    expect(github).toHaveBeenCalled();
+      .toMatchObject({ ok: true, data: { id: "github", kind: "cli", state: "error" } });
     expect(await manage({ action: "remove", adapterId: "github" })).toMatchObject({ ok: true });
-  } finally { github.mockRestore(); }
+  } finally {
+    if (oldPath === undefined) delete process.env.PATH;
+    else process.env.PATH = oldPath;
+  }
   expect(await command("effect", "local", "run", "read")).toMatchObject({ effects: { run: "read" } });
   expect(await call("write")).toMatchObject({ ok: false });
   expect(await call("read")).toMatchObject({ ok: true, content: expect.stringContaining("[redacted]") });

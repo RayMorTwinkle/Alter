@@ -1,4 +1,4 @@
-import { withAbortSignal, permitsBorrow, defineTool, reply, type AlterApp, type AlterPlugin, type PluginView } from "@alter/core";
+import { withAbortSignal, actionEffect, permitsBorrow, defineTool, reply, type AlterApp, type AlterPlugin, type PluginView } from "@alter/core";
 import { openRuntime, PluginError, check, fields, record, type Version } from "@alter/plugin-runtime";
 import type { openSecrets } from "./secrets.ts";
 
@@ -30,7 +30,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       if (producer) await app.feedback.featureResult(capability(producer[1]!), app.now());
     }, changed,
     borrowSource(id, name, args, signal) {
-      check(app.capabilities.toolActions.get(name)?.effect === "read", "Sources can only borrow enabled read tools");
+      check(actionEffect(app.capabilities.toolActions.get(name), args) === "read", "Sources can only borrow enabled read tools");
       return app.borrowSource(id, name, args as Parameters<typeof app.borrowSource>[2], signal);
     },
     notify: (id, reason) => app.notifications.alert("ext-plugin:" + id, reason),
@@ -47,7 +47,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
               signal: ctx.abortSignal,
               borrow: async (name, params, effect, signal) => {
                 const descriptor = app.capabilities.toolActions.get(name);
-                check(descriptor && permitsBorrow(effect, descriptor.effect), "Borrow exceeds calling effect");
+                check(descriptor && permitsBorrow(effect, actionEffect(descriptor, params)), "Borrow exceeds calling effect");
                 const nested = await api.executeTool(name, params as Parameters<typeof api.executeTool>[1], withAbortSignal(signal, ctx),
                   { key: "ext:" + id + ":" + effect + ":" + ++seq, progress: false });
                 check(!nested.isError, "Borrowed tool failed or was denied");

@@ -23,7 +23,7 @@ async function executeBrowser({ operation, timeoutMs }: BrowserCall, runner: Ego
   return runner(script, { command, timeoutMs, signal });
 }
 
-export function runNode(dir: string, harnesses: Detected[], options: { retryMs?: number; idleMs?: number; timeoutMs?: number; listTimeoutMs?: number; egoRunner?: EgoRunner } = {}) {
+export function runNode(dir: string, harnesses: Detected[], options: { retryMs?: number; idleMs?: number; timeoutMs?: number; listTimeoutMs?: number; egoRunner?: EgoRunner; ghVersion?: string } = {}) {
   const release = lock(dir, "run");
   let socket: WebSocket | undefined, online = false, closing = false, retry: NodeJS.Timeout | undefined, idle: NodeJS.Timeout | undefined;
   const initial = options.retryMs ?? 1000;
@@ -39,7 +39,7 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
   let adapters: ReturnType<typeof nodeAdapters>;
   let localCli: Promise<() => void>;
   let reportAdapters = false;
-  const report = () => { if (online && reportAdapters) send({ type: "adapters.state", adapters: adapters.list() }); };
+  const report = () => { if (online && reportAdapters) send({ type: "adapters.state", ...adapters.inventory() }); };
   let checkPairing: NodeJS.Timeout | undefined;
   async function stop(error?: Error, unpaired = false) {
     if (closing) return done.promise;
@@ -89,7 +89,8 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
         if (signal.aborted) return;
         browserAvailable = available;
         send({ type: "hello", protocol: protocolVersion, nodeId: config.nodeId, name: config.name, platform: process.platform as Platform,
-          ...(cloud && { cloud: true }), ...(supportsAdapters && { adapters: adapters.list() }), ...(available && { capabilities: ["browser"] }),
+          ...(cloud && { cloud: true }), ...(supportsAdapters && adapters.inventory()), ...(available && { capabilities: ["browser"] }),
+          ...(options.ghVersion && { ghVersion: options.ghVersion }),
           nodeVersion: process.version, roots: config.roots, tasks: tasks.box.tasks(),
           harnesses: harnesses.map(({ executable: _, ...h }) => ({ ...h, model: config.models?.[h.id] })) });
       });
@@ -197,7 +198,7 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
     void stop(unpaired ? undefined : new Error("无法根据本地配置重连"), unpaired).catch(() => {});
   }
   try {
-    tasks = new Tasks(dir, harnesses, entry => { if (online) send(entry); }, options.timeoutMs);
+    tasks = new Tasks(dir, harnesses, entry => { if (online) send(entry); }, options.timeoutMs, options.ghVersion);
     adapters = nodeAdapters(dir);
     adapters.subscribe(report);
     void tasks.ready.then(() => { if (!closing) connect(); }).catch(connectionError);

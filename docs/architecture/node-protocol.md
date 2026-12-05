@@ -21,7 +21,7 @@
 配置目录在 macOS 为 `~/Library/Application Support/alter-node/`，Windows 为 `%APPDATA%\alter-node\`，Linux 为 `~/.config/alter-node/`。`config.json` 保存节点令牌和稳定的本机 UUID，用作 `hello.nodeId`。网关返回的 `nodeId` 标识 Brain 的节点记录。网页会话令牌单独写入同目录的 `session`，POSIX 权限为 `0600`。
 
 1. `alter-node run` 打开 `wss://<域名>/api/node/connect`，请求头 `Authorization: Bearer <token>`。网关按 `userId` 转发（含 WebSocket upgrade），hub 校验 secret，失败回 `rejected` 并关闭。
-2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务以及可选的 `capabilities` 和 `adapters`），hub 回 `welcome`（含各任务已确认的 `ackSeq`）。设置 `ALTER_NODE_CLOUD=1` 的节点上报 `cloud: true`，仅使用 `/work` 作为任务根目录，也不探测浏览器。
+2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务以及可选的 `capabilities`、`adapters`、`adapterCliEffects` 和 `ghVersion`），hub 回 `welcome`（含各任务已确认的 `ackSeq`）。设置 `ALTER_NODE_CLOUD=1` 的节点上报 `cloud: true`，仅使用 `/work` 作为任务根目录，也不探测浏览器。
 3. hub 每 20 秒发送 `ping`，节点回 `pong`。60 秒无消息视为离线。节点断线后指数退避重连（1 秒起，上限 60 秒）。
 
 macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测和子进程使用。Windows 和 Linux 沿用启动环境的 PATH。
@@ -42,6 +42,7 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 ## 任务
 
 - hub 发 `task.start`。节点检查代理可用，显式 `cwd` 必须解析为 `roots` 内的既有目录。新任务省略 `cwd` 时，在第一个授权目录下创建 `AlterWorkspace/YYYY-MM-DD-短名`，短名带随机后缀以区分同名任务。启动条件不满足时回 `task.end{status:"failed"}`。
+- 节点启动时和代理版本探测一起执行 `gh --version`。探测成功后通过 `hello.ghVersion` 上报版本，并在发给本机代理的任务提示中说明可以直接调用 `gh`、可用 `gh <命令> --help` 查用法。
 - 运行中节点发 `task.event`（文本、思考、工具调用、工具结果、状态）。每个任务内 `seq` 从 1 递增，覆盖该任务的所有节点消息（event、approval.request、task.end）。
 - hub 对收到的消息回 `ack{taskId, seq}`。节点把未确认的消息存在本地（配置目录下 `outbox/<taskId>.jsonl`），重连后按 `welcome.ackSeq` 补发。hub 按 `seq` 去重，因此重发安全。
 - `task.message`：任务运行中补充要求（Claude 用流式输入追加用户消息；Codex 用 `turn/steer` 或下一轮 `turn/start`；ACP 和 pi 在本轮结束后再发一次提示）。
@@ -101,7 +102,7 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 
 | 方向 | 消息 | 语义 |
 |---|---|---|
-| 节点 → hub | `adapters.state {adapters}` | 完整替换在线快照。工具发现异步进行，状态为 off、connecting、ok 或 error。 |
+| 节点 → hub | `adapters.state {adapters, adapterCliEffects?}` | 完整替换在线快照。工具发现异步进行，状态为 off、connecting、ok 或 error。 |
 | hub → 节点 | `tool.call {callId, adapterId, toolName, args, expectedEffect?}` | 使用节点本地的转接器 ID 和工具名。Brain 携带 Broker 所见的效果，节点拒绝效果已变更的调用。 |
 | 节点 → hub | `tool.result {callId, ok, content?, isError?, error?}` | content 为脱敏后的文本。成功完成传输的工具仍可返回 isError。 |
 | hub → 节点 | `tool.cancel {callId}` | 中止当前连接上的调用。节点也会在 WS 断开或本地截止时间到时中止。 |
@@ -109,6 +110,8 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 | 节点 → hub | `adapters.manage.result {requestId, ok, data?, error?, status?}` | list 返回摘要数组，presets 返回目录，创建、修改、刷新返回摘要，删除返回 null。失败可附 HTTP 状态码。 |
 
 转接器摘要含 `id, name, kind, capabilityId, enabled, state, detail?, tools, effects`。每个工具含 `name, description, effect, defaultEffect, inputSchema?`。配置、密钥和运行参数留在节点。hub 用配对记录 ID 派生实例内的 capabilityId；网页以 hub 返回的值为准。只有 enabled 且 state 为 ok 的工具才注册。注册沿用普通插件入口，主会话租约、任务工具、Broker 的只读放行、写操作审批和始终允许授权均沿用现有规则。
+
+命令行规则通过可选的 `adapterCliEffects` 以节点转接器 ID 为键随快照上报，包含已配置的效果前缀和可选的 `ghApi: true`。Brain 和节点对同一参数计算效果，显式的逐工具覆写优先。节点按本地配置核对 `expectedEffect`，审批与执行之间发生效果变化时拒绝调用。旧 Brain 忽略新增字段，按静态效果发出的调用若与节点计算的效果不同，会被节点拒绝。
 
 以上 RPC 按当前认证连接关联，不进入任务日志、seq 或 ack。hub 等待最多 120 秒，断线、撤销或替换连接时立即结束等待。管理超时也可能已经保存配置，重连后先查询摘要。节点默认保存 `adapters.json`、AES-256-GCM 加密的 `adapter-secrets.json` 与随机本机密钥 `adapter.key`，POSIX 权限为 0600。
 
@@ -118,7 +121,7 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 
 ```sh
 echo '{"id":"git","name":"Git","kind":"cli","config":{"command":"git","help":"Run git with an argv array"}}' | alter-node adapter add
-echo '{"auth":"gh","variant":"readonly"}' | alter-node adapter add --preset github
+echo '{"auth":"gh"}' | alter-node adapter add --preset github
 alter-node adapter list
 alter-node adapter effect git run irreversible
 alter-node adapter disable git

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { AdapterManagement, AdapterManagementResult, Effect, HubMessage, NodeAdapterSummary, ToolResult } from "@alter/node-protocol";
+import { cliEffectFor, type AdapterManagement, type AdapterManagementResult, type CliEffectRules, type Effect, type HubMessage, type NodeAdapterSummary, type ToolResult } from "@alter/node-protocol";
 import { defineTool, reply } from "./runtime.ts";
 import type { AlterPlugin } from "./capabilities.ts";
 import type { NodePeer } from "./nodes.ts";
@@ -19,7 +19,7 @@ type Pending = { peer: NodePeer; resolve(result: Result): void; reject(error: Er
 
 export class NodeAdapters {
   private pending = new Map<string, Pending>();
-  private online = new Map<string, { peer: NodePeer; adapters: NodeAdapterSummary[] }>();
+  private online = new Map<string, { peer: NodePeer; adapters: NodeAdapterSummary[]; cliEffects: Map<string, CliEffectRules> }>();
   private listeners = new Set<() => void>();
   private replace: ReplacePlugin;
   private timeoutMs: number;
@@ -31,10 +31,11 @@ export class NodeAdapters {
   subscribe(fn: () => void) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   list(node: string) { return this.online.get(node)?.adapters ?? []; }
 
-  async update(node: string, label: string, peer: NodePeer, summaries?: NodeAdapterSummary[]) {
+  async update(node: string, label: string, peer: NodePeer, summaries?: NodeAdapterSummary[], cliEffects?: Record<string, CliEffectRules>) {
     const prior = this.online.get(node);
     const adapters = (summaries ?? []).map(a => ({ ...a, capabilityId: nodeCapability(node, a.id) }));
-    if (summaries) this.online.set(node, { peer, adapters });
+    const policies = new Map(Object.entries(cliEffects ?? {}));
+    if (summaries) this.online.set(node, { peer, adapters, cliEffects: policies });
     else this.online.delete(node);
     for (const old of prior?.adapters ?? []) {
       if (old.enabled && old.state === "ok" && !adapters.some(a => a.id === old.id && a.enabled && a.state === "ok"))
@@ -43,10 +44,15 @@ export class NodeAdapters {
     for (const adapter of adapters) {
       if (adapter.state !== "ok" || !adapter.enabled) continue;
       const previous = prior?.adapters.find(a => a.id === adapter.id);
-      if (prior?.peer === peer && JSON.stringify(previous) === JSON.stringify(adapter)) continue;
       const id = adapter.capabilityId;
+      const rules = policies.get(adapter.id);
+      const ruleKey = JSON.stringify(rules);
+      if (prior?.peer === peer && JSON.stringify(previous) === JSON.stringify(adapter) &&
+        JSON.stringify(prior.cliEffects.get(adapter.id)) === ruleKey) continue;
       const actions = adapter.tools.map(({ name, effect }) => ({
         name: id.length + name.length < 64 ? name : name.slice(0, 46 - id.length) + "_" + digest(name), effect,
+        ...(rules && adapter.kind === "cli" && name === "run" && !Object.hasOwn(adapter.effects, name) &&
+          { effectFor: (args: unknown) => cliEffectFor(rules, args) }),
       }));
       await this.replace(id, {
         capability: { id, summary: id + " (" + label + " / " + adapter.name + ")", runsOn: "node", actions },
@@ -55,9 +61,12 @@ export class NodeAdapters {
           execute: async (args, _api, ctx) => {
             try {
               const current = this.online.get(node);
-              if (current?.peer !== peer || !current.adapters.some(a => a.id === adapter.id && a.enabled && a.state === "ok" &&
-                a.tools.some(tool => tool.name === t.name && tool.effect === t.effect))) throw new Error("没有在线的电脑提供 " + adapter.name + "，或转接器配置已变更");
-              const result = await this.call(peer, adapter.id, t.name, t.effect, args, ctx.abortSignal);
+              if (current?.peer !== peer || JSON.stringify(current.cliEffects.get(adapter.id)) !== ruleKey ||
+                !current.adapters.some(a => a.id === adapter.id && a.enabled && a.state === "ok" &&
+                  Object.hasOwn(a.effects, t.name) === Object.hasOwn(adapter.effects, t.name) &&
+                  a.tools.some(tool => tool.name === t.name && tool.effect === t.effect))) throw new Error("没有在线的电脑提供 " + adapter.name + "，或转接器配置已变更");
+              const effect = actions[i]!.effectFor?.(args) ?? t.effect;
+              const result = await this.call(peer, adapter.id, t.name, effect, args, ctx.abortSignal);
               return { ...reply(result.content ?? "", result.isError), details: { untrusted: true } };
             } catch (error) { return { ...reply(error instanceof Error ? error.message : "Node call failed", true), details: { untrusted: true } }; }
           },

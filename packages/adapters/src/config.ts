@@ -1,3 +1,4 @@
+import { validCliEffects } from "@alter/node-protocol";
 import { AdapterError } from "./types.ts";
 import { record, strings, type AdapterDefinition, type AdapterPatch } from "./types.ts";
 
@@ -9,14 +10,15 @@ export function fields(obj: Record<string, unknown>, allowed: string) {
 }
 export function definition(kind: unknown, config: unknown): AdapterDefinition {
   check(record(config), "Expected adapter config");
-  if (kind === "mcp") check(config.readOnly === undefined || typeof config.readOnly === "boolean", "Expected readOnly flag");
+  if (kind === "mcp" || kind === "cli") check(config.readOnly === undefined || typeof config.readOnly === "boolean", "Expected readOnly flag");
   if (kind === "cli" || (kind === "mcp" && config.transport === "stdio")) {
-    fields(config, kind === "cli" ? "command args env cwd help timeoutMs" : "transport command args env readOnly");
+    fields(config, kind === "cli" ? "command args env cwd help timeoutMs effects readOnly" : "transport command args env readOnly");
     check(typeof config.command === "string" && config.command.trim(), "Expected command");
     check(config.args === undefined || Array.isArray(config.args) && config.args.every(v => typeof v === "string"), "Expected string args");
     check(config.env === undefined || strings(config.env), "Expected string env values");
     check(config.help === undefined || typeof config.help === "string", "Expected help text");
     check(config.cwd === undefined || typeof config.cwd === "string", "Expected cwd");
+    check(config.effects === undefined || validCliEffects(config.effects), "Expected read and irreversible argument prefixes");
     const ms = config.timeoutMs;
     check(ms === undefined || typeof ms === "number" && Number.isSafeInteger(ms) && ms > 0 && ms <= 600_000, "timeoutMs must be 1..600000");
   } else if (kind === "http" || (kind === "mcp" && config.transport === "http")) {

@@ -9,7 +9,7 @@ import { context, conversationDoc, defineTask, defineTool, reply, type Conversat
 import { Tasks, type TaskRecord } from "./state.ts";
 import { endNodeTask } from "./tasks.ts";
 
-type NodeRecord = Pick<Hello, "name" | "harnesses" | "roots" | "cloud"> & {
+type NodeRecord = Pick<Hello, "name" | "harnesses" | "roots" | "cloud" | "ghVersion"> & {
   id: string; hash: string; deviceId?: string; platform: Hello["platform"] | null; createdAt: number; lastSeen: number | null;
 };
 const Nodes = conversationDoc<{ records: NodeRecord[] }>("paired-nodes", () => ({ records: [] }));
@@ -242,6 +242,8 @@ export class NodeHub {
         const node = (await tx.doc(Nodes, main.id)).records.find(n => n.id === id);
         if (!node || (node.deviceId && node.deviceId !== hello.nodeId)) throw new PairingError("Invalid pairing");
         Object.assign(node, { deviceId: hello.nodeId, platform: hello.platform, harnesses: hello.harnesses, roots: hello.roots, lastSeen: this.now() });
+        if (hello.ghVersion) node.ghVersion = hello.ghVersion;
+        else delete node.ghVersion;
         if (hello.cloud) node.cloud = true;
         const ackSeq: Record<string, number> = {};
         const answers: HubMessage[] = [];
@@ -274,7 +276,7 @@ export class NodeHub {
       this.labels.set(id, label);
       this.sentStops.set(peer, new Set());
       for (const msg of replies) peer.send(msg);
-      await this.adapters.update(id, label, peer, hello.adapters);
+      await this.adapters.update(id, label, peer, hello.adapters, hello.adapterCliEffects);
       await this.drain(id, ended);
     });
   }
@@ -321,7 +323,7 @@ export class NodeHub {
   receive(id: string, peer: NodePeer, msg: Exclude<NodeMessage, Hello>) {
     return this.serial(async () => {
       if (this.peers.get(id) !== peer) throw new Error("Stale connection");
-      if (msg.type === "adapters.state") return this.adapters.update(id, this.labels.get(id)!, peer, msg.adapters);
+      if (msg.type === "adapters.state") return this.adapters.update(id, this.labels.get(id)!, peer, msg.adapters, msg.adapterCliEffects);
       if (msg.type === "adapters.manage.result" || msg.type === "tool.result") return this.adapters.receive(peer, msg);
       if (msg.type === "browser.result") return this.browser.receive(peer, msg);
       if (msg.type === "sessions.result") {

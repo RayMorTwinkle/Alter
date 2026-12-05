@@ -1,6 +1,9 @@
 // Wire contract between the Alter hub (a user's instance) and a node on that user's computer.
 // Spec and rationale: docs/architecture/node-protocol.md, ADR-0026.
 
+import type { CliEffectRules } from "./cli-effects.ts";
+export { cliEffectFor, validCliEffects, type CliEffectRules, type CliEffects } from "./cli-effects.ts";
+
 export const protocolVersion = 1;
 
 /** Path the node opens a WebSocket to, relative to the gateway origin. */
@@ -54,7 +57,9 @@ export type BrowserResult = { type: "browser.result"; callId: string } &
 
 export type Hello = {
   adapters?: NodeAdapterSummary[];
+  adapterCliEffects?: Record<string, CliEffectRules>;
   capabilities?: string[];
+  ghVersion?: string;
   cloud?: boolean;
   type: "hello"; protocol: number; nodeId: string; name: string;
   platform: "darwin" | "win32" | "linux"; nodeVersion: string; harnesses: Harness[];
@@ -90,7 +95,7 @@ export type Pong = { type: "pong"; at: number };
 /** Reply to sessions.list. Not sequenced: the hub times out and asks again if the connection drops. */
 export type SessionsResult = { type: "sessions.result"; requestId: string; harness: HarnessId; sessions: NativeSession[]; error?: string };
 
-export type NodeMessage = { type: "adapters.state"; adapters: NodeAdapterSummary[] } | AdapterManagementResult | ToolResult | BrowserResult | Hello | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult;
+export type NodeMessage = { type: "adapters.state"; adapters: NodeAdapterSummary[]; adapterCliEffects?: Hello["adapterCliEffects"] } | AdapterManagementResult | ToolResult | BrowserResult | Hello | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult;
 
 // ---- hub → node ----------------------------------------------------------
 

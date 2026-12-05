@@ -14,7 +14,10 @@ export function permitsBorrow(ceiling: string, effect: Effect) {
   const limit = ceiling === "write-local" || ceiling === "external-send" ? "write" : ceiling;
   return effects.indexOf(normalizeEffect(effect)) <= effects.findIndex(e => e === limit);
 }
-type ActionPolicy = { effect: Effect };
+type ActionPolicy = { effect: Effect; effectFor?(args: unknown): Effect };
+export function actionEffect(policy: ActionPolicy | undefined, args: unknown): Effect {
+  return normalizeEffect(policy?.effectFor?.(args) ?? policy?.effect);
+}
 export type ToolAction = ActionPolicy & { capability: string; action: string };
 export type Capability = {
   id: string;

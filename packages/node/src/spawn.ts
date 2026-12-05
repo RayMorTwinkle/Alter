@@ -75,6 +75,13 @@ export function probeHarnessVersion(file: string, env = process.env, signal?: Ab
   });
 }
 
+export async function detectGh(env = process.env, signal?: AbortSignal) {
+  const executable = resolveCommand("gh", env);
+  if (!executable) return;
+  try { return await probeHarnessVersion(executable, env, signal); }
+  catch { return; }
+}
+
 export type Detected = Harness & { executable?: string };
 export const harnessCommands = { "claude-code": "claude", codex: "codex", opencode: "opencode", dsh: "dsh", pi: "pi" } satisfies Record<HarnessId, string>;
 

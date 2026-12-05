@@ -7,7 +7,7 @@ import { interacted } from "./feedback-settings.ts";
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import type { ApprovalCall, ApprovalContext, Judgment } from "./approval-model.ts";
 import { AllowedCapabilities, type ApprovalMode } from "./settings.ts";
-import { normalizeEffect, permitsBorrow, ToolLocations, type CapabilityRegistry, type Effect, type ToolAction } from "./capabilities.ts";
+import { actionEffect, normalizeEffect, permitsBorrow, ToolLocations, type CapabilityRegistry, type Effect, type ToolAction } from "./capabilities.ts";
 import {
   context, conversationDoc, defineExtension, defineSignal, defineTask, hook, reply, ToolTask,
   type Context, type ToolExecutionApi, type Conversation, type ConversationId, type TaskId, type Tx,
@@ -24,7 +24,7 @@ export function parseApprovalDecision(value: unknown) {
 }
 type Request = {
   id: string; taskId: string; toolTask: TaskId; audience: "main" | "user"; capability: string; tool: string;
-  reason: string; argumentsJson: string; expiresAt: number; defaultAt?: number;
+  reason: string; argumentsJson: string; expiresAt: number; defaultAt?: number; callEffect?: Effect;
   statement?: (PermissionItem & { isNew: boolean })[];
   leaseId?: string; wakeKey?: string; checking?: true; deferred?: true;
 };
@@ -39,7 +39,7 @@ export const Audit = conversationDoc<{ entries: AuditEntry[]; last: Record<strin
 );
 export type Review = {
   taskId?: string; tool?: string; ended?: "deferred" | "expired"; itemCount?: number; judgment?: Judgment; user?: ApprovalDecision; note?: string;
-  userAt?: number; judgedAt?: number; judgeAllowedAt?: number; timeoutAt?: number; expiredAt?: number;
+  userAt?: number; judgedAt?: number; judgeAllowedAt?: number; timeoutAt?: number; expiredAt?: number; callEffect?: Effect;
 };
 export const Reviews = conversationDoc<{ byId: Record<string, Review> }>("approval-reviews", () => ({ byId: {} }));
 
@@ -68,12 +68,12 @@ const deferredMessage = "暂未获批，可先做别的，做不下去就 finish
 
 const onceWindow = 10 * 60_000;
 
-async function rememberOnce(tx: Tx, caller: ConversationId, tool: string, clickedAt: number) {
+async function rememberOnce(tx: Tx, caller: ConversationId, tool: string, clickedAt: number, effect?: Effect) {
   const scope = await tx.doc(ScopeDoc, caller);
   const expiresAt = clickedAt + onceWindow;
-  if (scope.late.some(item => item.tool === tool && item.expiresAt >= expiresAt)) return;
-  scope.late = scope.late.filter(item => item.tool !== tool && item.expiresAt > clickedAt);
-  scope.late.push({ tool, expiresAt });
+  if (scope.late.some(item => item.tool === tool && item.effect === effect && item.expiresAt >= expiresAt)) return;
+  scope.late = scope.late.filter(item => (item.tool !== tool || item.effect !== effect) && item.expiresAt > clickedAt);
+  scope.late.push({ tool, expiresAt, ...(effect && { effect }) });
 }
 
 async function currentCaller(tx: Tx, main: Conversation, taskId: string, task?: TaskRecord) {
@@ -105,7 +105,8 @@ export function answerUserPermission(main: Conversation, answer: Answer, onDeliv
       if (status !== "delivered" && !(status === "closed" && !req.wakeKey && req.defaultAt && now >= req.defaultAt)) return reply(status, true);
     }
     const { byId } = await tx.doc(Reviews, main.id);
-    byId[requestId] = { ...byId[requestId], taskId: req.taskId, tool: req.tool, user: decision, userAt: now, ...(note && { note }) };
+    byId[requestId] = { ...byId[requestId], taskId: req.taskId, tool: req.tool, user: decision, userAt: now,
+      ...(req.callEffect && { callEffect: req.callEffect }), ...(note && { note }) };
     const caller = await currentCaller(tx, main, req.taskId, task);
     if (decision === "always") {
       const grants = await tx.doc(AllowedCapabilities, main.id);
@@ -114,7 +115,7 @@ export function answerUserPermission(main: Conversation, answer: Answer, onDeliv
     let granted = false;
     if (caller !== undefined) {
       if (decision === "once") {
-        await rememberOnce(tx, caller, req.tool, now);
+        await rememberOnce(tx, caller, req.tool, now, req.callEffect);
       } else if (decision === "capability") {
         if (task) {
           granted = true;
@@ -139,7 +140,8 @@ export function answerUserPermission(main: Conversation, answer: Answer, onDeliv
       if (other.id === req.id || now >= other.expiresAt || other.capability !== req.capability) continue;
       if (decision !== "always" && (other.taskId !== req.taskId || caller === undefined)) continue;
       if (decision === "deny" && (!task || other.tool !== req.tool)) continue;
-      if (decision === "once" && other.tool !== req.tool) continue;
+      if (decision === "once" && (other.tool !== req.tool ||
+        req.callEffect && other.callEffect && !permitsBorrow(req.callEffect, other.callEffect))) continue;
       if (decision === "capability" && !granted) continue;
       if (!other.deferred) await tx.signal(other.toolTask, Decision, other.wakeKey ?? other.id, { allow: decision !== "deny" });
       delete pending[other.id];
@@ -173,7 +175,7 @@ export async function migrateRequests(tx: Tx, main: Conversation, at: number, ti
     if (review.user === "once" && review.userAt !== undefined && review.userAt + onceWindow > at &&
         review.tool && review.taskId && !Reflect.get(review, "exact")) {
       const caller = await currentCaller(tx, main, review.taskId, tasks[review.taskId]);
-      if (caller !== undefined) await rememberOnce(tx, caller, review.tool, review.userAt);
+      if (caller !== undefined) await rememberOnce(tx, caller, review.tool, review.userAt, review.callEffect);
     }
     if ((review.user as string | undefined) === "task-full") {
       review.user = "capability";
@@ -279,7 +281,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
     const id = `permission-${api.taskId}`;
     const signal = await api.readSignal(Decision, id, ctx);
     const { capability, action } = descriptor ?? { capability: "unknown", action: call.name };
-    const effect = normalizeEffect(descriptor?.effect);
+    const effect = actionEffect(descriptor, call.arguments);
     return main.commit(async tx => {
       const task = (await tx.doc(Tasks, main.id)).byId[taskId];
       const leasedCall = isMain && registry.toolActions.has(call.name) && capability !== "memory" && capability !== "schedule";
@@ -333,6 +335,11 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       let req = pending[id];
       const legacy = req && signal && "value" in signal ? signal.value : undefined;
       const user = result?.user ?? (legacy && (legacy.allow ? "once" : "deny"));
+      const priorEffect = req?.callEffect ?? result?.callEffect;
+      if (priorEffect && !permitsBorrow(priorEffect, effect) && user !== "always" && user !== "capability" && user !== "deny") {
+        delete pending[id];
+        return block("Tool effect changed while awaiting approval; call the tool again");
+      }
       if (user) {
         delete pending[id];
         if (user === "deny") {
@@ -360,7 +367,8 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
         return block(`The user already declined ${call.name} in this task. Do not retry it; finish and report that the user declined.`);
       }
       if (route === "allow" || granted || audit.last[id] === "allow" ||
-          scope.late.some(item => item.tool === call.name && item.expiresAt > at)) {
+          scope.late.some(item => item.tool === call.name && item.expiresAt > at &&
+            (item.effect ? permitsBorrow(item.effect, effect) : !descriptor?.effectFor))) {
         delete pending[id];
         record("allow");
         return;
@@ -372,7 +380,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
         const items = isMain ? (await recentUserText(tx, main.id, at) ?? []).map(purpose => ({ tool: "", target: "", purpose })) : scope.items;
         const checking = route === "review" && items.length > 0;
         const reason = remote?.summary || task?.brief || "Main session tool call";
-        pending[id] = { id, toolTask: api.taskId, taskId, audience: "user", capability, tool: call.name,
+        pending[id] = { id, toolTask: api.taskId, taskId, audience: "user", capability, tool: call.name, callEffect: effect,
           argumentsJson, ...(key && { leaseId: leaseId ?? key }), reason: (borrower ? "插件 " + borrower + " 借用：" : "") + reason, expiresAt: at + timeout,
           statement: items.map((item, index) => ({ ...item, isNew: scope.shown !== undefined && index >= scope.shown })),
           defaultAt: at + Math.min(defaultMs, timeout), ...(checking && { checking: true }) };

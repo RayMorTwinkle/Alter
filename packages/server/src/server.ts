@@ -1,4 +1,5 @@
 import { nodeAdapterRoute } from "./node-adapters.ts";
+import { catalog } from "./catalog.ts";
 import { RESTRICTED_HOST_CAPABILITIES, hostPolicy } from "./role-policy.ts";
 import { attachNodeSockets } from "./node-sockets.ts";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -413,6 +414,8 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       await ext.action(path.split("/")[3]!, "delete", {});
     } else if (method === "GET" && path === "/api/plugins") {
       return json(res, 200, plugins?.list() ?? []);
+    } else if (method === "GET" && path === "/api/catalog") {
+      return json(res, 200, await catalog(app, plugins));
     } else if (plugins && method === "PATCH" && /^\/api\/plugins\/[^/]+$/.test(path)) {
       return mutation(200, await plugins.get(path.split("/")[3]!).patch(await body(req)));
     } else if (plugins && method === "POST" && /^\/api\/plugins\/[^/]+\/check$/.test(path)) {

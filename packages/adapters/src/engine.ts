@@ -4,11 +4,11 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { discoverCli } from "./cli.ts";
+import { cliRules, discoverCli } from "./cli.ts";
 import { changes, check, definition, fields } from "./config.ts";
 import { discoverHttp } from "./http.ts";
 import { discoverMcp } from "./mcp.ts";
-import { AdapterError, record, reply, type Result, type AdapterDefinition, type AdapterEntry, type AdapterStatus, type AdapterTool, type AdapterView, type Connection } from "./types.ts";
+import { AdapterError, record, reply, type Result, type AdapterDefinition, type AdapterEffect, type AdapterEntry, type AdapterStatus, type AdapterTool, type AdapterView, type Connection } from "./types.ts";
 import type { openSecrets } from "./secrets.ts";
 
 const exec = promisify(execFile);
@@ -71,7 +71,7 @@ type Session = {
 };
 
 type Hooks = {
-  register?(adapter: AdapterView, call: AdapterCall): Promise<void>;
+  register?(adapter: AdapterView, call: AdapterCall, effectFor: (name: string) => ((args: unknown) => AdapterEffect) | undefined): Promise<void>;
   unregister?(capabilityId: string, preserve: boolean): Promise<void>;
   redactOutput?: boolean;
   maxToolName?: number;
@@ -173,7 +173,8 @@ export function openAdapterEngine(dir: string, secrets: ReturnType<typeof openSe
   }
   async function register(e: Entry, s: Session, connection: Connection) {
     s.call = caller(e, s, connection);
-    await hooks.register?.(view(e), s.call);
+    await hooks.register?.(view(e), s.call, name =>
+      Object.hasOwn(e.effects, name) ? undefined : connection.tools[e.tools.findIndex(t => t.name === name)]?.effectFor);
   }
   async function reload(e: Entry, delay = 1000) {
     await stop(e, e.enabled);
@@ -269,9 +270,18 @@ export function openAdapterEngine(dir: string, secrets: ReturnType<typeof openSe
   }
   return {
     list: () => [...entries.values()].map(view),
-    call(id: string, name: string, args: unknown, signal?: AbortSignal) {
+    cliEffects() {
+      return Object.fromEntries([...entries.values()].flatMap(e => {
+        const rules = e.kind === "cli" && cliRules(e.config);
+        return rules && e.enabled && sessions.get(e.id)?.status.state === "ok" ? [[e.id, rules] as const] : [];
+      }));
+    },
+    call(id: string, name: string, args: unknown, signal?: AbortSignal, expectedEffect?: AdapterEffect) {
       const s = sessions.get(id);
       if (!s?.call || s.status.state !== "ok") throw new AdapterError(409, "Adapter is unavailable");
+      const entry = get(id), i = entry.tools.findIndex(t => t.name === name), tool = entry.tools[i];
+      if (!tool || expectedEffect && expectedEffect !== (Object.hasOwn(entry.effects, name) ? entry.effects[name] :
+        s.connection?.tools[i]?.effectFor?.(args) ?? tool.defaultEffect)) throw new AdapterError(409, "Adapter tool changed");
       return s.call(name, args, signal);
     },
     subscribe(fn: () => void) { listeners.add(fn); return () => listeners.delete(fn); },

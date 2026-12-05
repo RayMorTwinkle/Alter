@@ -75,8 +75,10 @@ export class Tasks {
   timeoutMs: number;
   readonly ready: Promise<void>;
 
-  constructor(dir: string, harnesses: Detected[], send: (entry: Entry) => void, timeoutMs = 4 * 60 * 60 * 1000) {
+  private ghVersion?: string;
+  constructor(dir: string, harnesses: Detected[], send: (entry: Entry) => void, timeoutMs = 4 * 60 * 60 * 1000, ghVersion?: string) {
     this.dir = dir; this.box = new Outbox(dir); this.harnesses = harnesses; this.send = send; this.timeoutMs = timeoutMs;
+    this.ghVersion = ghVersion;
     this.ready = this.recover();
   }
 
@@ -196,7 +198,8 @@ export class Tasks {
       this.box.saveWorkspace(id, cwd, baseline);
       folder = mkdtempSync(path.join(tmpdir(), "alter-finish-")); reportFile = path.join(folder, "report.json");
       const model = task.resume ? undefined : config.models?.[task.harness];
-      const input = { ...task, cwd, executable, model, finish: { command: process.execPath, args: [cliScript, "finish-mcp", reportFile] } };
+      const brief = this.ghVersion ? task.brief + "\n\n环境里有 gh（GitHub CLI），需要时直接用；不熟悉的子命令先 `gh <命令> --help`。" : task.brief;
+      const input = { ...task, brief, cwd, executable, model, finish: { command: process.execPath, args: [cliScript, "finish-mcp", reportFile] } };
       handle = task.harness === "pi" ? startPi(input, sink, this.dir, config)
         : { codex, "claude-code": claude, dsh: acp, opencode: acp }[task.harness].start(input, sink);
     } catch (err) { void stop({ status: "failed", reason: String(err) }); } })();
