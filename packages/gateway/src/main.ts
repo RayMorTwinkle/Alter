@@ -41,7 +41,8 @@ export async function openGateway(env: NodeJS.ProcessEnv) {
   const accounts = await openAccounts(join(dir, "accounts.sqlite"), basePort, env.ALTER_ADMIN_USERNAME || "admin", env.ALTER_WEB_PASSWORD, [adminPort, listenPort]);
   const instances = manageInstances({ env, usersDir: join(dirname(dir), "users"), secret, adminPort });
   const desktopReleases = resolve(repoRoot, env.ALTER_DESKTOP_RELEASES || join(dir, "desktop"));
-  const web = gatewayServer(accounts, instances, undefined, desktopReleases);
+  const pages = resolve(repoRoot, env.ALTER_GATEWAY_PAGES || join(dir, "pages"));
+  const web = gatewayServer(accounts, instances, undefined, desktopReleases, pages);
   try {
     web.server.listen(listenPort, env.ALTER_GATEWAY_HOST || "127.0.0.1");
     await once(web.server, "listening");

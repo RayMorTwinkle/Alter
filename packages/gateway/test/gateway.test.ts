@@ -88,11 +88,70 @@ async function fixture() {
   const instances = manageInstances({ adminPort, env: {}, secret: "admin-secret", usersDir: dir,
     entry: join(import.meta.dirname, "fixtures/instance.mjs"), backoffMs: 100 });
   await writeFile(join(dir, "index.html"), "login app");
-  const web = gatewayServer(accounts, instances, dir, join(dir, "desktop"));
+  const web = gatewayServer(accounts, instances, dir, join(dir, "desktop"), join(dir, "pages"));
   const port = await listen(web.server);
   cleanup.push(web.close);
   return { ...client(port), dir, accounts };
 }
+
+test("anonymous GET and HEAD serve the website at root and the SPA at /app", async () => {
+  const { base, call, dir } = await fixture();
+  expect(await (await call("/")).text()).toBe("login app");
+  await mkdir(join(dir, "site"));
+  await writeFile(join(dir, "site/index.html"), "website");
+  for (const [path, body] of [["/?from=link", "website"], ["/site/", "website"], ["/app", "login app"], ["/?invite=OLD", "login app"]] as const) {
+    const invalidCookie = `alter_gw_${new URL(base).port}=invalid`;
+    const get = await call(path, "GET", undefined, invalidCookie);
+    expect(get.status).toBe(200);
+    expect(await get.text()).toBe(body);
+    const head = await call(path, "HEAD");
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-type")).toBe(get.headers.get("content-type"));
+    expect(await head.text()).toBe("");
+  }
+});
+
+test("private pages serve their own files and directory indexes for any session", async () => {
+  const { base, call, dir, login } = await fixture();
+  const page = join(dir, "pages/abc-123");
+  await mkdir(join(page, "nested"), { recursive: true });
+  await mkdir(join(page, "empty"));
+  await writeFile(join(page, "index.html"), "private page");
+  await writeFile(join(page, "nested/index.html"), "nested page");
+  await writeFile(join(page, "nested/info.txt"), "private asset");
+  await symlink(join(dir, "index.html"), join(page, "escaped.html"));
+  await symlink(join(dir, "index.html"), join(page, "empty/index.html"));
+  await symlink(page, join(dir, "pages/linked-slug"));
+  const admin = await login("admin", "password");
+  const privateHeaders = { "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" };
+  for (const [path, body] of [["", "private page"], ["/", "private page"], ["/nested/", "nested page"],
+    ["/nested/info.txt", "private asset"]] as const) {
+    for (const cookie of ["", admin]) {
+      const response = await call("/p/abc-123" + path, "GET", undefined, cookie);
+      expect(response.status).toBe(200);
+      expect(Object.fromEntries(response.headers)).toMatchObject(privateHeaders);
+      expect(await response.text()).toBe(body);
+    }
+  }
+  const head = await call("/p/abc-123/nested/", "HEAD");
+  expect(head.status).toBe(200);
+  expect(Object.fromEntries(head.headers)).toMatchObject({ ...privateHeaders, "content-type": "text/html; charset=utf-8" });
+  expect(await head.text()).toBe("");
+  for (const path of ["/p/abc-123/missing", "/p/abc-123/empty/", "/p/abc-123/escaped.html", "/p/linked-slug/",
+    "/p/absent/", "/p/short/", "/p/ABC-123/", `/p/${"a".repeat(65)}/`]) {
+    const response = await call(path);
+    expect(response.status).toBe(404);
+    expect(Object.fromEntries(response.headers)).toMatchObject({ ...privateHeaders, "content-type": "text/plain; charset=utf-8" });
+    expect(await response.text()).toBe("Not found");
+  }
+  const malformed = await call("/p/abc-123/..%2Findex.html");
+  expect(malformed.status).toBe(400);
+  expect(Object.fromEntries(malformed.headers)).toMatchObject(privateHeaders);
+  const missingHead = await fetch(base + "/p/absent", { method: "HEAD" });
+  expect(missingHead.status).toBe(404);
+  expect(Object.fromEntries(missingHead.headers)).toMatchObject(privateHeaders);
+  expect(await missingHead.text()).toBe("");
+});
 
 test("desktop releases are public, stream byte ranges and redirect installer downloads", async () => {
   const { base, dir } = await fixture();
@@ -115,9 +174,12 @@ test("desktop releases are public, stream byte ranges and redirect installer dow
   expect(await release.text()).toBe(manifest);
 
   for (const [kind, url] of [["dmg", dmg], ["pkg", pkg]]) {
-    const response = await fetch(endpoint + "/download/" + kind, { redirect: "manual" });
-    expect(response.status).toBe(302);
-    expect(response.headers.get("location")).toBe(url);
+    for (const method of ["GET", "HEAD"]) {
+      const response = await fetch(endpoint + "/download/" + kind, { method, redirect: "manual" });
+      expect(response.status).toBe(302);
+      expect(response.headers.get("location")).toBe(url);
+      expect(await response.text()).toBe("");
+    }
   }
 
   const file = endpoint + "/files/" + zip;
@@ -251,16 +313,30 @@ test("token pairing and both device credential flows connect to the external Bra
   const { models, mainModel, taskModel } = await createGatewayModels(config);
   const app = await openAlter(await openNodeSqliteStorage(join(dir, "main.sqlite")), models, mainModel, taskModel);
   cleanup.push(app.close);
-  const brain = await createWebServer(app, { password: "password", dataDir: dir });
+  const instanceDist = join(dir, "instance-dist"), gatewayDist = join(dir, "gateway-dist");
+  await mkdir(instanceDist);
+  await mkdir(join(gatewayDist, "site"), { recursive: true });
+  await writeFile(join(instanceDist, "index.html"), "instance SPA");
+  await writeFile(join(gatewayDist, "site/index.html"), "website");
+  const brain = await createWebServer(app, { password: "password", dataDir: dir, dist: instanceDist });
   cleanup.push(brain.close);
   const adminPort = await listen(brain.server);
   const database = join(dir, "accounts.sqlite");
   const accounts = await openAccounts(database, await unusedPort(), "owner", "password");
   cleanup.push(accounts.close);
-  const web = gatewayServer(accounts, manageInstances({ adminPort, env: {}, secret, usersDir: dir }));
+  const web = gatewayServer(accounts, manageInstances({ adminPort, env: {}, secret, usersDir: dir }), gatewayDist);
   cleanup.push(web.close);
   const { base, call, login } = client(await listen(web.server));
   const cookie = await login("owner", "password");
+  for (const path of ["/", "/app"]) {
+    const page = await call(path, "GET", undefined, cookie);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toBe("instance SPA");
+    const head = await call(path, "HEAD", undefined, cookie);
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(await head.text()).toBe("");
+  }
   const response = await call("/api/nodes", "POST", { name: "Laptop" }, cookie);
   expect(response.status).toBe(201);
   const { token } = await response.json();
@@ -365,12 +441,16 @@ test("device login shares the web login limiter and pairing limits failed codes 
 test("production gateway starts a real restricted server, reopens accounts and retains the shared secret", async () => {
   const dir = await temp(), adminPort = await adminServer();
   const port = await unusedPort(), childPort = await twoInstancePorts();
+  const pages = join(dir, "private-pages");
+  await mkdir(join(pages, "fixture"), { recursive: true });
+  await writeFile(join(pages, "fixture/index.html"), "custom pages directory");
   const env = { ALTER_GATEWAY_DATA: join(dir, "gateway"), ALTER_GATEWAY_PORT: String(port), ALTER_INSTANCE_BASE_PORT: String(childPort),
-    ALTER_ADMIN_INSTANCE: "http://127.0.0.1:" + adminPort, ALTER_WEB_PASSWORD: "password", ALTER_HEARTBEAT: "off",
+    ALTER_ADMIN_INSTANCE: "http://127.0.0.1:" + adminPort, ALTER_WEB_PASSWORD: "password", ALTER_HEARTBEAT: "off", ALTER_GATEWAY_PAGES: pages,
     ALTER_LLM_BASE_URL: "http://127.0.0.1:" + adminPort + "/v1", ALTER_LLM_API_KEY: "fake", ALTER_MAIN_MODEL: "offline/main", ALTER_TASK_MODEL: "offline/task" };
   let web = await openGateway(env);
   cleanup.push(() => web.close());
   const { call, login, register } = client(port);
+  expect(await (await call("/p/fixture/")).text()).toBe("custom pages directory");
   const admin = await login("admin", "password");
   const user = await register(admin, "roommate"), cookie = await login(user.username, "password");
   const service = await call("/api/service", "GET", undefined, cookie);

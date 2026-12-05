@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
-import { app, BrowserWindow, ipcMain, Menu, net, session, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { atomicWrite, configDir, loadConfig, pair } from "../../node/src/config.ts";
 import { initializeLoginPath, prependSearchPath } from "@alter/task-workspace/login-path";
 import { installHarness, listHarnesses, writeNodeShim } from "./harnesses.ts";
-import { defaultLabel, loadOptions, nodeState, saveOptions, startNode, stopNode, type Helper, type Options } from "./helper.ts";
+import { defaultLabel, loadOptions, loadPendingRoots, nodeState, savePendingRoots, setRoots, startNode, stopNode, trayStatus,
+  updateOptions, type Helper, type Options } from "./helper.ts";
 import { startReplacement } from "./update-install.ts";
 import { createUpdater } from "./updater.ts";
 
@@ -39,7 +40,9 @@ async function gateway(route: string, body: unknown) {
 async function claim(code: string) {
   const result = await gateway("/gateway/device/pair", { code, name: computer });
   const existing = paired();
-  pair(dir, result.server || server(), result.nodeToken, result.name || computer, existing?.roots.length ? undefined : [homedir()]);
+  const roots = existing?.roots.length ? undefined : loadPendingRoots(dir) ?? [homedir()];
+  pair(dir, result.server || server(), result.nodeToken, result.name || computer, roots);
+  rmSync(path.join(dir, "desktop-roots.json"), { force: true });
   await startNode(helper(), loadOptions(dir));
 }
 
@@ -71,13 +74,18 @@ function bridge(updates: ReturnType<typeof createUpdater>) {
   });
   handle("desktop:node-status", async () => {
     const config = paired();
-    return { paired: !!config, name: config?.name ?? null, server: server(), roots: config?.roots ?? [],
-      options: loadOptions(dir), ...(await nodeState(label, dir)) };
+    return { paired: !!config, name: config?.name ?? null, server: server(), roots: config?.roots ?? loadPendingRoots(dir) ?? [],
+      version: app.getVersion(), options: loadOptions(dir), ...(await nodeState(label, dir)) };
   });
+  handle("desktop:node-choose-folders", async event => {
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    const options: Electron.OpenDialogOptions = { properties: ["openDirectory", "multiSelections", "createDirectory"] };
+    const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
+    return result.canceled ? [] : result.filePaths;
+  });
+  handle("desktop:node-set-roots", (_event, roots: unknown) => setRoots(dir, roots, () => startNode(helper(), loadOptions(dir), true)));
   handle("desktop:node-options", async (_event, input: Partial<Options>) => {
-    const options = { ...loadOptions(dir), ...input };
-    if (typeof options.autostart !== "boolean" || typeof options.keepAlive !== "boolean") throw new Error("Invalid options");
-    saveOptions(dir, options);
+    const options = updateOptions(dir, input);
     if (paired()) await startNode(helper(), options);
     return options;
   });
@@ -85,6 +93,8 @@ function bridge(updates: ReturnType<typeof createUpdater>) {
   // After the gateway revokes this computer, drop the stale pairing and claim a new one with the current session.
   handle("desktop:node-repair", async () => {
     await stopNode(label);
+    const roots = paired()?.roots;
+    if (roots?.length) savePendingRoots(dir, roots);
     rmSync(path.join(dir, "config.json"), { force: true });
     await ensureNode();
   });
@@ -147,15 +157,67 @@ async function startPairedNode() {
 
 function open() {
   const win = new BrowserWindow({
-    width: 1200, height: 820, minWidth: 720, minHeight: 520, title: "Alter",
-    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true },
+    // Below 900 px the web app switches to its phone layout; the window keeps the sidebar layout.
+    width: 1200, height: 820, minWidth: 900, minHeight: 560, title: "Alter",
+    titleBarStyle: "hiddenInset", trafficLightPosition: { x: 18, y: 20 }, vibrancy: "sidebar",
+    visualEffectState: "followWindow", backgroundColor: "#00000000",
+    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true,
+      additionalArguments: [`--alter-desktop-version=${app.getVersion()}`] },
   });
   const origin = new URL(server()).origin;
   win.webContents.setWindowOpenHandler(({ url }) => { void shell.openExternal(url); return { action: "deny" }; });
   win.webContents.on("will-navigate", (event, url) => {
     if (URL.parse(url)?.origin !== origin) { event.preventDefault(); void shell.openExternal(url); }
   });
-  void win.loadURL(server());
+  void win.loadURL(new URL("/app", server()).href).catch(error => console.error("加载 Alter 窗口失败", error));
+  return win;
+}
+
+function showWindow(view?: "chat" | "local" | "nodes") {
+  const existing = BrowserWindow.getAllWindows()[0];
+  const win = existing ?? open();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  if (!view) return;
+  const sender = win.webContents;
+  const navigate = () => {
+    const frame = sender.mainFrame;
+    if (frame && !frame.detached && trustedUrl(frame.url)) sender.send("desktop:navigate", view);
+  };
+  if (!existing || sender.isLoadingMainFrame()) sender.once("did-finish-load", navigate);
+  else navigate();
+}
+
+function startTray() {
+  const image = app.isPackaged ? resource("trayTemplate.png") : path.join(__dirname, "../build/trayTemplate.png");
+  const tray = new Tray(image);
+  async function refresh() {
+    const state = await nodeState(label, dir), isPaired = !!paired();
+    const summary = trayStatus(isPaired, state);
+    if (!tray.isDestroyed()) tray.setToolTip(`Alter · ${summary}`);
+    return { summary, isPaired, running: !!state.pid };
+  }
+  async function showMenu() {
+    const { summary, isPaired, running } = await refresh();
+    if (tray.isDestroyed()) return;
+    const items: MenuItemConstructorOptions[] = [
+      { label: summary, enabled: false }, { type: "separator" },
+      { label: "打开 Alter", click: () => showWindow() },
+      { label: "本机设置…", click: () => showWindow("local") },
+    ];
+    if (isPaired) items.push({ label: running ? "停止节点" : "启动节点", click: () => {
+      const work = running ? stopNode(label) : startNode(helper(), loadOptions(dir));
+      void work.catch(error => console.error("切换节点状态失败", error)).then(refresh);
+    } });
+    items.push({ type: "separator" }, { label: "退出 Alter", role: "quit" });
+    tray.popUpContextMenu(Menu.buildFromTemplate(items));
+  }
+  tray.on("click", () => { void showMenu(); });
+  tray.on("right-click", () => { void showMenu(); });
+  void refresh();
+  const timer = setInterval(() => { void refresh(); }, 10_000);
+  app.once("will-quit", () => { clearInterval(timer); tray.destroy(); });
 }
 
 app.whenReady().then(async () => {
@@ -167,9 +229,12 @@ app.whenReady().then(async () => {
   const updates = startUpdater();
   bridge(updates);
   await startPairedNode().catch(error => console.error("启动节点或记录 App 版本失败", error));
-  if (process.platform === "darwin") Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { role: "appMenu" }, { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" },
-  ]));
+  if (process.platform === "darwin") {
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { role: "appMenu" }, { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" },
+    ]));
+    startTray();
+  }
   open();
   if (process.env.ALTER_DESKTOP_UPDATES !== "off") {
     setTimeout(() => {

@@ -27,19 +27,21 @@ const mime: Record<string, string> = {
   ".md": "text/plain; charset=utf-8", ".ps1": "text/plain; charset=utf-8", ".sh": "text/plain; charset=utf-8",
 };
 
-export async function serveStatic(dist: string, path: string, res: ServerResponse) {
+export async function serveStatic(dist: string, path: string, res: ServerResponse, fallback = true) {
   try {
     const root = await realpath(dist);
-    async function file(name: string) {
+    async function file(name: string, index = true): Promise<string | undefined> {
       const full = await realpath(resolve(root, "." + name));
       const rel = relative(root, full);
       if (rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)) throw new HttpError(403, "Outside web directory");
-      return (await stat(full)).isFile() ? full : undefined;
+      const info = await stat(full);
+      if (info.isFile()) return full;
+      if (index && info.isDirectory()) return file(name.replace(/\/$/, "") + "/index.html", false);
     }
     let asset: string | undefined;
     try { asset = await file(path); }
     catch (error) { if (!missing(error)) throw error; }
-    asset ??= await file("/index.html");
+    if (!asset && fallback) asset = await file("/index.html", false);
     if (!asset) throw new HttpError(404, "Web build not found");
     const bytes = await readFile(asset);
     res.writeHead(200, { "Content-Type": mime[extname(asset).toLowerCase()] ?? "application/octet-stream" }).end(bytes);

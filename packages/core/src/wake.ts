@@ -4,6 +4,7 @@ import { context, conversationDoc, InboxDoc, LiveDoc, type Conversation, type Co
 
 export type Wake = { wakeId: string; wakeSource: string; wakeAt: number; entryId?: number; entryKind?: string; thinking?: "low" | "medium" | "high" | "max" };
 export const deployReportKind = "alter.deploy-report";
+export const deployLabels = { success: "部署成功", rolled_back: "部署失败，已回滚", rollback_failed: "部署失败，回滚也失败", rejected: "部署未开始" };
 export const Wakes = conversationDoc<{
   byId: Record<string, Wake>; current?: { wakeId: string; entry?: EntryId }; silent?: Record<string, true>;
 }>("wakes", () => ({ byId: {} }));

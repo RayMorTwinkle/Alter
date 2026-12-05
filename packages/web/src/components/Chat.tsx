@@ -121,6 +121,8 @@ function Item({ item, pending, onAnswer, onOpenTask }: {
         </details>
       );
     case "tool":
+      // stay_silent only marks the turn; the silent draft above already shows its reason.
+      if (item.tool === "stay_silent") return null;
       return <ToolCall item={item} onOpenTask={onOpenTask} />;
     case "report": {
       const failed = /^task \S+ failed/i.test(item.text);

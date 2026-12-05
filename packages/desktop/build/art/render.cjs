@@ -1,5 +1,4 @@
-// Renders the icon and DMG background with Electron: `electron build/art/render.cjs`.
-const { app, BrowserWindow } = require("electron");
+// Renders the icons and DMG background with Electron: `electron build/art/render.cjs`.
 const { execFileSync } = require("node:child_process");
 const { mkdtempSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
@@ -7,7 +6,7 @@ const path = require("node:path");
 
 const out = path.join(__dirname, "..");
 // Renders at the target pixel size directly (zoom), so nothing is upscaled.
-async function shot(file, width, height, scale) {
+async function shot(BrowserWindow, file, width, height, scale) {
   const win = new BrowserWindow({ show: false, width: width * scale, height: height * scale, useContentSize: true,
     transparent: true, frame: false, webPreferences: { offscreen: true, zoomFactor: scale } });
   await win.loadFile(file);
@@ -17,14 +16,19 @@ async function shot(file, width, height, scale) {
   return image.resize({ width: width * scale, height: height * scale }).toPNG();
 }
 
+const { app, BrowserWindow } = require("electron");
 // Each shot closes its window; without this Electron quits after the first one.
 app.on("window-all-closed", () => {});
-app.whenReady().then(main).catch(error => { console.error(error); app.exit(1); });
-async function main() {
+app.whenReady().then(() => main(BrowserWindow)).then(() => app.quit()).catch(error => { console.error(error); app.exit(1); });
+
+async function main(BrowserWindow) {
+  for (const [suffix, scale] of [["", 1], ["@2x", 2]]) {
+    writeFileSync(path.join(out, `trayTemplate${suffix}.png`), await shot(BrowserWindow, path.join(__dirname, "tray.html"), 16, 16, scale));
+  }
   const tmp = mkdtempSync(path.join(tmpdir(), "alter-art-"));
   const iconset = path.join(tmp, "icon.iconset");
   require("node:fs").mkdirSync(iconset);
-  const icon = await shot(path.join(__dirname, "icon.html"), 1024, 1024, 1);
+  const icon = await shot(BrowserWindow, path.join(__dirname, "icon.html"), 1024, 1024, 1);
   writeFileSync(path.join(out, "icon.png"), icon);
   for (const size of [16, 32, 128, 256, 512]) {
     for (const [suffix, px] of [["", size], ["@2x", size * 2]]) {
@@ -32,8 +36,7 @@ async function main() {
     }
   }
   execFileSync("iconutil", ["-c", "icns", iconset, "-o", path.join(out, "icon.icns")]);
-  writeFileSync(path.join(tmp, "bg.png"), await shot(path.join(__dirname, "background.html"), 540, 420, 1));
-  writeFileSync(path.join(tmp, "bg@2x.png"), await shot(path.join(__dirname, "background.html"), 540, 420, 2));
+  writeFileSync(path.join(tmp, "bg.png"), await shot(BrowserWindow, path.join(__dirname, "background.html"), 540, 420, 1));
+  writeFileSync(path.join(tmp, "bg@2x.png"), await shot(BrowserWindow, path.join(__dirname, "background.html"), 540, 420, 2));
   execFileSync("tiffutil", ["-cathidpicheck", path.join(tmp, "bg.png"), path.join(tmp, "bg@2x.png"), "-out", path.join(out, "background.tiff")]);
-  app.quit();
 }

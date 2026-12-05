@@ -1,11 +1,22 @@
 # @alter/desktop
 
-Alter 的 Mac App（Electron）。窗口加载网关上的同一套网页前端；节点核心作为后台 helper 由 launchd 托管。
+Alter 的 Mac App（Electron）。窗口使用 macOS 内嵌标题栏和半透明侧栏材质，加载网关的 `/app`。节点核心作为后台 helper 由 launchd 托管。
 
 - **登录即配对**：在 App 里登录网关账号后，App 用 `/gateway/pairing-codes` + `/gateway/device/pair` 为这台电脑领取节点 token；登录页的「使用配对码」直接兑换网页上生成的码。两条路都会写入 `alter-node` 配置并启动 helper。
 - **helper**：App 自带的 Electron 二进制以 `ELECTRON_RUN_AS_NODE=1` 运行单文件 `alter-node.mjs run`，用户无需安装 Node。LaunchAgent 标签沿用 `org.alter.node`，所以会接替命令行安装的节点。
 - **保活与自启**：`KeepAlive.SuccessfulExit=false`，被杀或崩溃会被拉起，正常退出不拉起；`RunAtLoad` 对应开机自启。两项保存在配置目录的 `desktop.json`，每次启动重写 plist，App 移动或更新后仍指向当前二进制。
 - **网页桥接**：preload 暴露 `window.alterDesktop`，仅接受来自所配置网关 origin 的调用。
+
+## 菜单栏
+
+Alter 的菜单栏图标显示本机节点状态，每 10 秒和每次打开菜单前刷新。可打开 Alter、直接进入「本机设置」、启动或停止已配对节点，以及退出 App。关闭窗口后仍可从菜单栏重新打开。退出 App 后，已运行的节点继续由 launchd 托管。
+
+## 本机设置桥接
+
+- `node.chooseFolders()` 打开原生文件夹选择窗口，支持多选和新建文件夹。取消返回 `[]`，选择结果由网页决定何时保存。
+- `node.setRoots(roots)` 接收至少一个已存在的绝对目录路径，解析真实路径、去重并返回保存后的目录列表。配对前保存的目录会在配对时写入节点配置。已配对时直接保存并重启 helper，重启会打断运行中的节点任务。
+- `node.setOptions({ onboarded })` 可保存布尔型引导完成状态，默认 `false`。`node.status()` 返回引导选项、目录和 App 的 `version`。页面也可同步读取 `window.alterDesktop.version`。
+- `onNavigate(callback)` 接收 `chat`、`local` 或 `nodes`，返回取消订阅函数。菜单栏的「本机设置…」发送 `local`。
 
 ## 代理检测与安装
 
@@ -21,7 +32,7 @@ App 可安装 Claude Code、Codex 和 OpenCode 的 npm `latest` 版本。DeepSee
 pnpm -C packages/desktop dev
 ```
 
-`pnpm -C packages/desktop build` 把固定版本的 npm 复制到 `dist/npm/`。打包时将 `dist/npm/` 复制到 `Alter.app/Contents/Resources/npm/`，与 `Resources/alter-node.mjs` 放在一起。开发版从 `dist/` 读取这两项资源。
+`pnpm -C packages/desktop build` 把固定版本的 npm 复制到 `dist/npm/`。打包时将 `dist/npm/` 复制到 `Alter.app/Contents/Resources/npm/`，与 `Resources/alter-node.mjs` 放在一起。开发版从 `dist/` 读取这两项资源，从 `build/` 读取菜单栏图标。
 
 环境变量：`ALTER_DESKTOP_SERVER`（默认 `https://alter.raymor.top`）、`ALTER_NODE_HOME`（独立配置目录）、`ALTER_DESKTOP_LABEL`（独立 LaunchAgent 标签）。不要在开发时用默认标签，否则会替换本机正在使用的节点。
 
@@ -36,8 +47,8 @@ pnpm -C packages/desktop package               # 产出 release/ 下的 dmg、pk
 
 - **签名**：不做 Apple 公证。所有构建都用同一张自签名证书（`~/.alter-signing`，独立钥匙串，不进仓库）签名。指定要求是 `identifier "top.raymor.alter" and certificate leaf = H"…"`，不含 cdhash，所以更新后 TCC 仍视为同一个 App，已授予的权限保留。证书丢失后，用户需要在下次更新后重新授权一次，记得备份该目录。
 - **首次打开**：Gatekeeper 会拦截。DMG 背景写了两步操作，另附 `安装说明.txt`，内含 `xattr -dr com.apple.quarantine` 兜底命令。
-- **打包内容**：electron-builder 只从 `stage/`（打包好的 `main.cjs`、`preload.cjs`）打包，不扫描工作区依赖。`alter-node.mjs` 作为 extraResources 放入；npm 在 `afterPack` 里复制，因为 electron-builder 会丢掉 extraResources 里的 `node_modules`。复制完成后再签名。
-- **图标与背景**：源文件在 `build/art/`。修改后运行 `./node_modules/.bin/electron build/art/render.cjs`（在 `packages/desktop` 下），重新生成 `build/icon.icns` 和 `build/background.tiff`，生成结果提交到仓库。
+- **打包内容**：electron-builder 只从 `stage/`（打包好的 `main.cjs`、`preload.cjs`）打包，不扫描工作区依赖。`alter-node.mjs` 和两张菜单栏 PNG 作为 extraResources 放入 `Resources/`。npm 在 `afterPack` 里复制，因为 electron-builder 会丢掉 extraResources 里的 `node_modules`。复制完成后再签名。
+- **图标与背景**：源文件在 `build/art/`。在 `packages/desktop` 运行 `./node_modules/.bin/electron build/art/render.cjs`，用 Electron 渲染出 App 图标、DMG 背景和菜单栏模板图标（`build/trayTemplate.png`、`@2x`），生成结果提交到仓库。
 
 ## 自动更新
 

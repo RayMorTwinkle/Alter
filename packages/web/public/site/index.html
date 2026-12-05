@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Alter · 主动的个人 AI 助手</title>
+<meta name="description" content="在一个对话里安排、交代、追问。耗时的活 Alter 派给你电脑上的 Claude Code、Codex 去做，需要你拍板时才来找你。">
+<meta property="og:title" content="Alter · 主动的个人 AI 助手">
+<meta property="og:description" content="事情交代一次，剩下的它盯着。">
+<meta name="theme-color" content="#f6f5f2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#151514" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+  :root {
+    --paper: #f6f5f2; --surface: #fff; --fill: #ecebe7; --line: #e2e0db; --sidebar: #efede8;
+    --ink: #151514; --ink-2: #3d3c39; --muted: #76746f; --faint: #a8a59f;
+    --accent: #c8402d; --accent-soft: #f6e3df; --on-ink: #f6f5f2;
+    --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #151514; --surface: #1d1d1b; --fill: #262624; --line: #31302d; --sidebar: #1a1a18;
+      --ink: #f1efea; --ink-2: #d2cfc8; --muted: #9a978f; --faint: #6c6a64;
+      --accent: #e0644f; --accent-soft: #3a2421; --on-ink: #151514;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.7 var(--font); -webkit-font-smoothing: antialiased; }
+  a { color: inherit; }
+  .wrap { width: min(1120px, 100% - 32px); margin-inline: auto; }
+
+  /* Header */
+  .top { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--paper) 88%, transparent); backdrop-filter: saturate(1.4) blur(12px); }
+  .top .wrap { display: flex; align-items: center; gap: 28px; height: 60px; }
+  .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 650; font-size: 18px; text-decoration: none; letter-spacing: .01em; }
+  .brand svg { width: 26px; height: 26px; }
+  .links { display: flex; gap: 22px; margin-left: auto; font-size: 14px; }
+  .links a { color: var(--muted); text-decoration: none; }
+  .links a:hover { color: var(--ink); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: 10px; padding: 10px 18px; font-weight: 600; font-size: 15px; text-decoration: none; background: var(--fill); color: var(--ink); white-space: nowrap; }
+  .btn:hover { background: var(--line); }
+  .btn.primary { background: var(--ink); color: var(--on-ink); }
+  .btn.primary:hover { background: var(--ink-2); }
+  .btn.small { padding: 7px 14px; font-size: 14px; }
+
+  /* Hero */
+  .hero { padding: 88px 0 72px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr); gap: 56px; align-items: center; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); font-weight: 550; margin: 0 0 18px; }
+  .eyebrow i { width: 8px; height: 8px; background: var(--accent); }
+  h1 { font-size: clamp(40px, 5.6vw, 66px); line-height: 1.12; letter-spacing: -.01em; font-weight: 700; margin: 0; }
+  .lede { font-size: 18px; color: var(--ink-2); margin: 24px 0 32px; max-width: 30em; }
+  .cta { display: flex; gap: 12px; flex-wrap: wrap; }
+  .fine { margin: 14px 0 0; font-size: 13px; color: var(--faint); }
+
+  /* Product illustration */
+  .window { background: var(--surface); border-radius: 14px; box-shadow: 0 1px 0 var(--line), 0 24px 60px -24px rgba(20, 20, 18, .28); overflow: hidden; display: grid; grid-template-columns: 148px 1fr; min-height: 420px; font-size: 13px; }
+  .w-side { background: var(--sidebar); padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; }
+  .lights { display: flex; gap: 6px; padding: 2px 4px 18px; }
+  .lights i { width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
+  .w-side .item { padding: 6px 8px; border-radius: 7px; color: var(--ink-2); display: flex; align-items: center; gap: 8px; }
+  .w-side .item.on { background: var(--surface); color: var(--ink); font-weight: 600; }
+  .w-side .item b { margin-left: auto; font-weight: 500; color: var(--faint); font-size: 11px; }
+  .w-side .foot { margin-top: auto; display: flex; align-items: center; gap: 7px; padding: 6px 8px; color: var(--muted); font-size: 12px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink); flex: none; }
+  .w-chat { padding: 20px 20px 16px; display: flex; flex-direction: column; gap: 12px; background: var(--paper); }
+  .m { max-width: 86%; padding: 9px 12px; border-radius: 12px; line-height: 1.6; }
+  .m.user { align-self: flex-end; background: var(--fill); }
+  .m.alter { align-self: flex-start; background: transparent; padding-left: 0; }
+  .card { border-radius: 10px; background: var(--surface); padding: 10px 12px; display: grid; gap: 4px; box-shadow: 0 1px 0 var(--line); }
+  .card header { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12px; }
+  .card header span { color: var(--muted); font-weight: 500; margin-left: auto; font-family: var(--mono); font-size: 11px; }
+  .card p { margin: 0; color: var(--ink-2); }
+  .card.ask { box-shadow: inset 2px 0 var(--accent), 0 1px 0 var(--line); }
+  .card.ask header { color: var(--accent); }
+  .card .acts { display: flex; gap: 6px; margin-top: 6px; }
+  .card .acts span { font-size: 12px; padding: 4px 10px; border-radius: 7px; background: var(--fill); font-weight: 550; }
+  .card .acts span:first-child { background: var(--ink); color: var(--on-ink); }
+  .composer { margin-top: auto; border-radius: 12px; background: var(--surface); padding: 10px 12px; color: var(--faint); box-shadow: 0 1px 0 var(--line); }
+
+  /* Sections */
+  section.block { padding: 88px 0; border-top: 1px solid var(--line); }
+  .kicker { font-size: 13px; color: var(--muted); font-weight: 600; letter-spacing: .04em; margin: 0 0 12px; }
+  h2 { font-size: clamp(28px, 3.4vw, 40px); line-height: 1.25; margin: 0 0 16px; font-weight: 700; letter-spacing: -.005em; }
+  .intro { color: var(--ink-2); max-width: 36em; margin: 0; font-size: 17px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px; margin-top: 52px; }
+  .feature h3 { font-size: 18px; margin: 14px 0 8px; font-weight: 650; }
+  .feature p { margin: 0; color: var(--ink-2); font-size: 15px; }
+  .num { font: 600 13px/1 var(--mono); color: var(--faint); }
+
+  .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 64px; align-items: center; }
+  .agents { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .agent { background: var(--surface); border-radius: 12px; padding: 16px 18px; box-shadow: 0 1px 0 var(--line); }
+  .agent b { display: block; font-size: 16px; }
+  .agent small { color: var(--muted); font-size: 13px; }
+  .agent em { display: block; margin-top: 10px; font-style: normal; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+  .agent em.get { color: var(--muted); font-weight: 500; }
+  .checks { list-style: none; padding: 0; margin: 28px 0 0; display: grid; gap: 14px; }
+  .checks li { display: grid; grid-template-columns: 22px 1fr; gap: 10px; color: var(--ink-2); font-size: 15px; }
+  .checks li::before { content: ""; width: 8px; height: 8px; background: var(--ink); margin-top: 9px; }
+  .checks b { color: var(--ink); font-weight: 600; }
+
+  .steps { list-style: none; padding: 0; margin: 52px 0 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; counter-reset: step; }
+  .steps li { background: var(--surface); border-radius: 14px; padding: 24px; box-shadow: 0 1px 0 var(--line); display: grid; gap: 8px; align-content: start; }
+  .steps li::before { counter-increment: step; content: counter(step); font: 600 13px/1 var(--mono); color: var(--faint); }
+  .steps h3 { margin: 0; font-size: 18px; }
+  .steps p { margin: 0; color: var(--ink-2); font-size: 15px; }
+  .steps .btn { justify-self: start; margin-top: 8px; }
+
+  footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--muted); font-size: 14px; }
+  footer .wrap { display: flex; gap: 20px; flex-wrap: wrap; align-items: center; }
+  footer nav { display: flex; gap: 18px; margin-left: auto; }
+  footer a { text-decoration: none; }
+  footer a:hover { color: var(--ink); }
+
+  @media (max-width: 900px) {
+    .hero { grid-template-columns: 1fr; padding: 56px 0 56px; gap: 40px; }
+    .grid3, .steps { grid-template-columns: 1fr; gap: 28px; }
+    .split { grid-template-columns: 1fr; gap: 36px; }
+    section.block { padding: 64px 0; }
+    .links a.anchor { display: none; }
+  }
+  @media (max-width: 520px) {
+    .window { grid-template-columns: 1fr; min-height: 0; }
+    .w-side { display: none; }
+    .lede { font-size: 17px; }
+    .cta .btn { flex: 1; }
+  }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="Alter 首页">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="currentColor"/><path d="M9 24 16 7l7 17" fill="none" stroke="var(--paper)" stroke-width="2.6" stroke-linecap="square"/><path d="M11.5 18h9" stroke="var(--paper)" stroke-width="2.6"/><rect x="21" y="5" width="5" height="5" fill="#c8402d"/></svg>
+      Alter
+    </a>
+    <nav class="links">
+      <a class="anchor" href="#what">能做什么</a>
+      <a class="anchor" href="#mac">Mac App</a>
+      <a class="anchor" href="#start">怎么开始</a>
+      <a href="https://github.com/RayMorTwinkle/Alter" rel="noopener">GitHub</a>
+    </nav>
+    <a class="btn small" href="/app">登录</a>
+  </div>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <div>
+      <p class="eyebrow"><i></i>主动的个人 AI 助手</p>
+      <h1>事情交代一次，<br>剩下的它盯着。</h1>
+      <p class="lede">在一个对话里安排日程、交代任务、追问进展。耗时的活，Alter 派给你电脑上的 Claude Code、Codex 去做；需要你拍板的时候，才来找你。</p>
+      <div class="cta">
+        <a class="btn primary" href="/app">用邀请码注册</a>
+        <a class="btn" href="/gateway/desktop/download/dmg">下载 Mac App</a>
+      </div>
+      <p class="fine">目前邀请制内测 · Mac App 适用于 Apple 芯片的 Mac</p>
+    </div>
+
+    <div class="window" role="img" aria-label="示意：Alter 的对话界面">
+      <div class="w-side">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <div class="item on">对话</div>
+        <div class="item">本机</div>
+        <div class="item">我的电脑 <b>2/2</b></div>
+        <div class="item">通知</div>
+        <div class="foot"><span class="dot"></span>本机在线</div>
+      </div>
+      <div class="w-chat">
+        <div class="m user">周五前把作品集的项目页更新一下。另外帮我盯着那个 PR，CI 红了告诉我。</div>
+        <div class="m alter">好。项目页交给你 Mac 上的 Codex，做完把改动发你过目。CI 我隔一阵看一次，有问题再叫你。</div>
+        <div class="card">
+          <header>任务完成<span>task-0412</span></header>
+          <p>项目页已更新：补了截图和三条数据，改动 4 个文件。</p>
+        </div>
+        <div class="card ask">
+          <header>等你决定</header>
+          <p>Codex 想把改动推送到 main 分支。</p>
+          <div class="acts"><span>允许一次</span><span>拒绝</span></div>
+        </div>
+        <div class="composer">跟 Alter 说点什么…</div>
+      </div>
+    </div>
+  </div>
+
+  <section class="block" id="what">
+    <div class="wrap">
+      <p class="kicker">能做什么</p>
+      <h2>一个对话，管住一摊事。</h2>
+      <p class="intro">日程、消息、待办散在各处，真正累的是记得回去看。Alter 把它们收进同一个对话：你只管交代，它负责跟进。</p>
+      <div class="grid3">
+        <div class="feature">
+          <span class="num">01</span>
+          <h3>一个主会话，持续跟进</h3>
+          <p>安排日程、交代后续、问进展，都在同一个对话里。任务结果和审批记录跟着会话保存，回头翻得到。</p>
+        </div>
+        <div class="feature">
+          <span class="num">02</span>
+          <h3>耗时的活，派出去做</h3>
+          <p>主会话负责调度，具体工作交给独立的任务会话或你电脑上的编程代理，做完带着结果和引用回来汇报。</p>
+        </div>
+        <div class="feature">
+          <span class="num">03</span>
+          <h3>主动，但不打扰</h3>
+          <p>它会按目标巡检、到点提醒；收到的消息分成立刻提醒、汇总和静默，安静时段不吵你。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="mac">
+    <div class="wrap split">
+      <div>
+        <p class="kicker">Mac App</p>
+        <h2>你的电脑，也能替你干活。</h2>
+        <p class="intro">装上 Mac App 并登录，这台电脑就成了 Alter 的一双手。对话里交代的写代码、改文件，会派到这里的编程代理去做。</p>
+        <ul class="checks">
+          <li><span><b>自动找到你的代理。</b>已装的 Claude Code、Codex、OpenCode 直接用；没有的一键安装，装在 App 自己的目录里。</span></li>
+          <li><span><b>只在你允许的文件夹里工作。</b>首次打开时挑好文件夹，之后随时增减。</span></li>
+          <li><span><b>关机也不丢任务。</b>任务排队等电脑上线，开机后接着做，做完回到对话里汇报。</span></li>
+        </ul>
+      </div>
+      <div class="agents" aria-label="示意：本机可用的编程代理">
+        <div class="agent"><b>Claude Code</b><small>系统已有</small><em>可用</em></div>
+        <div class="agent"><b>Codex</b><small>系统已有</small><em>可用</em></div>
+        <div class="agent"><b>OpenCode</b><small>App 安装</small><em>可用</em></div>
+        <div class="agent"><b>DeepSeek Harness</b><small>未安装</small><em class="get">需手动安装</em></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block">
+    <div class="wrap split">
+      <div>
+        <p class="kicker">边界</p>
+        <h2>能做什么，由你说了算。</h2>
+        <p class="intro">每次工具调用都要经过权限检查。超出边界的操作会停下来，变成一张审批卡片等你点头：允许一次、以后都允许，或者拒绝。</p>
+      </div>
+      <ul class="checks">
+        <li><span><b>按能力授权。</b>读日历和发邮件是两回事，分开批。</span></li>
+        <li><span><b>审批随时能撤。</b>「始终允许」过的能力，在设置里一键收回。</span></li>
+        <li><span><b>代码公开。</b>Alter 以 MIT 协议开源，做了什么、怎么做的都可以查。</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="block" id="start">
+    <div class="wrap">
+      <p class="kicker">怎么开始</p>
+      <h2>三步上手。</h2>
+      <ol class="steps">
+        <li>
+          <h3>用邀请码注册</h3>
+          <p>目前邀请制内测。拿到邀请码后注册账号，网页上就能直接用。</p>
+          <a class="btn primary" href="/app">注册或登录</a>
+        </li>
+        <li>
+          <h3>装上 Mac App（可选）</h3>
+          <p>想让它在你电脑上写代码，就下载 App 用同一个账号登录。第一次打开如被拦截：系统设置 → 隐私与安全性 → 仍要打开。</p>
+          <a class="btn" href="/gateway/desktop/download/dmg">下载 Mac App</a>
+        </li>
+        <li>
+          <h3>交代第一件事</h3>
+          <p>比如「每天早上九点告诉我今天的日程」，或者「把这个仓库的测试跑一遍，挂了的修好」。</p>
+        </li>
+      </ol>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Alter · MIT 开源</span>
+    <nav>
+      <a href="https://github.com/RayMorTwinkle/Alter" rel="noopener">GitHub</a>
+      <a href="/gateway/desktop/download/pkg">pkg 安装包</a>
+      <a href="/app">登录</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

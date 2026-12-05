@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { atomicWrite } from "../../node/src/config.ts";
+import { atomicWrite, directories, loadConfig, lock, saveConfig } from "../../node/src/config.ts";
 
 const run = promisify(execFile);
 const xml = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -11,18 +11,62 @@ const xml = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").re
 // Same label as `alter-node install-service`, so installing the app replaces a CLI-managed node on this account.
 export const defaultLabel = "org.alter.node";
 
-export type Options = { autostart: boolean; keepAlive: boolean };
+export type Options = { autostart: boolean; keepAlive: boolean; onboarded: boolean };
 export type Helper = { label: string; program: string; script: string; nodeHome?: string; searchPath: string; pathPrefix?: string };
 export type NodeState = { loaded: boolean; pid: number | null; state: string | null };
 
 export function loadOptions(dir: string): Options {
-  try { return { autostart: true, keepAlive: true, ...JSON.parse(readFileSync(path.join(dir, "desktop.json"), "utf8")) }; }
-  catch { return { autostart: true, keepAlive: true }; }
+  const defaults = { autostart: true, keepAlive: true, onboarded: false };
+  try { return { ...defaults, ...JSON.parse(readFileSync(path.join(dir, "desktop.json"), "utf8")) }; }
+  catch { return defaults; }
 }
 
 export function saveOptions(dir: string, options: Options) {
   mkdirSync(dir, { recursive: true });
   atomicWrite(path.join(dir, "desktop.json"), JSON.stringify(options, null, 2));
+}
+
+export function updateOptions(dir: string, input: Partial<Options>) {
+  const { autostart, keepAlive, onboarded } = { ...loadOptions(dir), ...input };
+  if (typeof autostart !== "boolean" || typeof keepAlive !== "boolean" || typeof onboarded !== "boolean") {
+    throw new Error("Invalid options");
+  }
+  const options = { autostart, keepAlive, onboarded };
+  saveOptions(dir, options);
+  return options;
+}
+
+export function loadPendingRoots(dir: string): string[] | undefined {
+  try { return JSON.parse(readFileSync(path.join(dir, "desktop-roots.json"), "utf8")); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+}
+
+export function savePendingRoots(dir: string, roots: string[]) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  atomicWrite(path.join(dir, "desktop-roots.json"), JSON.stringify(roots));
+}
+
+export async function setRoots(dir: string, input: unknown, restart: () => Promise<void>) {
+  if (!Array.isArray(input) || !input.length || [...input].some(root => typeof root !== "string" || !path.isAbsolute(root))) {
+    throw new Error("请提供至少一个绝对目录路径");
+  }
+  const roots = directories(input);
+  const release = lock(dir, "config");
+  try {
+    if (!existsSync(path.join(dir, "config.json"))) {
+      savePendingRoots(dir, roots);
+      return roots;
+    }
+    saveConfig(dir, { ...loadConfig(dir), roots });
+  } finally { release(); }
+  await restart();
+  return roots;
+}
+
+export function trayStatus(paired: boolean, { pid, state }: NodeState) {
+  if (!paired) return "未配对";
+  if (!pid) return state === "配对被拒绝" ? "配对已失效" : "节点已停止";
+  return state === "在线" ? "本机在线" : "正在连接";
 }
 
 // The app binary runs as plain Node for the helper, so users need no separate Node install.

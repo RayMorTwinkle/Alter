@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { realpath } from "node:fs/promises";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { join } from "node:path";
@@ -36,8 +37,23 @@ function nodeName(name: unknown) {
   return name.trim();
 }
 
+async function servePage(dir: string, path: string, res: ServerResponse) {
+  const match = /^\/p\/([a-z0-9-]{6,64})(\/.*)?$/.exec(path);
+  const notFound = new HttpError(404, "Not found");
+  if (!match) throw notFound;
+  try {
+    const root = join(await realpath(dir), match[1]!);
+    if (await realpath(root) !== root) throw notFound;
+    await serveStatic(root, match[2] ?? "/", res, false);
+  } catch (error) {
+    if ((error instanceof HttpError && [403, 404].includes(error.status)) ||
+        ["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw notFound;
+    throw error;
+  }
+}
+
 export function gatewayServer(accounts: Accounts, instances: Instances, dist = join(repoRoot, "packages/web/dist"),
-    desktopReleases = join(gatewayDirectory({}), "desktop")) {
+    desktopReleases = join(gatewayDirectory({}), "desktop"), pages = join(gatewayDirectory({}), "pages")) {
   const limit = loginLimiter();
   const limitPairing = loginLimiter();
   const streams = new Set<{ id: string; token: string; stream: ServerResponse | Duplex }>();
@@ -97,8 +113,17 @@ export function gatewayServer(accounts: Accounts, instances: Instances, dist = j
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
-    const path = requestPath(req.url ?? "/"), method = req.method, token = session(req);
+    const target = req.url ?? "/", method = req.method;
     res.setHeader("X-Content-Type-Options", "nosniff");
+    // Set private-page headers even if path validation rejects the request.
+    if (/^(?:\/|%2[fF])(?:p|%70)(?:\/|%2[fF]|\?|$)/.test(target)) {
+      res.setHeader("X-Robots-Tag", "noindex, nofollow");
+      res.setHeader("Cache-Control", "no-store");
+      const path = requestPath(target);
+      if (method !== "GET" && method !== "HEAD") throw new HttpError(405, "Method not allowed");
+      return servePage(pages, path, res);
+    }
+    const path = requestPath(target), token = session(req);
     if (path !== "/gateway" && !path.startsWith("/gateway/")) {
       const { user, token } = route(req, path);
       if (user) {
@@ -106,8 +131,11 @@ export function gatewayServer(accounts: Accounts, instances: Instances, dist = j
         return proxyHttp(req, res, user, await instances.ready(user));
       }
       if (path === "/api" || path.startsWith("/api/")) throw new HttpError(401, "Login required");
-      if (method !== "GET") throw new HttpError(405, "Method not allowed");
-      return serveStatic(dist, path, res);
+      if (method !== "GET" && method !== "HEAD") throw new HttpError(405, "Method not allowed");
+      // Logged out, the root is the public site; invite links shared before it existed (/?invite=) still open the app.
+      const site = path === "/" && !new URLSearchParams(target.split("?")[1] ?? "").has("invite");
+      if (path === "/") res.setHeader("Cache-Control", "no-store");
+      return serveStatic(dist, site ? "/site/index.html" : path === "/app" ? "/index.html" : path, res);
     }
     res.setHeader("Cache-Control", "no-store");
     if (path.startsWith("/gateway/desktop/")) return serveDesktop(req, res, path.slice("/gateway/desktop".length), desktopReleases);
@@ -193,7 +221,10 @@ export function gatewayServer(accounts: Accounts, instances: Instances, dist = j
     watch(handle(req, res).then(() => {}, error => {
       const { status, message } = errorStatus(error);
       if (res.headersSent) res.destroy();
-      else if (!res.destroyed) json(res, status, { error: message });
+      else if (!res.destroyed) {
+        if (res.hasHeader("X-Robots-Tag")) res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" }).end(message);
+        else json(res, status, { error: message });
+      }
     }));
   });
   async function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {

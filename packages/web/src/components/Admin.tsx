@@ -87,7 +87,7 @@ export function AdminPanel({ selfId }: { selfId: string }) {
     catch (err) { setError((err as Error).message); }
   }
   async function copy(code: string) {
-    await navigator.clipboard.writeText(`${location.origin}/?invite=${encodeURIComponent(code)}`).catch(() => {});
+    await navigator.clipboard.writeText(`${location.origin}/app?invite=${encodeURIComponent(code)}`).catch(() => {});
     setCopied(code);
   }
   async function revoke(code: string) {

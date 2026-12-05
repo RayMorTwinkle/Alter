@@ -79,6 +79,10 @@ export function directory(input: string) {
   return resolved;
 }
 
+export function directories(roots: string[]) {
+  return [...new Set(roots.map(directory))];
+}
+
 function windowsPath(p: string) {
   return p.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "").toLowerCase();
 }
@@ -114,7 +118,7 @@ export function pair(dir: string, server: string, token: string, name?: string, 
     if (old && (old.server !== origin || parseNodeToken(old.token)?.userId !== parseNodeToken(token)?.userId))
       throw new Error("此目录已与其他网关或用户配对");
     const config = { models: old?.models, paths: old?.paths, server: origin, token, nodeId: old?.nodeId ?? randomUUID(), name: name || old?.name || hostname(),
-      roots: roots ? [...new Set(roots.map(directory))] : old?.roots ?? [] };
+      roots: roots ? directories(roots) : old?.roots ?? [] };
     saveConfig(dir, config);
     if (sessionToken !== undefined) {
       try { atomicWrite(path.join(dir, "session"), sessionToken, true); }
