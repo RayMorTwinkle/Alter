@@ -14,6 +14,15 @@ function port(value: string) {
   return n;
 }
 
+function defaultQuota(raw: string | undefined) {
+  if (!raw?.trim()) return null;
+  const quota = Number(raw);
+  if (!/^\d+$/.test(raw.trim()) || !Number.isSafeInteger(quota)) {
+    throw new Error("ALTER_DEFAULT_TOKEN_QUOTA must be a nonnegative integer");
+  }
+  return quota;
+}
+
 function sharedSecret(env: NodeJS.ProcessEnv, dir: string) {
   const existing = readGatewaySecret(env);
   if (existing) return existing;
@@ -30,6 +39,7 @@ function sharedSecret(env: NodeJS.ProcessEnv, dir: string) {
 export async function openGateway(env: NodeJS.ProcessEnv) {
   const listenPort = port(env.ALTER_GATEWAY_PORT || "4300");
   const basePort = port(env.ALTER_INSTANCE_BASE_PORT || "4400");
+  const tokenQuota = defaultQuota(env.ALTER_DEFAULT_TOKEN_QUOTA);
   const admin = new URL(env.ALTER_ADMIN_INSTANCE || "http://127.0.0.1:4317");
   if (admin.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(admin.hostname) ||
       admin.pathname !== "/" || admin.username || admin.password || admin.search || admin.hash) throw new Error("Expected local HTTP ALTER_ADMIN_INSTANCE");
@@ -38,16 +48,19 @@ export async function openGateway(env: NodeJS.ProcessEnv) {
   const dir = gatewayDirectory(env);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const secret = sharedSecret(env, dir);
-  const accounts = await openAccounts(join(dir, "accounts.sqlite"), basePort, env.ALTER_ADMIN_USERNAME || "admin", env.ALTER_WEB_PASSWORD, [adminPort, listenPort]);
-  const instances = manageInstances({ env, usersDir: join(dirname(dir), "users"), secret, adminPort });
+  const accounts = await openAccounts(join(dir, "accounts.sqlite"), basePort, env.ALTER_ADMIN_USERNAME || "admin",
+    env.ALTER_WEB_PASSWORD, [adminPort, listenPort], tokenQuota);
+  const instances = manageInstances({ env, usersDir: join(dirname(dir), "users"), secret, adminPort, gatewayPort: listenPort });
   const desktopReleases = resolve(repoRoot, env.ALTER_DESKTOP_RELEASES || join(dir, "desktop"));
   const pages = resolve(repoRoot, env.ALTER_GATEWAY_PAGES || join(dir, "pages"));
-  const web = gatewayServer(accounts, instances, undefined, desktopReleases, pages);
+  let web: ReturnType<typeof gatewayServer> | undefined;
   try {
+    web = gatewayServer(accounts, instances, { env, secret, desktopReleases, pages });
     web.server.listen(listenPort, env.ALTER_GATEWAY_HOST || "127.0.0.1");
     await once(web.server, "listening");
-  } catch (error) { await web.close(); accounts.close(); throw error; }
-  return { server: web.server, async close() { await web.close(); accounts.close(); } };
+  } catch (error) { await web?.close(); accounts.close(); throw error; }
+  const opened = web;
+  return { server: opened.server, async close() { await opened.close(); accounts.close(); } };
 }
 
 if (import.meta.main) {

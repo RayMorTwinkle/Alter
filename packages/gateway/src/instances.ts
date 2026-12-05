@@ -5,10 +5,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { repoRoot } from "../../server/src/gateway-trust.ts";
 import { HttpError } from "../../server/src/static.ts";
 import type { User } from "./accounts.ts";
+import { instanceModelToken, modelProxyPath } from "./model-credentials.ts";
 
 export type Target = { port: number; secret: string };
 export type InstanceOptions = {
-  adminPort: number; secret: string; usersDir: string; env: NodeJS.ProcessEnv;
+  adminPort: number; gatewayPort: number; secret: string; usersDir: string; env: NodeJS.ProcessEnv;
   entry?: string; backoffMs?: number;
 };
 type Slot = {
@@ -32,7 +33,9 @@ export function manageInstances(options: InstanceOptions) {
     }
     Object.assign(env, { ALTER_USER_ID: user.id, ALTER_DATA_DIR: join(options.usersDir, user.id),
       ALTER_WEB_HOST: "127.0.0.1", ALTER_WEB_PORT: String(user.port), ALTER_AUTH: "gateway",
-      ALTER_ROLE: "user", ALTER_GATEWAY_SECRET: target(user).secret, ALTER_BROWSER: "off" });
+      ALTER_ROLE: "user", ALTER_GATEWAY_SECRET: target(user).secret, ALTER_BROWSER: "off",
+      ALTER_LLM_BASE_URL: `http://127.0.0.1:${options.gatewayPort}${modelProxyPath}`,
+      ALTER_LLM_API_KEY: instanceModelToken(options.secret, user.id) });
     const child = fork(options.entry ?? join(repoRoot, "packages/server/src/main.ts"), [], {
       execArgv: [], cwd: repoRoot, env, stdio: ["ignore", "inherit", "inherit", "ipc"],
     });
