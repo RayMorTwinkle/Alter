@@ -41,6 +41,7 @@ function ModelRow({ model, onChanged }: { model: ModelCapabilities; onChanged: (
       <header>
         <code>{model.id}</code>
         {manual && <span className="chip">{t.manual}</span>}
+        {model.sources.input === "learned" && <span className="chip">{t.learned}</span>}
         {guessed && <span className="chip warn">{t.guessed}</span>}
         <button className="btn quiet model-edit" onClick={() => setEditing(!editing)}>{editing ? t.cancel : t.edit}</button>
       </header>

@@ -14,6 +14,7 @@ import { until, workspace } from "./helpers.ts";
 const token = "user.fake-pi-token";
 const quota = "本月额度已用完。\n请联系管理员。";
 const script = fileURLToPath(new URL("./fixtures/pi.mjs", import.meta.url));
+const firstModel = { id: "proxy/first", contextWindow: 1_000_000, maxTokens: 131_072, input: ["text", "image"] };
 
 async function setup(onTestFinished: (fn: () => Promise<void>) => void) {
   const f = workspace();
@@ -29,7 +30,7 @@ async function setup(onTestFinished: (fn: () => Promise<void>) => void) {
     modelRequests.push({ url: req.url, authorization: req.headers.authorization });
     if (hold) { res.once("close", () => { disconnected = true; }); return; }
     res.writeHead(status, { "content-type": "application/json" });
-    res.end(JSON.stringify(status === 200 ? { data: [{ id: "proxy/first" }, { id: "proxy/second" }] } : { error: { message: quota } }));
+    res.end(JSON.stringify(status === 200 ? { data: [firstModel, { id: "proxy/second" }] } : { error: { message: quota } }));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -69,7 +70,7 @@ test("discovers pi, refreshes model config, streams progress and resumes a saved
   const models = readFileSync(modelsFile, "utf8");
   expect(models).not.toContain(token);
   expect(JSON.parse(models)).toEqual({ providers: { alter: { baseUrl: f.config.server + "/gateway/llm/v1", api: "openai-completions",
-    apiKey: "$ALTER_PI_NODE_TOKEN", models: [{ id: "proxy/first" }, { id: "proxy/second" }] } } });
+    apiKey: "$ALTER_PI_NODE_TOKEN", models: [firstModel, { id: "proxy/second" }] } } });
   if (process.platform !== "win32") {
     expect(statSync(f.agent).mode & 0o777).toBe(0o700);
     expect(statSync(modelsFile).mode & 0o777).toBe(0o600);

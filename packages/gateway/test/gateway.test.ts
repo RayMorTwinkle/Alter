@@ -494,7 +494,7 @@ test("production gateway starts a real restricted server, reopens accounts and r
   expect(owner).toEqual(user);
   expect(token).toMatch(new RegExp("^" + user.id + "\\."));
   expect(await (await call("/gateway/llm/v1/models", "GET", undefined, "", { Authorization: "Bearer " + token })).json())
-    .toEqual({ object: "list", data: [{ id: "offline/task", object: "model" }, { id: "offline/main", object: "model" }] });
+    .toMatchObject({ object: "list", data: [{ id: "offline/task", object: "model" }, { id: "offline/main", object: "model" }] });
   expect(await (await call("/gateway/me/model", "GET", undefined, cookie)).json()).toMatchObject({ quota: 1234 });
   expect((await call("/api/messages", "POST", { text: "你好" }, cookie)).status).toBe(202);
   await expect.poll(async () => (await (await call("/gateway/me/model", "GET", undefined, cookie)).json()).usage.inputTokens,
@@ -537,9 +537,13 @@ test("production gateway starts a real restricted server, reopens accounts and r
   expect((await stat(join(dir, "users", user.id, "main.sqlite"))).isFile()).toBe(true);
   await web.close();
   await expect(fetch("http://127.0.0.1:" + childPort + "/api/state")).rejects.toThrow();
-  web = await openGateway(env);
+  web = await openGateway({ ...env, ALTER_DEFAULT_TOKEN_QUOTA: undefined });
   expect(await readFile(secretPath, "utf8")).toBe(secret);
   expect(await (await call("/gateway/me", "GET", undefined, cookie)).json()).toEqual({ ...user, brain: { location: "cloud", online: true } });
+  expect(await (await call("/gateway/me/model", "GET", undefined, cookie)).json()).toMatchObject({ quota: 1234 });
+  const newcomer = await register(admin, "newcomer");
+  const newCookie = await login(newcomer.username, "password");
+  expect(await (await call("/gateway/me/model", "GET", undefined, newCookie)).json()).toMatchObject({ quota: 10_000_000 });
   expect((await call("/api/state", "GET", undefined, cookie)).status).toBe(200);
 }, 30_000);
 

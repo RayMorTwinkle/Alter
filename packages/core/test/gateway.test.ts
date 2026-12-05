@@ -10,7 +10,7 @@ import { Notifications } from "../src/notifications.ts";
 import { defaultCompactAtTokens } from "../src/settings.ts";
 import { compactionSettings } from "../src/compaction.ts";
 import { resolveCapabilities } from "../src/model-capabilities.ts";
-import { gatewayCapabilities, createGatewayModels } from "../src/models.ts";
+import { gatewayCapabilities, createGatewayModels, isUnsupportedImageError } from "../src/models.ts";
 import { context, MemoryStorage, openNodeSqliteStorage } from "../src/runtime.ts";
 import { stats } from "../src/stats.ts";
 import { Tasks } from "../src/state.ts";
@@ -35,7 +35,7 @@ async function setup(route: Parameters<typeof fakeGateway>[0], timeout = 2000, m
   const model = models.getModel(mainModel.provider, mainModel.modelId)!;
   const input = { messages: [{ role: "user" as const, content: "hello", timestamp: 1 }] };
   return {
-    models, mainModel, taskModel, thinking, requests: server.requests, dir,
+    models, mainModel, taskModel, thinking, requests: server.requests, dir, config,
     stream: (signal?: AbortSignal) => models.streamSimple(model, input, { signal }),
     async logs(): Promise<UsageLine[]> {
       return (await readFile(join(dir, "usage.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
@@ -379,8 +379,90 @@ it("resolves exact, aliased and cross-provider catalog entries before defaults",
     thinkingLevelMap: { low: "low", high: "high", max: "max", medium: null }, sources: { input: "catalog" } });
   expect(resolveCapabilities("codex/gpt-6.2-astra")).toMatchObject({ contextWindow: 272000, thinkingLevelMap: { minimal: "low" } });
   expect(resolveCapabilities("other/glm-5.3")).toMatchObject({ contextWindow: 1_000_000, input: ["text"], sources: { maxTokens: "catalog" } });
-  expect(resolveCapabilities(primary)).toMatchObject({ contextWindow: 65536, maxTokens: 4096, input: ["text", "image"],
-    thinkingLevelMap: null, sources: { reasoning: "default", thinkingLevelMap: "default" } });
+  expect(resolveCapabilities(primary)).toMatchObject({ contextWindow: 1_000_000, maxTokens: 131_072, input: ["text", "image"],
+    thinkingLevelMap: null, sources: { contextWindow: "default", maxTokens: "default", input: "default", reasoning: "default", thinkingLevelMap: "default" } });
+});
+
+it.each([
+  [400, "This model does not support image_url inputs", true],
+  [400, "Invalid content type. image_url is only supported by certain models.", true],
+  [422, "No endpoints found that support image input", true],
+  [422, "Vision is not enabled for this model", true],
+  [400, "unsupported_multimodal_input", true],
+  [422, "该模型不支持多模态输入", true],
+  [400, "The image format is not supported", false],
+  [422, "Invalid image URL", false],
+  [400, "This model does not support the max_tokens parameter", false],
+  [500, "This model does not support images", false],
+] as const)("classifies HTTP %s image errors: %s", (status, message, expected) => {
+  expect(isUnsupportedImageError(status, message)).toBe(expected);
+});
+
+it.each([
+  ["main", 400, true],
+  ["task", 422, false],
+] as const)("retries once and persists learned input from the %s provider even if the retry fails", async (provider, status, succeeds) => {
+  const app = await setup(({ messages }, res) => {
+    if (JSON.stringify(messages).includes("image_url")) return httpError(res, status, "This model does not support image inputs");
+    return succeeds ? say(res, "ok") : httpError(res, 422, "This model does not support multimodal input");
+  });
+  const image = { type: "image" as const, mimeType: "image/png", data: "AA==" };
+  const ctx = { messages: [{ role: "user" as const, timestamp: 1, content: [{ type: "text" as const, text: "help" }, image] }] };
+  const model = app.models.getModel("alter-" + provider, "chain")!;
+  const caps = gatewayCapabilities.get(app.models)!;
+  caps.replace(primary, { maxTokens: 7600 });
+  const events = [];
+  const stream = app.models.streamSimple(model, ctx);
+  for await (const event of stream) events.push(event.type);
+  expect(events).toEqual(succeeds ? ["start", "text_start", "text_delta", "text_end", "done"] : ["error"]);
+  expect((await stream.result()).stopReason).toBe(succeeds ? "stop" : "error");
+  expect(app.requests.map(r => r.model)).toEqual([primary, primary]);
+  expect(JSON.stringify(app.requests[0]!.messages)).toContain("image_url");
+  expect(app.requests[1]!.messages).toContainEqual({ role: "user", content: "help\n[图片已省略：该模型不支持图片]" });
+  expect(ctx.messages[0]!.content).toContain(image);
+  expect(await app.logs()).toMatchObject([
+    { model: primary, attempt: 1, retry: 0, outcome: "error" },
+    { model: primary, attempt: 2, retry: 1, outcome: succeeds ? "ok" : "error" },
+  ]);
+
+  const restored = await createGatewayModels(app.config);
+  const restoredCaps = gatewayCapabilities.get(restored.models)!;
+  expect(restoredCaps.get(primary)).toMatchObject({ input: ["text"], maxTokens: 7600, sources: { input: "learned", maxTokens: "manual" } });
+  const other = restored.models.getModel(provider === "main" ? "alter-task" : "alter-main", "chain")!;
+  await restored.models.completeSimple(other, ctx);
+  expect(app.requests).toHaveLength(3);
+  expect(app.requests[2]!.messages).toEqual(app.requests[1]!.messages);
+
+  expect(restoredCaps.replace(primary, { input: ["text", "image"] })).toMatchObject({ sources: { input: "manual" } });
+  expect((await restored.models.completeSimple(other, ctx)).stopReason).toBe("error");
+  expect(app.requests).toHaveLength(4);
+  expect(JSON.stringify(app.requests[3]!.messages)).toContain("image_url");
+  expect(restoredCaps.replace(primary, {})).toMatchObject({ input: ["text"], sources: { input: "learned" } });
+});
+
+it("does not learn image support from an image-related rejection of a text request", async () => {
+  const app = await setup((_, res) => httpError(res, 400, "This model does not support image inputs"));
+  expect((await app.stream().result()).stopReason).toBe("error");
+  expect(app.requests).toHaveLength(1);
+  expect(gatewayCapabilities.get(app.models)!.get(primary).sources.input).toBe("default");
+});
+
+it("replaces image tool results on a task retry", async () => {
+  const app = await setup(({ messages }, res) => {
+    if (!messages.some(message => message.role === "tool")) return toolCall(res, "screenshot", {});
+    if (JSON.stringify(messages).includes("image_url")) return httpError(res, 422, "该模型不支持多模态输入");
+    return say(res, "ok");
+  });
+  const user = { role: "user" as const, content: "help", timestamp: 1 };
+  const model = app.models.getModel("alter-task", "chain")!;
+  const assistant = await app.models.completeSimple(model, { messages: [user] });
+  const call = assistant.content.find(part => part.type === "toolCall")!;
+  const tool = { role: "toolResult" as const, toolCallId: call.id, toolName: call.name, isError: false, timestamp: 2,
+    content: [{ type: "image" as const, mimeType: "image/png", data: "AA==" }] };
+  expect((await app.models.completeSimple(model, { messages: [user, assistant, tool] })).stopReason).toBe("stop");
+  expect(app.requests).toHaveLength(3);
+  expect(JSON.stringify(app.requests[1]!.messages)).toContain("image_url");
+  expect(app.requests[2]!.messages.at(-1)).toMatchObject({ role: "tool", content: "[图片已省略：该模型不支持图片]" });
 });
 
 it("merges chain limits, persists overrides and sends each fallback's own reasoning format and output budget", async () => {

@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { defaultTimeZone, inputClock } from "../../core/src/clock.ts";
+import { resolveCapabilities } from "../../core/src/model-capabilities.ts";
 import { body, json, jsonObject, readBody } from "../../server/src/http.ts";
 import { HttpError } from "../../server/src/static.ts";
 import { loginLimiter, type Accounts, type ModelSource, type TokenUsage, type User } from "./accounts.ts";
@@ -197,7 +198,10 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
         if (path === modelProxyPath + "/models" && req.method === "GET") {
           const own = accounts.ownModel(user.id);
           const models = own ? [own.model] : planModels;
-          return json(res, 200, { object: "list", data: models.map(id => ({ id, object: "model" })) });
+          return json(res, 200, { object: "list", data: models.map(id => {
+            const { contextWindow, maxTokens, input } = resolveCapabilities(id);
+            return { id, object: "model", contextWindow, maxTokens, input };
+          }) });
         }
         if (path !== modelProxyPath + "/chat/completions" || req.method !== "POST") throw new HttpError(404, "Unknown model endpoint");
         const contentType = req.headers["content-type"];

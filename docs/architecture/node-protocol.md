@@ -88,7 +88,7 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 ## 内置 pi（#212）
 
 - 节点在 PATH、`<节点配置目录>/tools/bin` 和 Mac App 的受管工具目录探测 `pi`，通过 `pi --version` 后上报可用。Brain 需要先升级到接受 `pi` 枚举的版本。启动 Mac App 时若已配对且 pi 不可用，App 用现有队列后台安装一次 `@earendil-works/pi-coding-agent`，成功后重启节点刷新能力。失败写日志，下次启动再尝试。
-- 节点每次启动 pi 任务前，用配对令牌请求 `GET <server>/gateway/llm/v1/models`。返回列表的首项是默认模型，新会话也可通过 `alter-node harness model pi <模型 ID>` 选择列表内的模型。续接保留仍可用的原模型，否则使用网关默认模型。模型目录只提供 ID，pi 使用其默认模型参数。
+- 节点每次启动 pi 任务前，用配对令牌请求 `GET <server>/gateway/llm/v1/models`。返回列表的首项是默认模型，新会话也可通过 `alter-node harness model pi <模型 ID>` 选择列表内的模型。续接保留仍可用的原模型，否则使用网关默认模型。节点将网关给出的 `contextWindow`、`maxTokens` 和 `input` 写入 pi 模型配置。连接只提供模型 ID 的旧网关时，由 pi 填充这些参数。
 - 节点设置 `PI_CODING_AGENT_DIR=<节点配置目录>/pi-agent`，在该目录原子更新 `models.json`。POSIX 下目录为 `0700`，配置文件为 `0600`。结构为 `{"providers":{"alter":{"baseUrl":"<server>/gateway/llm/v1","api":"openai-completions","apiKey":"$ALTER_PI_NODE_TOKEN","models":[{"id":"provider/model"}]}}}`。pi 支持 `$变量名` 取值，子进程用环境变量接收节点令牌，发出 `Authorization: Bearer <节点令牌>`。节点生成的 pi 配置不保存令牌，模型供应商密钥由网关持有。
 - 已验证 npm 包 1.8.0 的无头模式。`-p` 输出最终正文，`--mode json` 单次运行并输出 JSONL，节点使用常驻的 `--mode rpc` 通过 stdin/stdout 交换 JSONL。用 `get_state` 取会话 ID，`prompt` 发任务，`message_update` 和 `tool_execution_*` 转发进度，`message_end` 取最终正文和错误。等 `agent_settled` 后结算或发下一轮。停任务发 `abort` 后回收进程树。任务关闭 pi 的模型自动重试，网关返回 429 时，报告保留响应的中文 `error.message`。
 - `--session-dir` 将节点管理的 pi 会话保存为 `pi-agent/sessions/<时间戳>_<会话 ID>.jsonl`，使用 `--session <文件>` 原地续写。列表只包含节点管理目录中、工作目录仍在授权 roots 内的会话。用户其他 pi 配置目录下的会话保持独立。
