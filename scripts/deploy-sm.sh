@@ -135,7 +135,7 @@ if ! fetch_source ||
    ! chmod -R a+rX -- "$HOME/alter-src/packages" "$HOME/alter-src/scripts" "$HOME/alter-src/skills" ||
    ! ensure_space ||
    ! docker build ${build_proxy:+--build-arg "HTTPS_PROXY=$build_proxy" --build-arg "HTTP_PROXY=$build_proxy"} \
-       -t "alter:${sha:0:12}" "$HOME/alter-src" </dev/null; then
+       --build-arg "ALTER_COMMIT=$sha" -t "alter:${sha:0:12}" "$HOME/alter-src" </dev/null; then
   log '构建前或构建时失败，检查现有服务'
   if [[ $before != none ]] && healthy "$before"; then publish_result rolled_back "$before"
   else publish_result rollback_failed "$before"

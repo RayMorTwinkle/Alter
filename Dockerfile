@@ -2,6 +2,7 @@ FROM node:24-bookworm-slim AS build
 WORKDIR /app
 ENV CI=true ELECTRON_SKIP_BINARY_DOWNLOAD=1 ALTER_BRAIN_RUNTIME=/opt/alter/brain-runtime
 RUN npm install --global pnpm@11.3.0
+ARG ALTER_COMMIT
 COPY . .
 RUN pnpm --filter '@alter/gateway...' --filter '@alter/web...' --filter '@alter/node...' install --frozen-lockfile \
     && pnpm -C packages/web build \
