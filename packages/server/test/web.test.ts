@@ -787,3 +787,12 @@ it("shares an always grant across models and restarts, then asks again after API
   expect((await g.post("/api/permissions/" + (await held())!.id, { decision: "deny" })).status).toBe(204);
   expect(g.app.demo.outbox).toEqual(["main"]);
 });
+
+it("delivers an initial snapshot larger than the stalled-client limit", async () => {
+  const web = await setup();
+  await web.login();
+  for (let i = 0; i < 2; i++) expect((await web.post("/api/messages", { text: `${i}`.repeat(700 * 1024) })).status).toBe(202);
+  await expect.poll(async () => JSON.stringify(await web.state()).length).toBeGreaterThan(1024 * 1024);
+  await stream(web.read);
+  await expect.poll(async () => (await web.state()).busy, { timeout: 10_000 }).toBe(false);
+});

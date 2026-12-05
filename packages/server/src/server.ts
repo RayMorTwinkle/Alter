@@ -55,9 +55,11 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
   const sessions = gatewayMode ? undefined : openSessions(join(options.dataDir, "web-sessions.json"), passwordHash);
   const service = restricted ? undefined : openService(options.dataDir, options.service);
   const clients = new Map<ServerResponse, string>();
+  // Bytes still queued from a client's initial burst; the stall limit counts only what piles up after it.
+  const backlog = new WeakMap<ServerResponse, number>();
   function write(res: ServerResponse, frame: string) {
     // A disconnected or stalled client can rebuild from a snapshot on reconnect.
-    if (res.destroyed || res.writableLength > 1024 * 1024) { clients.delete(res); res.destroy(); return; }
+    if (res.destroyed || res.writableLength > (backlog.get(res) ?? 0) + 1024 * 1024) { clients.delete(res); res.destroy(); return; }
     res.write(frame);
   }
   const frame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -275,6 +277,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
         if (clients.has(res)) write(res, frame("memory", entryStream ? app.memory.store.view() : items));
       });
       res.on("close", () => { clients.delete(res); stopMemory(); });
+      backlog.set(res, Infinity);
       const snapshot = surface.snapshot();
       write(res, frame("snapshot", snapshot));
       if (clients.has(res)) webDelivery(snapshot.notifications);
@@ -283,6 +286,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       if (ext) write(res, frame("ext-plugins", ext.list()));
       for (const { feed } of feeds.values()) if (feed.onConnect !== false) write(res, frame(feed.event, feed.snapshot()));
       write(res, frame("feedback", latestFeedback));
+      backlog.set(res, res.writableLength);
       return;
     } else if (method === "POST" && path === "/api/messages") {
       const { text } = await body(req);
