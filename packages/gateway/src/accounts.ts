@@ -5,6 +5,7 @@ import { HttpError } from "../../server/src/static.ts";
 
 const derive = promisify(scrypt);
 export const day = 86_400_000;
+export const defaultTokenQuota = 10_000_000;
 export const sessionLifetime = 365 * day;
 const random = (size: number) => randomBytes(size).toString("base64url");
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -47,7 +48,7 @@ async function hash(password: unknown, bootstrap = false) {
 }
 
 export async function openAccounts(path: string, basePort: number, adminName: string, adminPassword?: string,
-    reservedPorts: number[] = [], defaultTokenQuota: number | null = null) {
+    reservedPorts: number[] = [], newUserQuota: number | null = defaultTokenQuota) {
   const db = new DatabaseSync(path);
   function transaction<T>(fn: () => T) {
     db.exec("BEGIN IMMEDIATE");
@@ -92,7 +93,6 @@ export async function openAccounts(path: string, basePort: number, adminName: st
     transaction(() => {
       if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='tokenQuota'").get()) {
         db.exec("ALTER TABLE users ADD COLUMN tokenQuota INTEGER CHECK(tokenQuota >= 0)");
-        db.prepare("UPDATE users SET tokenQuota=? WHERE role='user'").run(defaultTokenQuota);
       }
       if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='brain'").get()) db.exec(`
         ALTER TABLE users ADD COLUMN brain TEXT NOT NULL DEFAULT 'cloud' CHECK(brain IN ('cloud','local'));
@@ -204,7 +204,7 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         while (reservedPorts.includes(port)) port++;
         if (port > 65535) throw new HttpError(409, "No instance ports left");
         db.prepare("INSERT INTO users(id,username,passwordHash,role,createdAt,port,tokenQuota) VALUES(?,?,?,'user',?,?,?)")
-          .run(id, username, passwordHash, now, port, defaultTokenQuota);
+          .run(id, username, passwordHash, now, port, newUserQuota);
         db.prepare("UPDATE invites SET usedBy=?,usedAt=?,uses=uses+1 WHERE code=?").run(id, now, invite);
         return find(id)!;
       });

@@ -181,7 +181,28 @@ function errorKind(status: number | undefined, networkError: boolean, model: str
 
 const retryable = new Set(["timeout", "auth", "rate_limit", "server", "network"]);
 
-function chainStreams(config: Config, conversation: Conversation, catalog: Map<string, Model<"openai-completions">>, uncapped: Set<string>): ProviderStreams {
+export function isUnsupportedImageError(status: number | undefined, message = "") {
+  if (status !== 400 && status !== 422) return false;
+  const detail = message.replaceAll("_", " ");
+  const image = /\b(?:images?|vision|multi[- ]?modal)\b|图片|圖像|圖片|图像|视觉|視覺|多模态|多模態/i;
+  const unsupported = /\b(?:unsupported|(?:not|aren't|isn't) (?:supported|enabled|allowed|multi[- ]?modal)|(?:not|doesn't|cannot|can't) (?:currently )?(?:support|accept|handle|process))\b|不支持|不支援|不接受/i;
+  const textOnly = /\b(?:only (?:supports?|accepts?) text|only text is supported|only supported by certain models|text[- ]only|no endpoints? found that support)\b|仅支持文本|只支援文字/i;
+  return image.test(detail) && (unsupported.test(detail) || textOnly.test(detail)) &&
+    !/\bimage (?:format|mime type|size)\b|图片格式|圖片格式/i.test(detail);
+}
+
+function withoutImages(ctx: TranscriptContext): TranscriptContext {
+  const placeholder = "[图片已省略：该模型不支持图片]";
+  return { ...ctx, messages: ctx.messages.map(message => {
+    if ((message.role !== "user" && message.role !== "toolResult") ||
+        !Array.isArray(message.content) || !message.content.some(part => part.type === "image")) return message;
+    const content = message.content.map(part => part.type === "image" ? { type: "text" as const, text: placeholder } : part);
+    return message.role === "user" ? { ...message, content: content.map(part => part.text).join("\n") } : { ...message, content };
+  }) };
+}
+
+function chainStreams(config: Config, conversation: Conversation, catalog: Map<string, Model<"openai-completions">>, uncapped: Set<string>,
+    capabilities: ReturnType<typeof openModelCapabilities>): ProviderStreams {
   async function* attempts(
     send: ProviderStreams["stream"], route: Model<Api>, ctx: TranscriptContext, options: SimpleStreamOptions = {},
   ) {
@@ -190,10 +211,12 @@ function chainStreams(config: Config, conversation: Conversation, catalog: Map<s
     const role = options.metadata?.alterRole ?? options.metadata?.alterConversation;
     const accounting = attemptContext.getStore();
     const singleAttempt = triage || role === "feedback" || options.sessionId === "proactive-report-digest";
-    const chain = candidates.slice(0, singleAttempt ? 1 : undefined);
-    for (const [index, id] of chain.entries()) {
+    const chain = candidates.slice(0, singleAttempt ? 1 : undefined).map(id => ({ id, imageRetry: false }));
+    for (const [index, { id, imageRetry }] of chain.entries()) {
       options.signal?.throwIfAborted();
       const model = catalog.get(id)!;
+      const inputSource = capabilities.get(id).sources.input;
+      const input = imageRetry || inputSource === "learned" ? withoutImages(ctx) : ctx;
       const at = new Date(accounting?.now() ?? Date.now()).toISOString();
       const started = performance.now();
       const elapsed = () => Math.round(performance.now() - started);
@@ -203,9 +226,10 @@ function chainStreams(config: Config, conversation: Conversation, catalog: Map<s
       let firstTokenMs: number | undefined;
       let status: number | undefined;
       let networkError = false;
+      let sentImage = false;
       let start: Extract<AssistantMessageEvent, { type: "start" }> | undefined;
       try {
-        const stream = send(model, ctx, {
+        const stream = send(model, input, {
           ...options, signal, maxRetries: 0,
           // streamSimple synthesizes a cap even when none was requested. Let the gateway
           // allocate the thinking + answer budget unless the caller or user set a limit.
@@ -213,7 +237,13 @@ function chainStreams(config: Config, conversation: Conversation, catalog: Map<s
             if (uncapped.has(id) && options.maxTokens === undefined && payload && typeof payload === "object" && "max_tokens" in payload) {
               delete payload.max_tokens;
             }
-            return options.onPayload?.(payload, target);
+            const replaced = await options.onPayload?.(payload, target);
+            if (inputSource === "default" && !imageRetry) {
+              const body = (replaced ?? payload) as { messages?: { content?: { type?: string }[] | string }[] } | undefined;
+              sentImage = Array.isArray(body?.messages) && body.messages.some(message =>
+                Array.isArray(message.content) && message.content.some(part => part.type === "image_url"));
+            }
+            return replaced;
           },
           fetch: async (input, init) => {
             try {
@@ -243,28 +273,38 @@ function chainStreams(config: Config, conversation: Conversation, catalog: Map<s
           clearTimeout(timer);
           const message = event.type === "done" ? event.message : event.error;
           let kind: string | undefined;
+          let retryWithoutImages = false;
           if (event.type === "error") {
             if (options.signal?.aborted) kind = "aborted";
             else if (deadline.signal.aborted) {
               kind = "timeout";
               event.reason = message.stopReason = "error";
               message.errorMessage = `No model output within ${config.firstTokenMs} ms`;
-            } else kind = errorKind(status, networkError, id, message.errorMessage);
+            } else {
+              kind = errorKind(status, networkError, id, message.errorMessage);
+              retryWithoutImages = firstTokenMs === undefined && sentImage && isUnsupportedImageError(status, message.errorMessage);
+              // Record the rejection before retrying, even if the retry fails or is cancelled.
+              if (retryWithoutImages) capabilities.learnTextOnly(id);
+            }
           }
           // Triage records its own terminal message.
           if (!triage) {
             const record = accounting?.record ?? ((line: UsageLine) => appendUsage(config.dataDir, line));
             await record({
               at, conversation: role === "judge" || role === "feedback" ? role : conversation, role: typeof role === "string" ? role : undefined, thinking: options.reasoning ?? "off",
-              model: id, attempt: index + 1, fallbackFrom: chain[index - 1],
-              fallback: index > 0 && id !== chain[index - 1], retry: index > 0 && id === chain[index - 1] ? 1 : 0,
+              model: id, attempt: index + 1, fallbackFrom: chain[index - 1]?.id,
+              fallback: index > 0 && id !== chain[index - 1]?.id, retry: index > 0 && id === chain[index - 1]?.id ? 1 : 0,
               outcome: kind ? "error" : "ok", errorKind: kind, latencyMs: elapsed(), firstTokenMs,
               ...reported(message), tools: calledTools(message),
             }, message);
           }
+          if (retryWithoutImages) {
+            chain.splice(index + 1, 0, { id, imageRetry: true });
+            break;
+          }
           if (firstTokenMs === undefined) {
             if (kind === "model_unavailable") {
-              chain.splice(index + 1, chain.length, ...chain.slice(index + 1).filter(candidate => candidate !== id));
+              chain.splice(index + 1, chain.length, ...chain.slice(index + 1).filter(candidate => candidate.id !== id));
               if (index + 1 < chain.length) break;
             } else if (kind && retryable.has(kind) && index + 1 < chain.length) break;
           }
@@ -314,7 +354,7 @@ export async function createGatewayModels(config: Config) {
     };
     catalog.set("chain", chain);
     models.setProvider(createProvider({
-      id: provider, baseUrl: config.baseUrl, models: [chain, ...choices], api: chainStreams(config, conversation, catalog, uncapped),
+      id: provider, baseUrl: config.baseUrl, models: [chain, ...choices], api: chainStreams(config, conversation, catalog, uncapped, capabilities),
       auth: { apiKey: { name: "Alter gateway", resolve: async () => ({ auth: { apiKey: config.apiKey } }) } },
     }));
     return { provider, modelId: "chain" };

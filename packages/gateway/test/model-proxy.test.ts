@@ -93,7 +93,9 @@ async function fixture(options: {
     checks: () => checks, advance: (ms: number) => { now += ms; } };
 }
 
-const planModels = { object: "list", data: ["plan/task", "plan/shared", "plan/main"].map(id => ({ id, object: "model" })) };
+const planModels = { object: "list", data: ["plan/task", "plan/shared", "plan/main"].map(id => ({
+  id, object: "model", contextWindow: 1_000_000, maxTokens: 131_072, input: ["text", "image"],
+})) };
 
 test("authenticates the external node, caches accepts and rejections for 60s, and verifies instance tokens independently", async () => {
   const f = await fixture();
@@ -239,7 +241,7 @@ test("validates and encrypts own keys, rewrites the model, and returns to plan o
     expect(db.prepare("SELECT keyHint, encryptedKey FROM ownModels").get()).toMatchObject({ keyHint: "1234", encryptedKey: expect.any(String) });
     expect((await readFile(f.path)).includes(Buffer.from(key))).toBe(false);
   } finally { db.close(); }
-  expect(await (await f.models(f.instance)).json()).toEqual({ object: "list", data: [{ id: "own/model", object: "model" }] });
+  expect(await (await f.models(f.instance)).json()).toEqual({ object: "list", data: [{ ...planModels.data[0], id: "own/model" }] });
   const raw = JSON.stringify(payload).replace(/}$/, ',"seed":9223372036854775807}');
   const chat = await f.chat(f.instance, raw);
   expect(chat.status).toBe(200);

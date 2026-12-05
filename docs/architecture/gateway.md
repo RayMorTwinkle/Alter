@@ -31,7 +31,7 @@ node packages/gateway/src/main.ts
 | `ALTER_WEB_PASSWORD` | 首次初始化必填 | 用于创建网关初始账号。此后网关密码保存在账号库内，正式实例直连的密码仍从环境读取 |
 | `ALTER_GATEWAY_SECRET` | 自动生成 | 网关与正式实例共享的密钥。显式配置时，两进程须使用相同值 |
 | `ALTER_INSTANCE_BASE_PORT` | `4400` | 新用户端口从此处递增，跳过网关和正式实例的端口。已有分配保存在账号库中 |
-| `ALTER_DEFAULT_TOKEN_QUOTA` | 不限 | 普通账号的月度套餐额度，接受非负整数。首次迁移时初始化已有普通账号，此后用于新账号 |
+| `ALTER_DEFAULT_TOKEN_QUOTA` | 10,000,000 token | 新注册普通账号的月度套餐额度，接受非负整数。空字符串或 `unlimited` 表示不限。已有账号保留原额度，管理员免限额 |
 | `ALTER_FAKE_IP_RANGES` | 空 | 本机代理的 fake-ip 网段（逗号分隔的 CIDR，如 `198.18.0.0/15,fdfe:dcba:9876::/64`）。用户托管的模型地址解析到这些网段时仍视为公网；直接写这些 IP 仍会被拒绝 |
 | `ALTER_TZ` | `Asia/Shanghai` | 模型用量按自然月统计时使用的时区 |
 
@@ -126,10 +126,12 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 
 | 方法与路径 | 行为 |
 | --- | --- |
-| `GET /gateway/llm/v1/models` | 返回 `{ object: "list", data: [{ id, object: "model" }] }`。套餐模式对任务链和主会话链依次去重，托管模式列出用户配置的单个模型 |
+| `GET /gateway/llm/v1/models` | 返回 `{ object: "list", data: [{ id, object: "model", contextWindow, maxTokens, input }] }`。套餐模式对任务链和主会话链依次去重，托管模式列出用户配置的单个模型。能力字段沿用 Brain 的模型目录和默认值 |
 | `POST /gateway/llm/v1/chat/completions` | 套餐模式使用网关环境里的 `ALTER_LLM_BASE_URL` 和 `ALTER_LLM_API_KEY`。托管模式使用用户配置的上游和密钥，所有请求统一改写为所配置的模型 |
 
 代理逐块转发 SSE。客户端断开时取消上游请求。流式请求省略 `stream_options` 时，网关补上 `{ "include_usage": true }`。上游返回错误时，保持原状态码和响应体。对话请求的 JSON 请求体上限为 32 MiB。
+
+模型目录缺少能力时，默认上下文窗口为 1,000,000 token，最大输出为 131,072 token，输入支持文字和图片。Brain 的主会话和内置任务收到上游明确拒绝图片的 HTTP 400 或 422 时，若该模型的输入能力来自默认值，会用文字占位并重试一次，同时将识别结果写入 Brain 数据目录的 `model-capabilities.json`。模型页的手动设置优先。
 
 `accounts.sqlite` 按账号、自然月、实际转发模型和调用来源（`node` 或 `instance`）累计请求数与输入、输出 token。取不到 `usage` 时只记请求数。请求归到开始转发时所在的月份。套餐普通账号发送请求前检查已完成统计的用量，已用量达到 `tokenQuota` 时返回 OpenAI 格式的 `429 quota_exceeded`。已放行的并发请求仍可能把账面用量推过额度。管理员和托管模式照常记账并免于额度检查。`tokenQuota` 可设置为非负整数或 `null`（不限）。
 

@@ -130,7 +130,7 @@ pnpm -C packages/server start
 | --- | --- | --- |
 | `ALTER_BROWSER` | `auto` | `auto` 优先使用最常用的在线浏览器节点，找不到时使用 Brain 本机 ego。 `local` 只用 Brain，`node` 只用节点，`off` 关闭浏览器能力。网关受管实例只允许使用节点，也接受 `off` |
 | `ALTER_BRAIN_RUNTIME` | `<网关数据目录>/brain-runtime` | 网关提供的本地 Brain 运行包目录。容器镜像在构建时生成该包 |
-| `ALTER_DEFAULT_TOKEN_QUOTA` | 不限 | 普通套餐账号每个自然月的输入与输出 token 总额度，接受非负整数 |
+| `ALTER_DEFAULT_TOKEN_QUOTA` | 10,000,000 | 新注册普通套餐账号每个自然月的输入与输出 token 总额度。接受非负整数，空字符串或 `unlimited` 表示不限 |
 | `ALTER_FAKE_IP_RANGES` | 空 | 本机代理的 fake-ip 网段（逗号分隔的 CIDR，如 `198.18.0.0/15,fdfe:dcba:9876::/64`）。用户托管的模型地址解析到这些网段时仍视为公网；直接写这些 IP 仍会被拒绝 |
 
 ## 📚 延伸阅读 & 许可

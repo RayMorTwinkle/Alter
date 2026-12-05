@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "vitest";
 import { loginLimiter, openAccounts } from "../src/accounts.ts";
+import { defaultQuota } from "../src/main.ts";
 
 test("one-use invites, expiry, revocation and durable sessions and ports", async () => {
   const dir = await mkdtemp(join(tmpdir(), "alter-accounts-"));
@@ -26,11 +27,14 @@ test("one-use invites, expiry, revocation and durable sessions and ports", async
     try { sql.prepare("UPDATE invites SET expiresAt=0 WHERE code=?").run(expired); } finally { sql.close(); }
     await expect(db.register({ ...inputs, invite: expired })).rejects.toThrow(/invite/);
     const user = await db.register({ ...inputs, invite: db.invite(admin.id).code });
+    expect(admin.tokenQuota).toBeNull();
+    expect(user.tokenQuota).toBe(10_000_000);
     expect(user.port).toBe(10001);
     const { token } = await db.login(inputs.username, inputs.password);
     db.close();
-    db = await openAccounts(path, 20000, "ignored");
-    expect(db.sessionUser(token)).toMatchObject({ id: user.id, port: 10001, lastLoginAt: expect.any(Number) });
+    db = await openAccounts(path, 20000, "ignored", undefined, [], null);
+    expect(db.sessionUser(token)).toMatchObject({ id: user.id, port: 10001, lastLoginAt: expect.any(Number), tokenQuota: 10_000_000 });
+    expect((await db.register({ ...inputs, username: "unlimited_user", invite: db.invite(admin.id).code })).tokenQuota).toBeNull();
     const stored = new DatabaseSync(path);
     try {
       expect(stored.prepare("SELECT tokenHash FROM sessions").get()?.tokenHash).not.toBe(token);
@@ -55,7 +59,7 @@ test("named invites admit up to their slot count, and old databases migrate", as
   const db = await openAccounts(path, 10000, "admin", undefined, [], 500);
   try {
     expect(db.find("a")?.tokenQuota).toBeNull();
-    expect(db.find("u")?.tokenQuota).toBe(500);
+    expect(db.find("u")?.tokenQuota).toBeNull();
     const inputs = { password: "abcdefgh" };
     await expect(db.register({ ...inputs, username: "late", invite: "spent" })).rejects.toThrow(/invite/);
     expect(db.invites().find(i => i.code === "fresh")).toMatchObject({ uses: 0, maxUses: 1 });
@@ -68,6 +72,14 @@ test("named invites admit up to their slot count, and old databases migrate", as
     expect(uses.flatMap(r => r.status === "fulfilled" ? [r.value.tokenQuota] : [])).toEqual([500, 500, 500]);
     expect(db.invites().find(i => i.code === "cybhandsome")).toMatchObject({ uses: 3, maxUses: 3 });
   } finally { db.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("reads the new account quota from the environment", () => {
+  expect(defaultQuota(undefined)).toBe(10_000_000);
+  for (const value of ["", " ", "unlimited", " Unlimited "]) expect(defaultQuota(value)).toBeNull();
+  expect(defaultQuota("0")).toBe(0);
+  expect(defaultQuota(" 1234 ")).toBe(1234);
+  for (const value of ["-1", "1.5", "abc"]) expect(() => defaultQuota(value)).toThrow(/ALTER_DEFAULT_TOKEN_QUOTA/);
 });
 
 test("rate limits by username and IP independently over a rolling minute", () => {

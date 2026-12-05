@@ -16,6 +16,7 @@ type Block = { type: string; text?: string };
 type Message = { role: string; content?: Block[] | string; stopReason?: string; errorMessage?: string;
   usage?: { input: number; output: number; cacheRead: number } };
 type Model = { id: string; provider: string; baseUrl: string; api: string };
+type GatewayModel = { id: string; contextWindow?: number; maxTokens?: number; input?: ("text" | "image")[] };
 type State = { sessionId: string; model?: Model };
 type Frame = { type: string; id?: string; success?: boolean; data?: unknown; error?: string; aborted?: boolean;
   message?: Message; assistantMessageEvent?: { type: string; contentIndex: number; delta?: string };
@@ -76,7 +77,7 @@ function quotaReason(reason: string) {
 }
 
 async function gatewayModels(baseUrl: string, token: string, signal: AbortSignal) {
-  let response: Response, payload: { data?: { id?: unknown }[]; error?: { message?: string } } | null;
+  let response: Response, payload: { data?: GatewayModel[]; error?: { message?: string } } | null;
   try {
     response = await fetch(baseUrl + "/models", { headers: { Authorization: "Bearer " + token }, redirect: "error",
       signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
@@ -84,9 +85,14 @@ async function gatewayModels(baseUrl: string, token: string, signal: AbortSignal
   } catch { throw new Error("无法连接网关模型代理以获取内置 pi 的模型列表"); }
   if (response.status === 429 && typeof payload?.error?.message === "string" && payload.error.message) throw new Error(payload.error.message);
   if (!response.ok) throw new Error("获取内置 pi 模型列表失败（HTTP " + response.status + "）");
-  const ids = Array.isArray(payload?.data) ? payload.data.flatMap(m => typeof m?.id === "string" && m.id.trim() ? [m.id] : []) : [];
-  if (!ids.length) throw new Error("网关未返回内置 pi 的可用模型");
-  return [...new Set(ids)];
+  const models = new Map<string, GatewayModel>();
+  for (const model of Array.isArray(payload?.data) ? payload.data : []) {
+    if (typeof model?.id !== "string" || !model.id.trim() || models.has(model.id)) continue;
+    const { id, contextWindow, maxTokens, input } = model;
+    models.set(id, { id, contextWindow, maxTokens, input });
+  }
+  if (!models.size) throw new Error("网关未返回内置 pi 的可用模型");
+  return models;
 }
 
 function privateDirectory(dir: string) {
@@ -168,8 +174,8 @@ export function startPi(task: Input, sink: Sink, dir: string, config: Config): R
     const baseUrl = new URL("/gateway/llm/v1", serverOrigin(credentials.server)).href;
     const models = await gatewayModels(baseUrl, credentials.token, signal);
     signal.throwIfAborted();
-    const modelId = task.model ?? models[0]!;
-    if (!models.includes(modelId)) throw new Error("节点配置的内置 pi 模型不在网关允许的列表中：" + modelId);
+    const modelId = task.model ?? models.keys().next().value!;
+    if (!models.has(modelId)) throw new Error("节点配置的内置 pi 模型不在网关允许的列表中：" + modelId);
     const agent = agentDirectory(dir), sessions = sessionDirectory(dir);
     privateDirectory(agent);
     privateDirectory(sessions);
@@ -193,7 +199,7 @@ export function startPi(task: Input, sink: Sink, dir: string, config: Config): R
     }
     signal.throwIfAborted();
     atomicWrite(path.join(agent, "models.json"), JSON.stringify({ providers: { alter: {
-      baseUrl, api: "openai-completions", apiKey: "$" + tokenEnv, models: models.map(id => ({ id })),
+      baseUrl, api: "openai-completions", apiKey: "$" + tokenEnv, models: [...models.values()],
     } } }, null, 2) + "\n");
     // Pi RPC has no built-in tool approvals. --no-approve disables project trust.
     const tools = task.permission === "restricted" ? "read,grep,find,ls,edit,write" : "read,grep,find,ls,bash,edit,write";
@@ -224,7 +230,7 @@ export function startPi(task: Input, sink: Sink, dir: string, config: Config): R
     if (!sessionKey) claim(state.sessionId);
     sink.session(state.sessionId);
     const isGatewayModel = (model?: Model) => model?.provider === "alter" && model.api === "openai-completions" &&
-      model.baseUrl === baseUrl && models.includes(model.id);
+      model.baseUrl === baseUrl && models.has(model.id);
     if (!isGatewayModel(state.model) || (!resumeFile && state.model?.id !== modelId)) {
       const model = await rpc<Model>("set_model", { provider: "alter", modelId });
       if (!isGatewayModel(model) || model.id !== modelId) throw new Error("内置 pi 未选中网关提供的模型");

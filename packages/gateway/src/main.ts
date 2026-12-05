@@ -4,7 +4,7 @@ import { linkSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { loadRepoEnv } from "../../core/src/config.ts";
 import { gatewayDirectory, readGatewaySecret, repoRoot } from "../../server/src/gateway-trust.ts";
-import { openAccounts } from "./accounts.ts";
+import { defaultTokenQuota, openAccounts } from "./accounts.ts";
 import { manageInstances } from "./instances.ts";
 import { gatewayServer } from "./server.ts";
 
@@ -14,11 +14,13 @@ function port(value: string) {
   return n;
 }
 
-function defaultQuota(raw: string | undefined) {
-  if (!raw?.trim()) return null;
-  const quota = Number(raw);
-  if (!/^\d+$/.test(raw.trim()) || !Number.isSafeInteger(quota)) {
-    throw new Error("ALTER_DEFAULT_TOKEN_QUOTA must be a nonnegative integer");
+export function defaultQuota(raw: string | undefined) {
+  if (raw === undefined) return defaultTokenQuota;
+  const value = raw.trim();
+  if (!value || value.toLowerCase() === "unlimited") return null;
+  const quota = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(quota)) {
+    throw new Error("ALTER_DEFAULT_TOKEN_QUOTA must be a nonnegative integer or unlimited");
   }
   return quota;
 }
