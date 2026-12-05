@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { desktop, desktopError, type DesktopNodeStatus, type DesktopOptions, type HarnessInfo } from "../desktop.ts";
+import { desktop, desktopError, type DesktopNodeStatus, type DesktopOptions, type HarnessInfo, type UpdateState } from "../desktop.ts";
 import { useT } from "../i18n.tsx";
 import { Sheet } from "./Sheets.tsx";
 
@@ -48,6 +48,46 @@ function Harnesses() {
       </ul>
       {(installing || log.length > 0) && <pre ref={tail} className="install-log">{log.join("\n") || t.starting}</pre>}
       {error && <p className="form-error">{error}</p>}
+    </section>
+  );
+}
+
+function Updates() {
+  const t = useT().local;
+  const bridge = desktop!.updates!;
+  const [state, setState] = useState<UpdateState | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => { void bridge.status().then(setState, err => setError(desktopError(err))); return bridge.onChange(setState); }, []);
+  async function run(work: () => Promise<unknown>) {
+    setError("");
+    try { await work(); } catch (err) { setError(desktopError(err)); }
+  }
+  if (!state) return null;
+  const { status, version } = state;
+  const line = status === "checking" ? t.updateChecking
+    : status === "available" || status === "downloading" ? t.updateDownloading(version ?? "", state.progress)
+    : status === "ready" ? t.updateReady(version ?? "")
+    : status === "installing" ? t.updateInstalling
+    : status === "error" ? null
+    : state.checkedAt ? t.upToDate : null;
+
+  return (
+    <section className="settings-block">
+      <h3>{t.updates}</h3>
+      <div className="update-row">
+        <div>
+          <b>Alter {state.current}</b>
+          {line && <small>{line}</small>}
+        </div>
+        {status === "ready"
+          ? <button className="btn primary" onClick={() => void run(() => bridge.install())}>{t.restartToUpdate}</button>
+          : <button className="btn" disabled={["checking", "available", "downloading", "installing"].includes(status)}
+              onClick={() => void run(() => bridge.check().then(setState))}>{status === "error" ? t.retry : t.checkUpdates}</button>}
+      </div>
+      {status === "downloading" && state.progress !== null &&
+        <div className="update-progress" role="progressbar" aria-valuenow={Math.round(state.progress * 100)}><i style={{ width: `${state.progress * 100}%` }} /></div>}
+      {status === "ready" && state.notes && <p className="settings-hint update-notes">{state.notes}</p>}
+      {(error || state.error) && <p className="form-error">{error || state.error}</p>}
     </section>
   );
 }
@@ -117,6 +157,7 @@ export function LocalNodeSheet({ onClose }: { onClose: () => void }) {
         </section>
       )}
       {desktop?.harnesses && <Harnesses />}
+      {desktop?.updates && <Updates />}
     </Sheet>
   );
 }

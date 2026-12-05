@@ -219,7 +219,13 @@ export function NodesSheet({
             ))}
           </div>
         )}
-        {via === "app" && !created ? <><p className="settings-hint">{t.appHint}</p><PairingCode /></> :
+        {via === "app" && !created ? <>
+          <p className="download-links">
+            <a className="btn" href="/gateway/desktop/download/dmg">{t.downloadDmg}</a>
+            <a href="/gateway/desktop/download/pkg">{t.downloadPkg}</a>
+            <small>{t.downloadNote}</small>
+          </p>
+          <p className="settings-hint">{t.appHint}</p><PairingCode /></> :
           created ? <Pairing created={created} onDone={() => setCreated(null)} /> : (
           <div className="preset-options">
             <input value={name} placeholder={t.namePlaceholder} aria-label={t.name} onChange={event => setName(event.target.value)}

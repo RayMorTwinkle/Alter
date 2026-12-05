@@ -32,8 +32,8 @@ async function main() {
     }
   }
   execFileSync("iconutil", ["-c", "icns", iconset, "-o", path.join(out, "icon.icns")]);
-  writeFileSync(path.join(tmp, "bg.png"), await shot(path.join(__dirname, "background.html"), 540, 380, 1));
-  writeFileSync(path.join(tmp, "bg@2x.png"), await shot(path.join(__dirname, "background.html"), 540, 380, 2));
+  writeFileSync(path.join(tmp, "bg.png"), await shot(path.join(__dirname, "background.html"), 540, 420, 1));
+  writeFileSync(path.join(tmp, "bg@2x.png"), await shot(path.join(__dirname, "background.html"), 540, 420, 2));
   execFileSync("tiffutil", ["-cathidpicheck", path.join(tmp, "bg.png"), path.join(tmp, "bg@2x.png"), "-out", path.join(out, "background.tiff")]);
   app.quit();
 }

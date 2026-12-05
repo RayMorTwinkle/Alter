@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import type { HarnessInfo, HarnessProgress } from "./harnesses.ts";
+import type { UpdateState } from "./updater.ts";
 
 // The web app feature-detects window.alterDesktop to show desktop-only pages and pairing options.
 contextBridge.exposeInMainWorld("alterDesktop", {
@@ -11,6 +12,20 @@ contextBridge.exposeInMainWorld("alterDesktop", {
     start: () => ipcRenderer.invoke("desktop:node-start"),
     stop: () => ipcRenderer.invoke("desktop:node-stop"),
     repair: () => ipcRenderer.invoke("desktop:node-repair"),
+  },
+  updates: {
+    status: (): Promise<UpdateState> => ipcRenderer.invoke("desktop:update-status"),
+    check: (): Promise<UpdateState> => ipcRenderer.invoke("desktop:update-check"),
+    install: async (): Promise<null> => {
+      const error: string | null = await ipcRenderer.invoke("desktop:update-install");
+      if (error !== null) throw new Error(error);
+      return null;
+    },
+    onChange: (cb: (state: UpdateState) => void) => {
+      const listener = (_event: IpcRendererEvent, state: UpdateState) => cb(state);
+      ipcRenderer.on("desktop:update-state", listener);
+      return () => { ipcRenderer.removeListener("desktop:update-state", listener); };
+    },
   },
   harnesses: {
     list: (): Promise<HarnessInfo[]> => ipcRenderer.invoke("desktop:harness-list"),

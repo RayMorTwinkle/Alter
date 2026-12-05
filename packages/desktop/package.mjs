@@ -69,9 +69,10 @@ await build({
     },
     dmg: {
       title: "Alter", background: join(here, "build/background.tiff"), iconSize: 80,
-      window: { width: 540, height: 380 },
-      contents: [{ x: 140, y: 170, type: "file" }, { x: 400, y: 170, type: "link", path: "/Applications" },
-        { x: 480, y: 50, type: "file", path: join(stage, "安装说明.txt") }],
+      // Height adds the title bar to the 420 px background.
+      window: { width: 540, height: 448 },
+      contents: [{ x: 140, y: 160, type: "file" }, { x: 400, y: 160, type: "link", path: "/Applications" },
+        { x: 420, y: 48, type: "file", path: join(stage, "安装说明.txt") }],
     },
     pkg: { installLocation: "/Applications", isRelocatable: false, isVersionChecked: false },
     publish: null,

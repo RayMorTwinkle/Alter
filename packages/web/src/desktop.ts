@@ -7,6 +7,11 @@ export type HarnessInfo = {
   id: "claude-code" | "codex" | "opencode" | "dsh"; name: string; installed: boolean;
   version: string | null; path: string | null; managed: boolean; installable: boolean;
 };
+export type UpdateState = {
+  current: string;
+  status: "idle" | "checking" | "available" | "downloading" | "ready" | "installing" | "error";
+  version: string | null; notes: string | null; progress: number | null; checkedAt: number | null; error: string | null;
+};
 export type DesktopBridge = {
   signedIn(): Promise<void>;
   pairWithCode(code: string): Promise<void>;
@@ -21,6 +26,12 @@ export type DesktopBridge = {
     list(): Promise<HarnessInfo[]>;
     install(id: string): Promise<void>;
     onProgress(cb: (progress: { id: string; line: string }) => void): () => void;
+  };
+  updates?: {
+    status(): Promise<UpdateState>;
+    check(): Promise<UpdateState>;
+    install(): Promise<null>;
+    onChange(cb: (state: UpdateState) => void): () => void;
   };
 };
 

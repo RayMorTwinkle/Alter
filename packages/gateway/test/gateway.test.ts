@@ -1,7 +1,7 @@
 import { fork } from "node:child_process";
 import { createHash, randomInt } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -88,11 +88,66 @@ async function fixture() {
   const instances = manageInstances({ adminPort, env: {}, secret: "admin-secret", usersDir: dir,
     entry: join(import.meta.dirname, "fixtures/instance.mjs"), backoffMs: 100 });
   await writeFile(join(dir, "index.html"), "login app");
-  const web = gatewayServer(accounts, instances, dir);
+  const web = gatewayServer(accounts, instances, dir, join(dir, "desktop"));
   const port = await listen(web.server);
   cleanup.push(web.close);
   return { ...client(port), dir, accounts };
 }
+
+test("desktop releases are public, stream byte ranges and redirect installer downloads", async () => {
+  const { base, dir } = await fixture();
+  const desktop = join(dir, "desktop"), endpoint = base + "/gateway/desktop";
+  const latest = endpoint + "/latest.json";
+  const missing = await fetch(latest);
+  expect(missing.status).toBe(404);
+  expect(await missing.json()).toEqual({ error: "Desktop release not found" });
+
+  await mkdir(desktop);
+  const zip = "Alter-0.1.1-arm64.zip";
+  const dmg = "/gateway/desktop/files/Alter-0.1.1-arm64.dmg", pkg = "https://downloads.example.test/release.pkg";
+  const manifest = JSON.stringify({ version: "0.1.1", files: { arm64: { dmg: { url: dmg }, pkg: { url: pkg } } } }, null, 2) + "\n";
+  await writeFile(join(desktop, "latest.json"), manifest);
+  await writeFile(join(desktop, zip), "0123456789");
+  await symlink(join(dir, "index.html"), join(desktop, "linked.zip"));
+  const release = await fetch(latest);
+  expect(release.status).toBe(200);
+  expect(release.headers.get("cache-control")).toBe("no-store");
+  expect(await release.text()).toBe(manifest);
+
+  for (const [kind, url] of [["dmg", dmg], ["pkg", pkg]]) {
+    const response = await fetch(endpoint + "/download/" + kind, { redirect: "manual" });
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(url);
+  }
+
+  const file = endpoint + "/files/" + zip;
+  const full = await fetch(file);
+  expect(full.status).toBe(200);
+  expect(Object.fromEntries(full.headers)).toMatchObject({ "content-length": "10", "accept-ranges": "bytes",
+    "content-type": "application/octet-stream", "cache-control": "public, max-age=31536000, immutable" });
+  expect(await full.text()).toBe("0123456789");
+  const head = await fetch(file, { method: "HEAD" });
+  expect(head.status).toBe(200);
+  expect(head.headers.get("content-length")).toBe("10");
+  expect(await head.text()).toBe("");
+  for (const [range, contents, contentRange] of [["bytes=2-4", "234", "bytes 2-4/10"],
+    ["bytes=8-99", "89", "bytes 8-9/10"], ["bytes=7-", "789", "bytes 7-9/10"], ["bytes=-2", "89", "bytes 8-9/10"]]) {
+    const response = await fetch(file, { headers: { Range: range! } });
+    expect(response.status).toBe(206);
+    expect(response.headers.get("content-range")).toBe(contentRange);
+    expect(response.headers.get("content-length")).toBe(String(contents!.length));
+    expect(await response.text()).toBe(contents);
+  }
+  for (const range of ["bytes=10-12", "bytes=5-3", "bytes=-0", "bytes=0-1,3-4"]) {
+    const response = await fetch(file, { headers: { Range: range } });
+    expect(response.status).toBe(416);
+    expect(response.headers.get("content-range")).toBe("bytes */10");
+  }
+  for (const invalid of ["..%2Findex.html", "sub%2F" + zip, "bad%20name.zip", "bad%5Cname.zip"]) {
+    expect((await fetch(endpoint + "/files/" + invalid)).status).toBe(400);
+  }
+  expect((await fetch(endpoint + "/files/linked.zip")).status).toBe(404);
+});
 
 test("admin authorization, registration, revocation, login throttle and static login page", async () => {
   const { call, login, register } = await fixture();

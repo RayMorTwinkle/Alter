@@ -1,18 +1,19 @@
 <!doctype html>
 <meta charset="utf-8">
-<!-- 540×380 DMG window. Icons are placed by electron-builder at (140,170) and (400,170); keep the text clear of them. -->
+<!-- DMG window content (540×420). Icons sit at (140,160), (400,160) and the txt at (420,48).
+     Keep text above y≈340: Finder's path bar, when enabled, covers the bottom of the window. -->
 <style>
-  html, body { margin: 0; width: 540px; height: 380px; overflow: hidden; }
+  html, body { margin: 0; width: 540px; height: 420px; overflow: hidden; }
   body { background: #f6f5f2; color: #151514; font: 13px/1.5 -apple-system, "PingFang SC", sans-serif; position: relative; }
-  .title { position: absolute; top: 34px; left: 0; right: 0; text-align: center; font-size: 15px; font-weight: 600; letter-spacing: .02em; }
-  .arrow { position: absolute; top: 160px; left: 222px; width: 96px; height: 20px; }
+  .title { position: absolute; top: 30px; left: 0; right: 0; text-align: center; font-size: 15px; font-weight: 600; letter-spacing: .02em; }
+  .arrow { position: absolute; top: 150px; left: 222px; width: 96px; height: 20px; }
   .step { position: absolute; left: 48px; right: 48px; display: flex; gap: 10px; align-items: baseline; }
   .step b { flex: none; width: 18px; height: 18px; border-radius: 50%; background: #151514; color: #f6f5f2; font-size: 11px; line-height: 18px; text-align: center; font-weight: 600; transform: translateY(-1px); }
-  .one { top: 262px; } .two { top: 300px; }
+  .one { top: 256px; } .two { top: 292px; }
   .step span { color: #3d3c39; }
   .step em { font-style: normal; color: #151514; font-weight: 600; }
 </style>
 <div class="title">安装 Alter</div>
 <svg class="arrow" viewBox="0 0 96 20"><path d="M2 10h86M80 3l8 7-8 7" fill="none" stroke="#76746f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
 <div class="step one"><b>1</b><span>把 <em>Alter</em> 拖到右边的 <em>Applications</em> 文件夹</span></div>
-<div class="step two"><b>2</b><span>第一次打开若被拦截：打开 <em>系统设置 → 隐私与安全性</em>，在页面下方点 <em>仍要打开</em></span></div>
+<div class="step two"><b>2</b><span>首次打开被拦截时：<em>系统设置 → 隐私与安全性 → 仍要打开</em></span></div>

@@ -9,7 +9,8 @@
     "dev": "node build.mjs && electron .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "package": "node package.mjs"
+    "package": "node package.mjs",
+    "release": "node release.mjs"
   },
   "dependencies": {
     "@alter/node": "workspace:*",

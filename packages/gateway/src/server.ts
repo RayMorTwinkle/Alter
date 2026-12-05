@@ -4,9 +4,10 @@ import type { Duplex } from "node:stream";
 import { join } from "node:path";
 import { connectPath, parseNodeToken } from "@alter/node-protocol";
 import { body, json, readCookie, requestOrigin } from "../../server/src/http.ts";
-import { repoRoot } from "../../server/src/gateway-trust.ts";
+import { gatewayDirectory, repoRoot } from "../../server/src/gateway-trust.ts";
 import { HttpError, requestPath, serveStatic } from "../../server/src/static.ts";
 import { identity, loginLimiter, sessionLifetime, type Accounts, type User } from "./accounts.ts";
+import { serveDesktop } from "./desktop.ts";
 import type { Instances } from "./instances.ts";
 import { createNodePairing, failUpgrade, proxyHttp, proxyUpgrade } from "./proxy.ts";
 
@@ -35,7 +36,8 @@ function nodeName(name: unknown) {
   return name.trim();
 }
 
-export function gatewayServer(accounts: Accounts, instances: Instances, dist = join(repoRoot, "packages/web/dist")) {
+export function gatewayServer(accounts: Accounts, instances: Instances, dist = join(repoRoot, "packages/web/dist"),
+    desktopReleases = join(gatewayDirectory({}), "desktop")) {
   const limit = loginLimiter();
   const limitPairing = loginLimiter();
   const streams = new Set<{ id: string; token: string; stream: ServerResponse | Duplex }>();
@@ -108,6 +110,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, dist = j
       return serveStatic(dist, path, res);
     }
     res.setHeader("Cache-Control", "no-store");
+    if (path.startsWith("/gateway/desktop/")) return serveDesktop(req, res, path.slice("/gateway/desktop".length), desktopReleases);
     if (path.startsWith("/gateway/admin/")) accounts.checkAdmin(token);
     if (path === "/gateway/pairing-codes" && method === "POST" && !current(token)) throw new HttpError(401, "Login required");
     if (method !== "GET" && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {

@@ -1,11 +1,13 @@
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { app, BrowserWindow, ipcMain, Menu, net, session, shell, type IpcMainInvokeEvent } from "electron";
-import { configDir, loadConfig, pair } from "../../node/src/config.ts";
+import { atomicWrite, configDir, loadConfig, pair } from "../../node/src/config.ts";
 import { initializeLoginPath, prependSearchPath } from "@alter/task-workspace/login-path";
 import { installHarness, listHarnesses, writeNodeShim } from "./harnesses.ts";
 import { defaultLabel, loadOptions, nodeState, saveOptions, startNode, stopNode, type Helper, type Options } from "./helper.ts";
+import { startReplacement } from "./update-install.ts";
+import { createUpdater } from "./updater.ts";
 
 const dir = configDir();
 const tools = path.join(homedir(), "Library/Application Support/Alter/tools");
@@ -49,10 +51,11 @@ async function ensureNode() {
 }
 
 // Bridge calls are honoured only from the configured server's pages.
-function trusted(event: IpcMainInvokeEvent) {
-  const url = URL.parse(event.senderFrame?.url ?? "");
+function trustedUrl(input: string) {
+  const url = URL.parse(input);
   return url?.origin === new URL(server()).origin;
 }
+function trusted(event: IpcMainInvokeEvent) { return trustedUrl(event.senderFrame?.url ?? ""); }
 function handle(channel: string, fn: (event: IpcMainInvokeEvent, ...args: any[]) => unknown) {
   ipcMain.handle(channel, (event, ...args) => {
     if (!trusted(event)) throw new Error("Untrusted origin");
@@ -60,7 +63,7 @@ function handle(channel: string, fn: (event: IpcMainInvokeEvent, ...args: any[])
   });
 }
 
-function bridge() {
+function bridge(updates: ReturnType<typeof createUpdater>) {
   handle("desktop:signed-in", () => ensureNode());
   handle("desktop:pair-code", async (_event, code: unknown) => {
     if (typeof code !== "string" || !code.trim()) throw new Error("请输入配对码");
@@ -86,6 +89,9 @@ function bridge() {
     await ensureNode();
   });
   handle("desktop:node-stop", () => stopNode(label));
+  handle("desktop:update-status", () => updates.status());
+  handle("desktop:update-check", () => updates.check());
+  handle("desktop:update-install", () => updates.install().then(() => null, (error: Error) => error.message));
   handle("desktop:harness-list", () => listHarnesses(tools, paired()?.paths));
   handle("desktop:harness-install", (event, id: unknown) => installHarness(id, {
     tools, program: process.execPath, npmCli: resource("npm", "bin", "npm-cli.js"),
@@ -96,6 +102,47 @@ function bridge() {
     },
     refresh: async () => { if (paired()) await startNode(helper(), loadOptions(dir), true); },
   }).then(() => null, (error: Error) => error.message));
+}
+
+function startUpdater() {
+  const cache = path.join(homedir(), "Library/Caches/Alter/updates");
+  const errorFile = path.join(dir, "desktop-update-error");
+  let previousError: string | undefined;
+  try {
+    previousError = readFileSync(errorFile, "utf8").trim();
+    rmSync(errorFile, { force: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("读取更新结果失败", error);
+  }
+  return createUpdater({ current: app.getVersion(), packaged: app.isPackaged, arch: process.arch,
+    executable: process.execPath, cache, server, fetch: (input, init) => net.fetch(input, init), previousError,
+    change: state => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (win.isDestroyed()) continue;
+        const sender = win.webContents;
+        if (sender.isDestroyed()) continue;
+        const frame = sender.mainFrame;
+        if (frame && !frame.detached && trustedUrl(frame.url)) {
+          sender.send("desktop:update-state", state);
+        }
+      }
+    },
+    replace: async (next, current, version, requirement) => {
+      mkdirSync(dir, { recursive: true });
+      await startReplacement(next, current, { cache, errorFile, version, requirement });
+      setImmediate(() => app.quit());
+    },
+  });
+}
+
+async function startPairedNode() {
+  const versionFile = path.join(dir, "desktop-version"), version = app.getVersion();
+  const previous = app.isPackaged && existsSync(versionFile) ? readFileSync(versionFile, "utf8").trim() : "";
+  if (paired()) await startNode(helper(), loadOptions(dir), !!previous && previous !== version);
+  if (app.isPackaged && previous !== version) {
+    mkdirSync(dir, { recursive: true });
+    atomicWrite(versionFile, version + "\n");
+  }
 }
 
 function open() {
@@ -117,12 +164,19 @@ app.whenReady().then(async () => {
   try { writeNodeShim(tools, process.execPath); }
   catch (error) { console.error("写入 App 的 Node 启动脚本失败", error); }
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, done) => done(false));
-  bridge();
-  if (paired()) await startNode(helper(), loadOptions(dir)).catch(error => console.error("启动节点失败", error));
+  const updates = startUpdater();
+  bridge(updates);
+  await startPairedNode().catch(error => console.error("启动节点或记录 App 版本失败", error));
   if (process.platform === "darwin") Menu.setApplicationMenu(Menu.buildFromTemplate([
     { role: "appMenu" }, { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" },
   ]));
   open();
+  if (process.env.ALTER_DESKTOP_UPDATES !== "off") {
+    setTimeout(() => {
+      void updates.check();
+      setInterval(() => { void updates.check(); }, 6 * 60 * 60_000).unref();
+    }, 10_000).unref();
+  }
   app.on("activate", () => { if (!BrowserWindow.getAllWindows().length) open(); });
 });
 
