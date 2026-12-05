@@ -137,8 +137,8 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     if (gatewayMode && !trusted) throw new HttpError(401, "Gateway authentication required");
     if (gatewayMode && (path === "/api/login" || path === "/api/logout")) throw new HttpError(404, "Unknown endpoint");
     if (path !== "/api" && !path.startsWith("/api/")) {
-      if (method !== "GET") throw new HttpError(405, "Method not allowed");
-      return serveStatic(options.dist ?? defaultDist, path, res);
+      if (method !== "GET" && method !== "HEAD") throw new HttpError(405, "Method not allowed");
+      return serveStatic(options.dist ?? defaultDist, path === "/app" ? "/index.html" : path, res);
     }
     res.setHeader("Cache-Control", "no-store");
     const route = extensions().flatMap(web => web.routes ?? []).find(r =>

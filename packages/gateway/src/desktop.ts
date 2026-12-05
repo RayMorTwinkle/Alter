@@ -27,7 +27,7 @@ function byteRange(header: string, size: number) {
 export async function serveDesktop(req: IncomingMessage, res: ServerResponse, path: string, dir: string) {
   const download = /^\/download\/(dmg|pkg)$/.exec(path);
   if (path === "/latest.json" || download) {
-    if (req.method !== "GET") throw new HttpError(405, "Method not allowed");
+    if (req.method !== "GET" && !(download && req.method === "HEAD")) throw new HttpError(405, "Method not allowed");
     const file = await releaseFile(dir, "latest.json");
     try {
       if (!(await file.stat()).isFile()) throw new HttpError(404, "Desktop release not found");

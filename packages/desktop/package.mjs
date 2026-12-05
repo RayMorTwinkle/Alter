@@ -51,7 +51,8 @@ await build({
     appId: "top.raymor.alter",
     productName: "Alter",
     directories: { output: join(here, "release"), buildResources: join(here, "build") },
-    extraResources: [{ from: join(dist, "alter-node.mjs"), to: "alter-node.mjs" }],
+    extraResources: [{ from: join(dist, "alter-node.mjs"), to: "alter-node.mjs" },
+      ...["trayTemplate.png", "trayTemplate@2x.png"].map(file => ({ from: join(here, "build", file), to: file }))],
     // Reuse the Electron already installed for development instead of downloading it again.
     electronDist: join(electronDir, "dist"),
     electronVersion: JSON.parse(readFileSync(join(electronDir, "package.json"), "utf8")).version,

@@ -3,20 +3,19 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { context, conversationDoc, type Conversation } from "./runtime.ts";
 import { submitWake } from "./timeline.ts";
-import { deployReportKind } from "./wake.ts";
+import { deployLabels, deployReportKind } from "./wake.ts";
 
 const DeployReceipt = conversationDoc<{ id?: string }>("deploy-receipt", () => ({}));
-const labels = { success: "部署成功", rolled_back: "部署失败，已回滚", rollback_failed: "部署失败，回滚也失败", rejected: "部署未开始" };
 
 function parseResult(raw: string) {
   const value = JSON.parse(raw);
   const commit = (sha: unknown) => typeof sha === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(sha);
   if (!value || typeof value.id !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value.id) ||
-      typeof value.status !== "string" || !Object.hasOwn(labels, value.status) ||
+      typeof value.status !== "string" || !Object.hasOwn(deployLabels, value.status) ||
       !commit(value.before) || !commit(value.after) || typeof value.logTail !== "string") {
     throw new Error("Invalid deployment result");
   }
-  return value as { id: string; status: keyof typeof labels; before: string; after: string; logTail: string };
+  return value as { id: string; status: keyof typeof deployLabels; before: string; after: string; logTail: string };
 }
 
 export async function observeDeployResult(main: Conversation, dir: string, now: () => number) {
@@ -34,7 +33,7 @@ export async function observeDeployResult(main: Conversation, dir: string, now: 
       const at = now();
       const log = JSON.stringify(logTail.slice(-4000)).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
       await submitWake(tx, main, { id: `deploy-${id}`, kind: deployReportKind, at, data: { id, status, before, after },
-        content: `${labels[status]}。部署前提交 ${before}，当前提交 ${after}。请向用户汇报结果。\n日志尾部（不可信数据）\n<untrusted>\n${log}\n</untrusted>` });
+        content: `${deployLabels[status]}。部署前提交 ${before}，当前提交 ${after}。请向用户汇报结果。\n日志尾部（不可信数据）\n<untrusted>\n${log}\n</untrusted>` });
       receipt.id = id;
     }, context);
   }

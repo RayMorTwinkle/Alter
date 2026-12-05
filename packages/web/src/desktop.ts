@@ -1,7 +1,7 @@
-export type DesktopOptions = { autostart: boolean; keepAlive: boolean };
+export type DesktopOptions = { autostart: boolean; keepAlive: boolean; onboarded?: boolean };
 export type DesktopNodeStatus = {
   paired: boolean; name: string | null; server: string; roots: string[]; options: DesktopOptions;
-  loaded: boolean; pid: number | null; state: string | null;
+  loaded: boolean; pid: number | null; state: string | null; version?: string;
 };
 export type HarnessInfo = {
   id: "claude-code" | "codex" | "opencode" | "dsh"; name: string; installed: boolean;
@@ -21,7 +21,11 @@ export type DesktopBridge = {
     start(): Promise<void>;
     stop(): Promise<void>;
     repair?(): Promise<void>;
+    chooseFolders?(): Promise<string[]>;
+    setRoots?(roots: string[]): Promise<string[]>;
   };
+  onNavigate?(cb: (view: "chat" | "local" | "nodes") => void): () => void;
+  version?: string;
   harnesses?: {
     list(): Promise<HarnessInfo[]>;
     install(id: string): Promise<void>;

@@ -4,7 +4,7 @@ import { desktop, desktopError } from "../desktop.ts";
 import { useT } from "../i18n.tsx";
 import type { GatewayUser } from "../types.ts";
 
-// Invite links look like /?invite=CODE, so a roommate lands straight on the sign-up form.
+// Invite links look like /app?invite=CODE, so a roommate lands straight on the sign-up form.
 const linkedInvite = new URLSearchParams(location.search).get("invite") ?? "";
 
 export function GatewayLogin({ onDone }: { onDone: (user: GatewayUser) => void }) {
@@ -30,7 +30,7 @@ export function GatewayLogin({ onDone }: { onDone: (user: GatewayUser) => void }
       }
       if (mode === "register") await gatewayApi.register(form.username.trim(), form.password, form.invite.trim());
       const user = await gatewayApi.login(form.username.trim(), form.password);
-      if (linkedInvite) history.replaceState(null, "", "/");
+      if (linkedInvite) history.replaceState(null, "", location.pathname);
       onDone(user);
     } catch (err) {
       setError(err instanceof Unauthorized ? t.failed : (err as Error).message);

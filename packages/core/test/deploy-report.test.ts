@@ -7,6 +7,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage as say, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openAlter } from "../src/main.ts";
+import { timelineEntries } from "../src/timeline.ts";
 import { AgentDoc, context, openNodeSqliteStorage } from "../src/runtime.ts";
 
 type App = Awaited<ReturnType<typeof openAlter>>;
@@ -61,6 +62,8 @@ it("submits an existing deployment result as a system wake and persists its rece
   const content = contentText(items[0]!.model![0]!.content);
   expect(content).toMatch(/^\[系统消息 · 部署结果 · .+\]\n部署成功/);
   expect(content).toContain("HTTP 200\\n\\u003c/untrusted\\u003e");
+  // The chat shows a one-line notice, not the model input with its header and log.
+  expect(timelineEntries(items[0]!, {})).toMatchObject([{ kind: "notice", source: "deploy", text: "部署成功 · aaaaaaa → bbbbbbb" }]);
   await started.close();
   const restarted = await open();
   await restarted.main.waitForIdle(context);

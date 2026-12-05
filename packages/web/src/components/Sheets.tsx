@@ -1,5 +1,5 @@
 import { X } from "@phosphor-icons/react";
-import { useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { api } from "../api.ts";
 import { clock, compactNumber, pretty, seconds } from "../format.ts";
 import { useT } from "../i18n.tsx";
@@ -7,15 +7,27 @@ import { Markdown } from "../markdown.tsx";
 import type { Funnel, Notification, Task, TranscriptItem, UsageRow } from "../types.ts";
 import { StatusChip } from "./Panels.tsx";
 
+// Inside a PageMode provider a sheet renders as a full page in the main column instead of an overlay.
+export const PageMode = createContext(false);
+
 export function Sheet({ title, onClose, headerExtra, children, wide }: {
   title: ReactNode; onClose: () => void; headerExtra?: ReactNode; children: ReactNode; wide?: boolean;
 }) {
   const t = useT();
+  const page = useContext(PageMode);
   useEffect(() => {
+    if (page) return;
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, page]);
+  if (page) return (
+    <section className="page">
+      <header className="page-head"><h1>{title}</h1></header>
+      {headerExtra}
+      <div className="page-body">{children}</div>
+    </section>
+  );
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <aside className={`sheet${wide ? " wide" : ""}`} role="dialog" aria-modal="true" onClick={event => event.stopPropagation()}>

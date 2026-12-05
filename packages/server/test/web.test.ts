@@ -257,15 +257,22 @@ it("serves the SPA and typed assets, rejecting raw, encoded and symlink traversa
   await mkdir(web.dist);
   await writeFile(join(web.dist, "index.html"), "<main>Alter</main>");
   await writeFile(join(web.dist, "app.js"), "export {}");
+  await mkdir(join(web.dist, "site"));
+  await writeFile(join(web.dist, "site/index.html"), "site index");
+  await mkdir(join(web.dist, "empty"));
   await writeFile(join(web.dir, "outside"), "outside build");
   await symlink(join(web.dir, "outside"), join(web.dist, "link"));
-  for (const path of ["/", "/tasks/123?panel=1"]) {
+  await mkdir(join(web.dist, "outside-index"));
+  await symlink(join(web.dir, "outside"), join(web.dist, "outside-index/index.html"));
+  for (const path of ["/", "/app", "/empty/", "/tasks/123?panel=1"]) {
     const response = await web.read(path);
     expect(response.headers.get("content-type")).toContain("text/html");
     expect(await response.text()).toBe("<main>Alter</main>");
   }
+  expect(await (await web.read("/site/")).text()).toBe("site index");
   expect((await web.read("/app.js")).headers.get("content-type")).toContain("javascript");
   expect((await web.read("/link")).status).toBe(403);
+  expect((await web.read("/outside-index/")).status).toBe(403);
   for (const path of ["/../outside", "/%2e%2e/outside", "/..%2foutside", "/%5c..%5coutside"]) {
     // fetch normalizes dot segments before sending them.
     const status = await new Promise(resolve => get(web.base, { path }, res => { res.resume(); resolve(res.statusCode); }));

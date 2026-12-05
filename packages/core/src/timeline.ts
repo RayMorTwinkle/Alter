@@ -3,7 +3,7 @@ import { isUserChannel, userChannelLabel } from "./user-channels.ts";
 import { copyJson } from "@earendil-works/chord/json";
 import { mainInterruptions } from "./main-interruption.ts";
 import type { NodeRunner } from "./node-state.ts";
-import { deployReportKind, isInlineTaskReport } from "./wake.ts";
+import { deployLabels, deployReportKind, isInlineTaskReport } from "./wake.ts";
 import { interacted } from "./feedback-settings.ts";
 import { randomUUID } from "node:crypto";
 import { contentText } from "@earendil-works/pi-ai";
@@ -215,6 +215,13 @@ function inputItem(entry: InputEntry | undefined, text: string, id: string, at: 
     return { kind: "user", source, ...label, ...attachments, text, id, at };
   }
   if (entry?.kind === "alter.schedule") return { kind: "notice", id, text: surfaceText(entry, text), at };
+  if (entry?.kind === deployReportKind) {
+    const short = (sha: unknown) => typeof sha === "string" ? sha.slice(0, 7) : "?";
+    const label = (deployLabels as Record<string, string>)[String(data?.status)] ?? wakeLabels[entry.kind];
+    return { kind: "notice", source: "deploy", id, at, text: `${label} · ${short(data?.before)} → ${short(data?.after)}` };
+  }
+  // Other framework wakes carry the model's full input (header, hints, untrusted data); show only what woke Alter.
+  if (entry && entry.kind in wakeLabels) return { kind: "notice", id, at, text: wakeLabels[entry.kind] ?? entry.kind.slice(6) };
   // Older task and broker submissions have no entry metadata. Only untagged framework
   // inputs take this path; a user can quote either notification verbatim.
   const report = /^task (task-\d+) (finished|failed):/.exec(text);

@@ -1,14 +1,37 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import type { HarnessInfo, HarnessProgress } from "./harnesses.ts";
+import type { Options } from "./helper.ts";
 import type { UpdateState } from "./updater.ts";
+
+type View = "chat" | "local" | "nodes";
+const versionArg = "--alter-desktop-version=";
+const navigateListeners = new Set<(view: View) => void>();
+let pendingView: View | undefined;
+ipcRenderer.on("desktop:navigate", (_event, view: View) => {
+  if (!navigateListeners.size) pendingView = view;
+  else for (const listener of navigateListeners) listener(view);
+});
 
 // The web app feature-detects window.alterDesktop to show desktop-only pages and pairing options.
 contextBridge.exposeInMainWorld("alterDesktop", {
+  version: process.argv.find(arg => arg.startsWith(versionArg))?.slice(versionArg.length) ?? "",
+  onNavigate: (cb: (view: View) => void) => {
+    navigateListeners.add(cb);
+    if (pendingView) queueMicrotask(() => {
+      if (!pendingView || !navigateListeners.size) return;
+      const view = pendingView;
+      pendingView = undefined;
+      for (const listener of navigateListeners) listener(view);
+    });
+    return () => { navigateListeners.delete(cb); };
+  },
   signedIn: () => ipcRenderer.invoke("desktop:signed-in"),
   pairWithCode: (code: string) => ipcRenderer.invoke("desktop:pair-code", code),
   node: {
     status: () => ipcRenderer.invoke("desktop:node-status"),
-    setOptions: (options: { autostart?: boolean; keepAlive?: boolean }) => ipcRenderer.invoke("desktop:node-options", options),
+    setOptions: (options: Partial<Options>) => ipcRenderer.invoke("desktop:node-options", options),
+    chooseFolders: (): Promise<string[]> => ipcRenderer.invoke("desktop:node-choose-folders"),
+    setRoots: (roots: string[]): Promise<string[]> => ipcRenderer.invoke("desktop:node-set-roots", roots),
     start: () => ipcRenderer.invoke("desktop:node-start"),
     stop: () => ipcRenderer.invoke("desktop:node-stop"),
     repair: () => ipcRenderer.invoke("desktop:node-repair"),

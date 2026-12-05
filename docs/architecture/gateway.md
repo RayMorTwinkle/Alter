@@ -19,6 +19,7 @@ node packages/gateway/src/main.ts
 | `ALTER_GATEWAY_HOST` | `127.0.0.1` | 网关监听地址 |
 | `ALTER_GATEWAY_PORT` | `4300` | 网关监听端口 |
 | `ALTER_GATEWAY_DATA` | `<仓库>/data/gateway` | 账号库 `accounts.sqlite` 和共享密钥文件目录。相对路径从仓库根目录解析 |
+| `ALTER_GATEWAY_PAGES` | `<网关数据目录>/pages` | 私密页面根目录。相对路径从仓库根目录解析 |
 | `ALTER_DESKTOP_RELEASES` | `<网关数据目录>/desktop` | Mac App 发布目录。相对路径从仓库根目录解析 |
 | `ALTER_ADMIN_INSTANCE` | `http://127.0.0.1:4317` | 本机已有管理员实例的 HTTP 地址 |
 | `ALTER_ADMIN_USERNAME` | `admin` | 初始管理员用户名，使用与注册相同的用户名格式 |
@@ -51,6 +52,13 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 - 受管实例始终使用 `ALTER_ROLE=user` 和 `ALTER_BROWSER=off`。飞书、ego 浏览器、CLI/MCP/HTTP 转接器、自写插件和宿主机服务管理不可用，相关接口返回 `403`。用户仍可配置自己的邮件和消息来源。子进程会清除继承的管理员邮箱与飞书配置。
 - 网关角色控制账号和邀请码管理。晋升账号保留其个人实例和数据；宿主机专属能力属于最初绑定的正式实例。初始管理员必须保持启用且保留 admin 角色。正式实例的生命周期仍由原服务管理。
 - `/api/node/connect` 的 WebSocket 升级使用 `Authorization: Bearer <userId>.<secret>`。网关按令牌里的用户 ID 找到启用账号，转发原始 Authorization、握手和后续双向数据。`admin.` 是外部正式实例的默认前缀，若未匹配账号 ID，则路由到 `port` 为 `null` 的管理员账号。实例负责验证节点密钥。实际节点握手依赖实例侧 #149；同一路径的 HTTP 请求也按节点令牌路由，缺少令牌时返回 `401`。见[节点协议](node-protocol.md)。
+
+### 网页入口
+
+- `GET` 或 `HEAD /` 在无有效网关会话时优先提供 `packages/web/dist/site/index.html`，缺少官网文件时回退到 SPA。有有效会话时转发到用户实例。
+- `GET` 或 `HEAD /app` 加载 SPA。无有效会话时由网关提供登录入口，有有效会话时由用户实例提供应用入口。
+- 网关和实例的静态目录请求优先读取该目录下的 `index.html`。例如 `/site/` 可直接加载官网目录索引。缺少索引时沿用 SPA 回退。
+- `GET` 或 `HEAD /p/<slug>/…` 直接读取私密页面目录，无需登录。`slug` 仅允许 6 至 64 个小写英文字母、数字或连字符。目录请求读取本目录的 `index.html`，缺少文件或索引时返回纯文本 `404`。响应均带有 `X-Robots-Tag: noindex, nofollow` 和 `Cache-Control: no-store`。任何持有链接的人都可以访问。
 
 ## 网关接口
 
@@ -92,8 +100,8 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 | --- | --- |
 | `GET /gateway/desktop/latest.json` | 原样返回清单，设置 `Cache-Control: no-store`。缺少清单时返回 `404` JSON |
 | `GET` 或 `HEAD /gateway/desktop/files/<文件名>` | 按文件名流式提供安装包。文件名仅允许英文字母、数字、点、下划线和连字符。返回 `Content-Length` 与 `Accept-Ranges: bytes`，支持单段字节范围，返回 `206` 或 `416`。成功响应允许缓存一年 |
-| `GET /gateway/desktop/download/dmg` | `302` 跳转到清单中的 arm64 DMG URL |
-| `GET /gateway/desktop/download/pkg` | `302` 跳转到清单中的 arm64 PKG URL |
+| `GET` 或 `HEAD /gateway/desktop/download/dmg` | `302` 跳转到清单中的 arm64 DMG URL |
+| `GET` 或 `HEAD /gateway/desktop/download/pkg` | `302` 跳转到清单中的 arm64 PKG URL |
 
 清单包含 `version`、`date`、可选的 `notes` 及 `files.arm64`。每种安装包记录 `url`、`sha256` 和 `size`（字节）。URL 可以相对于网关 origin，也可指向外部 HTTP(S) 下载地址。每个版本的安装包 URL 应始终对应同一份文件。
 
