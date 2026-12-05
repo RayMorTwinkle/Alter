@@ -4,7 +4,7 @@ export { FeedbackError, pickQuestions, type FeedbackQuestion, type Issued as Iss
 export { Preferences, type FeedbackSettings } from "./feedback-settings.ts";
 export { approvalStats, choices, isApprovalDecision, parseApprovalDecision, type ApprovalDecision, answerUserPermission, Audit, Requests, type PermissionState } from "./broker.ts";
 export {
-  createCapabilityRegistry, permitsBorrow, demoManifests as manifests, toolActions, ToolLocations,
+  actionEffect, createCapabilityRegistry, permitsBorrow, demoManifests as manifests, toolActions, ToolLocations,
   type AlterPlugin, type Capability, type CapabilityRegistry, type ScheduleEvents, type Effect, type ExternalEvent, type WatchWhere, type WatchSource, type PluginHost,
 } from "./capabilities.ts";
 export { dataDirectory, gatewayConfig, loadRepoEnv, proactiveConfig } from "./config.ts";
@@ -31,7 +31,7 @@ export { validModelOverrides } from "./model-capabilities.ts";
 export { AllowedCapabilities, isCompactAtTokens, isApprovalMode, type ApprovalMode } from "./settings.ts";
 export { stats, type StatsRange } from "./stats.ts";
 export { subscribeHeartbeat, type HeartbeatEvent, type HeartbeatRun } from "./heartbeat-runs.ts";
-export { PluginConfigError, type PluginCheck, type PluginDescription, type PluginField, type PluginStatus, type PluginView } from "./plugin-settings.ts";
+export { PluginConfigError, type CatalogItem, type PluginCheck, type PluginDescription, type PluginField, type PluginStatus, type PluginView } from "./plugin-settings.ts";
 export { isHeartbeatSettings, type HeartbeatSettings } from "./settings.ts";
 export { taskWorkingDirectory } from "./task-workspace.ts";
 export { withAbortSignal } from "@earendil-works/chord/context";

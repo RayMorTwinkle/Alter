@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { WebSocket } from "ws";
-import { context, nodeCapability } from "@alter/core";
+import { Audit, context, nodeCapability } from "@alter/core";
 import type { Hello, HubMessage, NodeAdapterSummary, NodeMessage } from "@alter/node-protocol";
 import { expect, it, vi } from "vitest";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
@@ -12,19 +12,24 @@ import { cleanup, setup, stream } from "./web-fixture.ts";
 it("leases node tools through the Broker, parks writes until granted, and withdraws tools and pending RPCs on disconnect", async () => {
   vi.stubEnv("ALTER_ROLE", "user");
   cleanup.push(() => { vi.unstubAllEnvs(); });
-  let cap = "";
+  let cap = "", cli = "";
   const web = await setup(({ messages }, res) => {
     const last = messages.at(-1)!;
     if (last.role === "user") {
       if (last.content.endsWith("\nrent")) return toolCall(res, "enable_tool", { capability: cap });
       if (last.content.endsWith("\nread")) return toolCall(res, cap + "_read", {});
       if (last.content.endsWith("\nwrite")) return toolCall(res, cap + "_write", {});
+      if (last.content.endsWith("\nrent cli")) return toolCall(res, "enable_tool", { capability: cli });
+      if (last.content.endsWith("\ncli view")) return toolCall(res, cli + "_run", { args: ["pr", "view"] });
+      if (last.content.endsWith("\ncli comment")) return toolCall(res, cli + "_run", { args: ["pr", "comment"] });
+      if (last.content.endsWith("\ncli close")) return toolCall(res, cli + "_run", { args: ["pr", "close"] });
     }
     say(res, "ok");
   }, false, undefined, Date.now, (app, dir) => installedPlugins(app, dir));
   await web.login(); web.app.settings.set("off");
   const { id, token } = await (await web.post("/api/nodes", { name: "Laptop" })).json();
   cap = nodeCapability(id, "local");
+  cli = nodeCapability(id, "git");
   const path = "/api/nodes/" + id + "/adapters";
   expect((await web.read("/api/adapters")).status).toBe(403);
   expect(await (await web.read(path)).json()).toEqual({ online: false, adapters: [] });
@@ -49,10 +54,15 @@ it("leases node tools through the Broker, parks writes until granted, and withdr
     capabilityId: "calendar", effects: {}, tools: (["read", "write"] as const).map(effect => ({
       name: effect, description: "test", defaultEffect: effect, effect, inputSchema: { type: "object", properties: {} },
     })) };
+  const git: NodeAdapterSummary = { id: "git", name: "GitHub", kind: "cli", enabled: true, state: "ok",
+    capabilityId: "git", effects: {}, tools: [{ name: "run", description: "gh", defaultEffect: "write", effect: "write",
+      inputSchema: { type: "object", properties: { args: { type: "array", items: { type: "string" } } }, required: ["args"] } }] };
   send({ type: "hello", nodeId: "paired-device", name: "Device", platform: "linux", protocol: 1,
-    nodeVersion: "24", tasks: [], roots: [], harnesses: [], adapters: [adapter] } satisfies Hello);
+    nodeVersion: "24", ghVersion: "2.61.0", tasks: [], roots: [], harnesses: [], adapters: [adapter, git],
+    adapterCliEffects: { git: { effects: { read: [["pr", "view"]], irreversible: [["pr", "close"]] } } } } satisfies Hello);
   await feed.seen(e => e.event === "nodes" && e.data.some(n => n.id === id && n.online));
-  expect(await (await web.read(path)).json()).toMatchObject({ online: true, adapters: [{ capabilityId: cap }] });
+  expect(await (await web.read(path)).json()).toMatchObject({ online: true, adapters: [{ capabilityId: cap }, { capabilityId: cli }] });
+  expect(await (await web.read("/api/nodes")).json()).toMatchObject([{ id, ghVersion: "2.61.0" }]);
   expect(web.app.capabilities.toolActions.get(cap + "_write")).toEqual({ capability: cap, action: "write", effect: "write" });
   async function message(text: string) {
     await web.post("/api/messages", { text });
@@ -69,10 +79,25 @@ it("leases node tools through the Broker, parks writes until granted, and withdr
   await message("write");
   expect(calls.map(m => m.expectedEffect)).toEqual(["read", "write", "write"]);
   expect(await (await web.read("/api/settings/always-allowed")).json()).toEqual({ capabilities: [cap] });
+  await message("rent cli"); await message("cli view");
+  expect(calls.at(-1)).toMatchObject({ adapterId: "git", toolName: "run", expectedEffect: "read" });
+  await web.post("/api/messages", { text: "cli comment" });
+  await expect.poll(pending).toMatchObject({ tool: cli + "_run" });
+  await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
+  await web.app.main.waitForIdle(context);
+  expect(calls.at(-1)).toMatchObject({ adapterId: "git", toolName: "run", expectedEffect: "write" });
+  await web.post("/api/messages", { text: "cli close" });
+  await expect.poll(pending).toMatchObject({ tool: cli + "_run" });
+  expect(calls).toHaveLength(5);
+  const audit = await web.app.harness.snapshot(Audit, web.app.main.id, context);
+  expect(audit?.entries).toContainEqual(expect.objectContaining({ tool: cli + "_run", decision: "park", effect: "irreversible" }));
+  await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
+  await web.app.main.waitForIdle(context);
+  expect(calls.at(-1)).toMatchObject({ adapterId: "git", toolName: "run", expectedEffect: "irreversible" });
   hold = true;
   const interrupted = web.app.borrowSource("test", cap + "_read", {}, AbortSignal.timeout(5000)).catch(e => String(e));
   const mutation = web.post(path + "/local/refresh", {});
-  await expect.poll(() => managing && calls.length === 4).toBe(true);
+  await expect.poll(() => managing && calls.length === 7).toBe(true);
   ws.terminate();
   expect(await interrupted).toContain("Source borrow failed");
   const failed = await mutation;

@@ -10,6 +10,13 @@ export type PluginStatus = { state: "off" | "needs-config" | "connecting" | "ok"
 export type PluginView = PluginDescription & {
   enabled: boolean; values: Record<string, string | boolean | null | { set: boolean }>; status: PluginStatus;
 };
+export type CatalogItem = {
+  id: string; name: string; description?: string;
+  kind: "builtin" | "source" | "mcp" | "cli" | "http" | "community";
+  placement: { type: "brain" } | { type: "node"; nodeId: string; nodeName: string };
+  registers: { mainTools: number; taskTools: number; sources: number; channels: number };
+  enabled: boolean; state: "ok" | "needs-config" | "error" | "off" | "pending"; detail?: string;
+};
 
 /** A configuration error whose message is safe to display in settings. */
 export class PluginConfigError extends Error {}

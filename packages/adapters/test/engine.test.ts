@@ -8,7 +8,12 @@ it("validates credential templates and keeps GitHub preset tokens separate from 
   expect(() => definition("mcp", { transport: "http", url: "https://example.org", headers: { authorization: "literal" } })).toThrow(/placeholder/);
   const p = presetConfig("github", { auth: "token", token: "private-value" });
   expect(JSON.stringify(p.config)).not.toContain("private-value");
-  expect(p.config.headers.Authorization).toBe("Bearer {{secret:GITHUB_TOKEN}}");
+  expect(p).toMatchObject({ kind: "cli", id: "github", name: "GitHub",
+    config: { command: "gh", env: { GH_TOKEN: "{{secret:GITHUB_TOKEN}}" } }, secrets: { GITHUB_TOKEN: "private-value" } });
+  const local = presetConfig("github", { auth: "gh" });
+  expect(local.config).not.toHaveProperty("env");
+  expect(local).not.toHaveProperty("secrets");
+  expect(presetConfig("github", { auth: "gh", variant: "readonly" }).config).toHaveProperty("readOnly", true);
   expect(() => presetConfig("github", { auth: "gh", token: "unused" })).toThrow();
 });
 

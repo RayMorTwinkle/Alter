@@ -4,7 +4,7 @@ import type { Hello, HarnessId, NodeAdapterSummary, NodeAdapterToolSummary, Task
 
 export type { HarnessId, NativeSession, NodeAdapterSummary, NodeAdapterToolSummary } from "../../node-protocol/src/index.ts";
 export type NodeRunner = { node: string; harness: HarnessId; session?: string; reason?: string };
-export type Node = Pick<Hello, "name" | "roots" | "harnesses" | "cloud"> & {
+export type Node = Pick<Hello, "name" | "roots" | "harnesses" | "cloud" | "ghVersion" | "capabilities"> & {
   id: string; platform: Hello["platform"] | null; online: boolean; createdAt: number; lastSeen: number | null;
   adapters?: NodeAdapterSummary[];
 };
@@ -282,6 +282,7 @@ export type PluginView = PluginDescription & {
   enabled: boolean; values: Record<string, string | boolean | null | { set: boolean }>; status: PluginStatus;
 };
 export type PluginPatch = { enabled?: boolean; settings?: Record<string, string | boolean | null> };
+export type { CatalogItem } from "../../core/src/plugin-settings.ts";
 export type FeishuGuide = { permissionsJson: string; redirectUri: string; eventsMode: "long-connection"; steps: string[] };
 
 export type SourceItem = {

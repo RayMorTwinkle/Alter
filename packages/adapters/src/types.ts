@@ -1,9 +1,10 @@
-type Effect = "read" | "write" | "irreversible";
+import type { CliEffects, Effect } from "@alter/node-protocol";
 
 type Strings = Record<string, string>;
 export type McpConfig = ({ transport: "stdio"; command: string; args?: string[]; env?: Strings }
   | { transport: "http"; url: string; headers?: Strings }) & { readOnly?: boolean };
-export type CliConfig = { command: string; args?: string[]; env?: Strings; cwd?: string; help?: string; timeoutMs?: number };
+export type CliConfig = { command: string; args?: string[]; env?: Strings; cwd?: string; help?: string; timeoutMs?: number;
+  effects?: CliEffects; readOnly?: boolean };
 export type HttpConfig = { spec: string | Record<string, unknown>; baseUrl?: string; headers?: Strings };
 export type AdapterDefinition = { kind: "mcp"; config: McpConfig } | { kind: "cli"; config: CliConfig } | { kind: "http"; config: HttpConfig };
 export type AdapterEffect = Effect;
@@ -12,7 +13,7 @@ export type AdapterConfig = AdapterDefinition["config"];
 export type AdapterCreate = AdapterDefinition & { id: string; name: string; secrets?: Strings };
 export type AdapterPresetAuth = "gh" | "token";
 export type AdapterPresetVariant = "readonly" | "full";
-export type AdapterPreset = { id: string; name: string; description: string; authMethods: AdapterPresetAuth[]; variants: AdapterPresetVariant[] };
+export type AdapterPreset = { id: string; name: string; description: string; kind?: AdapterKind; authMethods: AdapterPresetAuth[]; variants: AdapterPresetVariant[] };
 export type AdapterPresetCreate = { auth: AdapterPresetAuth; token?: string; variant?: AdapterPresetVariant; id?: string; name?: string };
 export type AdapterPatch = { name?: string; enabled?: boolean; config?: AdapterConfig; effects?: Record<string, Effect>; secrets?: Strings };
 export type AdapterTool = { name: string; description: string; inputSchema: Record<string, unknown>; defaultEffect: Effect };
@@ -24,7 +25,10 @@ export type AdapterView = Omit<AdapterEntry, "kind" | "config" | "tools"> & Adap
 };
 
 export type Result = { output: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[]; isError: boolean };
-export type DiscoveredTool = AdapterTool & { call(args: Record<string, unknown>, signal: AbortSignal, cwd?: string): Promise<Result> };
+export type DiscoveredTool = AdapterTool & {
+  effectFor?(args: unknown): Effect;
+  call(args: Record<string, unknown>, signal: AbortSignal, cwd?: string): Promise<Result>;
+};
 export type Connection = { tools: DiscoveredTool[]; close?(): Promise<void> };
 export type Expand = (value: string) => Promise<string>;
 

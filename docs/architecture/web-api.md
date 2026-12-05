@@ -399,6 +399,7 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 | 方法 | 路径 | 响应 |
 |---|---|---|
 | GET | `/api/plugins` | `PluginView[]`，按 `id` 识别 |
+| GET | `/api/catalog` | `CatalogItem[]`，统一插件目录 |
 | PATCH | `/api/plugins/:id` | 提交 `{ enabled?, settings? }`，等待该插件重新初始化后返回完整 `PluginView` |
 | POST | `/api/plugins/:id/check` | 使用 JSON 请求头，重新检查并返回完整 `PluginView` |
 | GET | `/api/plugins/feishu/guide` | `{ permissionsJson, redirectUri, eventsMode: "long-connection", steps }`，权限 JSON 字符串可直接粘贴至开放平台 |
@@ -428,6 +429,22 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 - `watchSource` 提供盯梢鉴权和补拉，`agenda(days)` 提供巡检日程（只读首个可用插件），`scheduleEvents.get/subscribe` 提供事件定时任务的查询和订阅。兼容旧的 `calendarEvents` 声明。
 
 活跃盯梢保留原任务 ID 和拉取进度。来源插件重新配置后，下次补拉使用当前实例。停用期间拉取失败会记录 `pollError`，在观察期内重新启用且授权可用时，从上次成功拉取的位置继续。
+
+### 统一插件目录（#239）
+
+`GET /api/catalog` 采用现有网页会话鉴权，返回当前账号可见的内置插件、模板消息来源实例、Brain 转接器、在线节点的转接器和浏览器，以及社区插件。前端使用 `api.catalog()` 读取。详情和管理操作仍使用各类原有接口。
+
+```ts
+type CatalogItem = {
+  id: string; name: string; description?: string;
+  kind: "builtin" | "source" | "mcp" | "cli" | "http" | "community";
+  placement: { type: "brain" } | { type: "node"; nodeId: string; nodeName: string };
+  registers: { mainTools: number; taskTools: number; sources: number; channels: number };
+  enabled: boolean; state: "ok" | "needs-config" | "error" | "off" | "pending"; detail?: string;
+};
+```
+
+Brain 内置插件、转接器和社区插件使用 `/api/plugins` 中的标识符，消息来源使用 `SourceView.id`，节点转接器使用节点摘要中的 `capabilityId`，节点浏览器使用 `browser-<nodeId>`。尚未建立连接的转接器和待首次批准的社区插件显示为 `pending`。计数对应已注册的项目。模板来源分别计入各自条目，停用来源宿主时其条目随之显示为 `off`。目录响应省略配置和密钥。
 
 ## 模板消息来源（v1.16）
 
@@ -597,7 +614,8 @@ type Strings = Record<string, string>;
 type Definition =
   | { kind: "mcp"; config: { transport: "stdio"; command: string; args?: string[]; env?: Strings; readOnly?: boolean }
                          | { transport: "http"; url: string; headers?: Strings; readOnly?: boolean } }
-  | { kind: "cli"; config: { command: string; args?: string[]; env?: Strings; cwd?: string; help?: string; timeoutMs?: number } }
+  | { kind: "cli"; config: { command: string; args?: string[]; env?: Strings; cwd?: string; help?: string; timeoutMs?: number;
+                            effects?: { read?: string[][]; irreversible?: string[][] }; readOnly?: boolean } }
   | { kind: "http"; config: { spec: string | Record<string, unknown>; baseUrl?: string; headers?: Strings } };
 type AdapterView = Definition & {
   id: string; name: string; enabled: boolean; capabilityId: string;
@@ -609,8 +627,10 @@ type AdapterView = Definition & {
 
 `config` 和 `effects` 按字段整体替换。覆写表用 `tools[].name` 作键，省略某个键即可恢复该工具的默认效果。完整调用名为 `${capabilityId}_${name}`，最长 64 个字符。`secrets` 按名字增量更新，空字符串删除，名字支持字母、数字、短横线和下划线。参数、环境变量、标头或 URL 可以包含 `{{secret:NAME}}`。视图只提供配置模板和已设置的密钥名。
 
+`tools[].effect` 显示工具级覆写或默认值。配置了 CLI 参数规则的工具在具体调用时另行计算效果。
+
 - **MCP** 使用 stdio 或 Streamable HTTP。旧服务在 HTTP 协议协商失败时可回退至 SSE。分页发现工具并保留原始输入 schema，显式 `readOnlyHint: true` 默认为 `read`，其余为 `write`。断线自动重连。文本按换行拼接，图片透传，`isError` 进入工具结果。
-- **CLI** 提供 `run({args: string[], stdin?: string})`，默认 `write`。固定参数位于调用参数之前，缺少帮助文本时在固定参数后追加 `--help`。帮助最多 8000 字符。默认超时 120000 毫秒，可设为 1–600000 毫秒。返回 JSON 文本 `{code, signal, output}`，其中 `output` 是 stdout 与 stderr 的合并内容，最多 20000 字符；非零退出码标记为工具错误。
+- **CLI** 提供 `run({args: string[], stdin?: string})`。固定参数位于调用参数之前。`config.effects` 对调用参数做前缀匹配，跳过全局选项，优先匹配 `read`，其次匹配 `irreversible`，其余按 `write`。显式保存的转接器级 `effects.run` 优先，清除此项恢复按调用参数判断。工具说明先列出效果规则，再附最多 4000 字符的帮助。缺少自定义帮助时在固定参数后追加 `--help` 获取。默认超时 120000 毫秒，可设为 1–600000 毫秒。返回 JSON 文本 `{code, signal, output}`，其中 `output` 是 stdout 与 stderr 的合并内容，最多 20000 字符。非零退出码标记为工具错误。
 - **HTTP** 接受 OpenAPI 3 JSON 文档 URL、JSON 对象或内联 JSON 字符串。默认用首个 server URL，远程文档的相对 URL 按文档地址解析。配置的 headers 用于获取文档和执行调用。工具参数平铺 path、query、header 参数，JSON 请求体放在 `body`，同名参数用位置前缀区分。支持文档内引用。GET 和 HEAD 默认 `read`，其余默认 `write`。工具返回 JSON 文本 `{status, body}`，正文保留为字符串，最多 20000 字符；HTTP 错误保留状态码和正文。
 
 通用插件列表 `GET /api/plugins` 同时展示转接器。连接状态和启停变化也更新现有 `plugins` SSE。转接器管理页可通过 `GET /api/adapters` 重新读取快照。
@@ -648,19 +668,16 @@ type AdapterView = Definition & {
 
 | 方法与路径 | 请求体 | 成功响应 |
 |---|---|---|
-| `GET /api/adapters/presets` | — | `200 AdapterPreset[]`，每项包含 `id`、`name`、`description`、`authMethods` 和 `variants` |
+| `GET /api/adapters/presets` | — | `200 AdapterPreset[]`，每项包含 `id`、`name`、`description`、`authMethods` 和 `variants`，可附 `kind` |
 | `POST /api/adapters/presets/:id` | `{ auth, token?, variant?, id?, name? }` | `201 AdapterView`，保存配置并立即尝试连接 |
 
 路径中的 `id` 标识预设，目前为 `github`。请求体中的 `id` 和 `name` 标识新建的转接器，默认分别为 `github` 和 `GitHub`。网页通过 `api.adapterPresets()` 列出选项，通过 `api.createAdapterFromPreset("github", { auth: "gh" })` 使用本机登录。两个接口均需登录。创建沿用普通转接器的校验和冲突处理，预设不存在返回 404。
 
-| `variant` | MCP URL | 发现工具时的默认效果 |
-|---|---|---|
-| `readonly`（默认） | `https://api.githubcopilot.com/mcp/readonly` | 配置设置 `readOnly: true`，所有工具默认为 `read` |
-| `full` | `https://api.githubcopilot.com/mcp/` | 仅 `readOnlyHint: true` 默认为 `read`，其余为 `write` |
+新建预设以 `kind: "cli"` 和 `command: "gh"` 在 Brain 或节点注册一个 `run` 工具。访问位置需要安装 GitHub CLI。`variant` 默认是 `full`，选用 `readonly` 时，执行由 `config.readOnly` 限制为配置中的只读调用。已保存的 GitHub MCP 转接器继续使用原配置和 `{{gh-token}}` 展开机制。
 
-`auth: "token"` 要求提供非空 `token`，服务端将其存为该转接器的加密密钥 `GITHUB_TOKEN`。视图中的 Authorization 为 `Bearer {{secret:GITHUB_TOKEN}}`。`auth: "gh"` 使用 `Bearer {{gh-token}}`。服务端每次连接、刷新或重连时按需执行一次 `gh auth token`，超时 10 秒，凭据只保存在本次连接的内存中。获取失败时返回已创建的转接器，`status.state` 为 `error`，`status.detail` 为「本机 gh 未登录或不可用，请运行 gh auth login」。
+`auth: "gh"` 使用运行位置已登录的 GitHub CLI。`auth: "token"` 要求提供非空 token，由现有加密密钥存储保存为 `GITHUB_TOKEN`，通过 `env.GH_TOKEN: "{{secret:GITHUB_TOKEN}}"` 注入子进程。
 
-手动配置也可在固定参数、环境变量、请求头和 URL 中使用 `{{gh-token}}`。MCP 的 `config.readOnly` 只设置默认工具效果，显式的逐工具 `effects` 覆写始终优先。GitHub 只读预设通过所选远程端点限制工具集。
+`gh api` 支持显式指定 GET，省略方法且未提供请求数据时默认视为只读。指定其他方法，或省略方法但用 `--field`、`--raw-field` 或 `--input` 隐式发起 POST 时，按写入处理。一次授权的十分钟复用范围以该次批准的效果为上限。租约和长期能力授权仍覆盖该能力的所有效果档位。参见 [GitHub CLI 的 API 命令](https://cli.github.com/manual/gh_api)。
 
 ## v1.28 我的电脑（#149）
 
@@ -677,7 +694,7 @@ type AdapterView = Definition & {
 
 离线派单在 `/api/state`、SSE tasks 和 `task_status` 中显示为 `queued`。节点任务的 transcript 包含正文、思考、工具调用、工具结果及状态。报告沿用 Ledger 和主会话的报告唤醒；`interrupted` 表示中断。节点审批能力名为 `node:<harness>`。断线期间仍可处理审批，节点重连后收到已有决定。
 
-`runner.node` 保存配对记录 ID，`runner.harness` 保存实际选定的代理。新派发的节点任务在 `runner.reason` 写入选择理由。支持能力上报的在线电脑可在 `GET /api/nodes` 和 `nodes` SSE 事件的 `capabilities` 中标出，例如 `["browser"]`。
+`runner.node` 保存配对记录 ID，`runner.harness` 保存实际选定的代理。新派发的节点任务在 `runner.reason` 写入选择理由。支持能力上报的在线电脑可在 `GET /api/nodes` 和 `nodes` SSE 事件的 `capabilities` 中标出，例如 `["browser"]`。节点成功探测 GitHub CLI 时，节点资料中的 `ghVersion` 记录最近上报的版本。
 
 WebSocket 消息结构以 `packages/node-protocol/src/index.ts` 为准。任务开始消息只携带 brief 和执行参数，需要节点读取的背景须写入 brief；接续任务使用上次的原生会话 ID。
 

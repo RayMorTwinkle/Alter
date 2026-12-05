@@ -36,14 +36,13 @@ export function nodeAdapters(dir: string) {
   async function call(m: ToolCall, signal: AbortSignal): Promise<ToolResult> {
     const base = { type: "tool.result" as const, callId: m.callId };
     try {
-      const tool = list().find(a => a.id === m.adapterId)?.tools.find(t => t.name === m.toolName);
-      if (!tool || (m.expectedEffect && tool.effect !== m.expectedEffect)) throw new AdapterError(409, "Adapter tool changed");
-      const result = await engine.call(m.adapterId, m.toolName, m.args, signal);
+      const result = await engine.call(m.adapterId, m.toolName, m.args, signal, m.expectedEffect);
       return { ...base, ok: true, content: result.output.flatMap(p => p.type === "text" ? [p.text] : []).join("\n"), isError: result.isError };
     } catch (error) {
       return { ...base, ok: false, error: error instanceof AdapterError ? error.message : "Node adapter call failed" };
     }
   }
   async function setEffect(id: string, tool: string, effect: string) { return summary(await engine.setEffect(id, tool, effect)); }
-  return { setEffect, start: engine.start, close: engine.close, subscribe: engine.subscribe, list, manage, managementResult, call };
+  const inventory = () => ({ adapters: list(), adapterCliEffects: engine.cliEffects() });
+  return { setEffect, start: engine.start, close: engine.close, subscribe: engine.subscribe, list, inventory, manage, managementResult, call };
 }

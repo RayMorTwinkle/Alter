@@ -20,6 +20,9 @@ importers:
 
   packages/adapters:
     dependencies:
+      '@alter/node-protocol':
+        specifier: workspace:*
+        version: link:../node-protocol
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(zod@4.6.7)

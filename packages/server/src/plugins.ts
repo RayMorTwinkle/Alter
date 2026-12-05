@@ -10,7 +10,10 @@ import { externalPlugins } from "./ext-plugins.ts";
 import { openSecrets } from "./secrets.ts";
 import { createPluginManager, type PluginDefinition, type PluginManager } from "./plugin-manager.ts";
 
-export type WebPluginManager = PluginManager & { ext?: ReturnType<typeof externalPlugins>; adapters?: ReturnType<typeof openAdapters> };
+export type WebPluginManager = PluginManager & {
+  builtin?: PluginManager["list"]; sources?: ReturnType<typeof openSources>;
+  ext?: ReturnType<typeof externalPlugins>; adapters?: ReturnType<typeof openAdapters>;
+};
 
 export function installedPlugins(app: AlterApp, dataDir: string, env = process.env, options: Parameters<typeof openSources>[2] = {}) {
   const { restricted, allowsPlugin } = hostPolicy(env);
@@ -27,7 +30,7 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
   const manager = createPluginManager(app, dataDir, definitions.filter(def => allowsPlugin(def.description.id)), env, secrets);
   const ext = restricted ? undefined : externalPlugins(app, dataDir, secrets);
   const adapters = restricted ? undefined : openAdapters(app, dataDir, secrets);
-  return { ...manager, sources, ext, adapters,
+  return { ...manager, builtin: manager.list, sources, ext, adapters,
     subscribe(fn: () => void) {
       const offManager = manager.subscribe(fn), offAdapters = adapters?.subscribe(fn);
       const offSources = sources.subscribe(namesChanged => { if (namesChanged) fn(); });

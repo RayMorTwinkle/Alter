@@ -3,7 +3,7 @@ import type { Server, IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { posix, win32 } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
-import { connectPath, protocolVersion, type HubMessage, type NodeMessage } from "@alter/node-protocol";
+import { connectPath, protocolVersion, validCliEffects, type HubMessage, type NodeMessage } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
 
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -12,10 +12,15 @@ const absolute = (v: unknown): v is string => string(v) && !v.includes("\0") && 
 const id = (v: unknown): v is string => string(v) && !!v && v.length <= 256;
 const integer = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const oneOf = (v: unknown, ...choices: string[]) => string(v) && choices.includes(v);
+const validAdapterCliEffects = (value: unknown) => value === undefined || record(value) &&
+  Object.entries(value).every(([name, rules]) => /^[a-z0-9-]{1,48}$/.test(name) && record(rules) &&
+    Object.keys(rules).every(key => key === "effects" || key === "ghApi") && validCliEffects(rules.effects) &&
+    (rules.ghApi === undefined || rules.ghApi === true));
 
 function valid(m: unknown): m is NodeMessage {
   if (!record(m)) return false;
   if (m.type === "hello") return m.protocol === protocolVersion && id(m.nodeId) && id(m.name) && (m.adapters === undefined || validAdapters(m.adapters)) &&
+    validAdapterCliEffects(m.adapterCliEffects) && (m.ghVersion === undefined || id(m.ghVersion)) &&
     (m.cloud === undefined || typeof m.cloud === "boolean") &&
     (m.capabilities === undefined || Array.isArray(m.capabilities) && m.capabilities.length <= 128 && m.capabilities.every(id)) &&
     oneOf(m.platform, "darwin", "linux", "win32") && string(m.nodeVersion) &&
@@ -28,7 +33,7 @@ function valid(m: unknown): m is NodeMessage {
     (m.error === undefined || string(m.error)) && Array.isArray(m.sessions) && m.sessions.every(s =>
       record(s) && id(s.sessionId) && string(s.cwd) && (s.title === undefined || string(s.title)) &&
       (s.updatedAt === undefined || integer(s.updatedAt)));
-  if (m.type === "adapters.state") return validAdapters(m.adapters);
+  if (m.type === "adapters.state") return validAdapters(m.adapters) && validAdapterCliEffects(m.adapterCliEffects);
   if (m.type === "adapters.manage.result") return id(m.requestId) && typeof m.ok === "boolean" &&
     (m.status === undefined || integer(m.status)) && (m.error === undefined || string(m.error));
   if (m.type === "tool.result") return id(m.callId) && typeof m.ok === "boolean" && (m.content === undefined || string(m.content)) &&

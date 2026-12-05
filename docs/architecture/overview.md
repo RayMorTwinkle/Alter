@@ -59,6 +59,8 @@ flowchart TB
 
 能力声明用 `runsOn` 指定执行位置，默认为 `server`，也可用 `node` 或 `both`。目录记录 Brain 是否可用以及在线节点 ID，主会话提示显示对应电脑名称。每种能力沿用一套工具和原有租约，节点上下线更新可用位置。已启用的能力没有执行位置时，调用返回明确错误。节点转接器仍按其各自的配置注册和收回工具。
 
+插件按 Brain 或节点的运行位置展示，并列出已注册的主会话工具、任务工具、消息来源和渠道。网页通过 [统一插件目录](web-api.md#统一插件目录239) 读取这些信息。CLI 转接器对每个命令注册一个工具，Broker 可以按实参中的子命令判断效果，逐工具覆写优先。GitHub 新预设使用运行位置的 `gh`。参见 [ADR-0035](../adr/0035-plugins-by-placement-and-registration.md)。
+
 `dispatch_task` 省略 `runner` 时在 Brain 执行 Alter 任务，传 `runner: {}` 时自动选择节点和代理。浏览器通过同一套工具访问本机或在线节点，Broker 在 Brain 审批，批准的调用绑定到选定位置。参见[节点协议](node-protocol.md)。
 
 ## 部署形态

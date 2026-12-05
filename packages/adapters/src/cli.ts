@@ -1,6 +1,11 @@
 import { spawn } from "node:child_process";
+import { cliEffectFor, type CliEffectRules } from "@alter/node-protocol";
 import { reply } from "./types.ts";
 import { expandMap, type CliConfig, type Connection, type Expand } from "./types.ts";
+
+export function cliRules({ command, args, effects }: CliConfig): CliEffectRules | undefined {
+  return effects && { effects, ...(!args?.length && /(?:^|[\\/])gh(?:\.exe)?$/i.test(command) && { ghApi: true as const }) };
+}
 
 export async function discoverCli(config: CliConfig, name: string, expand: Expand, lifetime: AbortSignal): Promise<Connection> {
   const prefix = await Promise.all((config.args ?? []).map(expand));
@@ -31,12 +36,18 @@ export async function discoverCli(config: CliConfig, name: string, expand: Expan
       });
     });
   }
-  const help = config.help?.trim() || (await run(["--help"], undefined, lifetime, 8000)).output;
-  return { tools: [{ name: "run", defaultEffect: "write", description: [name, help.slice(0, 8000)].filter(Boolean).join("\n"),
+  const rules = cliRules(config);
+  const effectFor = rules && ((input: unknown) => cliEffectFor(rules, input));
+  const list = (prefixes?: string[][]) => prefixes?.map(prefix => prefix.join(" ")).join("、") || "无";
+  const summary = rules && `只读：${list(rules.effects.read)}；不可撤销需审批：${list(rules.effects.irreversible)}；其余按写入处理`;
+  const help = config.help?.trim() || (await run(["--help"], undefined, lifetime, 4000)).output;
+  return { tools: [{ name: "run", defaultEffect: "write", effectFor,
+    description: [name, summary, config.readOnly && "仅执行只读子命令", help.slice(0, 4000)].filter(Boolean).join("\n"),
     inputSchema: { type: "object", properties: { args: { type: "array", items: { type: "string" } }, stdin: { type: "string" } },
       required: ["args"], additionalProperties: false },
     async call({ args, stdin }, signal, cwd) {
       if (!Array.isArray(args) || !args.every(v => typeof v === "string") || (stdin !== undefined && typeof stdin !== "string")) throw new Error("Invalid CLI arguments");
+      if (config.readOnly && effectFor?.({ args }) !== "read") throw new Error("CLI adapter only allows read operations");
       const result = await run(args, stdin, signal, 20_000, cwd);
       return reply(JSON.stringify(result), result.code !== 0);
     },

@@ -104,7 +104,7 @@ it("collects CLI help, preserves argv and stdin, bounds output, reports exit cod
   const input = { id: "node", name: "Node", kind: "cli", config, secrets: { PREFIX: "prefix-value-37" } };
   const adapter = await (await web.post(root, input)).json();
   expect(adapter.tools[0]).toMatchObject({ name: "run", effect: "write", defaultEffect: "write" });
-  expect(adapter.tools[0].description).toBe("Node\nusage:" + "h".repeat(7994));
+  expect(adapter.tools[0].description).toBe("Node\nusage:" + "h".repeat(3994));
   const args = ["a b", "; echo words", "$(date)", '"quotes"'];
   const run = await web.call("cli-node", "run", { args, stdin: "input\n" });
   expect(run.isError).toBe(true);
@@ -263,15 +263,18 @@ async function localGithubMcp() {
   return received;
 }
 
-it("lists presets and creates a readonly GitHub adapter with an encrypted token", async () => {
-  const received = await localGithubMcp();
+it("creates one gh tool, injects encrypted tokens and applies overrides before subcommand policy", async () => {
   const web = await fixture();
+  cleanup.push(() => { vi.unstubAllEnvs(); });
+  writeFileSync(join(web.dir, "gh"), '#!/bin/sh\nif [ "$1" = --help ]; then echo "fixture gh help"; else echo "${GH_TOKEN:-fixture-local-login}"; fi\n', { mode: 0o700 });
+  vi.stubEnv("PATH", web.dir);
+  vi.stubEnv("GH_TOKEN", undefined);
   const presets = root + "/presets", path = presets + "/github";
   expect((await web.read(presets)).status).toBe(401);
   expect((await web.post(path, { auth: "gh" })).status).toBe(401);
   await web.login();
   expect(await (await web.read(presets)).json()).toMatchObject([{ id: "github", name: "GitHub", description: expect.any(String),
-    authMethods: ["gh", "token"], variants: ["readonly", "full"] }]);
+    kind: "cli", authMethods: ["gh", "token"], variants: ["full", "readonly"] }]);
   expect((await web.post(presets + "/unknown", {})).status).toBe(404);
   for (const input of [{}, { auth: "token", token: " " }, { auth: "gh", variant: "typo" }, { auth: "gh", token: "unused" }]) {
     expect((await web.post(path, input)).status).toBe(400);
@@ -280,34 +283,39 @@ it("lists presets and creates a readonly GitHub adapter with an encrypted token"
   const response = await web.post(path, { auth: "token", token });
   expect(response.status).toBe(201);
   const adapter: AdapterView = await response.json();
-  expect(adapter).toMatchObject({ id: "github", name: "GitHub", kind: "mcp", secretNames: ["GITHUB_TOKEN"], status: { state: "ok" },
-    config: { transport: "http", readOnly: true, url: "https://api.githubcopilot.com/mcp/readonly", headers: { Authorization: "Bearer {{secret:GITHUB_TOKEN}}" } } });
-  expect(adapter.tools.map(t => [t.name, t.defaultEffect, t.effect])).toEqual([
-    ["lookup", "read", "read"], ["unmarked", "read", "read"], ["explicit", "read", "read"],
-  ]);
-  expect(web.app.capabilities.toolActions.get("mcp-github_unmarked")?.effect).toBe("read");
-  expect(received).toContainEqual({ path: "/mcp/readonly", authorization: "Bearer " + token });
-  expect(await web.call("mcp-github", "lookup")).toMatchObject({ text: "Bearer [redacted]" });
+  expect(adapter).toMatchObject({ id: "github", name: "GitHub", kind: "cli", secretNames: ["GITHUB_TOKEN"], status: { state: "ok" },
+    config: { command: "gh", env: { GH_TOKEN: "{{secret:GITHUB_TOKEN}}" } },
+    tools: [{ name: "run", defaultEffect: "write", description: expect.stringMatching(/只读：pr view.*不可撤销需审批：pr merge.*\nfixture gh help/) }] });
+  const tool = "cli-github_run", signal = AbortSignal.timeout(5000);
+  const borrow = (...args: string[]) => web.app.borrowSource("test", tool, { args }, signal);
+  expect(await borrow("pr", "view", "7")).toContain("[redacted]");
+  await expect(borrow("pr", "close", "7")).rejects.toThrow("Source borrow failed or was denied");
+  await expect(borrow("pr", "comment", "7")).rejects.toThrow("Source borrow failed or was denied");
+  // An explicit override equal to the fallback still wins over dynamic reads.
+  expect((await web.change("PATCH", "/github", { effects: { run: "write" } })).status).toBe(200);
+  await expect(borrow("pr", "view", "7")).rejects.toThrow("Source borrow failed or was denied");
+  expect((await web.change("PATCH", "/github", { effects: {} })).status).toBe(200);
+  expect(await borrow("pr", "view", "7")).toContain("[redacted]");
   expect(JSON.stringify(adapter)).not.toContain(token);
   expect(readFileSync(join(web.dir, "adapters.json"), "utf8")).not.toContain(token);
   expect(readFileSync(join(web.dir, "secrets.json"), "utf8")).not.toContain(token);
   expect(openSecrets(web.dir).get("adapter:github:GITHUB_TOKEN")).toBe(token);
   expect((await web.post(path, { auth: "gh" })).status).toBe(409);
-  const reflected = await (await web.change("PATCH", "/github", { config: { ...adapter.config,
-    url: "https://api.githubcopilot.com/echo-schema" } })).json();
-  expect(reflected.status).toEqual({ state: "error", detail: "Discovered tool metadata contains a configured secret" });
-  expect(JSON.stringify(reflected)).not.toContain(token);
-  expect(readFileSync(join(web.dir, "adapters.json"), "utf8")).not.toContain(token);
+  expect(await (await web.post(path, { auth: "gh", id: "github-local", variant: "readonly" })).json()).toMatchObject({
+    config: { command: "gh", readOnly: true }, secretNames: [], status: { state: "ok" } });
+  expect(await web.call("cli-github-local", "run", { args: ["pr", "view"] })).toMatchObject({ text: expect.stringContaining("fixture-local-login") });
+  expect(await web.call("cli-github-local", "run", { args: ["pr", "merge"] })).toMatchObject({ isError: true, text: "CLI adapter only allows read operations" });
 });
 
-it("reports gh login failure and obtains fresh credentials on reconnect and refresh", async () => {
+it("keeps legacy GitHub MCP configuration and refreshes its gh-backed credentials", async () => {
   const received = await localGithubMcp();
   cleanup.push(() => { vi.unstubAllEnvs(); });
   const web = await fixture(); await web.login();
   const gh = join(web.dir, "gh");
   writeFileSync(gh, '#!/bin/sh\necho private-diagnostic >&2\nexit 1\n', { mode: 0o700 });
   vi.stubEnv("PATH", web.dir);
-  const response = await web.post(root + "/presets/github", { auth: "gh", variant: "full", id: "github-work", name: "Work" });
+  const config = { transport: "http", url: "https://api.githubcopilot.com/mcp/", headers: { Authorization: "Bearer {{gh-token}}" } };
+  const response = await web.post(root, { kind: "mcp", id: "github-work", name: "Work", config });
   expect(response.status).toBe(201);
   expect(await response.json()).toMatchObject({ id: "github-work", name: "Work", secretNames: [], config: { url: "https://api.githubcopilot.com/mcp/",
     headers: { Authorization: "Bearer {{gh-token}}" } }, status: { state: "error", detail: "本机 gh 未登录或不可用，请运行 gh auth login" } });
@@ -326,6 +334,14 @@ it("reports gh login failure and obtains fresh credentials on reconnect and refr
   expect(JSON.stringify(refreshed)).not.toContain("fixture-gh-");
   expect(readFileSync(join(web.dir, "adapters.json"), "utf8")).not.toContain("fixture-gh-");
   expect(openSecrets(web.dir).names("adapter:github-work:")).toEqual([]);
+  const reflected = await (await web.change("PATCH", "/github-work", { config: { ...config,
+    url: "https://api.githubcopilot.com/echo-schema" } })).json();
+  expect(reflected.status).toEqual({ state: "error", detail: "Discovered tool metadata contains a configured secret" });
+  expect(JSON.stringify(reflected)).not.toContain("fixture-gh-");
+  expect((await web.change("PATCH", "/github-work", { config })).status).toBe(200);
+  await web.close();
+  const reopened = await web.reopen(); await reopened.login();
+  expect(await (await reopened.read(root)).json()).toMatchObject([{ id: "github-work", kind: "mcp", config, status: { state: "ok" } }]);
 }, 10_000);
 
 it("shares one gh lookup across configured arguments, environment, headers and URL during discovery", async () => {
