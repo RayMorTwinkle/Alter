@@ -1,4 +1,4 @@
-import { Bell, Binoculars, Desktop, GearSix, Brain, CalendarBlank, ChatCircle, ListChecks, Notebook, SealCheck, SignOut, UserCircle, Laptop } from "@phosphor-icons/react";
+import { Bell, Binoculars, Desktop, GearSix, Brain, CalendarBlank, ChatCircle, List, ListChecks, Notebook, PuzzlePiece, SealCheck, ShieldCheck, SidebarSimple, SignOut, UserCircle } from "@phosphor-icons/react";
 import { useCallback, useEffect, useReducer, useState } from "react";
 import { api, connect, gatewayApi, Unauthorized } from "./api.ts";
 import { AgendaPanel } from "./components/Agenda.tsx";
@@ -6,24 +6,25 @@ import { Chat } from "./components/Chat.tsx";
 import { Login } from "./components/Login.tsx";
 import { GatewayLogin } from "./components/GatewayLogin.tsx";
 import { AccountSheet } from "./components/Account.tsx";
-import { LocalPage, Onboarding } from "./components/LocalNode.tsx";
+import { Onboarding } from "./components/LocalNode.tsx";
 import { desktop } from "./desktop.ts";
-import { NodesSheet } from "./components/Nodes.tsx";
+import { ComputersPage } from "./components/Nodes.tsx";
+import { AdminPanel } from "./components/Admin.tsx";
 import { MemoryPanel } from "./components/Memory.tsx";
 import { ApprovalsPanel, LedgerPanel, TasksPanel } from "./components/Panels.tsx";
 import { NotificationsSheet, PageMode, TaskSheet } from "./components/Sheets.tsx";
 import { clock } from "./format.ts";
-import { SettingsSheet, type ConsoleTab } from "./components/Settings.tsx";
+import { CapabilitiesPage, SettingsPage, type SettingsSection } from "./components/Settings.tsx";
 import { I18n, useT } from "./i18n.tsx";
-import { initialState, reduce, userPending } from "./store.ts";
-import type { ApprovalDecision, FeishuPairing, GatewayUser, HeartbeatView } from "./types.ts";
+import { initialState, reduce, userPending, type Action } from "./store.ts";
+import type { ApprovalDecision, GatewayUser, HeartbeatView, HistoryKind } from "./types.ts";
 import { defaultLocale, strings, type Locale } from "./strings.ts";
 
 // "gateway-out" means a multi-user gateway sits in front and wants a username; "out" is the single-owner password page.
 type Auth = "checking" | "out" | "gateway-out" | "in";
 type Tab = "chat" | "tasks" | "approvals" | "agenda" | "memory" | "ledger";
-// Main-column views reached from the sidebar on wide screens and in the Mac app.
-type View = "chat" | "local" | "nodes";
+// Main-column views reached from the navigation; the right side panel belongs to the chat view.
+type View = "chat" | "computers" | "capabilities" | "settings" | "admin" | "account";
 
 export function App() {
   const [locale, setLocale] = useState<Locale>(defaultLocale);
@@ -68,16 +69,17 @@ function Workspace({ user, onSignedOut, onToggleLocale }: { user: GatewayUser | 
   const [state, dispatch] = useReducer(reduce, initialState);
   const [tab, setTab] = useState<Tab>("chat");
   const [side, setSide] = useState<Exclude<Tab, "chat">>("tasks");
+  const [sideOpen, setSideOpen] = useState(() => { try { return localStorage.getItem("alter.side") !== "closed"; } catch { return true; } });
+  const [navOpen, setNavOpen] = useState(false);
   const [openTask, setOpenTask] = useState<string | null>(null);
-  const [showNodes, setShowNodes] = useState(false);
-  const [showAccount, setShowAccount] = useState(false);
   const [view, setView] = useState<View>("chat");
-  useEffect(() => desktop?.onNavigate?.(setView), []);
+  const [section, setSection] = useState<SettingsSection>("models");
+  useEffect(() => desktop?.onNavigate?.(next => setView(next === "local" || next === "nodes" ? "computers" : next)), []);
+  useEffect(() => { try { localStorage.setItem("alter.side", sideOpen ? "open" : "closed"); } catch { /* storage unavailable */ } }, [sideOpen]);
   const nodeInfo = {
-    total: state.nodes?.length ?? 1,
+    total: state.nodes?.length ?? 0,
     online: state.nodes?.filter(n => n.online).length ?? 0,
   };
-  const [consoleTab, setConsoleTab] = useState<ConsoleTab | null>(null);
   const awaiting = state.extPlugins.find(p => p.pending);
   const [heartbeat, setHeartbeat] = useState<HeartbeatView | null>(null);
   const [heartbeatTick, setHeartbeatTick] = useState(0);
@@ -86,26 +88,9 @@ function Workspace({ user, onSignedOut, onToggleLocale }: { user: GatewayUser | 
 
   useEffect(() => connect(dispatch, onSignedOut), [onSignedOut]);
   useEffect(() => {
-    if (!showNodes && state.nodes === null) api.nodes().then(nodes => dispatch({ type: "nodes", nodes }), () => {});
-  }, [showNodes, state.nodes]);
+    if (state.nodes === null) api.nodes().then(nodes => dispatch({ type: "nodes", nodes }), () => {});
+  }, [state.nodes]);
   useEffect(() => { api.heartbeat().then(setHeartbeat, () => setHeartbeat(null)); }, [state.heartbeatTick, heartbeatTick]);
-
-  // The code rotates every 10 minutes until the owner pairs; a 404 means Feishu is not configured.
-  // Connecting the account leaves the page for Feishu and returns to "/", which refetches.
-  const [feishu, setFeishu] = useState<FeishuPairing | null>(null);
-  const [feishuTick, setFeishuTick] = useState(0);
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = () => api.feishu().then(status => {
-      setFeishu(status);
-      if (!status.paired) timer = setTimeout(poll, 15_000);
-    }, () => setFeishu(null));
-    void poll();
-    return () => clearTimeout(timer);
-  }, [feishuTick]);
-  const onDisconnectFeishu = () => {
-    if (confirm(t.feishuDisconnectConfirm)) void guard(() => api.disconnectFeishu()).then(() => setFeishuTick(n => n + 1), () => {});
-  };
 
   const waiting = userPending(state).length;
   useEffect(() => {
@@ -136,17 +121,30 @@ function Workspace({ user, onSignedOut, onToggleLocale }: { user: GatewayUser | 
     for (const item of unread) void api.updateNotification(item.id, { status: "read" }).catch(() => {});
   };
   const onFeedback = (id: string, feedback: "useful" | "useless") => void guard(() => api.updateNotification(id, { feedback })).catch(() => {});
+  const go = (next: View, settingsSection?: SettingsSection) => {
+    setView(next);
+    setTab("chat");
+    setNavOpen(false);
+    if (settingsSection) setSection(settingsSection);
+  };
 
+  const older = (kind: HistoryKind) => {
+    const cursor = state.more?.[kind];
+    return cursor ? () => guard(async () => {
+      const page = await api.history(kind, cursor);
+      dispatch({ type: "older", kind, items: page.items, more: page.more } as Action);
+    }).catch(() => {}) : undefined;
+  };
   const panels = {
     tasks: <TasksPanel tasks={state.tasks} leases={state.leases} watches={state.watches ?? []} onOpen={setOpenTask}
-      onCancelWatch={id => void guard(() => api.cancelWatch(id)).catch(() => {})} />,
+      onCancelWatch={id => void guard(() => api.cancelWatch(id)).catch(() => {})} onOlder={older("tasks")} />,
     approvals: <ApprovalsPanel pending={state.pending} onAnswer={onAnswer} />,
     agenda: state.agenda && <AgendaPanel agenda={state.agenda} schedules={state.schedules ?? []}
       onPause={(id, paused) => void guard(() => api.pauseSchedule(id, paused)).catch(() => {})}
       onDelete={id => void guard(() => api.deleteSchedule(id)).catch(() => {})} />,
     memory: <MemoryPanel view={state.memory}
       onUpdate={(id, patch) => guard(() => api.updateMemory(id, patch))} onDelete={id => guard(() => api.deleteMemory(id))} />,
-    ledger: <LedgerPanel ledger={state.ledger} onOpen={setOpenTask} />,
+    ledger: <LedgerPanel ledger={state.ledger} onOpen={setOpenTask} onOlder={older("ledger")} />,
   };
   const tabs: { id: Tab; label: string; icon: typeof ChatCircle; count?: number }[] = [
     { id: "chat", label: t.conversation, icon: ChatCircle },
@@ -162,144 +160,115 @@ function Workspace({ user, onSignedOut, onToggleLocale }: { user: GatewayUser | 
       <i /><span className="status-text">{state.connection === "lost" ? t.offline : state.busy ? t.thinking : t.idle}</span>
     </span>
   );
-  const nextHeartbeat = heartbeat?.enabled && (heartbeat.nextAt || heartbeat.report?.paused) ? (
-    <button className="next-heartbeat" onClick={() => setConsoleTab("proactive")} title={t.heartbeat.title}>
-      <Binoculars /><span className="label">{t.heartbeat.next}</span> {heartbeat.nextAt ? clock(heartbeat.nextAt) : t.heartbeat.paused}
+  // Patrol belongs with what the Brain is doing, so it heads the side panel rather than the navigation.
+  const patrol = heartbeat?.enabled && (heartbeat.nextAt || heartbeat.report?.paused) ? (
+    <button className="next-heartbeat" onClick={() => go("settings", "proactive")} title={t.heartbeat.title}>
+      <Binoculars />{heartbeat.nextAt ? t.shell.nextPatrol(clock(heartbeat.nextAt)) : t.shell.patrolPaused}
     </button>
   ) : null;
-  const feishuState = <>
-    {feishu && !feishu.paired && (
-      <span className="pair-code" title={t.feishuPairHint}>
-        <span className="pair-label">{t.feishuPair}</span>
-        <b>{feishu.code.slice(0, 3)} {feishu.code.slice(3)}</b>
-      </span>
-    )}
-    {feishu?.paired && !feishu.account.connected && (
-      <a className="text-btn" href="/api/feishu/oauth/start" title={t.feishuConnectHint}>{t.feishuConnect}</a>
-    )}
-    {feishu?.paired && feishu.account.connected && (
-      <button className="pair-code" onClick={onDisconnectFeishu} title={t.feishuDisconnect}>
-        <span className="pair-label">{t.viaFeishu}</span><b>{feishu.account.name ?? t.feishuConnected}</b>
-      </button>
-    )}
-  </>;
-  const go = (next: View) => { setView(next); setTab("chat"); };
 
   return (
-    <div className={`app tab-${tab} view-${view}`}>
+    <div className={`app tab-${tab} view-${view}${sideOpen ? "" : " side-closed"}${navOpen ? " nav-open" : ""}`}>
       <nav className="nav" aria-label="Alter">
         <div className="nav-head">
           <span className="wordmark">Alter</span>
           {status}
         </div>
         <div className="nav-items">
-          <NavItem icon={ChatCircle} label={t.conversation} active={view === "chat"} onClick={() => go("chat")}
+          <NavItem icon={ChatCircle} label={t.shell.chat} active={view === "chat"} onClick={() => go("chat")}
             count={waiting || undefined} alert={waiting > 0} />
-          {desktop && <NavItem icon={Laptop} label={t.local.open} active={view === "local"} onClick={() => go("local")} />}
-          <NavItem icon={Desktop} label={t.nodes.title} active={view === "nodes"} onClick={() => go("nodes")}
+          <NavItem icon={Desktop} label={t.shell.computers} active={view === "computers"} onClick={() => go("computers")}
             meta={nodeInfo.total ? `${nodeInfo.online}/${nodeInfo.total}` : undefined} />
-          <NavItem icon={Bell} label={t.notifications} onClick={openNotices} count={unread.length || undefined} alert={unread.length > 0} />
+          <NavItem icon={PuzzlePiece} label={t.shell.capabilities} active={view === "capabilities"} onClick={() => go("capabilities")}
+            alert={!!awaiting} count={awaiting ? 1 : undefined} />
+          <NavItem icon={GearSix} label={t.shell.settings} active={view === "settings"} onClick={() => go("settings")} />
+          {user?.role === "admin" && <>
+            <hr />
+            <NavItem icon={ShieldCheck} label={t.shell.admin} active={view === "admin"} onClick={() => go("admin")} />
+          </>}
         </div>
         <div className="nav-foot">
-          {nextHeartbeat}
-          {feishuState}
-          <NavItem icon={GearSix} label={t.console.title} onClick={() => setConsoleTab("capabilities")} alert={!!awaiting} count={awaiting ? 1 : undefined} />
           {user
-            ? <NavItem icon={UserCircle} label={user.username} onClick={() => setShowAccount(true)} />
+            ? <NavItem icon={UserCircle} label={user.username} active={view === "account"} onClick={() => go("account")} />
             : <NavItem icon={SignOut} label={t.logout} onClick={onLogout} />}
         </div>
       </nav>
+      <div className="nav-scrim" onClick={() => setNavOpen(false)} />
 
       <div className="main">
-      <header className="topbar">
-        <span className="wordmark">Alter</span>
-        {status}
-        {nextHeartbeat}
-        <div className="topbar-actions">
-          {feishuState}
-          <button className="icon-btn ghost bell" onClick={openNotices} title={t.notifications} aria-label={t.notifications}>
-            <Bell />{unread.length > 0 && <span className="badge">{unread.length}</span>}
-          </button>
-          {nodeInfo.total > 0
-            ? <button className="icon-btn ghost bell" onClick={() => setShowNodes(true)} title={t.nodes.title} aria-label={t.nodes.title}>
-                <Desktop />{nodeInfo.online > 0 && <span className="count badge-dot">{nodeInfo.online}</span>}
+        <header className="topbar">
+          <button className="icon-btn ghost menu" onClick={() => setNavOpen(true)} aria-label={t.shell.menu}><List /></button>
+          <span className="wordmark">Alter</span>
+          {status}
+          <div className="topbar-actions">
+            <button className="icon-btn ghost bell" onClick={openNotices} title={t.notifications} aria-label={t.notifications}>
+              <Bell />{unread.length > 0 && <span className="badge">{unread.length}</span>}
+            </button>
+            {view === "chat" && (
+              <button className="icon-btn ghost side-toggle" onClick={() => setSideOpen(!sideOpen)}
+                title={sideOpen ? t.shell.hideSide : t.shell.showSide} aria-label={sideOpen ? t.shell.hideSide : t.shell.showSide}>
+                <SidebarSimple mirrored />
               </button>
-            : <button className="text-btn" onClick={() => setShowNodes(true)} title={t.nodes.title}>{t.nodes.connect}</button>}
-          <button className="icon-btn ghost bell" onClick={() => setConsoleTab("capabilities")}
-            title={t.console.title} aria-label={t.console.title}>
-            <GearSix />{awaiting && <span className="badge">!</span>}
-          </button>
-          {user
-            ? <button className="icon-btn ghost" onClick={() => setShowAccount(true)} title={t.gw.account} aria-label={t.gw.account}><UserCircle /></button>
-            : <button className="icon-btn ghost" onClick={onLogout} title={t.logout} aria-label={t.logout}><SignOut /></button>}
-        </div>
-      </header>
+            )}
+          </div>
+        </header>
 
-      {error && <div className="toast" role="alert" onClick={() => setError("")}>{t.error}：{error}</div>}
-      {awaiting && consoleTab !== "capabilities" && (
-        <div className="install-banner" role="status">
-          <span>{t.ext.pendingBanner(awaiting.pending!.manifest.displayName)}</span>
-          <button className="text-btn" onClick={() => setConsoleTab("capabilities")}>{t.ext.review}</button>
-        </div>
-      )}
+        {error && <div className="toast" role="alert" onClick={() => setError("")}>{t.error}：{error}</div>}
+        {awaiting && view !== "capabilities" && (
+          <div className="install-banner" role="status">
+            <span>{t.ext.pendingBanner(awaiting.pending!.manifest.displayName)}</span>
+            <button className="text-btn" onClick={() => go("capabilities")}>{t.ext.review}</button>
+          </div>
+        )}
 
-      {view === "local" && desktop && <LocalPage />}
-      {view === "nodes" && (
-        <PageMode.Provider value={true}>
-          <NodesSheet liveNodes={state.nodes} onNodesChanged={nodes => dispatch({ type: "nodes", nodes })} onClose={() => go("chat")} gateway={!!user} />
-        </PageMode.Provider>
-      )}
-      <main className="workspace">
-        <Chat state={state} onSend={onSend} onStop={onStop} onAnswer={onAnswer} onOpenTask={setOpenTask} />
-        <aside className="side">
-          <nav className="side-tabs" role="tablist">
-            {tabs.slice(1).map(({ id, label, count }) => (
-              <button key={id} role="tab" aria-selected={side === id} className={side === id ? "active" : ""}
-                onClick={() => setSide(id as typeof side)}>
-                {label}{count ? <span className={id === "approvals" ? "badge" : "count"}>{count}</span> : null}
+        {view === "computers" && <ComputersPage liveNodes={state.nodes} onNodesChanged={nodes => dispatch({ type: "nodes", nodes })} gateway={!!user} />}
+        {view === "capabilities" && <CapabilitiesPage extPlugins={state.extPlugins} onOpenComputers={() => go("computers")} />}
+        {view === "settings" && <SettingsPage section={section} onToggleLocale={onToggleLocale} user={user}
+          heartbeat={heartbeat} onHeartbeatChange={() => setHeartbeatTick(n => n + 1)} />}
+        {view === "admin" && user?.role === "admin" && (
+          <section className="page wide">
+            <header className="page-head"><h1>{t.shell.admin}</h1><p className="page-lead">{t.shell.adminLead}</p></header>
+            <div className="page-body"><AdminPanel selfId={user.id} /></div>
+          </section>
+        )}
+        {view === "account" && user && (
+          <PageMode.Provider value={true}><AccountSheet user={user} onLogout={onLogout} onClose={() => go("chat")} /></PageMode.Provider>
+        )}
+        {view === "chat" && (
+          <main className="workspace">
+            <Chat state={state} onSend={onSend} onStop={onStop} onAnswer={onAnswer} onOpenTask={setOpenTask} onOlder={older("timeline")} />
+            <aside className="side">
+              {patrol && <div className="side-head">{patrol}</div>}
+              <nav className="side-tabs" role="tablist">
+                {tabs.slice(1).map(({ id, label, count }) => (
+                  <button key={id} role="tab" aria-selected={side === id} className={side === id ? "active" : ""}
+                    onClick={() => setSide(id as typeof side)}>
+                    {label}{count ? <span className={id === "approvals" ? "badge" : "count"}>{count}</span> : null}
+                  </button>
+                ))}
+              </nav>
+              {panels[side]}
+            </aside>
+            {tab !== "chat" && <section className="mobile-panel">{panels[tab]}</section>}
+          </main>
+        )}
+
+        {view === "chat" && (
+          <nav className="tabbar" role="tablist">
+            {tabs.map(({ id, label, icon: Icon, count }) => (
+              <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>
+                <span className="tab-icon"><Icon weight={tab === id ? "fill" : "regular"} />
+                  {count ? <span className={id === "approvals" ? "badge dot" : "count dot"}>{count}</span> : null}</span>
+                <span>{label}</span>
               </button>
             ))}
           </nav>
-          {panels[side]}
-        </aside>
-        {tab !== "chat" && <section className="mobile-panel">{panels[tab]}</section>}
-      </main>
-
-      <nav className="tabbar" role="tablist">
-        {tabs.map(({ id, label, icon: Icon, count }) => (
-          <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>
-            <span className="tab-icon"><Icon weight={tab === id ? "fill" : "regular"} />
-              {count ? <span className={id === "approvals" ? "badge dot" : "count dot"}>{count}</span> : null}</span>
-            <span>{label}</span>
-          </button>
-        ))}
-      </nav>
+        )}
       </div>
 
       {desktop && <Onboarding />}
       {openTask && <TaskSheet taskId={openTask} task={state.tasks.find(task => task.taskId === openTask)} onClose={() => setOpenTask(null)} />}
-      {consoleTab && (
-        <SettingsSheet
-          initialTab={consoleTab}
-          onClose={() => setConsoleTab(null)}
-          onToggleLocale={onToggleLocale}
-          onOpenNodes={() => setShowNodes(true)}
-          extPlugins={state.extPlugins}
-          user={user}
-          heartbeat={heartbeat}
-          onHeartbeatChange={() => setHeartbeatTick(n => n + 1)}
-        />
-      )}
-      {showNodes && (
-        <NodesSheet
-          liveNodes={state.nodes}
-          onNodesChanged={nodes => dispatch({ type: "nodes", nodes })}
-          onClose={() => setShowNodes(false)}
-          gateway={!!user}
-        />
-      )}
-      {showAccount && user && <AccountSheet user={user} onLogout={onLogout} onClose={() => setShowAccount(false)} />}
-      {showNotices && <NotificationsSheet items={notices} onClose={() => setShowNotices(false)} onFeedback={onFeedback} />}
+      {showNotices && <NotificationsSheet items={notices} onClose={() => setShowNotices(false)} onFeedback={onFeedback} onOlder={older("notifications")} />}
     </div>
   );
 }

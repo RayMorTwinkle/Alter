@@ -1,22 +1,19 @@
 import { CaretDown, Check, Copy, X as Cross } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../api.ts";
 import { useT } from "../i18n.tsx";
 import { clock } from "../format.ts";
 import { Adapters } from "./Adapters.tsx";
-import { AdminPanel } from "./Admin.tsx";
 import { DebugPanel } from "./Debug.tsx";
 import { ExtPlugins } from "./ExtPlugins.tsx";
 import { HeartbeatPanel } from "./Heartbeat.tsx";
 import { Models } from "./Models.tsx";
+import { ModelAccount } from "./ModelAccount.tsx";
 import { AlwaysAllowed } from "./AlwaysAllowed.tsx";
 import { Service } from "./Service.tsx";
 import { StatsPanel } from "./Stats.tsx";
-import type { ApprovalStats, ExtPluginView, FeishuGuide, GatewayUser, HeartbeatView, PluginField, PluginView, Settings, SourceCreate, SourceItem, SourceTemplate, SourceView } from "../types.ts";
-import { Sheet } from "./Sheets.tsx";
+import type { ApprovalStats, ExtPluginView, FeishuGuide, FeishuPairing, GatewayUser, HeartbeatView, PluginField, PluginView, Settings, SourceCreate, SourceItem, SourceTemplate, SourceView } from "../types.ts";
 
-export type ConsoleTab = "capabilities" | "models" | "proactive" | "observability" | "system";
-const CONSOLE_TABS: ConsoleTab[] = ["capabilities", "models", "proactive", "observability", "system"];
 
 type Draft = Record<string, string | boolean>;
 
@@ -74,9 +71,11 @@ function Field({ field, value, draft, onChange }: {
   );
 }
 
-function PluginCard({ plugin, onChanged }: { plugin: PluginView; onChanged: (view: PluginView) => void }) {
-  const t = useT().settings;
-  const [open, setOpen] = useState(plugin.status.state === "needs-config" || plugin.status.state === "error");
+function PluginCard({ plugin, onChanged, extra }: { plugin: PluginView; onChanged: (view: PluginView) => void; extra?: ReactNode }) {
+  const all = useT();
+  const t = all.settings;
+  // Cards start closed; the state badge tells which one needs attention.
+  const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -101,7 +100,7 @@ function PluginCard({ plugin, onChanged }: { plugin: PluginView; onChanged: (vie
   const provides = (["channels", "capabilities", "sources"] as const).filter(kind => plugin.provides[kind].length);
 
   return (
-    <article className={`plugin-card ${plugin.status.state}`}>
+    <article className={`plugin-card card ${plugin.status.state}${open ? " open" : ""}`}>
       <header>
         <button className="plugin-head" onClick={() => setOpen(!open)} aria-expanded={open}>
           <b>{plugin.name}</b>
@@ -115,11 +114,11 @@ function PluginCard({ plugin, onChanged }: { plugin: PluginView; onChanged: (vie
         </label>
       </header>
       {plugin.status.detail && <p className="plugin-detail">{plugin.status.detail}</p>}
-      <div className="plugin-provides">
-        {provides.map(kind => (
-          <span key={kind}><i>{t.provides[kind]}</i> {plugin.provides[kind].join("、")}</span>
-        ))}
+      <div className="tags">
+        <span className="tag place">{all.shell.onBrain}</span>
+        {provides.map(kind => <span key={kind} className="tag" title={plugin.provides[kind].join("、")}>{all.shell.registers[kind]}</span>)}
       </div>
+      {extra}
       {open && (
         <div className="plugin-body">
           {guide && (
@@ -241,7 +240,8 @@ function SourceForm({ templates, onCreated, onCancel }: {
 }
 
 function Sources() {
-  const t = useT().sources;
+  const all = useT();
+  const t = all.sources;
   const [sources, setSources] = useState<SourceView[] | null>(null);
   const [templates, setTemplates] = useState<SourceTemplate[]>([]);
   const [adding, setAdding] = useState(false);
@@ -253,11 +253,12 @@ function Sources() {
   if (!sources) return null;
   const replace = (view: SourceView) => setSources(list => list?.map(s => s.id === view.id ? view : s) ?? null);
   return (
-    <section className="settings-block">
-      <h3>{t.title}</h3>
-      <p className="settings-hint">{t.hint}</p>
+    <section className="page-group">
+      <h2>{all.shell.groups.sources}</h2>
+      <p className="settings-hint">{all.shell.groupHints.sources}</p>
+      <div className="card-grid">
       {sources.map(source => (
-        <article key={source.id} className={`plugin-card source ${source.enabled ? "" : "off"}`}>
+        <article key={source.id} className={`plugin-card card source ${source.enabled ? "" : "off"}`}>
           <header>
             <div className="plugin-head static">
               <b>{source.name}</b>
@@ -282,6 +283,7 @@ function Sources() {
           {source.status.error && <p className="plugin-detail">{source.status.error}</p>}
         </article>
       ))}
+      </div>
       {sources.length === 0 && !adding && <p className="empty">{t.empty}</p>}
       {notice && <p className="settings-hint">{notice}</p>}
       {adding && templates.length > 0
@@ -295,178 +297,191 @@ function Sources() {
   );
 }
 
-export function SettingsSheet({
-  initialTab = "capabilities",
-  onClose,
-  onToggleLocale,
-  onOpenNodes,
-  extPlugins = [],
-  user = null,
-  heartbeat = null,
-  onHeartbeatChange,
-}: {
-  initialTab?: ConsoleTab;
-  onClose: () => void;
+// Feishu's owner pairing code rotates every 10 minutes until paired; a 404 means Feishu is not configured.
+function useFeishu() {
+  const [feishu, setFeishu] = useState<FeishuPairing | null>(null);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = () => api.feishu().then(status => {
+      setFeishu(status);
+      if (!status.paired) timer = setTimeout(poll, 15_000);
+    }, () => setFeishu(null));
+    void poll();
+    return () => clearTimeout(timer);
+  }, [tick]);
+  return { feishu, refresh: () => setTick(n => n + 1) };
+}
+
+function FeishuState({ feishu, onChanged }: { feishu: FeishuPairing; onChanged: () => void }) {
+  const all = useT();
+  const s = all.shell;
+  if (!feishu.paired) return (
+    <div className="plugin-extra">
+      <small>{s.feishuPairTitle}</small>
+      <b className="pairing-code-value">{feishu.code.slice(0, 3)} {feishu.code.slice(3)}</b>
+    </div>
+  );
+  if (!feishu.account.connected) return (
+    <div className="plugin-extra">
+      <small>{all.feishuConnectHint}</small>
+      <a className="btn" href="/api/feishu/oauth/start">{all.feishuConnect}</a>
+    </div>
+  );
+  return (
+    <div className="plugin-extra">
+      <small>{s.feishuAccount(feishu.account.name ?? all.feishuConnected)}</small>
+      <button className="text-btn" onClick={() => {
+        if (confirm(all.feishuDisconnectConfirm)) void api.disconnectFeishu().then(onChanged, () => {});
+      }}>{all.feishuDisconnect}</button>
+    </div>
+  );
+}
+
+export function CapabilitiesPage({ extPlugins = [], onOpenComputers }: { extPlugins?: ExtPluginView[]; onOpenComputers?: () => void }) {
+  const all = useT();
+  const s = all.shell;
+  const c = all.console;
+  const [plugins, setPlugins] = useState<PluginView[] | null>(null);
+  const [restricted, setRestricted] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const { feishu, refresh } = useFeishu();
+  useEffect(() => {
+    api.service().then(state => setRestricted(state.restrictedCapabilities ?? []), () => {});
+    api.plugins().then(setPlugins, err => setError(String(err.message ?? err)));
+  }, []);
+  const replace = (view: PluginView) => setPlugins(list => list?.map(p => p.id === view.id ? view : p) ?? null);
+
+  return (
+    <section className="page wide">
+      <header className="page-head"><h1>{s.capabilities}</h1><p className="page-lead">{s.capabilitiesLead}</p></header>
+      <div className="page-body">
+        {error && <p className="form-error">{error}</p>}
+        <section className="page-group">
+          <h2>{s.groups.plugins}</h2>
+          {!plugins && !error && <p className="empty">{all.loading}</p>}
+          <div className="card-grid">
+            {plugins?.map(plugin => (
+              <PluginCard key={plugin.id} plugin={plugin} onChanged={replace}
+                extra={plugin.id === "feishu" && feishu ? <FeishuState feishu={feishu} onChanged={refresh} /> : undefined} />
+            ))}
+          </div>
+        </section>
+        <Sources />
+        <section className="page-group">
+          <h2>{s.groups.external}</h2>
+          <p className="settings-hint">{s.groupHints.external}</p>
+          {restricted.includes("adapters") ? (
+            <div className="console-notice">
+              <h3>{c.restrictedAdaptersTitle}</h3>
+              <p className="settings-hint">{c.restrictedAdaptersHint}</p>
+              {onOpenComputers && <div className="form-actions"><button className="btn primary" onClick={onOpenComputers}>{c.openNodes}</button></div>}
+            </div>
+          ) : <Adapters />}
+        </section>
+        {!restricted.includes("ext-plugins") && (
+          <section className="page-group">
+            <h2>{s.groups.community}</h2>
+            <ExtPlugins plugins={extPlugins} />
+          </section>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export type SettingsSection = "models" | "safety" | "proactive" | "usage" | "observability" | "system" | "general";
+
+export function SettingsPage({ section: initial = "models", onToggleLocale, user = null, heartbeat = null, onHeartbeatChange }: {
+  section?: SettingsSection;
   onToggleLocale: () => void;
-  onOpenNodes?: () => void;
-  extPlugins?: ExtPluginView[];
   user?: GatewayUser | null;
   heartbeat?: HeartbeatView | null;
   onHeartbeatChange?: () => void;
 }) {
   const all = useT();
   const t = all.settings;
-  const c = all.console;
-  const [tab, setTab] = useState<ConsoleTab>(initialTab);
-  const [obsView, setObsView] = useState<"stats" | "debug">("stats");
-  const [plugins, setPlugins] = useState<PluginView[] | null>(null);
+  const s = all.shell;
+  const [section, setSection] = useState<SettingsSection>(initial);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [stats, setStats] = useState<ApprovalStats | null>(null);
   const [restricted, setRestricted] = useState<string[]>([]);
   const [error, setError] = useState("");
-  useEffect(() => { setTab(initialTab); }, [initialTab]);
+  useEffect(() => { setSection(initial); }, [initial]);
   useEffect(() => {
     api.service().then(state => setRestricted(state.restrictedCapabilities ?? []), () => {});
-    api.plugins().then(setPlugins, err => setError(String(err.message ?? err)));
     api.settings().then(setSettings, () => {});
     api.approvalStats().then(setStats, () => {});
   }, []);
-
   async function patch(next: Parameters<typeof api.updateSettings>[0]) {
     try { setSettings(await api.updateSettings(next)); } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
   }
-  const replace = (view: PluginView) => setPlugins(list => list?.map(p => p.id === view.id ? view : p) ?? null);
-  const pendingExt = extPlugins.some(p => p.pending);
-
-  const nav = (
-    <nav className="console-tabs" role="tablist" aria-label={c.title}>
-      {CONSOLE_TABS.map(id => (
-        <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>
-          {c.tabs[id]}
-          {id === "capabilities" && pendingExt && <span className="tab-alert-dot" aria-hidden />}
-        </button>
-      ))}
-    </nav>
-  );
+  // A cloud-managed instance is restricted: its owner neither runs host services nor chooses models, the gateway does.
+  const managed = restricted.includes("service");
+  const sections: SettingsSection[] = ["models", "safety", "proactive", "usage", "observability", ...managed ? [] : ["system" as const], "general"];
 
   return (
-    <Sheet title={c.title} onClose={onClose} headerExtra={nav} wide={tab === "observability"}>
-      {error && <p className="form-error">{error}</p>}
-
-      {tab === "capabilities" && (
-        <>
-          {restricted.includes("adapters") ? (
-            <section className="console-notice">
-              <h3>{c.restrictedAdaptersTitle}</h3>
-              <p className="settings-hint">{c.restrictedAdaptersHint}</p>
-              {onOpenNodes && (
-                <div className="form-actions">
-                  <button className="btn primary" onClick={() => { onClose(); onOpenNodes(); }}>{c.openNodes}</button>
+    <section className="page wide">
+      <header className="page-head"><h1>{s.settings}</h1></header>
+      <div className="settings-layout">
+        <nav className="settings-nav" aria-label={s.settings}>
+          {sections.map(id => (
+            <button key={id} className={section === id ? "active" : ""} aria-current={section === id ? "page" : undefined}
+              onClick={() => setSection(id)}>{s.sections[id]}</button>
+          ))}
+        </nav>
+        <div className="settings-pane">
+          {error && <p className="form-error">{error}</p>}
+          {section === "models" && (managed && user ? <ModelAccount /> : settings && <Models settings={settings} onPatch={patch} />)}
+          {section === "safety" && <>
+            {settings && (
+              <section className="settings-block">
+                <h3>{t.approval}</h3>
+                <div className="seg" role="radiogroup" aria-label={t.approval}>
+                  {(["on", "off"] as const).map(mode => (
+                    <button key={mode} role="radio" aria-checked={settings.approvalModel === mode}
+                      className={settings.approvalModel === mode ? "active" : ""} onClick={() => void patch({ approvalModel: mode })}>
+                      {t.approvalModes[mode]}
+                    </button>
+                  ))}
                 </div>
-              )}
-            </section>
-          ) : <Adapters />}
-
-          {!restricted.includes("ext-plugins") && <ExtPlugins plugins={extPlugins} />}
-
-          <section className="settings-block">
-            <h3>{t.plugins}</h3>
-            <p className="settings-hint">{t.pluginsHint}</p>
-            {!plugins && !error && <p className="empty">{all.loading}</p>}
-            {plugins?.map(plugin => <PluginCard key={plugin.id} plugin={plugin} onChanged={replace} />)}
-          </section>
-
-          <Sources />
-        </>
-      )}
-
-      {tab === "models" && (
-        <>
-          {settings && <Models settings={settings} onPatch={patch} />}
-          <section className="settings-block">
-            <h3>{t.language}</h3>
-            <div className="form-actions">
-              <button className="btn" onClick={onToggleLocale}>{all.language}</button>
-            </div>
-          </section>
-        </>
-      )}
-
-      {tab === "proactive" && (
-        <>
-          {settings && (
+                <p className="settings-hint">{t.approvalHints[settings.approvalModel]}</p>
+                {stats && stats.modelAllowed + stats.askedUser > 0 &&
+                  <p className="settings-hint">{t.approvalCounts(stats.modelAllowed, stats.askedUser, stats.userApproved, stats.userDenied)}</p>}
+              </section>
+            )}
+            <AlwaysAllowed />
+            {settings && <WorkspaceRoot value={settings.workspaceRoot} onSave={workspaceRoot => patch({ workspaceRoot })} />}
+          </>}
+          {section === "proactive" && <>
+            {settings && (
+              <section className="settings-block">
+                <h3>{t.heartbeat}</h3>
+                <label className="field toggle-field">
+                  <input type="checkbox" checked={settings.heartbeat.enabled} onChange={e => void patch({ heartbeat: { enabled: e.target.checked } })} />
+                  <span>{t.heartbeatOn}</span>
+                </label>
+                <div className="time-range">
+                  <label>{t.from}<input type="time" value={settings.heartbeat.start} onChange={e => void patch({ heartbeat: { start: e.target.value } })} /></label>
+                  <label>{t.to}<input type="time" value={settings.heartbeat.end} onChange={e => void patch({ heartbeat: { end: e.target.value } })} /></label>
+                </div>
+                <p className="settings-hint">{t.heartbeatHint}</p>
+              </section>
+            )}
+            <HeartbeatPanel view={heartbeat} onChange={onHeartbeatChange ?? (() => {})} />
+          </>}
+          {section === "usage" && <StatsPanel />}
+          {section === "observability" && <DebugPanel />}
+          {section === "system" && <Service />}
+          {section === "general" && (
             <section className="settings-block">
-              <h3>{t.approval}</h3>
-              <div className="seg" role="radiogroup" aria-label={t.approval}>
-                {(["on", "off"] as const).map(mode => (
-                  <button key={mode} role="radio" aria-checked={settings.approvalModel === mode}
-                    className={settings.approvalModel === mode ? "active" : ""} onClick={() => void patch({ approvalModel: mode })}>
-                    {t.approvalModes[mode]}
-                  </button>
-                ))}
-              </div>
-              <p className="settings-hint">{t.approvalHints[settings.approvalModel]}</p>
-              {stats && stats.modelAllowed + stats.askedUser > 0 &&
-                <p className="settings-hint">{t.approvalCounts(stats.modelAllowed, stats.askedUser, stats.userApproved, stats.userDenied)}</p>}
+              <h3>{t.language}</h3>
+              <div className="form-actions"><button className="btn" onClick={onToggleLocale}>{all.language}</button></div>
             </section>
           )}
-
-          <AlwaysAllowed />
-
-          {settings && <WorkspaceRoot value={settings.workspaceRoot} onSave={workspaceRoot => patch({ workspaceRoot })} />}
-
-          {settings && (
-            <section className="settings-block">
-              <h3>{t.heartbeat}</h3>
-              <label className="field toggle-field">
-                <input type="checkbox" checked={settings.heartbeat.enabled} onChange={e => void patch({ heartbeat: { enabled: e.target.checked } })} />
-                <span>{t.heartbeatOn}</span>
-              </label>
-              <div className="time-range">
-                <label>{t.from}<input type="time" value={settings.heartbeat.start} onChange={e => void patch({ heartbeat: { start: e.target.value } })} /></label>
-                <label>{t.to}<input type="time" value={settings.heartbeat.end} onChange={e => void patch({ heartbeat: { end: e.target.value } })} /></label>
-              </div>
-              <p className="settings-hint">{t.heartbeatHint}</p>
-            </section>
-          )}
-
-          <HeartbeatPanel view={heartbeat} onChange={onHeartbeatChange ?? (() => {})} />
-        </>
-      )}
-
-      {tab === "observability" && (
-        <>
-          <div className="seg" role="tablist">
-            {(["stats", "debug"] as const).map(view => (
-              <button key={view} role="tab" aria-selected={obsView === view} className={obsView === view ? "active" : ""}
-                onClick={() => setObsView(view)}>
-                {c.observability[view]}
-              </button>
-            ))}
-          </div>
-          {obsView === "stats" ? <StatsPanel /> : <DebugPanel />}
-        </>
-      )}
-
-      {tab === "system" && (
-        <>
-          {user && (
-            <section className="console-notice">
-              <div className="console-account-head">
-                <b>{user.username}</b>
-                <span className="chip">{all.gw.role[user.role]}</span>
-              </div>
-              <p className="settings-hint">{user.role === "admin" ? c.roleAdminHint : c.roleUserHint}</p>
-            </section>
-          )}
-          {!restricted.includes("service") && <Service />}
-          {user?.role === "admin" && <AdminPanel selfId={user.id} />}
-          {!user && restricted.includes("service") && (
-            <p className="settings-hint">{c.roleUserHint}</p>
-          )}
-        </>
-      )}
-    </Sheet>
+        </div>
+      </div>
+    </section>
   );
 }
 

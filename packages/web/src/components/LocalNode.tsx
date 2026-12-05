@@ -1,5 +1,5 @@
-import { Check, FolderSimple, Plus, X } from "@phosphor-icons/react";
-import { useEffect, useRef, useState } from "react";
+import { CaretLeft, Check, FolderSimple, Plus, X } from "@phosphor-icons/react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { gatewayApi } from "../api.ts";
 import { desktop, desktopError, type DesktopBrainStatus, type DesktopNodeStatus, type DesktopOptions, type HarnessInfo, type UpdateState } from "../desktop.ts";
 import { useT } from "../i18n.tsx";
@@ -225,8 +225,9 @@ function Switch({ checked, disabled, onChange, label, help }: {
 }
 
 // The Mac app's "This Mac" page: what Alter can do on this computer, then the controls behind it.
-export function LocalPage() {
-  const t = useT().local;
+export function LocalPage({ onBack, children }: { onBack?: () => void; children?: ReactNode }) {
+  const all = useT();
+  const t = all.local;
   const { status, setStatus, error, setError, refresh } = useNodeStatus();
   const [busy, setBusy] = useState(false);
   const node = bridge().node;
@@ -247,6 +248,7 @@ export function LocalPage() {
 
   return (
     <section className="page local-page">
+      {onBack && <button className="text-btn back" onClick={onBack}><CaretLeft />{all.shell.back}</button>}
       <header className={`local-hero state-${state}`}>
         <span className="hero-dot" aria-hidden />
         <div className="hero-text">
@@ -292,6 +294,7 @@ export function LocalPage() {
         </section>
       )}
 
+      {children}
       <Updates />
     </section>
   );

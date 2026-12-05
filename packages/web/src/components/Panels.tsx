@@ -43,8 +43,20 @@ function Watches({ items, onCancel }: { items: Watch[]; onCancel: (id: string) =
   );
 }
 
-export function TasksPanel({ tasks, leases, watches, onOpen, onCancelWatch }: {
+// Lists arrive with only their recent window; older pages load on request.
+export function LoadOlder({ onLoad }: { onLoad?: () => Promise<void> }) {
+  const t = useT().shell;
+  const [busy, setBusy] = useState(false);
+  if (!onLoad) return null;
+  return (
+    <button className="text-btn load-older" disabled={busy}
+      onClick={() => { setBusy(true); void onLoad().finally(() => setBusy(false)); }}>{t.loadOlder}</button>
+  );
+}
+
+export function TasksPanel({ tasks, leases, watches, onOpen, onCancelWatch, onOlder }: {
   tasks: Task[]; leases: Lease[]; watches: Watch[]; onOpen: (taskId: string) => void; onCancelWatch: (id: string) => void;
+  onOlder?: () => Promise<void>;
 }) {
   const t = useT();
   const ordered = [...tasks].sort((a, b) =>
@@ -82,6 +94,7 @@ export function TasksPanel({ tasks, leases, watches, onOpen, onCancelWatch }: {
           </li>
         ))}
       </ul>
+      <LoadOlder onLoad={onOlder} />
     </div>
   );
 }
@@ -167,7 +180,7 @@ export function ApprovalsPanel({ pending, onAnswer }: {
   );
 }
 
-export function LedgerPanel({ ledger, onOpen }: { ledger: LedgerEntry[]; onOpen: (taskId: string) => void }) {
+export function LedgerPanel({ ledger, onOpen, onOlder }: { ledger: LedgerEntry[]; onOpen: (taskId: string) => void; onOlder?: () => Promise<void> }) {
   const t = useT();
   const ordered = [...ledger].sort((a, b) => b.at - a.at);
   return (
@@ -193,6 +206,7 @@ export function LedgerPanel({ ledger, onOpen }: { ledger: LedgerEntry[]; onOpen:
           </li>
         ))}
       </ul>
+      <LoadOlder onLoad={onOlder} />
     </div>
   );
 }

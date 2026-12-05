@@ -5,7 +5,7 @@ import { useT } from "../i18n.tsx";
 import { Markdown } from "../markdown.tsx";
 import type { State } from "../store.ts";
 import type { ApprovalDecision, Attachment, PermissionRequest, TimelineItem } from "../types.ts";
-import { ApprovalCard } from "./Panels.tsx";
+import { ApprovalCard, LoadOlder } from "./Panels.tsx";
 
 type Props = {
   state: State;
@@ -13,18 +13,28 @@ type Props = {
   onStop: () => void;
   onAnswer: (id: string, decision: ApprovalDecision, note?: string) => Promise<void>;
   onOpenTask: (taskId: string) => void;
+  onOlder?: () => Promise<void>;
 };
 
-export function Chat({ state, onSend, onStop, onAnswer, onOpenTask }: Props) {
+export function Chat({ state, onSend, onStop, onAnswer, onOpenTask, onOlder }: Props) {
   const t = useT();
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  // Height before older messages were prepended, so the reader stays on the same message.
+  const before = useRef<number | null>(null);
 
   // Follow new output only while the reader is already at the bottom.
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+    if (el && before.current !== null) {
+      el.scrollTop += el.scrollHeight - before.current;
+      before.current = null;
+    } else if (el && pinned.current) el.scrollTop = el.scrollHeight;
   }, [state.timeline, state.draft, state.pending]);
+  const loadOlder = onOlder && (async () => {
+    before.current = scroller.current?.scrollHeight ?? null;
+    await onOlder();
+  });
 
   const empty = state.timeline.length === 0 && !state.draft;
   return (
@@ -35,6 +45,7 @@ export function Chat({ state, onSend, onStop, onAnswer, onOpenTask }: Props) {
           pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         }}>
         <div className="chat-inner">
+          <LoadOlder onLoad={loadOlder} />
           {empty && <p className="empty chat-empty">{t.emptyConversation}</p>}
           {state.timeline.map(item => (
             <Item key={item.id} item={item} pending={state.pending} onAnswer={onAnswer} onOpenTask={onOpenTask} />
