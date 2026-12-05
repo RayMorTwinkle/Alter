@@ -1,10 +1,12 @@
-import { Bell, Binoculars, Desktop, GearSix, Brain, CalendarBlank, ChatCircle, ListChecks, Notebook, SealCheck, SignOut } from "@phosphor-icons/react";
+import { Bell, Binoculars, Desktop, GearSix, Brain, CalendarBlank, ChatCircle, ListChecks, Notebook, SealCheck, SignOut, UserCircle } from "@phosphor-icons/react";
 import { useCallback, useEffect, useReducer, useState } from "react";
 import { api, connect, gatewayApi, Unauthorized } from "./api.ts";
 import { AgendaPanel } from "./components/Agenda.tsx";
 import { Chat } from "./components/Chat.tsx";
 import { Login } from "./components/Login.tsx";
 import { GatewayLogin } from "./components/GatewayLogin.tsx";
+import { AccountSheet } from "./components/Account.tsx";
+import { desktop } from "./desktop.ts";
 import { NodesSheet } from "./components/Nodes.tsx";
 import { MemoryPanel } from "./components/Memory.tsx";
 import { ApprovalsPanel, LedgerPanel, TasksPanel } from "./components/Panels.tsx";
@@ -40,6 +42,10 @@ export function App() {
         : setAuth("in"));
   }, []);
   const onSignedOut = useCallback(() => setAuth(user ? "gateway-out" : "out"), [user]);
+  // Signed in inside the Mac app: let it pair this computer as a node if it is not paired yet.
+  useEffect(() => {
+    if (auth === "in" && user && desktop) desktop.signedIn().catch(err => console.error("Desktop pairing failed", err));
+  }, [auth, user]);
 
   return (
     <I18n.Provider value={t}>
@@ -61,6 +67,7 @@ function Workspace({ user, onSignedOut, onToggleLocale }: { user: GatewayUser | 
   const [side, setSide] = useState<Exclude<Tab, "chat">>("tasks");
   const [openTask, setOpenTask] = useState<string | null>(null);
   const [showNodes, setShowNodes] = useState(false);
+  const [showAccount, setShowAccount] = useState(false);
   const nodeInfo = {
     total: state.nodes?.length ?? 1,
     online: state.nodes?.filter(n => n.online).length ?? 0,
@@ -184,7 +191,9 @@ function Workspace({ user, onSignedOut, onToggleLocale }: { user: GatewayUser | 
             title={t.console.title} aria-label={t.console.title}>
             <GearSix />{awaiting && <span className="badge">!</span>}
           </button>
-          <button className="icon-btn ghost" onClick={onLogout} title={t.logout} aria-label={t.logout}><SignOut /></button>
+          {user
+            ? <button className="icon-btn ghost" onClick={() => setShowAccount(true)} title={t.gw.account} aria-label={t.gw.account}><UserCircle /></button>
+            : <button className="icon-btn ghost" onClick={onLogout} title={t.logout} aria-label={t.logout}><SignOut /></button>}
         </div>
       </header>
 
@@ -240,8 +249,10 @@ function Workspace({ user, onSignedOut, onToggleLocale }: { user: GatewayUser | 
           liveNodes={state.nodes}
           onNodesChanged={nodes => dispatch({ type: "nodes", nodes })}
           onClose={() => setShowNodes(false)}
+          gateway={!!user}
         />
       )}
+      {showAccount && user && <AccountSheet user={user} onLogout={onLogout} onClose={() => setShowAccount(false)} />}
       {showNotices && <NotificationsSheet items={notices} onClose={() => setShowNotices(false)} onFeedback={onFeedback} />}
     </div>
   );

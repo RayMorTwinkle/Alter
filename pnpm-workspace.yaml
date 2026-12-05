@@ -3,3 +3,4 @@ packages:
 allowBuilds:
   "@google/genai": false
   protobufjs: false
+  electron: true

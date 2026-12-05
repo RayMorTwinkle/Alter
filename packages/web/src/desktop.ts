@@ -1,0 +1,21 @@
+export type DesktopOptions = { autostart: boolean; keepAlive: boolean };
+export type DesktopNodeStatus = {
+  paired: boolean; name: string | null; server: string; roots: string[]; options: DesktopOptions;
+  loaded: boolean; pid: number | null; state: string | null;
+};
+export type DesktopBridge = {
+  signedIn(): Promise<void>;
+  pairWithCode(code: string): Promise<void>;
+  node: {
+    status(): Promise<DesktopNodeStatus>;
+    setOptions(options: Partial<DesktopOptions>): Promise<DesktopOptions>;
+    start(): Promise<void>;
+    stop(): Promise<void>;
+  };
+};
+
+// Injected by the Mac app's preload script; undefined in a normal browser.
+export const desktop = (globalThis as { alterDesktop?: DesktopBridge }).alterDesktop;
+
+// Electron prefixes IPC errors with the channel; keep only the message thrown in the main process.
+export const desktopError = (error: unknown) => String((error as Error)?.message ?? error).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
