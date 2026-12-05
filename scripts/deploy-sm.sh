@@ -110,13 +110,13 @@ prune_images() {
   local tag kept=0
   local current=$1 tags
   [[ $current != unknown ]] || return 0
-  # Preserve the current and rollback tags, even after deploying an older commit.
+  # Keep only the current tag and one rollback tag; each image carries a few hundred MB of unique layers.
   if [[ $current != none ]]; then kept=$((kept + 1)); fi
   if [[ $before != none && $before != "$current" ]]; then kept=$((kept + 1)); fi
   tags=$(docker image ls alter --format '{{.Tag}}') || return 1
   while IFS= read -r tag; do
     [[ $tag =~ ^[a-f0-9]{7,64}$ && $tag != "$before" && $tag != "$current" ]] || continue
-    if ((kept < 3)); then kept=$((kept + 1))
+    if ((kept < 2)); then kept=$((kept + 1))
     else docker image rm "alter:$tag" </dev/null || true
     fi
   done <<<"$tags"
