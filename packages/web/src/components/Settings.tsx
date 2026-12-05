@@ -12,7 +12,7 @@ import { ModelAccount } from "./ModelAccount.tsx";
 import { AlwaysAllowed } from "./AlwaysAllowed.tsx";
 import { Service } from "./Service.tsx";
 import { StatsPanel } from "./Stats.tsx";
-import type { ApprovalStats, ExtPluginView, FeishuGuide, FeishuPairing, GatewayUser, HeartbeatView, PluginField, PluginView, Settings, SourceCreate, SourceItem, SourceTemplate, SourceView } from "../types.ts";
+import type { ApprovalStats, CatalogItem, ExtPluginView, FeishuGuide, FeishuPairing, GatewayUser, HeartbeatView, PluginField, PluginView, Settings, SourceCreate, SourceItem, SourceTemplate, SourceView } from "../types.ts";
 
 
 type Draft = Record<string, string | boolean>;
@@ -338,6 +338,47 @@ function FeishuState({ feishu, onChanged }: { feishu: FeishuPairing; onChanged: 
   );
 }
 
+// Every plugin at a glance, grouped by where it runs; the sections below configure them.
+function CatalogOverview() {
+  const s = useT().shell;
+  const [items, setItems] = useState<CatalogItem[] | null>(null);
+  useEffect(() => { api.catalog().then(setItems, () => setItems([])); }, []);
+  if (!items?.length) return null;
+  const groups = new Map<string, { title: string; items: CatalogItem[] }>();
+  for (const item of items) {
+    const key = item.placement.type === "brain" ? "" : item.placement.nodeId;
+    const title = item.placement.type === "brain" ? s.onBrainGroup : s.onComputer(item.placement.nodeName);
+    if (!groups.has(key)) groups.set(key, { title, items: [] });
+    groups.get(key)!.items.push(item);
+  }
+  const summary = ({ registers: r }: CatalogItem) => [
+    r.mainTools > 0 && s.counts.tools(r.mainTools), r.sources > 0 && s.counts.sources(r.sources), r.channels > 0 && s.counts.channels(r.channels),
+  ].filter(Boolean).join(" · ") || s.nothingRegistered;
+  return (
+    <section className="page-group">
+      <h2>{s.overview}</h2>
+      <p className="settings-hint">{s.overviewHint}</p>
+      <div className="catalog">
+        {[...groups.values()].map(group => (
+          <div key={group.title} className="catalog-group">
+            <h3>{group.title}<span>{group.items.length}</span></h3>
+            <ul>
+              {group.items.map(item => (
+                <li key={item.placement.type + item.id} className={item.state} title={item.detail}>
+                  <i className="catalog-dot" aria-hidden />
+                  <b>{item.name}</b>
+                  <span className="tag">{s.kinds[item.kind] ?? item.kind}</span>
+                  <small>{item.state === "ok" ? summary(item) : s.catalogStates[item.state]}</small>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export function CapabilitiesPage({ extPlugins = [], onOpenComputers }: { extPlugins?: ExtPluginView[]; onOpenComputers?: () => void }) {
   const all = useT();
   const s = all.shell;
@@ -357,6 +398,7 @@ export function CapabilitiesPage({ extPlugins = [], onOpenComputers }: { extPlug
       <header className="page-head"><h1>{s.capabilities}</h1><p className="page-lead">{s.capabilitiesLead}</p></header>
       <div className="page-body">
         {error && <p className="form-error">{error}</p>}
+        <CatalogOverview />
         <section className="page-group">
           <h2>{s.groups.plugins}</h2>
           {!plugins && !error && <p className="empty">{all.loading}</p>}

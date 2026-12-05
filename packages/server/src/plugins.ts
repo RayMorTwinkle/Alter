@@ -24,7 +24,7 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
     { description: calendarDescription, open: () => calendarInstance(dataDir, app.timeZone) },
     { description: feishuDescription, setupWeb: feishuSetupWeb, open: (config, changed) => feishuInstance(config, dataDir, changed, env) },
     { description: mailDescription, open: mailInstance },
-    { description: browserDescription, disabled: env.ALTER_BROWSER === "off", open: () => browserInstance(undefined, { mode, nodes: app.nodes }) },
+    { description: browserDescription, disabled: env.ALTER_BROWSER === "off", open: (_env, changed) => browserInstance(undefined, { mode, nodes: app.nodes }, changed) },
     { description: sources.description, setupWeb: () => sourcesWeb(sources), open: () => ({ plugin: sources.plugin, status: () => ({ state: "ok" }) }) },
   ];
   const manager = createPluginManager(app, dataDir, definitions.filter(def => allowsPlugin(def.description.id)), env, secrets);
