@@ -691,4 +691,13 @@ a.attachment:hover { background: var(--fill-strong); }
 .harness-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .harness-list li div { display: grid; gap: 2px; min-width: 0; }
 .harness-list small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.download-links { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 8px; }
+.download-links a:not(.btn) { color: var(--ink); font-size: 13px; }
+.download-links small { color: var(--muted); font-size: 12px; }
+.update-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.update-row div { display: grid; gap: 2px; min-width: 0; }
+.update-row small { color: var(--muted); font-size: 12px; }
+.update-progress { height: 4px; border-radius: 2px; background: var(--fill); margin-top: 10px; overflow: hidden; }
+.update-progress i { display: block; height: 100%; background: var(--ink); transition: width .3s; }
+.update-notes { white-space: pre-wrap; margin-top: 8px; }
 .install-log { font: 12px/1.5 var(--mono); background: var(--fill); border-radius: 8px; padding: 8px 10px; margin: 10px 0 0; max-height: 180px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }

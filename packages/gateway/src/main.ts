@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { linkSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { loadRepoEnv } from "../../core/src/config.ts";
-import { gatewayDirectory, readGatewaySecret } from "../../server/src/gateway-trust.ts";
+import { gatewayDirectory, readGatewaySecret, repoRoot } from "../../server/src/gateway-trust.ts";
 import { openAccounts } from "./accounts.ts";
 import { manageInstances } from "./instances.ts";
 import { gatewayServer } from "./server.ts";
@@ -40,7 +40,8 @@ export async function openGateway(env: NodeJS.ProcessEnv) {
   const secret = sharedSecret(env, dir);
   const accounts = await openAccounts(join(dir, "accounts.sqlite"), basePort, env.ALTER_ADMIN_USERNAME || "admin", env.ALTER_WEB_PASSWORD, [adminPort, listenPort]);
   const instances = manageInstances({ env, usersDir: join(dirname(dir), "users"), secret, adminPort });
-  const web = gatewayServer(accounts, instances);
+  const desktopReleases = resolve(repoRoot, env.ALTER_DESKTOP_RELEASES || join(dir, "desktop"));
+  const web = gatewayServer(accounts, instances, undefined, desktopReleases);
   try {
     web.server.listen(listenPort, env.ALTER_GATEWAY_HOST || "127.0.0.1");
     await once(web.server, "listening");

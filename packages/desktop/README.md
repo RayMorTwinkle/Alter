@@ -38,3 +38,25 @@ pnpm -C packages/desktop package               # 产出 release/ 下的 dmg、pk
 - **首次打开**：Gatekeeper 会拦截。DMG 背景写了两步操作，另附 `安装说明.txt`，内含 `xattr -dr com.apple.quarantine` 兜底命令。
 - **打包内容**：electron-builder 只从 `stage/`（打包好的 `main.cjs`、`preload.cjs`）打包，不扫描工作区依赖。`alter-node.mjs` 作为 extraResources 放入；npm 在 `afterPack` 里复制，因为 electron-builder 会丢掉 extraResources 里的 `node_modules`。复制完成后再签名。
 - **图标与背景**：源文件在 `build/art/`。修改后运行 `./node_modules/.bin/electron build/art/render.cjs`（在 `packages/desktop` 下），重新生成 `build/icon.icns` 和 `build/background.tiff`，生成结果提交到仓库。
+
+## 自动更新
+
+App 启动 10 秒后向当前网关请求 `/gateway/desktop/latest.json`，每 6 小时再检查一次。页面也可通过 `window.alterDesktop.updates.check()` 手动检查，通过 `status()` 读取当前状态，通过 `onChange()` 订阅状态变化。发现更高的 SemVer 版本后，App 下载当前架构的 ZIP 到 `~/Library/Caches/Alter/updates/<版本>/`，校验文件大小和 SHA-256，并清理较旧的缓存。清单中的安装包 URL 可使用网关 origin 下的相对路径，也可使用 HTTP(S) 绝对 URL。
+
+解压后，App 清除隔离属性，使用 `codesign --verify --deep --strict` 校验签名，并逐字匹配新旧 App 的签名指定要求。新 App 的 `CFBundleIdentifier` 必须与当前 App 一致，`CFBundleShortVersionString` 必须等于清单中的版本。所有检查通过后，页面可以调用 `install()` 执行「重启并更新」。
+
+替换程序最多等 30 秒让当前 App 退出，然后备份旧 App 并将新 App 移入原路径。移动失败时会尝试恢复备份。系统目录需要写权限时，macOS 会在退出前请求管理员授权。取消授权会保留旧版本。替换日志位于 `~/Library/Caches/Alter/updates/update.log`。重启时会保留 `ALTER_DESKTOP_SERVER`、`ALTER_DESKTOP_LABEL` 和 `ALTER_NODE_HOME`，启动新版 App 时会重启已配对的 helper，使节点使用新版 `alter-node.mjs`。重启 helper 会打断运行中的节点任务。
+
+发布时先提升 `packages/desktop/package.json` 的版本，用同一张自签名证书打包，再将三个 arm64 安装包发布到网关目录。
+
+```sh
+pnpm -C packages/desktop package
+pnpm -C packages/desktop release --dir /path/to/desktop-releases --notes "修复和改进说明"
+```
+
+`--notes` 可省略。发布命令会复制 ZIP、DMG 和 PKG，并在三个文件就绪后原子更新 `latest.json`。相同版本的文件可重复发布相同内容，重新打包产生不同内容时须使用新版本号。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `ALTER_DESKTOP_UPDATES=off` | 关闭定时检查，仍可手动检查。开发版可检查获取版本状态，下载和安装需要打包版 |
+| `ALTER_DESKTOP_RELEASES` | 发布脚本和网关使用的发布目录，建议在两端配置同一个绝对路径。发布脚本优先采用 `--dir`，未设置时默认 `<仓库>/data/gateway/desktop`。网关默认使用 `<网关数据目录>/desktop` |

@@ -19,6 +19,7 @@ node packages/gateway/src/main.ts
 | `ALTER_GATEWAY_HOST` | `127.0.0.1` | 网关监听地址 |
 | `ALTER_GATEWAY_PORT` | `4300` | 网关监听端口 |
 | `ALTER_GATEWAY_DATA` | `<仓库>/data/gateway` | 账号库 `accounts.sqlite` 和共享密钥文件目录。相对路径从仓库根目录解析 |
+| `ALTER_DESKTOP_RELEASES` | `<网关数据目录>/desktop` | Mac App 发布目录。相对路径从仓库根目录解析 |
 | `ALTER_ADMIN_INSTANCE` | `http://127.0.0.1:4317` | 本机已有管理员实例的 HTTP 地址 |
 | `ALTER_ADMIN_USERNAME` | `admin` | 初始管理员用户名，使用与注册相同的用户名格式 |
 | `ALTER_WEB_PASSWORD` | 首次初始化必填 | 用于创建网关初始账号。此后网关密码保存在账号库内，正式实例直连的密码仍从环境读取 |
@@ -82,6 +83,19 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 配对码形如 `ABCD-EFGH`，有效期 10 分钟，输入时大小写和连字符均可忽略。网关只保存码的哈希，在同一 SQLite 事务中校验、消费并创建会话。过期、无效和已消费的码均返回 `400`。设备密码登录与网页登录共用限流，错误密码返回 `401`。兑换配对码独立按 IP 限流，每个滚动分钟允许十次失败，达到上限返回 `429`。
 
 网关用当前用户的身份请求其 Brain 创建节点。名称重复时尝试追加 ` (2)`、` (3)` 等后缀。如果 Brain 注册失败，网关注销刚创建的会话，使用配对码的用户需要重新生成码。通过 `DELETE /api/nodes/:id` 可撤销节点令牌并断开节点连接。网页会话可通过 `POST /gateway/logout` 注销。
+
+### Mac App 分发
+
+分发接口无需登录。网关从 `ALTER_DESKTOP_RELEASES` 指定的目录读取清单和安装包。发布方式见 [Mac App 自动更新](../../packages/desktop/README.md#自动更新)。
+
+| 方法与路径 | 响应 |
+| --- | --- |
+| `GET /gateway/desktop/latest.json` | 原样返回清单，设置 `Cache-Control: no-store`。缺少清单时返回 `404` JSON |
+| `GET` 或 `HEAD /gateway/desktop/files/<文件名>` | 按文件名流式提供安装包。文件名仅允许英文字母、数字、点、下划线和连字符。返回 `Content-Length` 与 `Accept-Ranges: bytes`，支持单段字节范围，返回 `206` 或 `416`。成功响应允许缓存一年 |
+| `GET /gateway/desktop/download/dmg` | `302` 跳转到清单中的 arm64 DMG URL |
+| `GET /gateway/desktop/download/pkg` | `302` 跳转到清单中的 arm64 PKG URL |
+
+清单包含 `version`、`date`、可选的 `notes` 及 `files.arm64`。每种安装包记录 `url`、`sha256` 和 `size`（字节）。URL 可以相对于网关 origin，也可指向外部 HTTP(S) 下载地址。每个版本的安装包 URL 应始终对应同一份文件。
 
 ## nginx 与 frp
 
