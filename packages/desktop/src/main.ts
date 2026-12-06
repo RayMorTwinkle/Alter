@@ -16,8 +16,9 @@ import { devLogin } from "./dev-login.ts";
 
 const dir = configDir();
 const label = process.env.ALTER_DESKTOP_LABEL || defaultLabel;
-const computer = hostname().replace(/\.local$/, "");
-const developmentLogin = app.isPackaged ? undefined : devLogin(process.env.ALTER_DESKTOP_SERVER, process.env.ALTER_DESKTOP_DEV_LOGIN);
+const computer = process.env.ALTER_DESKTOP_NAME || hostname().replace(/\.local$/, "");
+const developmentLogin = app.isPackaged ? undefined : devLogin(process.env.ALTER_DESKTOP_SERVER, process.env.ALTER_DESKTOP_DEV_LOGIN,
+  process.env.ALTER_DESKTOP_DEV_REMOTE === "1");
 const isolated = !!developmentLogin;
 const tools = isolated ? path.join(dir, "tools") : path.join(homedir(), "Library/Application Support/Alter/tools");
 const devUserFile = path.join(dir, "desktop-dev-user");

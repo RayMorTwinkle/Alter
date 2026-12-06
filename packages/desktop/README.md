@@ -35,6 +35,7 @@ App 只安装内置 pi（固定版本，启动时缺失就自动装）。Claude 
 ```sh
 (set -a; source ./.env; set +a; scripts/dev-desktop.sh up)
 (set -a; source ./.env; set +a; scripts/dev-desktop.sh up --user admin)
+(set -a; source ./.env; set +a; scripts/dev-desktop.sh up --prod)
 scripts/dev-desktop.sh status
 scripts/dev-desktop.sh down
 scripts/dev-desktop.sh down --wipe
@@ -43,6 +44,8 @@ scripts/dev-desktop.sh down --wipe
 `up` 默认登录普通账号 `devuser`，也可选 `admin`；两个账号在每次启动后都可用。网关监听 `127.0.0.1:4390`，两个测试实例使用 4391 和 4392。首次启动生成随机密码，分别保存在 `~/Library/Caches/alter-dev/admin.password` 和 `devuser.password`，权限为 `0600`。脚本只接收已导出的模型配置，飞书和邮箱环境变量会被清除。
 
 脚本构建 Web 和桌面端，把 Electron、桌面产物和菜单栏图标增量复制到 `~/Library/Caches/alter-dev/`。App 在后台显示窗口，通过 `ALTER_DESKTOP_DEV_LOGIN=<用户名>:<密码文件路径>` 登录并配对，关闭定时更新。该钩子仅适用于未打包的 App，要求独立的节点目录和 LaunchAgent 标签，网关须使用 `localhost`、`127.0.0.0/8` 或 `[::1]`。
+
+`up --prod` 不启动本地网关，用源码构建的 App 连接正式站 `https://alter.raymor.top`，以 `.env` 里的 `ALTER_WEB_PASSWORD` 自动登录 admin（写入 `prod-admin.password`，权限 `0600`）。它使用独立的节点目录 `prod-node/` 和 helper `org.alter.node.devprod`，在正式站显示为「Mac 开发版」，会真实接收正式 Brain 派发的任务，工作目录是缓存里的 `workspace/`。远程服务器须同时设置 `ALTER_DESKTOP_DEV_REMOTE=1` 且使用 https，脚本会自动设置。
 
 重复 `up` 会先停止开发环境。`status` 显示网关、App、`org.alter.node.devtest` helper 和启动时确认的登录账号。`down` 保留测试数据、密码和构建缓存，`down --wipe` 清除开发缓存。App、helper 和网关日志也在该目录下。正式节点 `org.alter.node`、生产实例与 `/Applications` 不受影响。
 

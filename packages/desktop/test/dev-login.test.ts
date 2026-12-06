@@ -17,3 +17,9 @@ it.each([undefined, "", "https://alter.raymor.top", "http://localhost.example", 
 it.each([undefined, "", "devuser", ":/tmp/password", "devuser:"])("ignores missing or invalid login %s", value => {
   expect(devLogin("http://127.0.0.1:4390", value)).toBeUndefined();
 });
+
+it("accepts a remote https server only when opted in", () => {
+  expect(devLogin("https://alter.raymor.top", login, true)).toEqual({ username: "devuser", passwordFile: "/tmp/Alter Dev/password:local" });
+  expect(devLogin("http://alter.raymor.top", login, true)).toBeUndefined();
+  expect(devLogin("https://user:pass@alter.raymor.top", login, true)).toBeUndefined();
+});
