@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   context, nativeSessionForTask, readTranscript, Requests, Tasks, taskSessionStatus, taskStage, validHarness,
   type AlterApp, type NativeSessionTarget, type TaskMessageTarget, type TaskStage,
@@ -141,5 +142,12 @@ export function createSessionsApi(app: AlterApp) {
     return { items: since === undefined ? items : items.filter(item => item.at > since), running, taskId };
   }
 
-  return { overview, transcript, message: (key: string, text: string) => app.sendTaskMessage(sessionTarget(key), text) };
+  async function message(target: TaskMessageTarget, text: string) {
+    const result = await app.replyToTask("taskId" in target ? target.taskId : target, text, `http-${randomUUID()}`, undefined, { fresh: true });
+    if ("error" in result) throw new HttpError(result.status ?? 409, result.error);
+    return result.taskId;
+  }
+
+  return { overview, transcript, message: (key: string, text: string) => message(sessionTarget(key), text),
+    taskMessage: (taskId: string, text: string) => message({ taskId }, text) };
 }

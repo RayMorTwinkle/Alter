@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { installedPlugins } from "../src/plugins.ts";
 import { setup, stream } from "./web-fixture.ts";
 
@@ -39,6 +39,7 @@ it("approves the proposed bytes only via authenticated plugin management and pre
   expect(await feedback()).toEqual([]);
   expect((await web.post(endpoint + "/disable", {})).status).toBe(204);
   expect(web.app.capabilities.toolActions.has("ext-demo_get")).toBe(false);
+  expect(await (await web.read("/api/plugins")).json()).toContainEqual(expect.objectContaining({ id: "ext-demo", status: { state: "off", detail: "disabled" } }));
   expect((await web.post(endpoint + "/enable")).status).toBe(204);
   writeFileSync(join(path, "index.mjs"), "export default {tools:{get:()=>2}}");
   const next = await (await web.post(base + "/install", { path })).json();
@@ -50,6 +51,25 @@ it("approves the proposed bytes only via authenticated plugin management and pre
   expect(await (await web.read(base)).json()).toMatchObject([{active:sha}]);
   expect((await fetch(web.base + endpoint, { method:"DELETE", headers:{cookie:web.sessionCookie(), "content-type":"application/json"} })).status).toBe(204);
   expect(await (await web.read(base)).json()).toEqual([]);
+});
+
+it("lists external plugin status without calculating source history", async () => {
+  const web = await setup(undefined, false, undefined, Date.now, (app, dir) => {
+    const manifest = { id: "fixture", displayName: "Fixture", version: "1", tools: [], secrets: [], borrows: [], sources: [{ name: "feed" }] };
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: app.timeZone }).format(new Date());
+    const version = { manifest, sha: "fixture", status: "disabled", userApproved: true, sources: { feed: { baseline: true, count: 1, day } } };
+    mkdirSync(join(dir, "plugins"));
+    writeFileSync(join(dir, "plugins", "registry.json"), JSON.stringify({ fixture: { versions: [version] } }));
+    return installedPlugins(app, dir, { ALTER_BROWSER: "off" });
+  });
+  await web.login();
+  const formatter = vi.spyOn(Intl, "DateTimeFormat");
+  try {
+    expect(await (await web.read("/api/plugins")).json()).toContainEqual(expect.objectContaining({ id: "ext-fixture",
+      provides: { channels: [], capabilities: [], sources: ["feed"] }, status: { state: "off", detail: "disabled" } }));
+    expect(formatter).not.toHaveBeenCalled();
+  } finally { formatter.mockRestore(); }
+  expect(await (await web.read("/api/ext-plugins")).json()).toMatchObject([{ sources: [{ todayCount: 1 }] }]);
 });
 
 it("runs an unattended source borrow as its own restricted task through the broker", async () => {

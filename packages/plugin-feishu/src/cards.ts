@@ -1,11 +1,26 @@
 import { createHash } from "node:crypto";
-import { FeedbackError, type IssuedFeedback, updateNotification, answerUserPermission, choices, isApprovalDecision, context, conversationDoc, type AlterApp, type PermissionRequest } from "@alter/core";
+import { FeedbackError, type IssuedFeedback, updateNotification, answerUserPermission, choices, isApprovalDecision, context, conversationDoc, type AlterApp, type Notification, type PermissionRequest } from "@alter/core";
+import { rememberMessage } from "./message-receipts.ts";
 import type { openState } from "./state.ts";
-import type { FeishuHandlers, FeishuTransport } from "./transport.ts";
+import { spaceMarkdownTables, type FeishuHandlers, type FeishuTransport } from "./transport.ts";
 
 type Receipt = { messageId: string; status?: "已批准" | "已拒绝"; settled?: string };
 const Cards = conversationDoc<{ byId: Record<string, Receipt> }>("feishu-cards", () => ({ byId: {} }));
 const plain = (content: string) => ({ tag: "plain_text", content });
+export const cardUuid = (chatId: string, id: string) => createHash("sha256").update(chatId + "/" + id).digest("hex").slice(0, 32);
+
+export function notificationCard(item: Notification, compact = false) {
+  const body = compact ? item.title.slice(0, 160) : item.kind === "message" ? item.body ?? item.title : [item.title, item.body].filter(Boolean).join("\n");
+  const content = item.kind === "message" && !compact ? { tag: "markdown", content: spaceMarkdownTables(body) } : { tag: "div", text: plain(body) };
+  const labels = { useful: "有用", useless: "没用" } as const;
+  const feedback = item.feedback ? { tag: "div", text: plain(`已选择：${labels[item.feedback]}`) }
+    : { tag: "column_set", columns: Object.entries(labels).map(([feedback, label]) => ({
+      tag: "column", width: "auto", elements: [{ tag: "button", type: "default", text: plain(label),
+        behaviors: [{ type: "callback", value: { notificationId: item.id, feedback } }] }],
+    })) };
+  return { schema: "2.0", config: { update_multi: true }, body: { elements: [content, feedback] } };
+}
+
 function card(request: PermissionRequest) {
   const args = JSON.stringify(request.arguments);
   const summary = args.length > 500 ? args.slice(0, 499) + "…" : args;
@@ -71,18 +86,21 @@ export function approvalCards(app: AlterApp, store: ReturnType<typeof openState>
     const unsent = [...questions.values()].filter(q => !sent[q.id] && q.status === "pending" && app.now() - q.askedAt < 7 * 86400_000);
     const feedback = unsent.length && await app.feedback.active() ? unsent : [];
     const pendingCards = [
-      ...[...visible.values()].map(r => ({ id: r.id, content: card(r) })),
-      ...feedback.map(q => ({ id: q.id, content: feedbackCard(q) })),
+      ...[...visible.values()].map(r => ({ id: r.id, content: card(r), taskId: r.taskId, notificationId: undefined })),
+      ...feedback.map(q => ({ id: q.id, content: feedbackCard(q), taskId: undefined, notificationId: q.outlet === "checkin" ? q.batch : undefined })),
     ];
     for (const request of pendingCards) {
       if (sent[request.id] || (!pending.has(request.id) && questions.get(request.id)?.status !== "pending")) continue;
       // Feishu's create UUID covers a retry between remote acceptance and the local commit.
-      const uuid = createHash("sha256").update(owner.chatId + "/" + request.id).digest("hex").slice(0, 32);
+      const uuid = cardUuid(owner.chatId, request.id);
       try {
         const messageId = await transport.sendCard(owner.chatId, request.content, uuid);
-        await app.main.commit(async tx => { (await tx.doc(Cards, app.main.id)).byId[request.id] = { messageId }; }, context);
-        const question = questions.get(request.id);
-        if (question?.outlet === "checkin") await updateNotification(app.main, question.batch, { pushedAt: app.now() });
+        await app.main.commit(async tx => {
+          (await tx.doc(Cards, app.main.id)).byId[request.id] = { messageId };
+          if (request.taskId || request.notificationId) await rememberMessage(tx, messageId, { chatId: owner.chatId,
+            ...(request.taskId && { taskId: request.taskId }), ...(request.notificationId && { notificationId: request.notificationId }) });
+        }, context);
+        if (request.notificationId) await updateNotification(app.main, request.notificationId, { pushedAt: app.now() });
       } catch (error) { failed("send", request.id, error); }
     }
     for (const [id, receipt] of Object.entries(sent)) {
@@ -124,10 +142,14 @@ export function approvalCards(app: AlterApp, store: ReturnType<typeof openState>
     if (feedbackId && operation) {
       if (!Object.hasOwn(sent, feedbackId) || sent[feedbackId]?.messageId !== messageId) return { toast: { type: "error", content: "回访卡片不匹配" } };
       try {
+        const question = questions.get(feedbackId);
+        const acted = async () => { if (question?.outlet === "checkin") await updateNotification(app.main, question.batch, { acted: true }); };
         if (operation === "more") {
           const next = await app.feedback.more(feedbackId);
+          await acted();
           return { toast: { type: "success", content: next.length ? "已取下一组" : "暂时没有更多问题" } };
         }
+        await acted();
         if (operation === "skip") await app.feedback.skip(feedbackId);
         else {
           const options = form?.options;

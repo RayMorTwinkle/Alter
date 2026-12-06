@@ -1,12 +1,12 @@
-import type { SurfaceState, TimelineItem } from "@alter/core";
+import { taskStage, type SurfaceState, type TimelineItem, type TaskStage } from "@alter/core";
 import { HttpError } from "./static.ts";
 
-const limits = { timeline: 200, tasks: 50, ledger: 50, notifications: 50 };
+const limits = { timeline: 40, tasks: 30, ledger: 20, notifications: 20 };
 type HistoryKind = keyof typeof limits;
 type Item<K extends HistoryKind> = SurfaceState[K][number];
 type Position = { at: number; key: string | number };
 type Row<T> = Position & { item: T; index: number; pinned: boolean };
-export type WebSnapshot = SurfaceState & { more?: Partial<Record<HistoryKind, string>> };
+export type WebSnapshot = Omit<SurfaceState, "tasks"> & { tasks: (SurfaceState["tasks"][number] & { stage: TaskStage })[]; more?: Partial<Record<HistoryKind, string>> };
 
 const positions: { [K in HistoryKind]: (item: Item<K>, index: number) => Position & { pinned?: boolean } } = {
   timeline: item => ({ at: item.at, key: item.id }),
@@ -54,19 +54,27 @@ function readCursor(kind: HistoryKind, value: string) {
 
 function recent<T>(kind: HistoryKind, rows: Row<T>[], more: NonNullable<WebSnapshot["more"]>) {
   const limit = limits[kind];
-  const canPin = kind === "tasks" || kind === "notifications";
-  const unpinned = canPin ? rows.filter(row => !row.pinned) : rows;
-  if (unpinned.length > limit) more[kind] = cursor(kind, unpinned[limit - 1]!, true);
-  const window = unpinned.slice(0, limit);
-  if (canPin) window.push(...rows.filter(row => row.pinned));
+  const window = rows.slice(0, limit);
+  const older = rows.slice(limit);
+  const pin = kind === "tasks";
+  if (older.some(row => !pin || !row.pinned)) more[kind] = cursor(kind, window.at(-1)!, pin);
+  if (pin) window.push(...older.filter(row => row.pinned));
   // Snapshots retain the surface's ordering, including timeline ties.
   return window.sort((a, b) => a.index - b.index).map(row => row.item);
 }
 
+export function historyWindow<K extends Exclude<HistoryKind, "timeline">>(kind: K, items: readonly Item<K>[], more: NonNullable<WebSnapshot["more"]> = {}) {
+  const window = recent(kind, rank(kind, items), more);
+  return kind === "tasks" ? window.map(item => {
+    const task = item as SurfaceState["tasks"][number];
+    return { ...task, stage: taskStage(task, task.pending.length) };
+  }) as typeof window : window;
+}
+
 export function webSnapshot(state: SurfaceState, timeline: readonly TimelineItem[]): WebSnapshot {
   const more: NonNullable<WebSnapshot["more"]> = {};
-  return { ...state, timeline: recent("timeline", rankTimeline(timeline), more), tasks: recent("tasks", rank("tasks", state.tasks), more),
-    ledger: recent("ledger", rank("ledger", state.ledger), more), notifications: recent("notifications", rank("notifications", state.notifications), more),
+  return { ...state, timeline: recent("timeline", rankTimeline(timeline), more), tasks: historyWindow("tasks", state.tasks, more) as WebSnapshot["tasks"],
+    ledger: historyWindow("ledger", state.ledger, more), notifications: historyWindow("notifications", state.notifications, more),
     ...(Object.keys(more).length && { more }) };
 }
 
@@ -82,7 +90,8 @@ export function historyPage(kind: string, query: URLSearchParams, state: Surface
   }
   if (cursors.length > 1) throw new HttpError(400, "Invalid history cursor");
   const before = cursors[0] === undefined ? undefined : readCursor(list, cursors[0]);
-  const rows = list === "timeline" ? rankTimeline(timeline) : rank(list, state[list]);
+  const tasks = list === "tasks" ? state.tasks.map(task => ({ ...task, stage: taskStage(task, task.pending.length) })) : state.tasks;
+  const rows = list === "timeline" ? rankTimeline(timeline) : list === "tasks" ? rank("tasks", tasks) : rank(list, state[list]);
   let start = 0;
   if (before) {
     let end = rows.length;
@@ -95,6 +104,7 @@ export function historyPage(kind: string, query: URLSearchParams, state: Surface
   const page = [];
   for (let index = start; index < rows.length; index++) {
     const row = rows[index]!;
+    // Older notification cursors skipped unread rows that were pinned in their snapshot.
     if (before?.skipPinned && row.pinned) continue;
     if (page.length === limit) return { items: page.map(row => row.item), more: cursor(list, page.at(-1)!, before?.skipPinned ?? false) };
     page.push(row);

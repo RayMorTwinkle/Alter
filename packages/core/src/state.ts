@@ -45,7 +45,7 @@ export function taskStage(task: Pick<TaskRecord, "status" | "stopped" | "failure
     case "completed": return "done";
     case "cancelled": return "stopped";
     case "interrupted": return task.stopped || task.failure === "已取消排队任务" || task.failure?.split("\n", 1)[0] === "用户停止任务" ? "stopped" : "failed";
-    case "failed": return "failed";
+    case "failed": return task.stopped || task.failure === "cancelled" ? "stopped" : "failed";
   }
 }
 

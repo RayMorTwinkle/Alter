@@ -1,10 +1,11 @@
 import { randomInt } from "node:crypto";
-import { AttachmentTooLarge, Events, context, observeSurface, submitMessage, updateNotification, type AlterApp, type AlterSurface, type FileDelivery, type Notification } from "@alter/core";
-import { approvalCards } from "./cards.ts";
+import { AttachmentTooLarge, Events, Notifications, TaskIdentity, context, observeSurface, submitMessage, updateNotification, type AlterApp, type AlterSurface, type Attachment, type FileDelivery, type Notification } from "@alter/core";
+import { approvalCards, cardUuid, notificationCard } from "./cards.ts";
 import type { FeishuConfig } from "./config.ts";
 import { receiveResource } from "./download.ts";
+import { findMessage, rememberMessage } from "./message-receipts.ts";
 import { openState } from "./state.ts";
-import { sdkTransport, type FeishuMessage, type FeishuTransport } from "./transport.ts";
+import { sdkTransport, type FeishuHandlers, type FeishuMessage, type FeishuTransport } from "./transport.ts";
 
 export { createFeishuConnector } from "./connector.ts";
 export type { FeishuAccount } from "./account.ts";
@@ -70,7 +71,18 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
       if (privateUser && owner?.openId === openId) {
         // Feishu has no read receipt for bots, so a reaction tells the owner this machine got the message.
         transport.react(id, "Get").catch(() => {});
-        await app.watches.message(event);
+        const receipt = message.parentId && await findMessage(app, message.parentId);
+        const quoted = receipt && receipt.chatId === chatId ? receipt : undefined;
+        const taskId = quoted?.taskId === "main" ? undefined : quoted?.taskId;
+        if (!taskId) await app.watches.message(event);
+        if (quoted?.notificationId) await updateNotification(app.main, quoted.notificationId, { acted: true }, message.at);
+        async function submit(text: string, files?: Attachment[]) {
+          const requestId = `feishu-${id}`;
+          if (taskId) {
+            const result = await app.replyToTask(taskId, text, requestId, files);
+            if ("error" in result) await transport.sendText(chatId, result.error);
+          } else await submitMessage(app.main, text, "feishu", requestId, undefined, files);
+        }
         if ((message.type === "file" || message.type === "image") && transport.download) {
           try {
             const submitted = await app.main.commit(tx => tx.submissionByRequest(app.main.id, `feishu-${id}`), context);
@@ -80,13 +92,13 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
             if (typeof key !== "string" || !key) throw new Error("缺少附件标识");
             const file = await receiveResource(app.attachments, await transport.download(id, key, message.type),
               typeof body.file_name === "string" ? body.file_name : key, message.at);
-            await submitMessage(app.main, "", "feishu", `feishu-${id}`, undefined, [file]);
+            await submit("", [file]);
           } catch (error) {
             if (!(error instanceof AttachmentTooLarge)) console.warn("Alter Feishu attachment could not be received:", id, error);
             await transport.sendText(owner.chatId, error instanceof AttachmentTooLarge ? error.message : "飞书附件接收失败，请重试。");
           }
         } else if (message.type !== "text") await transport.sendText(owner.chatId, "目前只支持文字、图片和文件。");
-        else if (text) await submitMessage(app.main, text, "feishu", `feishu-${id}`);
+        else if (text) await submit(text);
       } else {
         await app.events.emit({ ...event, author: owner && openId === owner.openId && message.type === "text" ? "user" : "external" });
         recorded.add(id);
@@ -96,6 +108,7 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
     }
     let inbox = Promise.resolve();
     let outbox = Promise.resolve();
+    let feedbackActions = Promise.resolve();
     let ready = false;
     let notifications: Notification[] = [];
     const queued = new Set<string>();
@@ -108,8 +121,19 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
         outbox = outbox.then(async () => {
           // Reserve before sending: a crash after Feishu accepts the message must never replay it.
           if (!store.claimNotification(item.id)) return;
-          if (item.kind === "message") await transport.sendMarkdown(chatId, item.body ?? item.title);
-          else await transport.sendText(chatId, [item.title, item.body].filter(Boolean).join("\n"));
+          const reference = { chatId, notificationId: item.id, ...(item.taskId && { taskId: item.taskId }) };
+          let messageId: string;
+          let compact = false;
+          try { messageId = await transport.sendCard(chatId, notificationCard(item), cardUuid(chatId, item.id)); }
+          catch {
+            const plainId = item.kind === "message" ? await transport.sendMarkdown(chatId, item.body ?? item.title)
+              : await transport.sendText(chatId, [item.title, item.body].filter(Boolean).join("\n"));
+            if (plainId) await app.main.commit(tx => rememberMessage(tx, plainId, reference), context);
+            compact = true;
+            try { messageId = await transport.sendCard(chatId, notificationCard(item, true), cardUuid(chatId, item.id + "/feedback")); }
+            catch (error) { console.warn("Alter Feishu notification feedback card failed:", error instanceof Error ? error.message : "unknown error"); messageId = ""; }
+          }
+          if (messageId) await app.main.commit(tx => rememberMessage(tx, messageId, { ...reference, feedbackCard: compact ? "compact" : "full" }), context);
           if (!await updateNotification(app.main, item.id, { pushedAt: now() })) {
             await app.notifications.delivered([item]);
           }
@@ -118,6 +142,25 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
         }).finally(() => queued.delete(item.id));
       }
     }
+    const vote: FeishuHandlers["action"] = async ({ openId, messageId, notificationId, feedback }) => {
+      const owner = store.value.owner;
+      if (!owner || openId !== owner.openId) return { toast: { type: "error", content: "只有主人可以反馈" } };
+      const mismatch = { toast: { type: "error" as const, content: "通知卡片不匹配" } };
+      if (!messageId || !notificationId || !feedback) return mismatch;
+      const receipt = await findMessage(app, messageId);
+      if (receipt?.chatId !== owner.chatId || !receipt.feedbackCard || receipt.notificationId !== notificationId) return mismatch;
+      if (!await updateNotification(app.main, notificationId, { feedback })) return { toast: { type: "info", content: "通知已过期" } };
+      const notices = await app.harness.snapshot(Notifications, app.main.id, context);
+      const item = notices?.entries.find(n => n.id === notificationId);
+      if (item) {
+        try { await transport.updateCard(messageId, notificationCard(item, receipt.feedbackCard === "compact")); }
+        catch (error) {
+          console.warn("Alter Feishu notification card update failed:", error instanceof Error ? error.message : "unknown error");
+          return { toast: { type: "info", content: "反馈已记录，卡片更新失败，可再点一次" } };
+        }
+      }
+      return { toast: { type: "success", content: "已记录反馈" } };
+    };
     const actions = new Set<Promise<unknown>>();
     let stopped = false;
     let observation: Awaited<ReturnType<typeof observeSurface>> | undefined;
@@ -126,10 +169,17 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
       if (event.event === "feedback") cards.feedback(event.data);
       if (event.event === "pending") cards.update(event.data);
     });
-    const deliver: FileDelivery = async (file, recipient) => {
-      const target = recipient ?? store.value.owner?.chatId;
+    const deliver: FileDelivery = async (file, recipient, api, ctx) => {
+      const owner = store.value.owner;
+      const target = recipient ?? owner?.chatId;
       if (!ready || !target || !transport.sendFile) throw new Error("请先连接飞书机器人并完成配对。");
-      const sending = transport.sendFile(target, file.name, file.type, file.content);
+      const sending = (async () => {
+        const taskId = api.conversationId === app.main.id ? undefined : (await api.snapshot(TaskIdentity, api.conversationId, ctx))?.taskId;
+        const id = await transport.sendFile!(target, file.name, file.type, file.content);
+        if (id && taskId && owner && (target === owner.chatId || target === owner.openId)) {
+          await app.main.commit(tx => rememberMessage(tx, id, { chatId: owner.chatId, taskId }), context);
+        }
+      })();
       actions.add(sending);
       try { await sending; } finally { actions.delete(sending); }
     };
@@ -156,7 +206,8 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
         },
         async action(action) {
           if (stopped) return { toast: { type: "error", content: "服务已关闭" } };
-          const result = cards.action(action);
+          const result = action.notificationId ? feedbackActions.then(() => vote(action)) : cards.action(action);
+          if (action.notificationId) feedbackActions = result.then(() => {}, () => {});
           actions.add(result);
           try { return await result; } finally { actions.delete(result); }
         },

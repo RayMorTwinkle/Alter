@@ -8,12 +8,13 @@ import { recordHeartbeatReply } from "./heartbeat-runs.ts";
 import { activeWake, Wakes } from "./wake.ts";
 import { acknowledgeReport } from "./report-state.ts";
 import { recordAdoption } from "./heartbeat-state.ts";
-import { context, InboxDoc, type EntryId, defineTool, reply, conversationDoc, ROOT_CONVERSATION_ID, type Conversation, type Tx } from "./runtime.ts";
+import { context, InboxDoc, type Cursor, type EntryId, defineTool, reply, conversationDoc, ROOT_CONVERSATION_ID, type Conversation, type Tx } from "./runtime.ts";
 
 export type Notification = {
   id: string; at: number; kind: "reminder" | "event" | "digest" | "goal" | "notify" | "message"; channel?: string; level: "now" | "digest" | "silent";
   title: string; body?: string; source: string; category?: string; ref?: string; filtered?: "duplicate" | "mute" | "marketing";
-  status: "unread" | "read"; feedback?: "useful" | "useless"; pushedAt?: number; heartbeatAt?: number; heartbeatId?: string;
+  status: "unread" | "read"; feedback?: "useful" | "useless"; feedbackAt?: number; actedAt?: number;
+  pushedAt?: number; taskId?: string; heartbeatAt?: number; heartbeatId?: string;
 };
 export const Notifications = conversationDoc<{ entries: Notification[] }>("notifications", () => ({ entries: [] }));
 
@@ -106,6 +107,29 @@ export const staySilentTool = defineTool({
   }, ctx),
 });
 
+async function replyTask(tx: Tx, first: EntryId, answer: EntryId) {
+  // A response about several tasks cannot be steered to one of them safely.
+  const ids = new Set<string>();
+  let cursor: Cursor | undefined;
+  do {
+    const page = await tx.scanEntries({ conversationId: ROOT_CONVERSATION_ID, minEntryId: first, maxEntryId: answer }, 32, cursor);
+    for (const entry of page.items) {
+      const data = entry.data;
+      if (entry.kind === "alter.task-report" && data && !Array.isArray(data) && typeof data === "object" && typeof data.taskId === "string") ids.add(data.taskId);
+      for (const msg of entry.model ?? []) {
+        if (msg.role !== "toolResult" || msg.toolName !== "task_status" || msg.isError) continue;
+        try {
+          const status = JSON.parse(contentText(msg.content));
+          if (typeof status?.taskId === "string") ids.add(status.taskId);
+        } catch { /* A non-status result has no task provenance. */ }
+      }
+      if (ids.size > 1) return;
+    }
+    cursor = page.next;
+  } while (cursor);
+  return ids.values().next().value;
+}
+
 export async function deliverReply(tx: Tx, first: EntryId, answer: EntryId, at: number) {
   const root = ROOT_CONVERSATION_ID;
   const wakes = await tx.doc(Wakes, root);
@@ -123,9 +147,10 @@ export async function deliverReply(tx: Tx, first: EntryId, answer: EntryId, at: 
     ? { heartbeatId: origin.id, heartbeatAt: origin.at } : undefined;
   if (heartbeat) await recordHeartbeatReply(tx, heartbeat.heartbeatId);
   const title = Array.from(text.split(/\r?\n/, 1)[0]!).slice(0, 60).join("");
+  const taskId = channel !== undefined && channel !== "feishu" ? undefined : await replyTask(tx, first, answer);
   await addNotification(tx, { id: `message-answer-${answer}`, at, kind: "message", level: "now", title, body: text,
     status: "unread", source: report ? "report" : "alter", ...((typeof channel === "string" && isUserChannel(origin)) && { channel }),
-    ...heartbeat });
+    ...(taskId && { taskId }), ...heartbeat });
   await tx.appendEntry(root, { kind: "alter.reply", data: { answer } });
 }
 
@@ -173,12 +198,12 @@ export async function addNotification(tx: Tx, item: Notification, _legacyDay?: n
 }
 
 export const notificationClocks = new WeakMap<Conversation, () => number>();
-export function updateNotification(main: Conversation, id: string, patch: { status?: "read"; feedback?: Notification["feedback"]; pushedAt?: number }, at = (notificationClocks.get(main) ?? Date.now)()) {
+export function updateNotification(main: Conversation, id: string, patch: { status?: "read"; feedback?: Notification["feedback"]; pushedAt?: number; acted?: true }, at = (notificationClocks.get(main) ?? Date.now)()) {
   return main.commit(async tx => {
     const item = (await tx.doc(Notifications, main.id)).entries.find(item => item.id === id)
       ?? (await tx.doc(DigestDay, main.id)).overflow.find(item => item.id === id);
     if (!item) return false;
-    if (patch.feedback || patch.status) await interacted(tx, at);
+    if (patch.feedback || patch.status || patch.acted) await interacted(tx, at);
     if (patch.status) item.status = patch.status;
     if (patch.pushedAt !== undefined && item.pushedAt === undefined) {
       await recordDeliveries(tx, [item]);
@@ -188,11 +213,14 @@ export function updateNotification(main: Conversation, id: string, patch: { stat
       await recordAdoption(tx, item.heartbeatId ?? item.heartbeatAt, { id, useful: patch.feedback === "useful" });
     }
     if (patch.feedback) {
+      // Untimed votes from older versions already count as feedback before the deadline.
+      if (!item.feedback || item.feedbackAt !== undefined) item.feedbackAt = Math.min(item.feedbackAt ?? at, at);
       item.feedback = patch.feedback;
       if (item.kind === "event") (await tx.doc(FeedbackOutcomes, main.id)).notifications[id] = {
         at: item.at, source: triageScope(item.source, item.category), value: Number(patch.feedback === "useful"),
       };
     }
+    if (patch.acted) item.actedAt = Math.min(item.actedAt ?? at, at);
     return true;
   }, context);
 }

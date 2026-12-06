@@ -61,25 +61,26 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       })) };
   }
   async function reconcile() {
-    const enabled = new Map(store.list().filter(p => p.status === "enabled" && p.manifest.secrets.every(s => secrets.get(secretKey(p.id, s.name)))).map(p => [p.id, p.active!]));
+    const enabled = new Map(store.activeVersions().filter(v => v.status === "enabled" && v.manifest.secrets.every(s => secrets.get(secretKey(v.manifest.id, s.name))))
+      .map(v => [v.manifest.id, v]));
     for (const [id] of registered) if (!enabled.has(id)) {
       await app.replacePlugin(capability(id)); registered.delete(id);
     }
-    for (const [id, sha] of enabled) if (registered.get(id) !== sha) {
-      const version = store.active(id)!;
+    for (const [id, version] of enabled) if (registered.get(id) !== version.sha) {
       if (version.installedAt !== undefined) await app.feedback.feature(capability(id), version.manifest.displayName, version.installedAt);
-      await app.replacePlugin(capability(id), plugin(version)); registered.set(id, sha);
+      await app.replacePlugin(capability(id), plugin(version)); registered.set(id, version.sha);
     }
   }
-  function view(id: string): PluginView {
-    const v = store.view(id), m = v.manifest;
+  function pluginView({ status, manifest: m }: Pick<ReturnType<typeof store.view>, "status" | "manifest">): PluginView {
+    const { id } = m;
     const missing = m.secrets.some(s => !secrets.get(secretKey(id, s.name)));
-    return { id: capability(id), name: m.displayName, enabled: v.status === "enabled",
+    return { id: capability(id), name: m.displayName, enabled: status === "enabled",
       provides: { channels: [], capabilities: m.tools.map(t => capability(id) + "_" + t.name), sources: m.sources.map(s => s.name) },
       settings: m.secrets.map(s => ({ key: s.name, label: s.name, type: "secret", required: true, help: s.purpose })),
       values: Object.fromEntries(m.secrets.map(s => [s.name, { set: !!secrets.get(secretKey(id, s.name)) }])),
-      status: { state: v.status === "enabled" ? missing ? "needs-config" : "ok" : v.status === "disabled" ? "off" : "error", detail: v.status } };
+      status: { state: status === "enabled" ? missing ? "needs-config" : "ok" : status === "disabled" ? "off" : "error", detail: status } };
   }
+  const view = (id: string) => pluginView(store.active(id) ?? store.view(id));
   function toggle(id: string, enable: boolean) {
     const v = store.active(id);
     check(v?.userApproved && v.status !== "quarantined", "No approved, non-quarantined version");
@@ -97,7 +98,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     });
   }
   return {
-    list: store.list, views: () => store.list().filter(p => p.active).map(p => view(p.id)),
+    list: store.list, views: () => store.activeVersions().map(pluginView),
     subscribe(cb: () => void) { listeners.add(cb); return () => listeners.delete(cb); },
     start: () => ordered(async () => { await runtime.start(); await reconcile(); }),
     async close() {
