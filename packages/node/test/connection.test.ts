@@ -368,15 +368,15 @@ test.each([
   expect(f.messages.filter(m => m.type === "approval.request")).toHaveLength(decision ? 1 : 0);
 });
 
-test("sessions.list paginates, filters by real cwd and roots before sorting and limiting", async () => {
+test("sessions.list paginates across roots, marks real cwd and keeps an exact cwd filter", async () => {
   const f = await setup();
   const root = directory(f.root), sub = path.join(root, "子目录"), escape = path.join(root, "link");
   mkdirSync(sub); symlinkSync(f.bin, escape, process.platform === "win32" ? "junction" : "dir");
   const row = (id: number, cwd = root) => ({ sessionId: String(id), cwd, updatedAt: new Date(1740000000000 + id).toISOString(), title: "会话 " + id });
   const second = path.join(f.base, "第二个 root");
   mkdirSync(second);
-  saveConfig(f.dir, { ...f.config, roots: [root, directory(second)] });
-  const pages = [[row(21, second), row(1000, escape), row(999, f.base), row(0)], [row(23, sub), ...Array.from({ length: 22 }, (_, i) => row(i + 1)).filter(r => r.sessionId !== "21")]];
+  saveConfig(f.dir, { ...f.config, roots: [path.join(f.base, "missing"), root, directory(second)] });
+  const pages = [[row(21, second), row(1001, "."), row(1000, escape), row(999, f.base), row(0)], [row(23, sub), ...Array.from({ length: 22 }, (_, i) => row(i + 1)).filter(r => r.sessionId !== "21")]];
   writeFileSync(path.join(root, "pages.json"), JSON.stringify(pages));
   async function list(requestId: string, harness: HarnessId, cwd?: string, limit?: number) {
     f.send({ type: "sessions.list", requestId, harness, cwd, limit });
@@ -384,33 +384,41 @@ test("sessions.list paginates, filters by real cwd and roots before sorting and 
   }
   const all = await list("all", "opencode");
   expect(all.error).toBeUndefined();
-  expect(all.sessions.map(s => s.sessionId)).toEqual(Array.from({ length: 20 }, (_, i) => String(23 - i)));
-  expect(all.sessions.find(s => s.sessionId === "21")?.cwd).toBe(directory(second));
-  expect(all.sessions[0]).toEqual({ sessionId: "23", cwd: sub, updatedAt: 1740000000023, title: "会话 23" });
+  expect(all.sessions.map(s => s.sessionId)).toEqual(["1000", "999", ...Array.from({ length: 18 }, (_, i) => String(23 - i))]);
+  expect(all.sessions[0]).toMatchObject({ cwd: directory(f.bin), inRoots: false });
+  expect(all.sessions.find(s => s.sessionId === "21")).toMatchObject({ cwd: directory(second), inRoots: true });
+  expect(all.sessions[2]).toEqual({ sessionId: "23", cwd: sub, updatedAt: 1740000000023, title: "会话 23", inRoots: true });
   expect((await list("exact", "opencode", root, 1)).sessions.map(s => s.sessionId)).toEqual(["22"]);
-  expect(await list("outside", "opencode", escape)).toMatchObject({ sessions: [], error: expect.stringContaining("roots") });
-  expect(await list("threads", "codex", root)).toMatchObject({ sessions: [{ sessionId: "codex-1", cwd: root, title: "保存的线程", updatedAt: 1790000000000 }] });
+  expect(await list("outside", "opencode", escape)).toMatchObject({ sessions: [{ sessionId: "1000", cwd: directory(f.bin), inRoots: false }] });
+  expect(await list("relative", "opencode", ".")).toMatchObject({ sessions: [], error: expect.stringContaining("绝对工作目录") });
+  expect(await list("threads", "codex", root)).toMatchObject({ sessions: [{ sessionId: "codex-1", cwd: root, title: "保存的线程", updatedAt: 1790000000000, inRoots: true }] });
   expect(readFileSync(path.join(root, "trace.jsonl"), "utf8")).not.toContain("session/new");
 });
 
-test("sessions.read verifies ACP session cwd before loading history", async () => {
+test("sessions.read loads ACP history outside roots and rejects an invalid cwd before loading", async () => {
   const f = await setup();
-  const cwd = directory(f.root);
-  writeFileSync(path.join(cwd, "pages.json"), JSON.stringify([
-    [{ sessionId: "outside", cwd: f.bin }], [{ sessionId: "opencode-history", cwd }],
+  const cwd = directory(f.bin);
+  writeFileSync(path.join(f.root, "pages.json"), JSON.stringify([
+    [{ sessionId: "relative", cwd: "." }], [{ sessionId: "opencode-history", cwd }],
   ]));
-  async function read(sessionId: string, since?: number) {
-    f.send({ type: "sessions.read", requestId: sessionId, harness: "opencode", sessionId, since });
-    return until(() => f.messages.filter(m => m.type === "sessions.read.result").find(m => m.requestId === sessionId));
+  async function read(requestId: string, sessionId: string, since?: number) {
+    f.send({ type: "sessions.read", requestId, harness: "opencode", sessionId, since });
+    return until(() => f.messages.filter(m => m.type === "sessions.read.result").find(m => m.requestId === requestId));
   }
-  expect(await read("outside")).toMatchObject({ error: "工作目录超出 roots", items: [] });
-  const trace = () => readFileSync(path.join(cwd, "trace.jsonl"), "utf8");
+  expect(await read("relative", "relative")).toMatchObject({ error: expect.stringContaining("绝对工作目录"), items: [] });
+  const trace = () => readFileSync(path.join(f.root, "trace.jsonl"), "utf8");
   expect(trace()).not.toContain("session/load");
   const since = Date.parse("2026-02-01T00:00:00.003Z");
-  expect(await read("opencode-history", since)).toMatchObject({
-    cwd, items: [{ kind: "assistant", text: "完成", at: since + 1 }],
-  });
+  const items = [{ kind: "assistant", text: "完成", at: since + 1 }];
+  expect(await read("outside", "opencode-history", since)).toMatchObject({ cwd, inRoots: false, items });
   expect(trace()).not.toContain("session/prompt");
+
+  vi.stubEnv("HOME", f.base); vi.stubEnv("USERPROFILE", f.base);
+  cleanup.unshift(async () => { vi.unstubAllEnvs(); });
+  writeFileSync(path.join(f.base, "pages.json"), JSON.stringify([[{ sessionId: "opencode-history", cwd }]]));
+  saveConfig(f.dir, { ...f.config, roots: [] });
+  expect(await read("no-roots", "opencode-history", since)).toMatchObject({ cwd, inRoots: false, items });
+  expect(readFileSync(path.join(f.base, "trace.jsonl"), "utf8")).toContain("session/load");
 });
 
 test("a timed out sessions.list replies with an error and releases its process", async () => {

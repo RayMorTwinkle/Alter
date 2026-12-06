@@ -3,7 +3,7 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 import type { TranscriptItem } from "@alter/node-protocol";
 import { dshFrames, escapeSegment } from "./adapters/dsh-history.ts";
-import { taskDirectory } from "./config.ts";
+import { sessionLocation } from "./config.ts";
 
 export function object(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -204,7 +204,6 @@ export async function fileTranscript(harness: FileHarness, stores: string[], ses
   for (const store of stores) for await (const file of files(store, depth, matches, signal)) {
     const rows = harness === "dsh" ? dshJsonl(file, signal) : jsonl(file, signal);
     // Leave the reader open after the header; for-await closes it when we return.
-    let cwd: string | undefined;
     for await (const row of rows) {
       const meta = harness === "codex" ? object(row.payload) : row;
       const type = harness === "codex" ? "session_meta" : "session";
@@ -214,13 +213,13 @@ export async function fileTranscript(harness: FileHarness, stores: string[], ses
       if (harness === "claude-code" && (meta.sessionId !== sessionId || typeof meta.cwd !== "string")) continue;
       if (typeof meta.cwd !== "string") throw new Error("会话没有可验证的工作目录");
       let reportedCwd = meta.cwd;
-      cwd = taskDirectory(roots, reportedCwd);
+      let location = sessionLocation(roots, reportedCwd);
       function checkCwd(value: unknown) {
         if (typeof value !== "string" || value === reportedCwd) return;
-        cwd = taskDirectory(roots, value);
+        location = sessionLocation(roots, value);
         reportedCwd = value;
       }
-      if (metadataOnly && (harness === "pi" || harness === "dsh")) return { cwd, items: [] };
+      if (metadataOnly && (harness === "pi" || harness === "dsh")) return { ...location, items: [] };
       if (harness === "pi") await piMessages(rows, log);
       else if (harness === "claude-code") {
         function add(message: Record<string, unknown>) {
@@ -239,7 +238,7 @@ export async function fileTranscript(harness: FileHarness, stores: string[], ses
           }
         }
       }
-      return { cwd, items: log.items };
+      return { ...location, items: log.items };
     }
   }
   throw new Error("找不到原生会话 " + sessionId);

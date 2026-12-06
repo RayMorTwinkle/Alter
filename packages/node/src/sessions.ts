@@ -4,7 +4,7 @@ import { acpArgs, initializeAcp } from "./adapters/acp.ts";
 import { dshLog, dshTitle, logTime } from "./adapters/dsh-history.ts";
 import { piSessions } from "./adapters/pi.ts";
 import { stdioRpc } from "./adapters/rpc.ts";
-import { inside, loadConfig, taskDirectory } from "./config.ts";
+import { inside, loadConfig, sessionLocation, sessionQueryDirectory } from "./config.ts";
 import type { Detected } from "./spawn.ts";
 
 type AcpRow = Omit<NativeSession, "updatedAt"> & { updatedAt?: string };
@@ -19,22 +19,22 @@ export async function listSessions(dir: string, harnesses: Detected[], request: 
     if (!agent?.executable) throw new Error("代理不可用或不支持列出会话");
     if (!Number.isSafeInteger(limit) || limit < 0) throw new Error("limit 需要非负整数");
     const { roots } = loadConfig(dir);
-    const cwd = request.cwd === undefined ? undefined : taskDirectory(roots, request.cwd);
-    if (!roots.length || !limit) return [];
+    const cwd = request.cwd === undefined ? undefined : sessionLocation(roots, request.cwd).cwd;
+    if (!limit) return [];
     const found = new Map<string, NativeSession>();
     const logs = new Map<string, string>();
     async function add(row: NativeSession) {
       signal.throwIfAborted();
       if (!row?.cwd || !row.sessionId || found.has(row.sessionId)) return;
-      let real: string;
-      try { real = taskDirectory(roots, row.cwd); } catch { return; }
-      if (cwd && !(inside(cwd, real) && inside(real, cwd))) return;
+      let location: ReturnType<typeof sessionLocation>;
+      try { location = sessionLocation(roots, row.cwd); } catch { return; }
+      if (cwd && !(inside(cwd, location.cwd) && inside(location.cwd, cwd))) return;
       if (harness === "dsh") {
         const file = dshLog(row);
         row.updatedAt = await logTime(file);
         logs.set(row.sessionId, file);
       }
-      found.set(row.sessionId, { ...row, cwd: real });
+      found.set(row.sessionId, { ...row, ...location });
     }
     if (harness === "claude-code") {
       for (const s of await claudeSessions({ dir: cwd, includeWorktrees: false })) {
@@ -44,10 +44,7 @@ export async function listSessions(dir: string, harnesses: Detected[], request: 
       for await (const row of piSessions(dir, signal)) await add(row);
     } else {
       const codex = harness === "codex";
-      const startDir = cwd ?? roots.find(root => {
-        try { taskDirectory(roots, root); return true; } catch { return false; }
-      });
-      if (!startDir) return [];
+      const startDir = sessionQueryDirectory(roots);
       rpc = stdioRpc(agent.executable, codex ? ["app-server", "--listen", "stdio://"] : acpArgs(harness), startDir, !codex);
       if (codex) {
         await rpc.request("initialize", { clientInfo: { name: "alter-node", version: "1" }, capabilities: { experimentalApi: true } });

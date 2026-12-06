@@ -26,7 +26,7 @@ export type Harness = {
 };
 
 /** One of the user's existing conversations inside a harness. */
-export type NativeSession = { sessionId: string; cwd: string; title?: string; updatedAt?: number };
+export type NativeSession = { sessionId: string; cwd: string; title?: string; updatedAt?: number; inRoots?: boolean };
 export type TranscriptItem =
   | { kind: "user" | "assistant" | "thinking" | "status"; text: string; at: number }
   | { kind: "tool_call"; tool: string; arguments: unknown; at: number }
@@ -113,7 +113,7 @@ export type Pong = { type: "pong"; at: number };
 export type SessionsResult = { type: "sessions.result"; requestId: string; harness: HarnessId; sessions: NativeSession[]; error?: string };
 /** Unsequenced transcript reply. A large history streams its JSON items before the final result. */
 export type SessionsReadResult = { type: "sessions.read.result"; requestId: string; harness: HarnessId; items: TranscriptItem[];
-  cwd?: string; error?: string };
+  cwd?: string; inRoots?: boolean; error?: string };
 export type SessionsReadChunk = { type: "sessions.read.chunk"; requestId: string; harness: HarnessId; data: string };
 
 export type NodeMessage = { type: "adapters.state"; adapters: NodeAdapterSummary[]; adapterCliEffects?: Hello["adapterCliEffects"] } | AdapterManagementResult | ToolResult | BrowserResult | Hello | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk;
@@ -139,7 +139,7 @@ export type ApprovalAnswer = { type: "approval.answer"; taskId: string; requestI
 export type Ack = { type: "ack"; taskId: string; seq: number };
 export type Ping = { type: "ping"; at: number };
 export type Rejected = { type: "rejected"; reason: string };
-/** Newest first; cwd filters to one directory, otherwise all of the node's roots. */
+/** Newest first; cwd filters to one directory, otherwise all directories on the node. */
 export type SessionsList = { type: "sessions.list"; requestId: string; harness: HarnessId; cwd?: string; limit?: number };
 /** Oldest first. since is an exclusive Unix-millisecond cursor; limit selects the newest matches. */
 export type SessionsRead = { type: "sessions.read"; requestId: string; harness: HarnessId; sessionId: string; since?: number; limit?: number };

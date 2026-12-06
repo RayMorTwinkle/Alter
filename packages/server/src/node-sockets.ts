@@ -32,9 +32,10 @@ function valid(m: unknown): m is NodeMessage {
   if (m.type === "sessions.result") return id(m.requestId) && validHarness.check(m.harness) &&
     (m.error === undefined || string(m.error)) && Array.isArray(m.sessions) && m.sessions.every(s =>
       record(s) && id(s.sessionId) && string(s.cwd) && (s.title === undefined || string(s.title)) &&
-      (s.updatedAt === undefined || integer(s.updatedAt)));
+      (s.updatedAt === undefined || integer(s.updatedAt)) && (s.inRoots === undefined || typeof s.inRoots === "boolean"));
   if (m.type === "sessions.read.result") return id(m.requestId) && validHarness.check(m.harness) &&
     (m.error === undefined || string(m.error)) && (m.cwd === undefined || absolute(m.cwd)) &&
+    (m.inRoots === undefined || typeof m.inRoots === "boolean") &&
     Array.isArray(m.items) && m.items.every(isTranscriptItem);
   if (m.type === "sessions.read.chunk") return id(m.requestId) && validHarness.check(m.harness) && string(m.data);
   if (m.type === "adapters.state") return validAdapters(m.adapters) && validAdapterCliEffects(m.adapterCliEffects);

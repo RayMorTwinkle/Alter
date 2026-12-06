@@ -107,6 +107,19 @@ export function taskDirectory(roots: string[], requested = roots[0]) {
   return cwd;
 }
 
+export function sessionLocation(roots: string[], cwd: unknown) {
+  if (typeof cwd !== "string" || !path.isAbsolute(cwd) || cwd.includes("\0")) throw new Error("会话需要有效的绝对工作目录");
+  try { return { cwd: taskDirectory(roots, cwd), inRoots: true }; }
+  catch { return { cwd: directory(cwd), inRoots: false }; }
+}
+
+export function sessionQueryDirectory(roots: string[]) {
+  for (const root of roots) {
+    try { return taskDirectory(roots, root); } catch { /* Skip unavailable roots. */ }
+  }
+  return homedir();
+}
+
 export function serverOrigin(server: string) {
   const url = URL.parse(server);
   if (!url || !["https:", "http:", "wss:", "ws:"].includes(url.protocol) || url.username || url.password ||

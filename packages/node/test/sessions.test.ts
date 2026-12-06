@@ -11,7 +11,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 test("dsh v3 history uses the first human text and sorts by artifact mtime even if decoding fails", async () => {
   const f = workspace();
-  vi.stubEnv("HOME", f.base); vi.stubEnv("USERPROFILE", f.base);
+  vi.stubEnv("HOME", f.base); vi.stubEnv("USERPROFILE", f.base); vi.stubEnv("DSH_HOME", path.join(f.base, ".dsh"));
   const cwd = directory(f.root);
   const sessions = ["broken", "valid"].map(sessionId => ({ sessionId, cwd }));
   const request = { type: "sessions.list", requestId: "q", harness: "dsh" } as const;
@@ -36,9 +36,13 @@ test("dsh v3 history uses the first human text and sorts by artifact mtime even 
     const result = await listSessions(f.dir, f.harnesses, request, AbortSignal.timeout(20000));
     expect(result.error).toBeUndefined();
     expect(result.sessions).toEqual([
-      { sessionId: "valid", cwd, title: "第一条 问题", updatedAt: 1740000001000 },
-      { sessionId: "broken", cwd, updatedAt: 1740000000000 },
+      { sessionId: "valid", cwd, title: "第一条 问题", updatedAt: 1740000001000, inRoots: true },
+      { sessionId: "broken", cwd, updatedAt: 1740000000000, inRoots: true },
     ]);
+    pair(f.dir, "http://localhost", "user.test", undefined, []);
+    writeFileSync(path.join(f.base, "pages.json"), JSON.stringify([sessions]));
+    const withoutRoots = await listSessions(f.dir, f.harnesses, request, AbortSignal.timeout(20000));
+    expect(withoutRoots.sessions).toEqual(result.sessions.map(session => ({ ...session, inRoots: false })));
   } finally { rmSync(f.base, { recursive: true, force: true }); }
 });
 
@@ -48,12 +52,12 @@ test("Claude SDK lists a saved transcript from a temporary profile", async () =>
   vi.stubEnv("CLAUDE_CONFIG_DIR", profile);
   const sessionId = "de9b74b4-0a8a-4c38-ae05-e6f38ce217b2";
   try {
-    pair(f.dir, "http://localhost", "user.test", undefined, [cwd]);
+    pair(f.dir, "http://localhost", "user.test", undefined, []);
     const project = path.join(profile, "projects", "fixture");
     mkdirSync(project, { recursive: true });
     writeFileSync(path.join(project, sessionId + ".jsonl"), JSON.stringify({ type: "user", sessionId, cwd,
       timestamp: "2026-01-01T00:00:00Z", message: { role: "user", content: "已保存的对话" } }) + "\n");
     const result = await listSessions(f.dir, f.harnesses, { type: "sessions.list", requestId: "q", harness: "claude-code" }, AbortSignal.timeout(20000));
-    expect(result).toMatchObject({ sessions: [{ sessionId, cwd, title: "已保存的对话", updatedAt: expect.any(Number) }] });
+    expect(result).toMatchObject({ sessions: [{ sessionId, cwd, title: "已保存的对话", updatedAt: expect.any(Number), inRoots: false }] });
   } finally { rmSync(f.base, { recursive: true, force: true }); }
 });

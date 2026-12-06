@@ -57,6 +57,8 @@ export function TasksPage({ tasks, pending, focus, onAnswer }: {
     const seen = new Set<string>();
     const computers = (overview?.computers ?? []).map(computer => ({
       ...computer,
+      // The Brain falls back to the bare id for a computer that was removed.
+      name: computer.node ? names[computer.node] ?? (computer.name === computer.node ? t.nodes.removedComputer : computer.name) : computer.name,
       harnesses: computer.harnesses.map(h => ({ ...h, sessions: h.sessions.map(session => {
         const task = session.taskId ? live.get(session.taskId) : undefined;
         if (session.taskId) seen.add(session.taskId);
@@ -73,7 +75,10 @@ export function TasksPage({ tasks, pending, focus, onAnswer }: {
       if (!group) computer.harnesses.push(group = { harness, available: true, sessions: [] });
       group.sessions.unshift(taskSummary(task, firstLine(task.brief)));
     }
-    return computers;
+    // Agents that are not installed and computers with nothing to show only add noise.
+    return computers
+      .map(c => ({ ...c, harnesses: c.harnesses.filter(h => h.sessions.length > 0 || (h.available && h.error)) }))
+      .filter(c => c.harnesses.length > 0);
   }, [overview, tasks, names]);
   const all = groups.flatMap(c => c.harnesses.flatMap(h => h.sessions));
   const current = all.filter(x => active(x.stage)).sort((a, b) => stageRank[a.stage!] - stageRank[b.stage!] || b.updatedAt - a.updatedAt);
@@ -281,8 +286,8 @@ function SessionView({ session, place, task, pending, unavailable, onAnswer, onB
         </div>
       </div>
       {error && <p className="form-error session-error">{error}</p>}
-      {unavailable
-        ? <p className="session-note session-readonly">{s.readOnly}</p>
+      {unavailable || session.inRoots === false
+        ? <p className="session-note session-readonly">{unavailable ? s.readOnly : s.outsideRoots(session.cwd ?? "")}</p>
         : <Composer busy={false} attach={false} placeholder={running ? s.steerPlaceholder : s.continuePlaceholder}
             onSend={text => send(text)} onStop={() => {}} />}
     </div>

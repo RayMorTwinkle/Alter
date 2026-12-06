@@ -45,16 +45,19 @@ test.each(["claude-code", "codex", "dsh", "pi"] as const)("%s reads, filters and
     mkdirSync(path.dirname(files[harness]), { recursive: true });
     save(cwd);
     const read = (extra = {}) => readSession(f.dir, [...f.harnesses, agent], { ...request, ...extra }, signal);
-    expect(await read()).toEqual({ type: "sessions.read.result", harness, requestId: "read", cwd, items });
+    expect(await read()).toEqual({ type: "sessions.read.result", harness, requestId: "read", cwd, inRoots: true, items });
     expect(await read({ since: at + 2, limit: 1 })).toMatchObject({ items: items.slice(-1) });
     expect(await read({ limit: 0 })).toMatchObject({ cwd, items: [] });
     expect(await read({ sessionId: "../../unknown" })).toMatchObject({ items: [], error: expect.stringContaining("找不到") });
+    expect(await read({ sessionId: "invalid\0id" })).toMatchObject({ items: [], error: "无效的会话 ID" });
     if (process.platform !== "win32") {
       const link = path.join(cwd, "outside");
       symlinkSync(f.bin, link);
       save(link);
     } else save(f.bin);
-    expect(await read()).toMatchObject({ items: [], error: "工作目录超出 roots" });
+    const outside = directory(f.bin);
+    expect(await read()).toEqual({ type: "sessions.read.result", harness, requestId: "read", cwd: outside, inRoots: false, items });
+    expect(await read({ limit: 0 })).toMatchObject({ cwd: outside, inRoots: false, items: [] });
   } finally { rmSync(f.base, { recursive: true, force: true }); }
 });
 

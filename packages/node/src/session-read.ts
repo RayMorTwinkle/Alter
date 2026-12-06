@@ -4,7 +4,7 @@ import type { SessionsRead, SessionsReadResult } from "@alter/node-protocol";
 import { acpArgs, initializeAcp, permissionEnv } from "./adapters/acp.ts";
 import { sessionDirectory } from "./adapters/pi.ts";
 import { stdioRpc } from "./adapters/rpc.ts";
-import { loadConfig, taskDirectory } from "./config.ts";
+import { loadConfig, sessionLocation, sessionQueryDirectory } from "./config.ts";
 import { atMs, blockText, fileTranscript, object, Transcript } from "./session-transcript.ts";
 import type { Detected } from "./spawn.ts";
 
@@ -72,7 +72,6 @@ export async function readSession(dir: string, harnesses: Detected[], request: S
     if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw new Error("limit 需要非负整数");
     if (since !== undefined && (!Number.isSafeInteger(since) || since < 0)) throw new Error("since 需要非负整数");
     const { roots } = loadConfig(dir);
-    if (!roots.length) throw new Error("没有已授权的工作目录");
     if (harness !== "opencode") {
       const codex = process.env.CODEX_HOME || path.join(homedir(), ".codex");
       const stores = {
@@ -84,10 +83,7 @@ export async function readSession(dir: string, harnesses: Detected[], request: S
       return fileTranscript(harness, stores[harness], sessionId, roots, signal, limit === 0);
     }
 
-    const startDir = roots.find(root => {
-      try { taskDirectory(roots, root); return true; } catch { return false; }
-    });
-    if (!startDir) throw new Error("没有可用的工作目录");
+    const startDir = sessionQueryDirectory(roots);
     let history: ReturnType<typeof acpTranscript> | undefined;
     rpc = stdioRpc(agent.executable, acpArgs(harness), startDir, true, async (method, params, request) => {
       if (request && method === "session/request_permission") return { outcome: { outcome: "cancelled" } };
@@ -102,12 +98,12 @@ export async function readSession(dir: string, harnesses: Detected[], request: S
       const page: { sessions: { sessionId: string; cwd: string; updatedAt?: string }[]; nextCursor?: string } = await rpc.request("session/list", { cursor });
       const session = page.sessions.find(row => row.sessionId === sessionId);
       if (session) {
-        const cwd = taskDirectory(roots, session.cwd);
-        if (limit === 0) return { cwd, items: [] };
+        const location = sessionLocation(roots, session.cwd);
+        if (limit === 0) return { ...location, items: [] };
         if (!capabilities.loadSession) throw new Error("代理不支持 session/load");
         history = acpTranscript(sessionId, atMs(session.updatedAt));
-        await rpc.request("session/load", { sessionId, cwd, mcpServers: [] });
-        return { cwd, items: history.items };
+        await rpc.request("session/load", { sessionId, cwd: location.cwd, mcpServers: [] });
+        return { ...location, items: history.items };
       }
       cursor = page.nextCursor;
       if (cursor && seen.has(cursor)) throw new Error("代理返回重复分页游标");
@@ -121,9 +117,9 @@ export async function readSession(dir: string, harnesses: Detected[], request: S
   signal.addEventListener("abort", abort, { once: true });
   try {
     try {
-      const { cwd, items } = await Promise.race([read(), aborted.promise]);
+      const { cwd, inRoots, items } = await Promise.race([read(), aborted.promise]);
       const newer = since === undefined ? items : items.filter(item => item.at > since);
-      return { ...result, cwd, items: limit === undefined || limit === 0 ? newer : newer.slice(-limit) };
+      return { ...result, cwd, inRoots, items: limit === undefined || limit === 0 ? newer : newer.slice(-limit) };
     } finally {
       signal.removeEventListener("abort", abort);
       await rpc?.close();
