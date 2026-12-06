@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { gatewayApi } from "../api.ts";
+import { gatewayApi, peek } from "../api.ts";
 import { clock, compactNumber } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import type { GatewayAdminUser, GatewayInvite, GatewayUsage } from "../types.ts";
@@ -87,14 +87,14 @@ function inviteState(invite: GatewayInvite, t: ReturnType<typeof useT>["gw"], us
 
 export function AdminPanel({ selfId }: { selfId: string }) {
   const t = useT().gw;
-  const [users, setUsers] = useState<GatewayAdminUser[] | null>(null);
-  const [invites, setInvites] = useState<GatewayInvite[]>([]);
+  const [users, setUsers] = useState<GatewayAdminUser[] | null>(() => peek<GatewayAdminUser[]>("/gateway/admin/users") ?? null);
+  const [invites, setInvites] = useState<GatewayInvite[]>(() => peek<GatewayInvite[]>("/gateway/admin/invites") ?? []);
   const [days, setDays] = useState(7);
   const [slots, setSlots] = useState(1);
   const [code, setCode] = useState("");
   const [copied, setCopied] = useState("");
   const [error, setError] = useState("");
-  const [usage, setUsage] = useState<GatewayUsage | null>(null);
+  const [usage, setUsage] = useState<GatewayUsage | null>(() => peek<GatewayUsage>("/gateway/admin/usage") ?? null);
   const load = () => {
     gatewayApi.users().then(setUsers, err => setError((err as Error).message));
     gatewayApi.usage().then(setUsage, () => {});
