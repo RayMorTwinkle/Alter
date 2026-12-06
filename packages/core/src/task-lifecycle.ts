@@ -1,5 +1,8 @@
 import type { TaskRecord } from "./state.ts";
 
+// Sent back to a worker that stopped without finishing; readers hide it because the user never wrote it.
+export const finishReminder = "Complete the task by calling finish with a summary and refs. Call finish alone.";
+
 type Terminal = Exclude<TaskRecord["status"], "queued" | "running">;
 
 // The first terminal transition owns the timestamp, report and cleanup in the same transaction.
