@@ -109,8 +109,10 @@ export function taskDirectory(roots: string[], requested = roots[0]) {
 
 export function sessionLocation(roots: string[], cwd: unknown) {
   if (typeof cwd !== "string" || !path.isAbsolute(cwd) || cwd.includes("\0")) throw new Error("会话需要有效的绝对工作目录");
-  try { return { cwd: taskDirectory(roots, cwd), inRoots: true }; }
-  catch { return { cwd: directory(cwd), inRoots: false }; }
+  let resolved: string;
+  try { resolved = directory(cwd); }
+  catch { return { cwd, inRoots: false }; }
+  return { cwd: resolved, inRoots: roots.some(root => inside(root, resolved)) };
 }
 
 export function sessionQueryDirectory(roots: string[]) {

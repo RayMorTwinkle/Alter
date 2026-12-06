@@ -51,13 +51,21 @@ test("Claude SDK lists a saved transcript from a temporary profile", async () =>
   const profile = path.join(f.base, "claude-profile");
   vi.stubEnv("CLAUDE_CONFIG_DIR", profile);
   const sessionId = "de9b74b4-0a8a-4c38-ae05-e6f38ce217b2";
+  const deletedId = "de9b74b4-0a8a-4c38-ae05-e6f38ce217b3";
+  const deleted = path.join(cwd, "removed-worktree");
   try {
-    pair(f.dir, "http://localhost", "user.test", undefined, []);
+    pair(f.dir, "http://localhost", "user.test", undefined, [cwd]);
     const project = path.join(profile, "projects", "fixture");
     mkdirSync(project, { recursive: true });
-    writeFileSync(path.join(project, sessionId + ".jsonl"), JSON.stringify({ type: "user", sessionId, cwd,
-      timestamp: "2026-01-01T00:00:00Z", message: { role: "user", content: "已保存的对话" } }) + "\n");
+    for (const row of [{ sessionId, cwd }, { sessionId: deletedId, cwd: deleted }]) {
+      writeFileSync(path.join(project, row.sessionId + ".jsonl"), JSON.stringify({ type: "user", ...row,
+        timestamp: "2026-01-01T00:00:00Z", message: { role: "user", content: "已保存的对话" } }) + "\n");
+    }
     const result = await listSessions(f.dir, f.harnesses, { type: "sessions.list", requestId: "q", harness: "claude-code" }, AbortSignal.timeout(20000));
-    expect(result).toMatchObject({ sessions: [{ sessionId, cwd, title: "已保存的对话", updatedAt: expect.any(Number), inRoots: false }] });
+    expect(result.error).toBeUndefined();
+    expect(result.sessions).toEqual(expect.arrayContaining([
+      { sessionId, cwd, title: "已保存的对话", updatedAt: expect.any(Number), inRoots: true },
+      { sessionId: deletedId, cwd: deleted, title: "已保存的对话", updatedAt: expect.any(Number), inRoots: false },
+    ]));
   } finally { rmSync(f.base, { recursive: true, force: true }); }
 });

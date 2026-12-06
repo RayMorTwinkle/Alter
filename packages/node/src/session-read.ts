@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { SessionsRead, SessionsReadResult } from "@alter/node-protocol";
 import { acpArgs, initializeAcp, permissionEnv } from "./adapters/acp.ts";
+import { opencodeExport } from "./adapters/opencode-history.ts";
 import { sessionDirectory } from "./adapters/pi.ts";
 import { stdioRpc } from "./adapters/rpc.ts";
 import { loadConfig, sessionLocation, sessionQueryDirectory } from "./config.ts";
@@ -60,6 +61,52 @@ export function acpTranscript(sessionId: string, reference = Date.now()) {
   };
 }
 
+function exportedTranscript(sessionId: string, cwd: string, messages: Record<string, unknown>[], updatedAt: unknown) {
+  // Use the same message IDs and grouping as ACP replay so existing since cursors still work.
+  const history = acpTranscript(sessionId, atMs(updatedAt));
+  const update = (u: Record<string, unknown>) => history.update({ sessionId, update: u });
+  for (const message of messages) {
+    const messageId = message.id;
+    if (message.type === "user") {
+      update({ sessionUpdate: "user_message_chunk", messageId, content: { type: "text", text: message.text } });
+      for (const file of Array.isArray(message.files) ? message.files.map(object) : []) {
+        const uri = object(file.source).uri;
+        const image = typeof uri === "string" ? uri.startsWith("data:image/")
+          : typeof file.mime === "string" && file.mime.startsWith("image/") && typeof file.data === "string";
+        const content = typeof uri === "string" && uri.startsWith("file://")
+          ? { type: "resource_link", uri, name: file.name ?? "file" } : image ? { type: "image" } : undefined;
+        if (content) update({ sessionUpdate: "user_message_chunk", messageId, content });
+      }
+    }
+    if (message.type !== "assistant" || !Array.isArray(message.content)) continue;
+    let reasoning = 0;
+    for (const part of message.content.map(object)) {
+      const content = { type: "text", text: part.text };
+      if (part.type === "text") update({ sessionUpdate: "agent_message_chunk", messageId, content });
+      if (part.type === "reasoning") {
+        update({ sessionUpdate: "agent_thought_chunk", messageId: messageId + ":reasoning:" + reasoning++, content });
+      }
+      if (part.type !== "tool" || typeof part.name !== "string") continue;
+      const state = object(part.state);
+      const toolCallId = part.id, input = object(state.input);
+      const shell = /^(shell|bash)$/i.test(part.name);
+      const rawInput = shell && !input.cwd && !input.workdir ? { ...input, cwd } : input;
+      update({ sessionUpdate: "tool_call", toolCallId, name: part.name, rawInput });
+      if (state.status === "completed" || state.status === "error") {
+        const content = Array.isArray(state.content) ? state.content.map(object).flatMap(block => {
+          if (block.type === "text") return [{ content: block }];
+          if (typeof block.uri === "string" && block.uri.startsWith("data:image/")) return [{ content: { type: "image" } }];
+          return [];
+        }) : [];
+        if (state.status === "error") content.push({ content: { type: "text", text: object(state.error).message } });
+        update({ sessionUpdate: "tool_call_update", toolCallId, status: state.status === "error" ? "failed" : "completed",
+          content, rawOutput: { metadata: state.metadata } });
+      }
+    }
+  }
+  return history.items;
+}
+
 export async function readSession(dir: string, harnesses: Detected[], request: SessionsRead, signal: AbortSignal): Promise<SessionsReadResult> {
   const { harness, requestId, sessionId, limit, since } = request;
   const result = { type: "sessions.read.result", requestId, harness } as const;
@@ -84,6 +131,12 @@ export async function readSession(dir: string, harnesses: Detected[], request: S
     }
 
     const startDir = sessionQueryDirectory(roots);
+    const exported = await opencodeExport(agent.executable, startDir, sessionId, signal);
+    signal.throwIfAborted();
+    if (exported) return {
+      ...sessionLocation(roots, exported.cwd),
+      items: limit === 0 ? [] : exportedTranscript(sessionId, exported.cwd, exported.messages, exported.updatedAt),
+    };
     let history: ReturnType<typeof acpTranscript> | undefined;
     rpc = stdioRpc(agent.executable, acpArgs(harness), startDir, true, async (method, params, request) => {
       if (request && method === "session/request_permission") return { outcome: { outcome: "cancelled" } };
