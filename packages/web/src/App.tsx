@@ -19,6 +19,7 @@ import { I18n, useT } from "./i18n.tsx";
 import { initialState, reduce, userPending, type Action } from "./store.ts";
 import type { ApprovalDecision, GatewayUser, HeartbeatView, HistoryKind } from "./types.ts";
 import { defaultLocale, strings, type Locale } from "./strings.ts";
+import { Lead } from "./components/Ui.tsx";
 
 // "gateway-out" means a multi-user gateway sits in front and wants a username; "out" is the single-owner password page.
 type Auth = "checking" | "out" | "gateway-out" | "in";
@@ -247,7 +248,7 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
           heartbeat={heartbeat} onHeartbeatChange={() => setHeartbeatTick(n => n + 1)} />}
         {view === "admin" && user?.role === "admin" && (
           <section className="page wide">
-            <header className="page-head"><h1>{t.shell.admin}</h1><p className="page-lead">{t.shell.adminLead}</p></header>
+            <header className="page-head"><h1>{t.shell.admin}</h1><Lead text={t.shell.adminLead} /></header>
             <div className="page-body"><AdminPanel selfId={user.id} /></div>
           </section>
         )}

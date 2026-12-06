@@ -10,8 +10,8 @@ export const NodeNames = createContext<Record<string, string>>({});
 
 export function RunnerLabel({ runner }: { runner: NodeRunner }) {
   const t = useT();
-  const name = useContext(NodeNames)[runner.node] ?? runner.node.slice(0, 8);
-  return <span>{t.nodes.harnessNames[runner.harness] ?? runner.harness} @ {name}{runner.reason && " · " + runner.reason}</span>;
+  const name = useContext(NodeNames)[runner.node] ?? t.nodes.removedComputer;
+  return <span title={runner.reason}>{t.nodes.harnessNames[runner.harness] ?? runner.harness} @ {name}</span>;
 }
 
 export function StatusChip({ status }: { status: Task["status"] }) {
@@ -68,7 +68,9 @@ export function TasksPanel({ tasks, leases, watches, onOpen, onCancelWatch, onOl
   onOlder?: () => Promise<void>;
 }) {
   const t = useT();
-  const ordered = [...tasks].sort((a, b) =>
+  // Tasks waiting on you first, then running ones, then the rest by age.
+  const needsYou = (task: Task) => task.pending.some(p => p.audience === "user");
+  const ordered = [...tasks].sort((a, b) => Number(needsYou(b)) - Number(needsYou(a)) ||
     Number(b.status === "running") - Number(a.status === "running") || b.createdAt - a.createdAt);
   return (
     <div className="panel-body">
@@ -91,10 +93,8 @@ export function TasksPanel({ tasks, leases, watches, onOpen, onCancelWatch, onOl
                 <div className="row-title"><Inline text={task.brief} /></div>
                 <div className="row-meta">
                   <StatusChip status={task.status} />
+                  {needsYou(task) && <span className="badge">{t.needsYou}</span>}
                   {task.runner && <RunnerLabel runner={task.runner} />}
-                  <span>{t[task.permission]}</span>
-                  <span>{t[task.context]}</span>
-                  {task.pending.some(p => p.audience === "user") && <span className="badge">{t.needsYou}</span>}
                   <time>{clock(task.createdAt)}</time>
                 </div>
               </div>

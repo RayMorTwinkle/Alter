@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { useT } from "../i18n.tsx";
+import { Lead } from "./Ui.tsx";
 
 export function AlwaysAllowed() {
   const t = useT().alwaysAllowed;
@@ -18,7 +19,7 @@ export function AlwaysAllowed() {
   return (
     <section className="settings-block">
       <h3>{t.title}</h3>
-      <p className="settings-hint">{t.hint}</p>
+      <Lead className="settings-hint" text={t.hint} />
       {capabilities.length === 0 ? <p className="settings-hint">{t.empty}</p> : (
         <ul className="always-allowed">
           {capabilities.map(capability => (

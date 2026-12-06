@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { useT } from "../i18n.tsx";
 import type { AdapterConfig, AdapterCreate, AdapterEffect, AdapterKind, AdapterPatch, AdapterPreset, AdapterPresetAuth, AdapterPresetCreate, AdapterPresetVariant, AdapterView, NodeAdapterSummary, NodeAdapterToolSummary } from "../types.ts";
+import { Lead } from "./Ui.tsx";
 
 const effects: AdapterEffect[] = ["read", "write", "irreversible"];
 export type AdapterDisplay = Pick<AdapterView, "id" | "name" | "kind" | "capabilityId" | "enabled" | "effects"> & {
@@ -219,7 +220,7 @@ export function Adapters() {
   return (
     <section className="settings-block">
       <h3>{t.title}</h3>
-      <p className="settings-hint">{t.hint}</p>
+      <Lead className="settings-hint" text={t.hint} />
       {adapters.length === 0 && <p className="settings-hint">{t.empty}</p>}
       {adapters.map(adapter => (
         <AdapterCard key={adapter.id} adapter={hostAdapterDisplay(adapter)}

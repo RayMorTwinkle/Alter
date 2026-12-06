@@ -9,6 +9,7 @@ import { AdapterCard, AddAdapter, nodeAdapterDisplay, PresetCard } from "./Adapt
 import { Sheet } from "./Sheets.tsx";
 import { LocalPage } from "./LocalNode.tsx";
 import { desktop } from "../desktop.ts";
+import { Lead } from "./Ui.tsx";
 
 function Command({ text }: { text: string }) {
   const t = useT().nodes;
@@ -292,7 +293,7 @@ export function ComputersPage({ liveNodes, onNodesChanged, gateway }: {
 
   return (
     <section className="page wide">
-      <header className="page-head"><h1>{s.computers}</h1><p className="page-lead">{s.computersLead}</p></header>
+      <header className="page-head"><h1>{s.computers}</h1><Lead text={s.computersLead} /></header>
       <div className="page-body">
         {error && <p className="form-error">{error}</p>}
         <div className="card-grid">

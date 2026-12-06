@@ -4,6 +4,7 @@ import { api } from "../api.ts";
 import { clock } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import type { ExtPluginEffect, ExtPluginManifest, ExtPluginProposal, ExtPluginView } from "../types.ts";
+import { Lead } from "./Ui.tsx";
 
 const risky = new Set<ExtPluginEffect>(["irreversible"]);
 
@@ -138,7 +139,7 @@ export function ExtPlugins({ plugins }: { plugins: ExtPluginView[] }) {
   return (
     <section className="settings-block">
       <h3>{t.title}</h3>
-      <p className="settings-hint">{t.hint}</p>
+      <Lead className="settings-hint" text={t.hint} />
       {pending.map(p => <InstallCard key={p.id + p.pending!.sha} id={p.id} proposal={p.pending!} upgrade={!!p.active} />)}
       {installed.map(p => <InstalledCard key={p.id} plugin={p} />)}
     </section>
