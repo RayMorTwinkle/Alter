@@ -1,5 +1,5 @@
 import { Bell, Binoculars, Desktop, GearSix, Brain, CalendarBlank, ChatCircle, List, ListChecks, Notebook, PuzzlePiece, SealCheck, ShieldCheck, SidebarSimple, SignOut, UserCircle } from "@phosphor-icons/react";
-import { useCallback, useEffect, useReducer, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import { api, connect, gatewayApi, Unauthorized } from "./api.ts";
 import { AgendaPanel } from "./components/Agenda.tsx";
 import { Chat } from "./components/Chat.tsx";
@@ -11,7 +11,7 @@ import { desktop, desktopError } from "./desktop.ts";
 import { ComputersPage } from "./components/Nodes.tsx";
 import { AdminPanel } from "./components/Admin.tsx";
 import { MemoryPanel } from "./components/Memory.tsx";
-import { ApprovalsPanel, LedgerPanel, TasksPanel } from "./components/Panels.tsx";
+import { ApprovalsPanel, LedgerPanel, NodeNames, TasksPanel } from "./components/Panels.tsx";
 import { NotificationsSheet, PageMode, TaskSheet } from "./components/Sheets.tsx";
 import { clock } from "./format.ts";
 import { CapabilitiesPage, SettingsPage, type SettingsSection } from "./components/Settings.tsx";
@@ -184,7 +184,9 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
     </button>
   ) : null;
 
+  const nodeNames = useMemo(() => Object.fromEntries((state.nodes ?? []).map(node => [node.id, node.name])), [state.nodes]);
   return (
+    <NodeNames.Provider value={nodeNames}>
     <div className={`app tab-${tab} view-${view}${sideOpen ? "" : " side-closed"}${navOpen ? " nav-open" : ""}`}>
       <nav className="nav" aria-label="Alter">
         <div className="nav-head">
@@ -288,6 +290,7 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
       {openTask && <TaskSheet taskId={openTask} task={state.tasks.find(task => task.taskId === openTask)} onClose={() => setOpenTask(null)} />}
       {showNotices && <NotificationsSheet items={notices} onClose={() => setShowNotices(false)} onFeedback={onFeedback} onOlder={older("notifications")} />}
     </div>
+    </NodeNames.Provider>
   );
 }
 

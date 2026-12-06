@@ -5,7 +5,7 @@ import { clock, compactNumber, pretty, seconds } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import { Markdown } from "../markdown.tsx";
 import type { Funnel, Notification, Task, TranscriptItem, UsageRow } from "../types.ts";
-import { LoadOlder, StatusChip } from "./Panels.tsx";
+import { LoadOlder, RunnerLabel, StatusChip } from "./Panels.tsx";
 
 // Inside a PageMode provider a sheet renders as a full page in the main column instead of an overlay.
 export const PageMode = createContext(false);
@@ -62,7 +62,7 @@ export function TaskSheet({ task, taskId, onClose }: { task?: Task; taskId: stri
           <h3>{t.brief}</h3>
           <Markdown text={task.brief} />
           <div className="row-meta">
-            {task.runner && <span>{t.nodes.harnessNames[task.runner.harness] ?? task.runner.harness} @ {task.runner.node}{task.runner.reason && " · " + task.runner.reason}</span>}
+            {task.runner && <RunnerLabel runner={task.runner} />}
             <span>{t[task.permission]}</span>
             <span>{t[task.context]}</span>
             {task.allow.length > 0 && <span>{t.allowed}: {task.allow.join(", ")}</span>}
