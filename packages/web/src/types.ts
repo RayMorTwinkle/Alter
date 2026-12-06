@@ -83,6 +83,7 @@ export type Task = {
   nativeSessionId?: string;
   reportSource?: TaskEnd["reportSource"];
   status: "queued" | "running" | "completed" | "failed" | "interrupted";
+  stage?: TaskStage;
   failure?: string;
   conversationId: string;
   createdAt: number;
@@ -114,7 +115,7 @@ export type Notification = {
 export type Funnel = {
   timeZone: string;
   days: { date: string; triggered: number; passed: number; pushed: number; read: number;
-    useful: number; useless: number; digests: number; reminders: number }[];
+    useful: number; useless: number; digests: number; reminders: number; acted?: number; ignored?: number }[];
   precision: number | null;
 };
 
@@ -150,6 +151,18 @@ export type TranscriptItem =
   | { kind: "user" | "assistant" | "thinking" | "status"; text: string; at: number }
   | { kind: "tool_call"; tool: string; arguments: unknown; at: number }
   | { kind: "tool_result"; tool: string; text: string; isError: boolean; at: number };
+
+export type TaskStage = "needs-you" | "failed" | "queued" | "running" | "done" | "stopped";
+export type SessionSummary = {
+  key: string; node: string | null; harness: HarnessId | "brain"; sessionId?: string;
+  title: string; cwd?: string; updatedAt: number;
+  taskId?: string; stage?: TaskStage; pending?: number;
+};
+export type SessionsOverview = { computers: Array<{
+  node: string | null; name: string; online: boolean;
+  harnesses: Array<{ harness: HarnessId | "brain"; available: boolean; error?: string; sessions: SessionSummary[] }>;
+}> };
+export type SessionTranscript = { items: TranscriptItem[]; running: boolean; taskId?: string };
 
 export type Watch = {
   id: string; brief: string; where: { channel: string; chatId?: string; contact?: string };

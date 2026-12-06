@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { api } from "../api.ts";
+import { api, peek } from "../api.ts";
 import { useT } from "../i18n.tsx";
 import type { ModelCapabilities, Settings } from "../types.ts";
-import { Lead } from "./Ui.tsx";
+import { Lead, SettingRow } from "./Ui.tsx";
 
 // 1000000 → 1M, 131072 → 131K: model limits read better rounded.
 function tokens(n: number) {
@@ -76,7 +76,7 @@ function ModelRow({ model, onChanged }: { model: ModelCapabilities; onChanged: (
 
 export function Models({ settings, onPatch }: { settings: Settings; onPatch: (next: { compactAtTokens: number }) => Promise<void> }) {
   const t = useT().models;
-  const [models, setModels] = useState<ModelCapabilities[] | null>(null);
+  const [models, setModels] = useState<ModelCapabilities[] | null>(() => peek<ModelCapabilities[]>("/api/models") ?? null);
   const [threshold, setThreshold] = useState(String(settings.compactAtTokens));
   useEffect(() => { api.models().then(setModels, () => setModels([])); }, []);
   useEffect(() => setThreshold(String(settings.compactAtTokens)), [settings.compactAtTokens]);
@@ -97,12 +97,12 @@ export function Models({ settings, onPatch }: { settings: Settings; onPatch: (ne
             onChanged={next => setModels(list => list?.map(m => m.id === next.id ? next : m) ?? null)} />)}
         </ul>
       )}
-      <label className="field">
-        {t.compactAt}
-        <input type="text" inputMode="numeric" value={threshold} onChange={e => setThreshold(e.target.value.trim())}
-          onBlur={commit} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
-        <small>{t.compactHint(tokens(settings.compactAtTokens))}</small>
-      </label>
+      <ul className="list">
+        <SettingRow title={t.compactAt} hint={t.compactHint(tokens(settings.compactAtTokens))}>
+          <input type="text" className="setting-input" inputMode="numeric" value={threshold} aria-label={t.compactAt}
+            onChange={e => setThreshold(e.target.value.trim())} onBlur={commit} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+        </SettingRow>
+      </ul>
     </section>
   );
 }

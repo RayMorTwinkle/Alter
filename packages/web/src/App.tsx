@@ -1,4 +1,4 @@
-import { Bell, Binoculars, Desktop, GearSix, Brain, CalendarBlank, ChatCircle, List, ListChecks, Notebook, PuzzlePiece, SealCheck, ShieldCheck, SidebarSimple, SignOut, UserCircle } from "@phosphor-icons/react";
+import { Bell, Binoculars, Desktop, GearSix, Brain, CalendarBlank, ChatCircle, List, ListChecks, Notebook, PuzzlePiece, ShieldCheck, SidebarSimple, SignOut, UserCircle } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import { api, connect, gatewayApi, Unauthorized } from "./api.ts";
 import { AgendaPanel } from "./components/Agenda.tsx";
@@ -11,8 +11,9 @@ import { desktop, desktopError } from "./desktop.ts";
 import { ComputersPage } from "./components/Nodes.tsx";
 import { AdminPanel } from "./components/Admin.tsx";
 import { MemoryPanel } from "./components/Memory.tsx";
-import { ApprovalsPanel, LedgerPanel, NodeNames, TasksPanel } from "./components/Panels.tsx";
-import { NotificationsSheet, PageMode, TaskSheet } from "./components/Sheets.tsx";
+import { LedgerPanel, NodeNames, stageOf, TasksPanel } from "./components/Panels.tsx";
+import { TasksPage, type SessionFocus } from "./components/Sessions.tsx";
+import { NotificationsSheet, PageMode } from "./components/Sheets.tsx";
 import { clock } from "./format.ts";
 import { CapabilitiesPage, SettingsPage, type SettingsSection } from "./components/Settings.tsx";
 import { I18n, useT } from "./i18n.tsx";
@@ -23,9 +24,9 @@ import { Lead } from "./components/Ui.tsx";
 
 // "gateway-out" means a multi-user gateway sits in front and wants a username; "out" is the single-owner password page.
 type Auth = "checking" | "out" | "gateway-out" | "in";
-type Tab = "chat" | "tasks" | "approvals" | "agenda" | "memory" | "ledger";
+type Tab = "chat" | "tasks" | "agenda" | "memory" | "ledger";
 // Main-column views reached from the navigation; the right side panel belongs to the chat view.
-type View = "chat" | "computers" | "capabilities" | "settings" | "admin" | "account";
+type View = "chat" | "tasks" | "computers" | "capabilities" | "settings" | "admin" | "account";
 
 export function App() {
   const [locale, setLocale] = useState<Locale>(defaultLocale);
@@ -55,10 +56,13 @@ export function App() {
   }, [signInDesktop]);
 
   // Without a gateway, /gateway/me falls through to the SPA and fails to parse.
+  // The probe only needs an auth answer: a tiny endpoint, asked alongside the gateway; the event stream brings the full state next.
   useEffect(() => {
-    api.state().then(
-      () => gatewayApi.me().then(enter, () => setAuth("in")),
-      err => gatewayApi.me().then(enter, gwErr => setAuth(gwErr instanceof Unauthorized ? "gateway-out" : err instanceof Unauthorized ? "out" : "in")));
+    void Promise.allSettled([api.service(), gatewayApi.me()]).then(([brain, gateway]) => {
+      if (gateway.status === "fulfilled") return enter(gateway.value);
+      if (brain.status === "fulfilled") return setAuth("in");
+      setAuth(gateway.reason instanceof Unauthorized ? "gateway-out" : brain.reason instanceof Unauthorized ? "out" : "in");
+    });
   }, [enter]);
   const onSignedOut = useCallback(() => setAuth(user ? "gateway-out" : "out"), [user]);
   const localSetup = desktop?.brain && user?.brain?.online === false;
@@ -89,7 +93,7 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
   const [side, setSide] = useState<Exclude<Tab, "chat">>("tasks");
   const [sideOpen, setSideOpen] = useState(() => { try { return localStorage.getItem("alter.side") !== "closed"; } catch { return true; } });
   const [navOpen, setNavOpen] = useState(false);
-  const [openTask, setOpenTask] = useState<string | null>(null);
+  const [focus, setFocus] = useState<SessionFocus | null>(null);
   const [view, setView] = useState<View>("chat");
   const [section, setSection] = useState<SettingsSection>("models");
   useEffect(() => desktop?.onNavigate?.(next => setView(next === "local" || next === "nodes" ? "computers" : next)), []);
@@ -111,6 +115,7 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
   useEffect(() => { api.heartbeat().then(setHeartbeat, () => setHeartbeat(null)); }, [state.heartbeatTick, heartbeatTick]);
 
   const waiting = userPending(state).length;
+  const running = state.tasks.filter(task => stageOf(task) === "running").length;
   useEffect(() => {
     const prefix = waiting ? `(${waiting}) ` : state.busy ? "· " : "";
     document.title = `${prefix}Alter`;
@@ -139,6 +144,7 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
     for (const item of unread) void api.updateNotification(item.id, { status: "read" }).catch(() => {});
   };
   const onFeedback = (id: string, feedback: "useful" | "useless") => void guard(() => api.updateNotification(id, { feedback })).catch(() => {});
+  const openTask = (taskId: string) => { setFocus({ taskId, at: Date.now() }); go("tasks"); };
   const go = (next: View, settingsSection?: SettingsSection) => {
     setView(next);
     setTab("chat");
@@ -154,20 +160,18 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
     }).catch(() => {}) : undefined;
   };
   const panels = {
-    tasks: <TasksPanel tasks={state.tasks} leases={state.leases} watches={state.watches ?? []} onOpen={setOpenTask}
-      onCancelWatch={id => void guard(() => api.cancelWatch(id)).catch(() => {})} onOlder={older("tasks")} />,
-    approvals: <ApprovalsPanel pending={state.pending} onAnswer={onAnswer} />,
+    tasks: <TasksPanel tasks={state.tasks} pending={state.pending} leases={state.leases} watches={state.watches ?? []} onOpen={openTask}
+      onAnswer={onAnswer} onCancelWatch={id => void guard(() => api.cancelWatch(id)).catch(() => {})} onOlder={older("tasks")} />,
     agenda: state.agenda && <AgendaPanel agenda={state.agenda} schedules={state.schedules ?? []}
       onPause={(id, paused) => void guard(() => api.pauseSchedule(id, paused)).catch(() => {})}
       onDelete={id => void guard(() => api.deleteSchedule(id)).catch(() => {})} />,
     memory: <MemoryPanel view={state.memory}
       onUpdate={(id, patch) => guard(() => api.updateMemory(id, patch))} onDelete={id => guard(() => api.deleteMemory(id))} />,
-    ledger: <LedgerPanel ledger={state.ledger} onOpen={setOpenTask} onOlder={older("ledger")} />,
+    ledger: <LedgerPanel ledger={state.ledger} onOpen={openTask} onOlder={older("ledger")} />,
   };
   const tabs: { id: Tab; label: string; icon: typeof ChatCircle; count?: number }[] = [
     { id: "chat", label: t.conversation, icon: ChatCircle },
-    { id: "tasks", label: t.tasks, icon: ListChecks, count: state.tasks.filter(task => task.status === "running").length },
-    { id: "approvals", label: t.approvals, icon: SealCheck, count: waiting },
+    { id: "tasks", label: t.tasks, icon: ListChecks, count: waiting || running },
     ...state.agenda ? [{ id: "agenda" as const, label: t.agenda, icon: CalendarBlank }] : [],
     { id: "memory", label: t.memory, icon: Brain, count: (Array.isArray(state.memory?.entries) ? state.memory.entries : []).filter(item => item.status === "pending").length },
     { id: "ledger", label: t.ledger, icon: Notebook },
@@ -185,6 +189,11 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
     </button>
   ) : null;
 
+  const runningByNode = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const task of state.tasks) if (task.runner && (task.status === "running" || task.status === "queued")) counts[task.runner.node] = (counts[task.runner.node] ?? 0) + 1;
+    return counts;
+  }, [state.tasks]);
   const nodeNames = useMemo(() => Object.fromEntries((state.nodes ?? []).map(node => [node.id, node.name])), [state.nodes]);
   return (
     <NodeNames.Provider value={nodeNames}>
@@ -195,8 +204,9 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
           {status}
         </div>
         <div className="nav-items">
-          <NavItem icon={ChatCircle} label={t.shell.chat} active={view === "chat"} onClick={() => go("chat")}
-            count={waiting || undefined} alert={waiting > 0} />
+          <NavItem icon={ChatCircle} label={t.shell.chat} active={view === "chat"} onClick={() => go("chat")} />
+          <NavItem icon={ListChecks} label={t.tasks} active={view === "tasks"} onClick={() => go("tasks")}
+            count={waiting || running || undefined} alert={waiting > 0} />
           <NavItem icon={Desktop} label={t.shell.computers} active={view === "computers"} onClick={() => go("computers")}
             meta={nodeInfo.total ? `${nodeInfo.online}/${nodeInfo.total}` : undefined} />
           <NavItem icon={PuzzlePiece} label={t.shell.capabilities} active={view === "capabilities"} onClick={() => go("capabilities")}
@@ -242,7 +252,9 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
           </div>
         )}
 
-        {view === "computers" && <ComputersPage liveNodes={state.nodes} onNodesChanged={nodes => dispatch({ type: "nodes", nodes })} gateway={!!user} />}
+        {view === "tasks" && <TasksPage tasks={state.tasks} pending={state.pending} focus={focus} onAnswer={onAnswer} />}
+        {view === "computers" && <ComputersPage liveNodes={state.nodes} onNodesChanged={nodes => dispatch({ type: "nodes", nodes })} gateway={!!user}
+          running={runningByNode} />}
         {view === "capabilities" && <CapabilitiesPage extPlugins={state.extPlugins} onOpenComputers={() => go("computers")} />}
         {view === "settings" && <SettingsPage section={section} onToggleLocale={onToggleLocale} user={user}
           heartbeat={heartbeat} onHeartbeatChange={() => setHeartbeatTick(n => n + 1)} />}
@@ -257,14 +269,14 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
         )}
         {view === "chat" && (
           <main className="workspace">
-            <Chat state={state} onSend={onSend} onStop={onStop} onAnswer={onAnswer} onOpenTask={setOpenTask} onOlder={older("timeline")} />
+            <Chat state={state} onSend={onSend} onStop={onStop} onAnswer={onAnswer} onOpenTask={openTask} onOlder={older("timeline")} />
             <aside className="side">
               {patrol && <div className="side-head">{patrol}</div>}
               <nav className="side-tabs" role="tablist">
                 {tabs.slice(1).map(({ id, label, count }) => (
                   <button key={id} role="tab" aria-selected={side === id} className={side === id ? "active" : ""}
                     onClick={() => setSide(id as typeof side)}>
-                    {label}{count ? <span className={id === "approvals" ? "badge" : "count"}>{count}</span> : null}
+                    {label}{count ? <span className={id === "tasks" && waiting ? "badge" : "count"}>{count}</span> : null}
                   </button>
                 ))}
               </nav>
@@ -279,7 +291,7 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
             {tabs.map(({ id, label, icon: Icon, count }) => (
               <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>
                 <span className="tab-icon"><Icon weight={tab === id ? "fill" : "regular"} />
-                  {count ? <span className={id === "approvals" ? "badge dot" : "count dot"}>{count}</span> : null}</span>
+                  {count ? <span className={id === "tasks" && waiting ? "badge dot" : "count dot"}>{count}</span> : null}</span>
                 <span>{label}</span>
               </button>
             ))}
@@ -288,7 +300,6 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
       </div>
 
       {desktop && <Onboarding />}
-      {openTask && <TaskSheet taskId={openTask} task={state.tasks.find(task => task.taskId === openTask)} onClose={() => setOpenTask(null)} />}
       {showNotices && <NotificationsSheet items={notices} onClose={() => setShowNotices(false)} onFeedback={onFeedback} onOlder={older("notifications")} />}
     </div>
     </NodeNames.Provider>
