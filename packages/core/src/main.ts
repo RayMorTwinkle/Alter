@@ -1,3 +1,4 @@
+import { createTaskMessaging } from "./task-messages.ts";
 import { join } from "node:path";
 import { attachmentPrompt, openAttachments, type Attachment } from "./attachments.ts";
 import { attachmentTools, recentImages } from "./attachment-tools.ts";
@@ -438,7 +439,7 @@ export async function openAlter(
       feedback: { paused: !checkin, nextAt: checkin?.at ?? null, reason: feedbackPaused ? "每周回访功能已暂停。"
         : "通常每七天回访，连续两批全部跳过后延长到十四天。" } };
   }
-  const app = { attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, traces, debugSchedule, nodes,
+  const app = { sendTaskMessage: createTaskMessaging(main, harness, nodes, dispatch, now), attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, traces, debugSchedule, nodes,
     get modelCapabilities() { return gatewayCapabilities.get(currentModels()); },
     feedback, replacePlugin, finishPluginRegistration, borrowSource, demo, memory, scheduler, schedules, watches, capabilities, now, timeZone, events: host, heartbeat, reports,
     notifications: {

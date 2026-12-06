@@ -553,3 +553,188 @@ it("retains the originating silent turn when a queued task eventually reports a 
   expect(state.tasks[0]).toMatchObject({ taskId, status: "failed", failure: "代理进程退出", reportSource: "failure" });
   expect(web.modelInputs.some(m => m.includes("这是静默模式下派遣的任务") && m.includes("代理进程退出"))).toBe(true);
 });
+
+it("lists native sessions alongside live Alter tasks and caches each harness independently", async () => {
+  const web = await fixture();
+  const node = await socket(web, web.created.token);
+  await node.hello([], { capabilities: ["sessions.read"], harnesses: [
+    { id: "codex", available: true, sessions: true }, { id: "dsh", available: true, sessions: true }, { id: "pi", available: false },
+  ] });
+  await web.dispatch("Alter 原生工作");
+  const { taskId } = await node.take("task.start");
+  node.send({ type: "task.event", taskId, seq: 1, at: Date.now(), kind: "status", nativeSessionId: "native/id 中文", cwd: "/work" });
+  await node.take("ack");
+  node.send({ type: "approval.request", taskId, requestId: "read-approval", seq: 2, at: Date.now(),
+    tool: "exec_command", args: { cmd: "pwd" }, effect: "irreversible", summary: "請確認" });
+  await node.take("ack");
+  await expect.poll(async () => (await web.state()).pending.length).toBe(1);
+
+  const start = await (await web.read("/api/nodes")).json();
+  expect(start[0]).toMatchObject({ id: web.created.id, online: true });
+  expect((await fetch(web.base + "/api/sessions")).status).toBe(401);
+  async function replyLists() {
+    const lists = [await node.take("sessions.list"), await node.take("sessions.list")];
+    expect(lists.map(r => r.harness).sort()).toEqual(["codex", "dsh"]);
+    for (const { requestId, harness, limit } of lists) {
+      expect(limit).toBe(30);
+      if (harness === "dsh") node.send({ type: "sessions.result", requestId, harness, sessions: [], error: "代理離線" });
+      else node.send({ type: "sessions.result", requestId, harness, sessions: [
+        { sessionId: "external", title: "TUI 任務", cwd: "/work", updatedAt: Date.now() + 100_000 },
+        { sessionId: "native/id 中文", title: "原生標題", cwd: "/work", updatedAt: 5 },
+      ] });
+    }
+  }
+  const first = web.read("/api/sessions");
+  const concurrent = web.read("/api/sessions");
+  await replyLists();
+  const overview = await (await first).json();
+  expect(await (await concurrent).json()).toEqual(overview);
+  expect(overview.computers).toEqual([
+    { node: web.created.id, name: device.name, online: true, harnesses: [
+      { harness: "codex", available: true, sessions: [
+        { key: expect.stringMatching(/^[\w:-]+$/), node: web.created.id, harness: "codex", sessionId: "native/id 中文",
+          title: "原生標題", cwd: "/work", updatedAt: expect.any(Number), taskId, stage: "needs-you", pending: 1 },
+        { key: expect.any(String), node: web.created.id, harness: "codex", sessionId: "external",
+          title: "TUI 任務", cwd: "/work", updatedAt: expect.any(Number) },
+      ] },
+      { harness: "dsh", available: true, sessions: [], error: "代理離線" },
+      { harness: "pi", available: false, sessions: [] },
+    ] },
+    { node: null, name: "Brain", online: true, harnesses: [{ harness: "brain", available: true, sessions: [] }] },
+  ]);
+  const card = (await web.state()).pending[0]!;
+  expect((await web.post("/api/permissions/" + card.id, { decision: "deny" })).status).toBe(204);
+  await node.take("approval.answer");
+  const cached = await (await web.read("/api/sessions")).json();
+  expect(cached.computers[0].harnesses[0].sessions[0]).toMatchObject({ taskId, stage: "running", pending: 0 });
+  expect(node.frames.some(frame => frame.type === "sessions.list")).toBe(false);
+
+  const refreshed = web.read("/api/sessions?refresh=1");
+  await replyLists();
+  expect((await refreshed).status).toBe(200);
+  const clock = vi.spyOn(web.app, "now").mockReturnValue(Date.now() + 61_000);
+  try {
+    const expired = web.read("/api/sessions");
+    await replyLists();
+    expect((await expired).status).toBe(200);
+  } finally { clock.mockRestore(); }
+
+  await web.call("task_stop", { taskId });
+  await node.take("task.stop");
+  node.send({ type: "task.end", taskId, seq: 3, at: Date.now(), status: "interrupted", reportSource: "failure",
+    report: { summary: "用户停止任务\n部分輸出", refs: [] } });
+  await node.take("ack");
+  const stopped = await (await web.read("/api/sessions")).json();
+  expect(stopped.computers[0].harnesses[0].sessions.find((row: { taskId?: string }) => row.taskId === taskId)).toMatchObject({ stage: "stopped" });
+});
+
+it("reads native history with an exclusive cursor and explains old nodes and read failures", async () => {
+  const web = await fixture();
+  let node = await socket(web, web.created.token);
+  await node.hello();
+  const key = `native:${web.created.id}:dsh:${Buffer.from("other/session 中文").toString("base64url")}`;
+  const path = `/api/sessions/${key}/transcript`;
+  expect((await fetch(web.base + path)).status).toBe(401);
+  expect((await web.read(path + "?since=1.2")).status).toBe(400);
+  expect((await web.read("/api/sessions/unknown/transcript")).status).toBe(404);
+  const old = await web.read(path);
+  expect(old.status).toBe(409);
+  expect(await old.json()).toEqual({ error: "节点版本不支持读取会话，请更新节点" });
+  await node.close();
+  node = await socket(web, web.created.token);
+  await node.hello([], { capabilities: ["sessions.read"] });
+
+  const transcript = web.read(path + "?since=21");
+  const request = await node.take("sessions.read");
+  expect(request).toMatchObject({ harness: "dsh", sessionId: "other/session 中文", since: 21 });
+  const items = [{ kind: "assistant", at: 22, text: "後續回覆" }];
+  node.send({ type: "sessions.read.chunk", requestId: request.requestId, harness: "dsh", data: JSON.stringify(items).slice(0, 20) });
+  node.send({ type: "sessions.read.chunk", requestId: request.requestId, harness: "dsh", data: JSON.stringify(items).slice(20) });
+  node.send({ type: "sessions.read.result", requestId: request.requestId, harness: "dsh", cwd: "/work", items: [] });
+  expect(await (await transcript).json()).toEqual({ items, running: false });
+
+  const future = web.read(path);
+  const read = await node.take("sessions.read");
+  node.send({ type: "sessions.read.result", requestId: read.requestId, harness: "dsh", items: [], error: "工作目录超出 roots" });
+  const failure = await future;
+  expect(failure.status).toBe(502);
+  expect(await failure.json()).toEqual({ error: "工作目录超出 roots" });
+});
+
+it("continues native sessions verbatim and steers the established task from both message endpoints", async () => {
+  const web = await fixture();
+  const node = await socket(web, web.created.token);
+  await node.hello([], { capabilities: ["sessions.read"] });
+  const sessionId = "native";
+  const path = `/api/sessions/native:${web.created.id}:dsh:${Buffer.from(sessionId).toString("base64url")}/messages`;
+  expect((await web.post(path, { text: "  " })).status).toBe(400);
+  expect((await web.post("/api/tasks/missing/messages", { text: "hello" })).status).toBe(404);
+  const before = web.modelInputs.length;
+  const first = web.post(path, { text: "  第一條\n訊息 " });
+  const { requestId } = await node.take("sessions.read");
+  node.send({ type: "sessions.read.result", requestId, harness: "dsh", cwd: "/work/subdir", items: [] });
+  const started = await node.take("task.start");
+  expect(started).toMatchObject({ resume: sessionId, cwd: "/work/subdir", brief: "  第一條\n訊息 ", userMessage: true, permission: "restricted" });
+  const response = await first;
+  expect(response.status).toBe(202);
+  expect(await response.json()).toEqual({ taskId: started.taskId });
+
+  for (const endpoint of [path, `/api/tasks/${started.taskId}/messages`]) {
+    const steered = await web.post(endpoint, { text: "  請繼續  " });
+    expect(steered.status).toBe(202);
+    expect(await steered.json()).toEqual({ taskId: started.taskId });
+    expect(await node.take("task.message")).toMatchObject({ taskId: started.taskId, text: "  請繼續  " });
+  }
+  expect(web.modelInputs.length).toBe(before);
+  const history = await (await web.read(`/api/tasks/${started.taskId}/transcript`)).json();
+  expect(history.items).toEqual([
+    { kind: "user", text: "  第一條\n訊息 ", at: expect.any(Number) },
+    { kind: "user", text: "  請繼續  ", at: expect.any(Number) },
+    { kind: "user", text: "  請繼續  ", at: expect.any(Number) },
+  ]);
+  const live = web.read(path.replace(/messages$/, "transcript"));
+  const read = await node.take("sessions.read");
+  node.send({ type: "sessions.read.result", requestId: read.requestId, harness: "dsh", items: history.items });
+  expect(await (await live).json()).toEqual({ items: history.items, running: true, taskId: started.taskId });
+  const doc = await web.app.harness.snapshot(Tasks, web.app.main.id, context);
+  expect(doc?.byId[started.taskId]).toMatchObject({ context: "fresh", permission: "restricted" });
+
+  node.send({ type: "task.end", taskId: started.taskId, seq: 1, at: Date.now(), status: "completed",
+    reportSource: "last_message", report: { summary: "完成", refs: [] }, nativeSessionId: sessionId, cwd: "/work/subdir" });
+  await node.take("ack");
+  const next = web.post(`/api/tasks/${started.taskId}/messages`, { text: "接著做" });
+  const meta = await node.take("sessions.read");
+  node.send({ type: "sessions.read.result", requestId: meta.requestId, harness: "dsh", cwd: "/work/subdir", items: [] });
+  const continuation = await node.take("task.start");
+  expect(await (await next).json()).toEqual({ taskId: continuation.taskId });
+  expect(continuation).toMatchObject({ resume: sessionId, cwd: "/work/subdir", brief: "接著做", permission: "restricted" });
+  const resumed = await web.app.harness.snapshot(Tasks, web.app.main.id, context);
+  expect(resumed?.byId[continuation.taskId]).toMatchObject({ continuedFrom: started.taskId,
+    conversationId: doc?.byId[started.taskId]?.conversationId });
+});
+
+it("reuses a finished Brain task conversation and returns incremental transcript items under its task key", async () => {
+  const web = await fixture();
+  await web.call("dispatch_task", { brief: "初始需求", context: "fresh", permission: "full" });
+  await expect.poll(async () => (await web.state()).tasks[0]?.status).toBe("completed");
+  const previous = (await web.state()).tasks[0]!;
+  const key = "task:" + previous.taskId;
+  const transcript = `/api/sessions/${key}/transcript`;
+  const initial = await (await web.read(transcript)).json();
+  expect(initial).toMatchObject({ taskId: previous.taskId, running: false,
+    items: expect.arrayContaining([expect.objectContaining({ kind: "user", text: "初始需求" })]) });
+  const posted = await web.post(`/api/sessions/${key}/messages`, { text: "  使用者續接  " });
+  expect(posted.status).toBe(202);
+  const { taskId } = await posted.json();
+  expect(taskId).not.toBe(previous.taskId);
+  await expect.poll(async () => (await web.state()).tasks.find(task => task.taskId === taskId)?.status).toBe("completed");
+  const tasks = (await web.state()).tasks;
+  expect(tasks.find(task => task.taskId === taskId)).toMatchObject({
+    conversationId: previous.conversationId, continuedFrom: previous.taskId, context: "fresh", permission: "restricted",
+  });
+  const since = Math.max(...initial.items.map((item: { at: number }) => item.at));
+  const continued = await (await web.read(transcript + "?since=" + since)).json();
+  expect(continued).toMatchObject({ taskId, running: false,
+    items: expect.arrayContaining([expect.objectContaining({ kind: "user", text: "  使用者續接  " })]) });
+  expect(continued.items.every((item: { at: number }) => item.at > since)).toBe(true);
+});

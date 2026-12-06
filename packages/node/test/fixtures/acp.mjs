@@ -28,6 +28,15 @@ export async function runAcp({ provider, args, trace, report }) {
     } else if (["session/new", "session/load", "session/resume"].includes(m.method)) {
       sessionId = p.sessionId ?? "new-acp";
       if (sessionId === "busy") { send({ id: m.id, error: { code: -32603, message: 'session "busy" is already owned by an active write handle' } }); continue; }
+      if (m.method === "session/load" && !p.mcpServers.length) {
+        const fixture = new URL("./session-read/opencode.jsonl", import.meta.url);
+        for (const line of readFileSync(fixture, "utf8").trim().split("\n")) {
+          const params = JSON.parse(line);
+          send({ method: "session/update", params });
+        }
+        reply({});
+        continue;
+      }
       [server] = p.mcpServers;
       assert.equal(server.name, "alter");
       assert.deepEqual(server.env, []);

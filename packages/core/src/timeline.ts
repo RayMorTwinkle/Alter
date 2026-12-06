@@ -1,3 +1,4 @@
+import type { TranscriptItem } from "@alter/node-protocol";
 import { attachmentPrompt, type Attachment, type DownloadAttachment } from "./attachments.ts";
 import { isUserChannel, userChannelLabel } from "./user-channels.ts";
 import { copyJson } from "@earendil-works/chord/json";
@@ -33,10 +34,7 @@ export type TimelineItem = {
   sourceLabel?: string;
   attachments?: (Attachment | DownloadAttachment)[];
 };
-export type TranscriptItem =
-  | { kind: "user" | "assistant" | "thinking" | "status"; text: string; at: number }
-  | { kind: "tool_call"; tool: string; arguments: unknown; at: number }
-  | { kind: "tool_result"; tool: string; text: string; isError: boolean; at: number };
+export type { TranscriptItem } from "@alter/node-protocol";
 
 const inputKind = "alter.user-input";
 const wakeLabels: Record<string, string> = { "alter.task-report": "任务报告", "alter.heartbeat": "巡检",

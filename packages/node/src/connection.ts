@@ -3,10 +3,11 @@ import { probeEgo, runEgo, screenshotView, type EgoRunner } from "@alter/plugin-
 import { serveAdapterCli } from "./adapter-cli.ts";
 import path from "node:path";
 import WebSocket from "ws";
-import { browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, type BrowserCall, type HubMessage, type NodeMessage } from "@alter/node-protocol";
+import { browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, sessionsReadCapability, sessionTranscriptMaxBytes, type BrowserCall, type HubMessage, type NodeMessage } from "@alter/node-protocol";
 import { loadBrain } from "./brain.ts";
 import { atomicWrite, loadRunConfig, lock, Unpaired, type Platform } from "./config.ts";
 import type { Detected } from "./spawn.ts";
+import { readSession } from "./session-read.ts";
 import { listSessions } from "./sessions.ts";
 import { Tasks } from "./tasks.ts";
 
@@ -89,7 +90,7 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
         if (signal.aborted) return;
         browserAvailable = available;
         send({ type: "hello", protocol: protocolVersion, nodeId: config.nodeId, name: config.name, platform: process.platform as Platform,
-          ...(cloud && { cloud: true }), ...(supportsAdapters && adapters.inventory()), ...(available && { capabilities: ["browser"] }),
+          ...(cloud && { cloud: true }), ...(supportsAdapters && adapters.inventory()), capabilities: [sessionsReadCapability, ...(available ? ["browser"] : [])],
           ...(options.ghVersion && { ghVersion: options.ghVersion }),
           nodeVersion: process.version, roots: config.roots, tasks: tasks.box.tasks(),
           harnesses: harnesses.map(({ executable: _, ...h }) => ({ ...h, model: config.models?.[h.id] })) });
@@ -162,13 +163,29 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
           void work.finally(() => { requests.delete(work); if (m.type === "tool.call") calls.delete(m.callId); }).catch(() => {});
           break;
         }
-        case "sessions.list": {
+        case "sessions.list":
+        case "sessions.read": {
           const signal = AbortSignal.any([shutdown.signal, disconnected.signal, AbortSignal.timeout(options.listTimeoutMs ?? 20000)]);
-          const query = listSessions(dir, harnesses, m, signal).then(result => {
-            if (!closing && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(result));
+          const query = m.type === "sessions.list" ? listSessions(dir, harnesses, m, signal) : readSession(dir, harnesses, m, signal);
+          const work = query.then(result => {
+            if (closing || ws.readyState !== WebSocket.OPEN) return;
+            const frame = JSON.stringify(result);
+            if (result.type !== "sessions.read.result" || Buffer.byteLength(frame) < 1024 * 1024) {
+              ws.send(frame);
+              return;
+            }
+            const data = JSON.stringify(result.items);
+            if (Buffer.byteLength(data) > sessionTranscriptMaxBytes) {
+              ws.send(JSON.stringify({ ...result, items: [], error: "会话记录超过 64 MiB，请缩小查询范围" }));
+              return;
+            }
+            for (let i = 0; i < data.length; i += 128 * 1024) {
+              ws.send(JSON.stringify({ type: "sessions.read.chunk", requestId: result.requestId, harness: result.harness, data: data.slice(i, i + 128 * 1024) }));
+            }
+            ws.send(JSON.stringify({ ...result, items: [] }));
           });
-          requests.add(query);
-          void query.finally(() => requests.delete(query)).catch(() => {});
+          requests.add(work);
+          void work.finally(() => requests.delete(work)).catch(() => {});
           break;
         }
         case "task.start": tasks.start(m); break;

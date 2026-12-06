@@ -10,7 +10,7 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
   AllowedCapabilities, answerUserPermission, approvalStats, parseApprovalDecision, context, funnel, interacted, observeSurface, readTranscript, stopMainTurn, submitMessage, updateNotification,
-  validModelOverrides, validHarness, FeedbackError, MemoryConflict, MemoryInputError, NodeSessionsError, schema, stats, subscribeHeartbeat, Tasks, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed,
+  validModelOverrides, validHarness, FeedbackError, MemoryConflict, MemoryInputError, NodeSessionsError, TaskMessageError, schema, stats, subscribeHeartbeat, Tasks, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed,
 } from "@alter/core";
 import { legacyPluginWeb, type LegacyPluginOptions } from "./legacy-plugin-options.ts";
 import { PluginError } from "@alter/plugin-runtime";
@@ -23,6 +23,7 @@ import { body, json, readCookie, requestOrigin } from "./http.ts";
 import { trustedGateway } from "./gateway-trust.ts";
 import { HttpError, requestPath, serveStatic } from "./static.ts";
 import { historyPage, webSnapshot } from "./history.ts";
+import { createSessionsApi } from "./sessions.ts";
 
 // Cookies ignore ports, so instances sharing a host (production and a smoke run) need their own name.
 const legacyCookie = "alter_session";
@@ -50,6 +51,7 @@ type WebOptions = LegacyPluginOptions & {
 };
 
 export async function createWebServer(app: AlterApp, options: WebOptions) {
+  const sessionsApi = createSessionsApi(app);
   const gatewayMode = process.env.ALTER_AUTH === "gateway";
   const { restricted, allowsRoute } = hostPolicy();
   if (!gatewayMode && !options.password) throw new Error("Missing ALTER_WEB_PASSWORD");
@@ -307,6 +309,22 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       const answer = await answerUserPermission(app.main, { requestId: path.split("/")[3]!, decision, note });
       // The broker treats a duplicate signal as an idempotent success. HTTP distinguishes it from a first decision.
       if (answer.isError || answer.output[0]?.text !== "delivered") throw new HttpError(409, answer.output[0]?.text ?? "No pending user decision");
+    } else if (method === "GET" && path === "/api/sessions") {
+      const query = new URL(req.url!, "http://localhost").searchParams;
+      return json(res, 200, await sessionsApi.overview(query.get("refresh") === "1"));
+    } else if (method === "GET" && /^\/api\/sessions\/[^/]+\/transcript$/.test(path)) {
+      const values = new URL(req.url!, "http://localhost").searchParams.getAll("since");
+      const since = values.length ? Number(values[0]) : undefined;
+      if (since !== undefined && (values.length !== 1 || !/^\d+$/.test(values[0]!) || !Number.isSafeInteger(since))) {
+        throw new HttpError(400, "since must be a Unix-millisecond timestamp");
+      }
+      return json(res, 200, await sessionsApi.transcript(path.split("/")[3]!, since));
+    } else if (method === "POST" && /^\/api\/(sessions|tasks)\/[^/]+\/messages$/.test(path)) {
+      const { text } = await body(req);
+      if (typeof text !== "string" || !text.trim()) throw new HttpError(400, "Expected non-empty text");
+      const [, , resource, id] = path.split("/");
+      const taskId = await (resource === "sessions" ? sessionsApi.message(id!, text) : app.sendTaskMessage({ taskId: id! }, text));
+      return json(res, 202, { taskId });
     } else if (method === "GET" && /^\/api\/tasks\/[^/]+\/transcript$/.test(path)) {
       const tasks = await app.harness.snapshot(Tasks, app.main.id, context);
       const id = path.split("/")[3]!;
@@ -466,7 +484,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     shouldUpgradeCallback: req => server.listenerCount("upgrade") > 0 && (!gatewayMode || trustedGateway(req)),
   }, (req, res) => {
     handle(req, res).catch((cause: unknown) => {
-      const error = cause instanceof AdapterError || cause instanceof FeedbackError || cause instanceof PluginHttpError || cause instanceof PluginError || cause instanceof NodeSessionsError ? new HttpError(cause.status, cause.message)
+      const error = cause instanceof AdapterError || cause instanceof FeedbackError || cause instanceof PluginHttpError || cause instanceof PluginError || cause instanceof NodeSessionsError || cause instanceof TaskMessageError ? new HttpError(cause.status, cause.message)
         : cause instanceof MemoryConflict ? new HttpError(409, cause.message)
         : cause instanceof MemoryInputError ? new HttpError(400, cause.message) : cause;
       if (!(error instanceof HttpError)) console.error("Alter web request failed", error);

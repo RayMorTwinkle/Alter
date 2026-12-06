@@ -1,3 +1,4 @@
+export { nativeSessionForTask, taskSessionStatus, TaskMessageError, type NativeSessionTarget, type TaskMessageTarget } from "./task-messages.ts";
 export { NodeSessionsError, PairingError } from "./nodes.ts";
 export { validHarness } from "./node-state.ts";
 export { FeedbackError, pickQuestions, type FeedbackQuestion, type Issued as IssuedFeedback } from "./feedback.ts";
@@ -14,7 +15,7 @@ export { createGatewayModels } from "./models.ts";
 export { context, conversationDoc, defineTool, reply, openNodeSqliteStorage, type ToolRegistration } from "./runtime.ts";
 export { withStrictToolArguments } from "./tool-validation.ts";
 export * as schema from "@earendil-works/pi-schema";
-export { Ledger, Tasks, type LedgerEntry, type Permission, type PermissionItem, type TaskRecord } from "./state.ts";
+export { Ledger, Tasks, taskStage, type TaskStage, type LedgerEntry, type Permission, type PermissionItem, type TaskRecord } from "./state.ts";
 export { appendUsage, readUsage, usageSummary, usageTotals, type UsageLine } from "./usage.ts";
 export { observeSurface, startSurface, stopMainTurn, type AlterApp, type AlterSurface, type PermissionRequest, type SurfaceEvent, type SurfaceState } from "./observe.ts";
 export type { UserChannel } from "./user-channels.ts";

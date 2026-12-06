@@ -61,7 +61,7 @@ test("hello, ping, roots and unavailable harness", async () => {
   const f = await setup();
   expect(f.connections).toEqual([{ path: "/api/node/connect", auth: "Bearer user.fake-secret" }]);
   expect(f.hello).toMatchObject({ protocol: 1, nodeId: f.config.nodeId, roots: f.config.roots, tasks: [] });
-  expect(f.hello.capabilities).toBeUndefined();
+  expect(f.hello.capabilities).toEqual(["sessions.read"]);
   expect(JSON.stringify(f.hello)).not.toContain("executable");
   f.send({ type: "ping", at: 123 }); await until(() => f.messages.find(m => m.type === "pong" && m.at === 123));
   f.start("escape", "run", "codex", { cwd: f.base });
@@ -112,14 +112,14 @@ test("bootstraps cloud config once and sends cloud hello without probing a brows
     if (process.platform !== "win32") expect(statSync(path.join(dir, "config.json")).mode & 0o777).toBe(0o600);
   }, ego);
   expect(f.hello).toMatchObject({ cloud: true, name: "云端节点", roots: ["/work"] });
-  expect(f.hello.capabilities).toBeUndefined();
+  expect(f.hello.capabilities).toEqual(["sessions.read"]);
   expect(ego).not.toHaveBeenCalled();
 });
 
 test("advertises ego on hello and executes a browser call on the node", async () => {
   const ego = vi.fn<EgoRunner>().mockResolvedValueOnce("ALTER_EGO_READY true\n").mockResolvedValueOnce("guide from this node");
   const f = await setup(undefined, 30, undefined, undefined, ego);
-  expect(f.hello.capabilities).toEqual(["browser"]);
+  expect(f.hello.capabilities).toEqual(["sessions.read", "browser"]);
   f.send({ type: "browser.call", callId: "guide", timeoutMs: 1000, operation: { command: "skill", script: "" } });
   expect(await until(() => f.messages.find(msg => msg.type === "browser.result"))).toEqual({
     type: "browser.result", callId: "guide", output: "guide from this node",
@@ -391,6 +391,26 @@ test("sessions.list paginates, filters by real cwd and roots before sorting and 
   expect(await list("outside", "opencode", escape)).toMatchObject({ sessions: [], error: expect.stringContaining("roots") });
   expect(await list("threads", "codex", root)).toMatchObject({ sessions: [{ sessionId: "codex-1", cwd: root, title: "保存的线程", updatedAt: 1790000000000 }] });
   expect(readFileSync(path.join(root, "trace.jsonl"), "utf8")).not.toContain("session/new");
+});
+
+test("sessions.read verifies ACP session cwd before loading history", async () => {
+  const f = await setup();
+  const cwd = directory(f.root);
+  writeFileSync(path.join(cwd, "pages.json"), JSON.stringify([
+    [{ sessionId: "outside", cwd: f.bin }], [{ sessionId: "opencode-history", cwd }],
+  ]));
+  async function read(sessionId: string, since?: number) {
+    f.send({ type: "sessions.read", requestId: sessionId, harness: "opencode", sessionId, since });
+    return until(() => f.messages.filter(m => m.type === "sessions.read.result").find(m => m.requestId === sessionId));
+  }
+  expect(await read("outside")).toMatchObject({ error: "工作目录超出 roots", items: [] });
+  const trace = () => readFileSync(path.join(cwd, "trace.jsonl"), "utf8");
+  expect(trace()).not.toContain("session/load");
+  const since = Date.parse("2026-02-01T00:00:00.003Z");
+  expect(await read("opencode-history", since)).toMatchObject({
+    cwd, items: [{ kind: "assistant", text: "完成", at: since + 1 }],
+  });
+  expect(trace()).not.toContain("session/prompt");
 });
 
 test("a timed out sessions.list replies with an error and releases its process", async () => {
