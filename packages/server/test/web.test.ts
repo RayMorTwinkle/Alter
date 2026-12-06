@@ -282,7 +282,7 @@ it("serves the SPA and typed assets, rejecting raw, encoded and symlink traversa
   expect((await web.read("/api/not-a-route")).status).toBe(404);
 });
 
-it("rebuilds the 200-item window, lease state and legacy task metadata from SQLite", async () => {
+it("rebuilds the snapshot window, lease state and legacy task metadata from SQLite", async () => {
   const web = await setup(({ model, messages }, res) => {
     if (model === "offline/task") return toolCall(res, "finish", { summary: "ready", refs: [] });
     if (messages.at(-1)?.content?.endsWith("\ndelegate")) {
@@ -312,8 +312,9 @@ it("rebuilds the 200-item window, lease state and legacy task metadata from SQLi
     }
   }, context);
   const before = await web.state();
-  expect(before.timeline).toHaveLength(200);
-  expect(before.timeline[0]).toMatchObject({ text: "5", source: "web" });
+  expect(before.timeline).toHaveLength(40);
+  expect(before.timeline[0]).toMatchObject({ text: "165", source: "web" });
+  expect(before.more?.timeline).toBeDefined();
   await web.close();
   const reopened = await web.reopen();
   const token = web.sessionCookie().split("=")[1]!;
@@ -563,7 +564,7 @@ it.each([true, false])("serves a local-day funnel with Feishu configured=%s", as
   }, context);
   expect(await (await web.read("/api/funnel?days=1")).json()).toEqual({
     timeZone: "Asia/Shanghai", precision: null, days: [{ date: "2026-12-02", triggered: 1, passed: 1,
-      pushed: 0, read: 0, useful: 0, useless: 0, digests: 0, reminders: 0 }],
+      pushed: 0, read: 0, useful: 0, useless: 0, acted: 0, ignored: 0, digests: 0, reminders: 0 }],
   });
 });
 

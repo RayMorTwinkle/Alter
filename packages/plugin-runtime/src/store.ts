@@ -74,7 +74,7 @@ export function openStore(data: string, timeZone = Intl.DateTimeFormat().resolve
   function discard(pending: Proposal | undefined) {
     if (pending?.staged) rmSync(pending.staged, { recursive: true, force: true });
   }
-  function view(id: string) {
+  function view(id: string, today?: string) {
     const e = get(id), v = active(id), p = e.pending;
     const dependencyLabels = (deps: Dependencies = {}) => Object.entries(deps).map(([name, version]) => "npm " + name + "@" + version);
     const previous = v ? [...permissions(v.manifest), ...dependencyLabels(v.dependencies)] : [];
@@ -84,7 +84,7 @@ export function openStore(data: string, timeZone = Intl.DateTimeFormat().resolve
         const s = v?.sources[name] ?? freshProgress();
         return { name, paused: s.paused, invalid: s.invalid, next: s.nextPollAt, lastPollAt: s.lastPollAt,
           nextPollAt: s.paused || v?.status !== "enabled" ? null : s.nextPollAt,
-          todayCount: s.count && s.day === localDay(Date.now(), timeZone) ? s.count : 0, error: s.error };
+          todayCount: s.count && s.day === (today ??= localDay(Date.now(), timeZone)) ? s.count : 0, error: s.error };
       }),
       versions: e.versions.map(x => ({ sha: x.sha, version: x.manifest.version })),
       pending: p ? { manifest: p.manifest, sha: p.sha, directory: p.path, codeUrl: pathToFileURL(p.path).href,
@@ -93,7 +93,12 @@ export function openStore(data: string, timeZone = Intl.DateTimeFormat().resolve
         summary: ["此插件以你的权限运行，可以读写文件、联网、执行命令", p.manifest.description, ...requested,
           ...p.manifest.secrets.map(s => s.name + " 用于" + s.purpose), "代码目录 " + p.path].join("\n") } : null };
   }
-  return { root, active, view, isActive: (id: string, sha: string) => entries[id]?.versions.at(-1)?.sha === sha, list: () => Object.keys(entries).map(view),
+  return { root, active, view, isActive: (id: string, sha: string) => entries[id]?.versions.at(-1)?.sha === sha,
+    activeVersions: () => Object.values(entries).flatMap(e => e.versions.slice(-1)),
+    list() {
+      const today = localDay(Date.now(), timeZone);
+      return Object.keys(entries).map(id => view(id, today));
+    },
     secretNames: (id: string) => get(id).versions.flatMap(v => v.manifest.secrets.map(s => s.name)),
     async propose(path: string) {
       const pending = await preparePackage(root, path);
