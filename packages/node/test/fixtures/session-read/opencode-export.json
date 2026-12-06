@@ -1,0 +1,24 @@
+{
+  "info": {
+    "id": "ses_test123",
+    "location": { "directory": "$cwd" },
+    "time": { "updated": 1769904000004 }
+  },
+  "messages": [
+    { "type": "user", "id": "msg_c167fcc00000demo", "text": "原生問題", "files": [] },
+    {
+      "type": "assistant",
+      "id": "msg_c167fcc01000demo",
+      "content": [
+        { "type": "reasoning", "text": "想一想" },
+        {
+          "type": "tool", "id": "tool-1", "name": "Read",
+          "state": { "status": "error", "input": { "path": "foo.txt" }, "error": { "message": "讀取失敗" } }
+        },
+        { "type": "text", "text": "完" },
+        { "type": "text", "text": "成" }
+      ]
+    },
+    { "type": "system", "text": "內部訊息" }
+  ]
+}

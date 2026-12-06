@@ -20,8 +20,9 @@ async function request<T>(path: string, init?: { method?: string; body?: unknown
   });
   if (response.status === 401) throw new Unauthorized();
   if (!response.ok) {
-    const error = await response.json().catch(() => ({ error: response.statusText }));
-    throw new Error(error.error ?? response.statusText);
+    // HTTP/2 has no status text and proxies answer with HTML, so the status code is the last resort.
+    const error = await response.json().catch(() => ({})) as { error?: string };
+    throw new Error(error.error || response.statusText || `HTTP ${response.status}`);
   }
   const text = await response.text();
   const value = (text ? JSON.parse(text) : undefined) as T;

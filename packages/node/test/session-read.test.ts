@@ -66,3 +66,44 @@ test("OpenCode ACP history filters other sessions and merges replay chunks", () 
   for (const line of fixture("opencode").trim().split("\n")) history.update(JSON.parse(line));
   expect(history.items).toEqual(items);
 });
+
+test("OpenCode exports by ID without ACP and falls back if export is unavailable", async () => {
+  const f = workspace(), root = directory(f.root);
+  const cwd = path.join(root, "removed-worktree"), sessionId = "ses_test123";
+  const exportFile = path.join(root, "opencode-export.json");
+  const traceFile = path.join(root, "trace.jsonl");
+  try {
+    pair(f.dir, "http://localhost", "user.test", undefined, [root]);
+    const data = readFileSync(new URL("./fixtures/session-read/opencode-export.json", import.meta.url), "utf8");
+    writeFileSync(exportFile, data.replace('"$cwd"', () => JSON.stringify(cwd)));
+    const request = { type: "sessions.read", requestId: "read", harness: "opencode", sessionId } as const;
+    const read = (extra?: { since?: number; limit?: number }) =>
+      readSession(f.dir, f.harnesses, { ...request, ...extra }, AbortSignal.timeout(5000));
+    expect(await read()).toEqual({ type: "sessions.read.result", requestId: "read", harness: "opencode", cwd, inRoots: false, items });
+    expect(await read({ since: at + 2, limit: 1 })).toMatchObject({ items: items.slice(-1) });
+    expect(readFileSync(traceFile, "utf8")).not.toContain("session/list");
+
+    rmSync(exportFile);
+    writeFileSync(path.join(root, "pages.json"), JSON.stringify([[{ sessionId, cwd }]]));
+    expect(await read({ limit: 0 })).toMatchObject({ cwd, inRoots: false, items: [] });
+    expect(readFileSync(traceFile, "utf8")).toContain("session/list");
+  } finally { rmSync(f.base, { recursive: true, force: true }); }
+});
+
+test("Claude reads the whole transcript after the recorded cwd disappears", async () => {
+  const f = workspace(), cwd = directory(f.root);
+  const missing = path.join(cwd, "removed-worktree");
+  const projects = path.join(f.base, "projects", "fixture");
+  vi.stubEnv("CLAUDE_CONFIG_DIR", f.base);
+  try {
+    pair(f.dir, "http://localhost", "user.test", undefined, [cwd]);
+    mkdirSync(projects, { recursive: true });
+    const rows = fixture("claude-code").trimEnd().split("\n");
+    writeFileSync(path.join(projects, "claude-history.jsonl"), rows.map((row, i) =>
+      row.replace('"$cwd"', () => JSON.stringify(i < 2 ? cwd : missing))).join("\n") + "\n");
+    const request = { type: "sessions.read", requestId: "read", harness: "claude-code", sessionId: "claude-history" } as const;
+    const read = (limit?: number) => readSession(f.dir, f.harnesses, { ...request, limit }, AbortSignal.timeout(5000));
+    expect(await read()).toEqual({ type: "sessions.read.result", requestId: "read", harness: "claude-code", cwd: missing, inRoots: false, items });
+    expect(await read(0)).toMatchObject({ cwd: missing, inRoots: false, items: [] });
+  } finally { rmSync(f.base, { recursive: true, force: true }); }
+});

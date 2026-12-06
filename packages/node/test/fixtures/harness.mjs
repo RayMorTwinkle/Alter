@@ -1,6 +1,6 @@
 // A stand-in for the executable, including the SDK's stdio control channel.
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -61,11 +61,14 @@ async function execute() {
   end();
 }
 
-if (provider === "opencode" || provider === "dsh") {
+if (provider === "opencode" && args[0] === "session" && args[1] === "export") {
+  if (!existsSync("opencode-export.json")) process.exit(1);
+  await new Promise(resolve => process.stdout.write(readFileSync("opencode-export.json"), resolve));
+} else if (provider === "opencode" || provider === "dsh") {
   const { runAcp } = await import("./acp.mjs");
   await runAcp({ provider, args, trace, report });
-  process.exit(0);
 }
+if (provider === "opencode" || provider === "dsh") process.exit(0);
 if (provider === "claude") {
   thread = args.find(arg => arg.startsWith("--resume="))?.slice(9) || thread;
   finish = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers.alter;

@@ -1,6 +1,6 @@
 /// <reference path="./cross-spawn.d.ts" />
 import { constants, accessSync, statSync } from "node:fs";
-import { execFile, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, type ChildProcess, type ChildProcessWithoutNullStreams, type StdioOptions } from "node:child_process";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify, stripVTControlCharacters } from "node:util";
@@ -27,11 +27,13 @@ export function resolveCommand(name: string, env = process.env) {
   }
 }
 
-export function spawnTree(command: string, args: string[], cwd?: string, env = process.env): ChildProcessWithoutNullStreams {
-  return crossSpawn(command, args, { cwd, env, stdio: "pipe", windowsHide: true, detached: process.platform !== "win32" });
+export function spawnTree(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, stdio: StdioOptions): ChildProcess;
+export function spawnTree(command: string, args: string[], cwd?: string, env?: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams;
+export function spawnTree(command: string, args: string[], cwd?: string, env = process.env, stdio: StdioOptions = "pipe"): ChildProcess {
+  return crossSpawn(command, args, { cwd, env, stdio, windowsHide: true, detached: process.platform !== "win32" });
 }
 
-export async function killTree(child: ChildProcessWithoutNullStreams, interrupt?: Promise<unknown>) {
+export async function killTree(child: ChildProcess, interrupt?: Promise<unknown>) {
   if (interrupt) {
     const ack = interrupt.catch(() => {});
     // POSIX groups survive a leader exit. Windows taskkill still needs the live parent.
