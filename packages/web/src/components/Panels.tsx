@@ -1,9 +1,18 @@
 import { CaretRight, Link as LinkIcon } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { clock, pretty, remaining } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import { Inline } from "../markdown.tsx";
-import type { ApprovalDecision, Lease, LedgerEntry, PermissionRequest, Task, Watch } from "../types.ts";
+import type { ApprovalDecision, Lease, LedgerEntry, NodeRunner, PermissionRequest, Task, Watch } from "../types.ts";
+
+// Computer names by node id; runners store the id, which can outlive a removed computer.
+export const NodeNames = createContext<Record<string, string>>({});
+
+export function RunnerLabel({ runner }: { runner: NodeRunner }) {
+  const t = useT();
+  const name = useContext(NodeNames)[runner.node] ?? runner.node.slice(0, 8);
+  return <span>{t.nodes.harnessNames[runner.harness] ?? runner.harness} @ {name}{runner.reason && " · " + runner.reason}</span>;
+}
 
 export function StatusChip({ status }: { status: Task["status"] }) {
   const t = useT();
@@ -82,7 +91,7 @@ export function TasksPanel({ tasks, leases, watches, onOpen, onCancelWatch, onOl
                 <div className="row-title"><Inline text={task.brief} /></div>
                 <div className="row-meta">
                   <StatusChip status={task.status} />
-                  {task.runner && <span>{t.nodes.harnessNames[task.runner.harness] ?? task.runner.harness} @ {task.runner.node}{task.runner.reason && " · " + task.runner.reason}</span>}
+                  {task.runner && <RunnerLabel runner={task.runner} />}
                   <span>{t[task.permission]}</span>
                   <span>{t[task.context]}</span>
                   {task.pending.some(p => p.audience === "user") && <span className="badge">{t.needsYou}</span>}
