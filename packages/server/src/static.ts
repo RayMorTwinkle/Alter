@@ -44,7 +44,11 @@ export async function serveStatic(dist: string, path: string, res: ServerRespons
     if (!asset && fallback) asset = await file("/index.html", false);
     if (!asset) throw new HttpError(404, "Web build not found");
     const bytes = await readFile(asset);
-    res.writeHead(200, { "Content-Type": mime[extname(asset).toLowerCase()] ?? "application/octet-stream" }).end(bytes);
+    const type = mime[extname(asset).toLowerCase()] ?? "application/octet-stream";
+    // HTML names the current hashed bundles, so it must revalidate or the desktop App keeps showing the build before a deploy.
+    if (type.startsWith("text/html")) res.setHeader("Cache-Control", "no-cache");
+    else if (path.startsWith("/assets/")) res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    res.writeHead(200, { "Content-Type": type }).end(bytes);
   } catch (error) {
     if (missing(error)) throw new HttpError(404, "Web build not found");
     throw error;
