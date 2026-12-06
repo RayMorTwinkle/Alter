@@ -371,7 +371,7 @@ it("counts event feedback separately from digests and reminders across a DST tra
     item("2026-03-09T04:01Z", { kind: "digest", feedback: "useless", pushedAt: at }),
     item("2026-03-09T04:02Z", { kind: "reminder", status: "read" }),
   ];
-  const zero = { triggered: 0, passed: 0, pushed: 0, read: 0, useful: 0, useless: 0, digests: 0, reminders: 0 };
+  const zero = { triggered: 0, passed: 0, pushed: 0, read: 0, useful: 0, useless: 0, acted: 0, ignored: 0, digests: 0, reminders: 0 };
   expect(funnel(notifications, "America/New_York", 3, { at, feishu: true })).toEqual({
     timeZone: "America/New_York", precision: 2 / 3, days: [
       { ...zero, date: "2026-03-07", triggered: 3, passed: 2, pushed: 1, read: 1, useful: 2 },
@@ -383,4 +383,20 @@ it("counts event feedback separately from digests and reminders across a DST tra
   expect(funnel(notifications, "America/New_York", 3)).toEqual(funnel(notifications, "America/New_York", 3, { at, feishu: true }));
   expect(funnel(notifications, "America/New_York", 3, { at, feishu: false }).days[0]?.pushed).toBe(1);
   expect(funnel([], "UTC", 7, { at })).toMatchObject({ precision: null, days: Array(7).fill(zero) });
+});
+
+it("classifies pushed notices by their first-day signals without changing explicit precision", () => {
+  const pushedAt = Date.parse("2026-12-01T06:00Z");
+  const deadline = pushedAt + 86_400_000;
+  const notice = (id: string, fields: Partial<Notification> = {}): Notification => ({
+    id, at: pushedAt, kind: "notify", level: "now", source: "test", title: id, status: "unread", pushedAt, ...fields,
+  });
+  const items = [notice("read-only", { status: "read" }), notice("timely-action", { actedAt: deadline }),
+    notice("late-action", { actedAt: deadline + 1 }), notice("timely-vote", { feedback: "useful", feedbackAt: deadline }),
+    notice("late-vote", { feedback: "useless", feedbackAt: deadline + 1 }), notice("old-vote", { feedback: "useful" }),
+    notice("no-push", { pushedAt: undefined }), notice("reminder", { kind: "reminder" })];
+  expect(funnel(items, "UTC", 2, { at: deadline - 1 }).days[0]).toMatchObject({ acted: 0, ignored: 0 });
+  expect(funnel(items, "UTC", 2, { at: deadline }).days[0]).toMatchObject({ acted: 1, ignored: 4 });
+  expect(funnel(items, "UTC", 2, { at: deadline + 1 })).toMatchObject({ precision: 2 / 3,
+    days: [{ acted: 2, ignored: 4, read: 1, useful: 2, useless: 1, reminders: 1 }, { acted: 0, ignored: 0 }] });
 });

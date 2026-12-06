@@ -1,11 +1,11 @@
-import { context, Ledger, Notifications, Tasks, type Notification, type TaskRecord } from "@alter/core";
+import { context, Ledger, Notifications, Requests, Tasks, type Notification, type TaskRecord } from "@alter/core";
 import { expect, it, vi } from "vitest";
 import type { HistoryKind, HistoryPage } from "../../web/src/types.ts";
 import { setup, stream } from "./web-fixture.ts";
 
 const at = Date.parse("2026-12-01T16:05Z");
 
-async function seed(web: Awaited<ReturnType<typeof setup>>, timeline: number, completed: number, ledger: number, read: number, active = 0) {
+async function seed(web: Awaited<ReturnType<typeof setup>>, timeline: number, completed: number, ledger: number, read: number, active = 0, unread = active) {
   const { main } = web.app;
   await main.commit(async tx => {
     for (let i = 0; i < timeline; i++) {
@@ -27,7 +27,7 @@ async function seed(web: Awaited<ReturnType<typeof setup>>, timeline: number, co
     }
     const notices = await tx.doc(Notifications, main.id);
     const base = { level: "now", source: "history-test" } as const;
-    for (let i = 0; i < active; i++) {
+    for (let i = 0; i < unread; i++) {
       notices.entries.push({ ...base, id: `unread-${i}`, kind: "notify", title: "unread", status: "unread", at: at - 1000 });
     }
     for (let i = 0; i < read; i++) {
@@ -41,19 +41,19 @@ it("omits history cursors at the snapshot boundaries and authenticates and valid
   const web = await setup();
   expect((await web.read("/api/history/timeline")).status).toBe(401);
   await web.login();
-  await seed(web, 200, 50, 50, 50, 104);
+  await seed(web, 40, 30, 20, 15, 104, 5);
   const snapshot = await web.state();
-  expect([snapshot.timeline.length, snapshot.tasks.length, snapshot.ledger.length, snapshot.notifications.length]).toEqual([200, 154, 50, 154]);
+  expect([snapshot.timeline.length, snapshot.tasks.length, snapshot.ledger.length, snapshot.notifications.length]).toEqual([40, 134, 20, 20]);
   expect(snapshot.tasks.filter(item => item.status === "running")).toHaveLength(52);
   expect(snapshot.tasks.filter(item => item.status === "queued")).toHaveLength(52);
-  expect(snapshot.notifications.filter(item => item.status === "unread")).toHaveLength(104);
+  expect(snapshot.notifications.filter(item => item.status === "unread")).toHaveLength(5);
   expect(snapshot).not.toHaveProperty("more");
   expect((await web.read("/api/history/toString")).status).toBe(404);
   for (const query of ["limit=0", "limit=101", "limit=1.5", "limit=1e1", "limit=", "limit=1&limit=2", "before=", "before=bogus", "before=x&before=y"]) {
     expect((await web.read(`/api/history/timeline?${query}`)).status, query).toBe(400);
   }
-  const first = await (await web.read("/api/history/timeline")).json();
-  expect(first.items).toHaveLength(50);
+  const first = await (await web.read("/api/history/timeline?limit=10")).json();
+  expect(first.items).toHaveLength(10);
   expect((await web.read(`/api/history/tasks?before=${first.more}`)).status).toBe(400);
   expect(await (await web.read("/api/history/ledger?limit=100")).json()).toEqual({ items: [...snapshot.ledger].reverse() });
 });
@@ -78,14 +78,14 @@ it("pages the retained history through tied timestamps, keeps live items, and sh
   const feed = await stream(reopened.read);
   expect(feed.events[0]?.data).toEqual(snapshot);
   expect(Object.keys(snapshot.more!).sort()).toEqual(["ledger", "notifications", "tasks", "timeline"]);
-  expect([snapshot.timeline.length, snapshot.tasks.length, snapshot.ledger.length, snapshot.notifications.length]).toEqual([200, 114, 50, 114]);
+  expect([snapshot.timeline.length, snapshot.tasks.length, snapshot.ledger.length, snapshot.notifications.length]).toEqual([40, 94, 20, 20]);
   expect(snapshot.tasks.filter(item => item.status === "running")).toHaveLength(32);
   expect(snapshot.tasks.filter(item => item.status === "queued")).toHaveLength(32);
   expect(snapshot.tasks).toContainEqual(expect.objectContaining({ taskId: `finished-${completed - 1}` }));
   expect(snapshot.tasks).not.toContainEqual(expect.objectContaining({ taskId: "finished-0" }));
-  expect(snapshot.notifications.filter(item => item.status === "unread")).toHaveLength(64);
+  expect(snapshot.notifications.every(item => item.status === "read")).toBe(true);
   expect(delivered).toHaveBeenCalledOnce();
-  expect(delivered.mock.calls[0]![0].map(item => item.id).sort()).toEqual(snapshot.notifications.filter(item => item.status === "unread").map(item => item.id).sort());
+  expect(delivered.mock.calls[0]![0].map(item => item.id).sort()).toEqual(Array.from({ length: active }, (_, i) => `unread-${i}`).sort());
 
   async function collect<K extends HistoryKind>(kind: K, limit: number, before?: string) {
     const items: HistoryPage<K>["items"] = [];
@@ -119,15 +119,15 @@ it("pages the retained history through tied timestamps, keeps live items, and sh
     collect("timeline", 97, snapshot.more!.timeline), collect("tasks", 47, snapshot.more!.tasks),
     collect("ledger", 53, snapshot.more!.ledger), collect("notifications", 51, snapshot.more!.notifications),
   ]);
-  expect(snapshot.timeline.map(row => row.id).sort()).toEqual(timeline.slice(0, 200).map(row => row.id).sort());
-  expect(olderTimeline).toEqual(timeline.slice(200));
+  expect(snapshot.timeline.map(row => row.id).sort()).toEqual(timeline.slice(0, 40).map(row => row.id).sort());
+  expect(olderTimeline).toEqual(timeline.slice(40));
   expect([...snapshot.ledger.toReversed(), ...olderLedger]).toEqual(ledger);
-  expect(olderTasks).toEqual(tasks.filter(item => item.status !== "running" && item.status !== "queued").slice(50));
-  expect(olderNotices).toEqual(notifications.filter(item => item.status === "read").slice(50));
+  expect(olderTasks).toEqual(tasks.slice(30).filter(item => item.status !== "running" && item.status !== "queued"));
+  expect(olderNotices).toEqual(notifications.slice(20));
   expect(new Set([...snapshot.tasks, ...olderTasks].map(item => item.taskId)).size).toBe(tasks.length);
   expect(new Set([...snapshot.notifications, ...olderNotices].map(item => item.id)).size).toBe(notifications.length);
   expect(Buffer.byteLength(JSON.stringify({ ...snapshot, more: undefined, tasks, ledger, notifications }))).toBeGreaterThan(1_000_000);
-  expect(Buffer.byteLength(body)).toBeLessThan(300_000);
+  expect(Buffer.byteLength(body)).toBeLessThan(150_000);
 
   const transcript = await reopened.read("/api/tasks/finished-0/transcript");
   expect(transcript.status).toBe(200);
@@ -139,9 +139,39 @@ it("pages the retained history through tied timestamps, keeps live items, and sh
   await reopened.app.main.commit(async tx => {
     await tx.appendEntry(reopened.app.main.id, { kind: "alter.schedule-notice", data: { text: "live", at: at + 500 } });
     (await tx.doc(Notifications, reopened.app.main.id)).entries.unshift(newest);
+    (await tx.doc(Ledger, reopened.app.main.id)).entries.push({ taskId: "main", at: at + 500, summary: "live ledger", refs: [] });
+    const active = (await tx.doc(Tasks, reopened.app.main.id)).byId["active-0"]!;
+    active.status = "completed";
+    active.endedAt = at + 500;
   }, context);
   await feed.seen(e => e.event === "timeline" && e.data.text === "live");
-  await feed.seen(e => e.event === "notifications" && e.data.length === read + active + 1 && e.data[0]?.id === newest.id);
+  await feed.seen(e => e.event === "notifications" && e.data.length === 20 && e.data[0]?.id === newest.id);
+  await feed.seen(e => e.event === "ledger" && e.data.length === 20 && e.data.some(item => item.summary === "live ledger"));
+  await feed.seen(e => e.event === "tasks" && e.data.some(item => item.taskId === "active-0" && item.status === "completed"));
+  const current = await reopened.state();
+  for (const kind of ["tasks", "ledger", "notifications"] as const) {
+    const event = feed.events.findLast(e => e.event === kind);
+    expect(event?.data).toEqual(current[kind]);
+  }
+  expect(current.tasks).toHaveLength(93);
+  expect(current.tasks.filter(item => item.status === "running" || item.status === "queued")).toHaveLength(63);
   const page = await (await reopened.read(`/api/history/timeline?before=${snapshot.more!.timeline}&limit=1`)).json();
   expect(page.items).toEqual(olderTimeline.slice(0, 1));
+});
+
+it("preserves every pending approval and its taskId beyond the snapshot history window", async () => {
+  const web = await setup();
+  await web.login();
+  await seed(web, 45, 45, 25, 25, 65);
+  const requests = Array.from({ length: 65 }, (_, i) => ({ id: `permission-${i}`, taskId: `active-${i}`, audience: "user" as const,
+    tool: "outbox_send", capability: "outbox", reason: "approval test", expiresAt: at + 5000 }));
+  await web.app.main.commit(async tx => {
+    const { pending } = await tx.doc(Requests, web.app.main.id);
+    for (const request of requests) pending[request.id] = { ...request, toolTask: 1 as TaskRecord["worker"], argumentsJson: "{}" };
+  }, context);
+  const snapshot = await web.state();
+  expect(snapshot.more).toHaveProperty("tasks");
+  expect(snapshot.pending).toEqual(requests.map(request => ({ ...request, arguments: {} })));
+  expect(snapshot.tasks.flatMap(task => task.pending.map(request => [task.taskId, request.id])))
+    .toEqual(requests.map(request => [request.taskId, request.id]));
 });

@@ -22,7 +22,7 @@ import { uploadAttachment, downloadAttachment } from "./attachments.ts";
 import { body, json, readCookie, requestOrigin } from "./http.ts";
 import { trustedGateway } from "./gateway-trust.ts";
 import { HttpError, requestPath, serveStatic } from "./static.ts";
-import { historyPage, webSnapshot } from "./history.ts";
+import { historyPage, historyWindow, webSnapshot } from "./history.ts";
 
 // Cookies ignore ports, so instances sharing a host (production and a smoke run) need their own name.
 const legacyCookie = "alter_session";
@@ -80,7 +80,8 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
   const surface = await observeSurface(app, ({ event, data }) => {
     if (event === "feedback") latestFeedback = data;
     if (!clients.size) return;
-    const message = frame(event, data);
+    const payload = event === "tasks" || event === "ledger" || event === "notifications" ? historyWindow(event, data) : data;
+    const message = frame(event, payload);
     for (const res of clients.keys()) write(res, message);
     if (event === "notifications" && clients.size) webDelivery(data);
   }, { timelineHistory: true });

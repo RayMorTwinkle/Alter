@@ -1,14 +1,15 @@
-import { parseApprovalDecision, type ApprovalDecision } from "@alter/core";
+import { parseApprovalDecision, type ApprovalDecision, type Notification } from "@alter/core";
 import { Client, Domain, EventDispatcher, LoggerLevel, WSClient } from "@larksuiteoapi/node-sdk";
 import type { FeishuResource } from "./download.ts";
 import type { FeishuConfig } from "./config.ts";
 
 export type FeishuMessage = {
   id: string; openId?: string; chatId: string; chatType: string; type: string;
-  text?: string; content?: string; at: number;
+  text?: string; content?: string; parentId?: string; at: number;
 };
 type CardAction = { openId?: string; messageId?: string; requestId?: string; decision?: ApprovalDecision;
-  feedbackId?: string; operation?: "answer" | "skip" | "more"; form?: Record<string, unknown> };
+  feedbackId?: string; operation?: "answer" | "skip" | "more"; form?: Record<string, unknown>;
+  notificationId?: string; feedback?: Notification["feedback"] };
 type Toast = { toast: { type: "success" | "error" | "info"; content: string } };
 export type FeishuHandlers = {
   message(message: FeishuMessage): Promise<void>;
@@ -16,19 +17,20 @@ export type FeishuHandlers = {
 };
 export type FeishuTransport = {
   start(handlers: FeishuHandlers): Promise<void>;
-  sendText(chatId: string, text: string): Promise<void>;
-  sendMarkdown(chatId: string, text: string): Promise<void>;
+  sendText(chatId: string, text: string): Promise<string | void>;
+  sendMarkdown(chatId: string, text: string): Promise<string | void>;
   sendCard(chatId: string, card: object, uuid: string): Promise<string>;
   updateCard(messageId: string, card: object): Promise<void>;
   react(messageId: string, emoji: string): Promise<void>;
   download?(id: string, key: string, type: "file" | "image"): Promise<FeishuResource>;
-  sendFile?(recipient: string, name: string, type: string, bytes: Buffer): Promise<void>;
+  sendFile?(recipient: string, name: string, type: string, bytes: Buffer): Promise<string | void>;
   close(): Promise<void>;
 };
 
 type RawAction = {
   operator?: { open_id?: string }; context?: { open_message_id?: string };
-  action?: { value?: { requestId?: unknown; allow?: unknown; decision?: unknown; feedbackId?: unknown; operation?: unknown }; form_value?: Record<string, unknown> };
+  action?: { value?: { requestId?: unknown; allow?: unknown; decision?: unknown; feedbackId?: unknown; operation?: unknown;
+    notificationId?: unknown; feedback?: unknown }; form_value?: Record<string, unknown> };
 };
 
 export function dispatcher(handlers: FeishuHandlers) {
@@ -45,11 +47,16 @@ export function dispatcher(handlers: FeishuHandlers) {
       }
       return handlers.message({ id: message.message_id, openId: sender.sender_type === "user" ? sender.sender_id?.open_id : undefined,
         chatId: message.chat_id, chatType: message.chat_type, type: message.message_type, text,
+        ...(message.parent_id && { parentId: message.parent_id }),
         ...(message.message_type !== "text" && { content: message.content }),
         at: Number(message.create_time) || Date.now() });
     },
     "card.action.trigger": ({ operator, context, action }: RawAction) => {
       const value = action?.value;
+      if (typeof value?.notificationId === "string" && (value.feedback === "useful" || value.feedback === "useless")) {
+        return handlers.action({ openId: operator?.open_id, messageId: context?.open_message_id,
+          notificationId: value.notificationId, feedback: value.feedback });
+      }
       if (typeof value?.feedbackId === "string" && (value.operation === "answer" || value.operation === "skip" || value.operation === "more")) {
         return handlers.action({ openId: operator?.open_id, messageId: context?.open_message_id,
           feedbackId: value.feedbackId, operation: value.operation, form: action?.form_value });
@@ -76,7 +83,7 @@ function tableCells(line: string) {
   return cells;
 }
 
-function spaceMarkdownTables(text: string) {
+export function spaceMarkdownTables(text: string) {
   const lines = text.split(/\r\n?|\n/);
   const spaced: string[] = [];
   let fence: string | undefined;
@@ -115,14 +122,14 @@ export function sdkTransport(config: FeishuConfig, changed?: () => void): Feishu
     onReconnecting: changed, onReconnected: changed });
   async function send(chatId: string, type: "text" | "post" | "interactive" | "image" | "file", content: object, uuid?: string, recipientType: "chat_id" | "open_id" = "chat_id") {
     const data = { receive_id: chatId, msg_type: type, content: JSON.stringify(content), uuid };
-    if (type === "post" && Buffer.byteLength(JSON.stringify(data)) > postMaxBytes) {
-      throw new Error("Feishu post request exceeds 30 KB");
+    if ((type === "post" || type === "interactive") && Buffer.byteLength(JSON.stringify(data)) > postMaxBytes) {
+      throw new Error("Feishu rich text or card request exceeds 30 KB");
     }
     const result = await client.im.message.create({ params: { receive_id_type: recipientType }, data });
     if (result.code || !result.data?.message_id) throw new Error(`Feishu message.create failed (${result.code})`);
     return result.data.message_id;
   }
-  async function sendText(chatId: string, text: string) { await send(chatId, "text", { text }); }
+  const sendText = (chatId: string, text: string) => send(chatId, "text", { text });
   return {
     connection: () => ws.getConnectionStatus().state,
     start: handlers => ws.start({ eventDispatcher: dispatcher(handlers) }),
@@ -130,10 +137,10 @@ export function sdkTransport(config: FeishuConfig, changed?: () => void): Feishu
     async sendMarkdown(chatId, text) {
       const post = { zh_cn: { content: [[{ tag: "md", text: spaceMarkdownTables(text) }]] } };
       try {
-        await send(chatId, "post", post);
+        return await send(chatId, "post", post);
       } catch {
         // The surface claims the notification before sending, so fall back in this attempt.
-        await sendText(chatId, text);
+        return sendText(chatId, text);
       }
     },
     sendCard: (chatId, card, uuid) => send(chatId, "interactive", card, uuid),
@@ -157,11 +164,11 @@ export function sdkTransport(config: FeishuConfig, changed?: () => void): Feishu
       if (type.startsWith("image/") && bytes.length <= 10 * 1024 * 1024) {
         const image = await client.im.image.create({ data: { image_type: "message", image: bytes } });
         if (!image?.image_key) throw new Error("飞书图片上传失败。");
-        await send(recipient, "image", { image_key: image.image_key }, undefined, target);
+        return send(recipient, "image", { image_key: image.image_key }, undefined, target);
       } else {
         const file = await client.im.file.create({ data: { file_type: "stream", file_name: name, file: bytes } });
         if (!file?.file_key) throw new Error("飞书文件上传失败。");
-        await send(recipient, "file", { file_key: file.file_key }, undefined, target);
+        return send(recipient, "file", { file_key: file.file_key }, undefined, target);
       }
     },
     async close() { ws.close({ force: true }); },
