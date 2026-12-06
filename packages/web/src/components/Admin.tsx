@@ -4,6 +4,7 @@ import { clock, compactNumber } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import type { GatewayAdminUser, GatewayInvite, GatewayUsage } from "../types.ts";
 import { Sheet } from "./Sheets.tsx";
+import { Lead } from "./Ui.tsx";
 
 const megabytes = (bytes: number | null) => bytes == null ? "—" : `${Math.round(bytes / 1048576)} MB`;
 type UserUsage = GatewayUsage["users"][number];
@@ -41,40 +42,38 @@ function UserCard({ user, usage, self, onChange }: {
     if (tokenQuota === undefined) { setError(t.quotaInvalid); return; }
     void run(() => gatewayApi.updateUser(user.id, { tokenQuota }));
   };
+  const failing = user.instance.status === "backoff" || user.instance.status === "unavailable";
   return (
-    <div className={`adapter${user.disabled ? " muted" : ""}`}>
-      <header>
-        <b>{user.username}</b>
-        <span className="effect">{t.role[user.role]}</span>
-        {user.disabled && <span className="effect risky">{t.disabled}</span>}
-        <span className={`adapter-state${user.instance.status === "backoff" || user.instance.status === "unavailable" ? " error" : ""}`}>
-          {t.instance[user.instance.status]} · {megabytes(user.instance.rss)}
-        </span>
-      </header>
-      <div className="row-meta">
-        {user.brain && <span>Brain · {t.brain[user.brain]}</span>}
-        <span>{t.lastLogin} {user.lastLoginAt ? clock(user.lastLoginAt) : t.never}</span>
-        {user.port && <span>:{user.port}</span>}
-      </div>
-      {usage && (
-        <div className="row-meta">
-          <span>{t.usageLine(compactNumber(usage.inputTokens + usage.outputTokens), usage.mode === "own" || usage.quota === null ? null : compactNumber(usage.quota))}</span>
-          {usage.mode === "own" && <span className="effect">{t.ownKey}</span>}
+    <li>
+      <div className="list-row">
+        <i className={`list-dot${failing ? " alert" : user.disabled ? " off" : ""}`} aria-hidden />
+        <div className="list-main">
+          <span className="list-title">
+            <b>{user.username}</b>
+            {user.role === "admin" && <small>{t.role.admin}</small>}
+            {user.disabled && <small>{t.disabled}</small>}
+            {usage?.mode === "own" && <small>{t.ownKey}</small>}
+          </span>
+          <span className={`list-meta${failing ? " alert" : ""}`}>
+            {[user.brain && `Brain · ${t.brain[user.brain]}`, `${t.instance[user.instance.status]} · ${megabytes(user.instance.rss)}`,
+              usage && t.usageLine(compactNumber(usage.inputTokens + usage.outputTokens), usage.mode === "own" || usage.quota === null ? null : compactNumber(usage.quota)),
+              `${t.lastLogin} ${user.lastLoginAt ? clock(user.lastLoginAt) : t.never}`].filter(Boolean).join(" · ")}
+          </span>
+          {error && <span className="list-meta alert">{error}</span>}
         </div>
-      )}
-      {error && <p className="form-error">{error}</p>}
-      <div className="form-actions">
-        {user.instance.managed && <button className="text-btn" disabled={busy} onClick={() => void run(() => gatewayApi.restartUser(user.id))}>{t.restart}</button>}
-        <button className="text-btn" disabled={busy} onClick={resetPassword}>{t.resetPassword}</button>
-        {user.role !== "admin" && <button className="text-btn" disabled={busy} onClick={setQuota}>{t.setQuota}</button>}
-        {/* The founding admin is bound to the production instance and cannot be disabled. */}
-        {!self && (user.role === "user" || user.instance.managed) && (
-          <button className="text-btn" disabled={busy} onClick={() => void run(() => gatewayApi.updateUser(user.id, { disabled: !user.disabled }))}>
-            {user.disabled ? t.enable : t.disable}
-          </button>
-        )}
+        <span className="list-trail">
+          {user.instance.managed && <button className="text-btn" disabled={busy} onClick={() => void run(() => gatewayApi.restartUser(user.id))}>{t.restart}</button>}
+          <button className="text-btn" disabled={busy} onClick={resetPassword}>{t.resetPassword}</button>
+          {user.role !== "admin" && <button className="text-btn" disabled={busy} onClick={setQuota}>{t.setQuota}</button>}
+          {/* The founding admin is bound to the production instance and cannot be disabled. */}
+          {!self && (user.role === "user" || user.instance.managed) && (
+            <button className="text-btn" disabled={busy} onClick={() => void run(() => gatewayApi.updateUser(user.id, { disabled: !user.disabled }))}>
+              {user.disabled ? t.enable : t.disable}
+            </button>
+          )}
+        </span>
       </div>
-    </div>
+    </li>
   );
 }
 
@@ -129,51 +128,70 @@ export function AdminPanel({ selfId }: { selfId: string }) {
   const open = (invite: GatewayInvite) => invite.uses < invite.maxUses && !invite.revoked && invite.expiresAt > Date.now();
   const sorted = [...invites].sort((a, b) => Number(open(b)) - Number(open(a)) || b.createdAt - a.createdAt);
 
+  const live = sorted.filter(open);
+  const done = sorted.filter(invite => !open(invite));
+  const inviteRow = (invite: GatewayInvite) => (
+    <li key={invite.code}>
+      <div className="list-row">
+        <div className="list-main">
+          <span className="list-title"><code>{invite.code}</code></span>
+          <span className="list-meta">{inviteState(invite, t, users ?? [])}</span>
+        </div>
+        {open(invite) && (
+          <span className="list-trail">
+            <button className="text-btn" onClick={() => void copy(invite.code)}>{copied === invite.code ? t.copied : t.copyLink}</button>
+            <button className="text-btn" onClick={() => void revoke(invite.code)}>{t.revoke}</button>
+          </span>
+        )}
+      </div>
+    </li>
+  );
+
   return (
     <>
       {error && <p className="form-error">{error}</p>}
-      <section className="settings-block">
-        <h3>{t.users}</h3>
+      <section className="page-group">
+        <h2>{t.users}{users && <small>{users.length}</small>}</h2>
         {!users && !error && <p className="empty">…</p>}
-        {users?.map(user => (
-          <UserCard key={user.id} user={user} usage={usage?.users.find(u => u.id === user.id)} self={user.id === selfId}
-            onChange={next => {
-              setUsers(list => list?.map(item => item.id === next.id ? next : item) ?? null);
-              gatewayApi.usage().then(setUsage, () => {});
-            }} />
-        ))}
+        {users && (
+          <ul className="list">
+            {users.map(user => (
+              <UserCard key={user.id} user={user} usage={usage?.users.find(u => u.id === user.id)} self={user.id === selfId}
+                onChange={next => {
+                  setUsers(list => list?.map(item => item.id === next.id ? next : item) ?? null);
+                  gatewayApi.usage().then(setUsage, () => {});
+                }} />
+            ))}
+          </ul>
+        )}
       </section>
-      <section className="settings-block">
-        <h3>{t.invites}</h3>
-        <p className="settings-hint">{t.invitesHint}</p>
-        <div className="preset-options">
-          <label className="toggle-inline">{t.days}
-            <select value={days} onChange={event => setDays(Number(event.target.value))}>
-              {[1, 7, 30, 365].map(n => <option key={n} value={n}>{n}</option>)}
-            </select>
-          </label>
-          <label className="toggle-inline">{t.slots}
-            <select value={slots} onChange={event => setSlots(Number(event.target.value))}>
-              {[1, 3, 5, 10].map(n => <option key={n} value={n}>{n}</option>)}
-            </select>
-          </label>
-          <input value={code} placeholder={t.customCode} aria-label={t.invite}
-            onChange={event => setCode(event.target.value)} />
-          <button className="btn primary" onClick={() => void create()}>{t.newInvite}</button>
+      <section className="page-group">
+        <h2>{t.invites}<small>{live.length}</small></h2>
+        <Lead className="settings-hint" text={t.invitesHint} />
+        <div className="list">
+          <form className="list-form" onSubmit={event => { event.preventDefault(); void create(); }}>
+            <label>{t.days}{" "}
+              <select value={days} onChange={event => setDays(Number(event.target.value))}>
+                {[1, 7, 30, 365].map(n => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </label>
+            <label>{t.slots}{" "}
+              <select value={slots} onChange={event => setSlots(Number(event.target.value))}>
+                {[1, 3, 5, 10].map(n => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </label>
+            <input value={code} placeholder={t.customCode} aria-label={t.invite} onChange={event => setCode(event.target.value)} />
+            <button type="submit" className="btn primary">{t.newInvite}</button>
+          </form>
+          {live.length === 0 && <p className="list-meta list-empty">{t.noInvites}</p>}
+          {live.length > 0 && <ul className="list-plain">{live.map(inviteRow)}</ul>}
+          {done.length > 0 && (
+            <details className="list-fold">
+              <summary>{t.closedInvites(done.length)}</summary>
+              <ul>{done.map(inviteRow)}</ul>
+            </details>
+          )}
         </div>
-        {sorted.length === 0 && <p className="settings-hint">{t.noInvites}</p>}
-        <ul className="invite-list">
-          {sorted.map(invite => (
-            <li key={invite.code} className={open(invite) ? "" : "muted"}>
-              <code>{invite.code}</code>
-              <span>{inviteState(invite, t, users ?? [])}</span>
-              {open(invite) && <>
-                <button className="text-btn" onClick={() => void copy(invite.code)}>{copied === invite.code ? t.copied : t.copyLink}</button>
-                <button className="text-btn" onClick={() => void revoke(invite.code)}>{t.revoke}</button>
-              </>}
-            </li>
-          ))}
-        </ul>
       </section>
     </>
   );

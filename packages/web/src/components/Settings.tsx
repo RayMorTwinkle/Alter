@@ -13,6 +13,7 @@ import { AlwaysAllowed } from "./AlwaysAllowed.tsx";
 import { Service } from "./Service.tsx";
 import { StatsPanel } from "./Stats.tsx";
 import type { ApprovalStats, CatalogItem, ExtPluginView, FeishuGuide, FeishuPairing, GatewayUser, HeartbeatView, PluginField, PluginView, Settings, SourceCreate, SourceItem, SourceTemplate, SourceView } from "../types.ts";
+import { Lead } from "./Ui.tsx";
 
 
 type Draft = Record<string, string | boolean>;
@@ -71,10 +72,13 @@ function Field({ field, value, draft, onChange }: {
   );
 }
 
-function PluginCard({ plugin, onChanged, extra }: { plugin: PluginView; onChanged: (view: PluginView) => void; extra?: ReactNode }) {
+function PluginRow({ plugin, catalog, onChanged, extra, extraAlways }: {
+  plugin: PluginView; catalog: CatalogItem[]; onChanged: (view: PluginView) => void; extra?: ReactNode; extraAlways?: boolean;
+}) {
   const all = useT();
   const t = all.settings;
-  // Cards start closed; the state badge tells which one needs attention.
+  const s = all.shell;
+  // Rows start closed; the dot and the line under the name tell which one needs attention.
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>({});
   const [busy, setBusy] = useState(false);
@@ -97,32 +101,36 @@ function PluginCard({ plugin, onChanged, extra }: { plugin: PluginView; onChange
     }
   }
   const dirty = Object.keys(draft).length > 0;
+  const state = plugin.status.state;
+  const nodes = catalog.flatMap(item => item.placement.type === "node" ? [item.placement.nodeName] : []);
+  const place = nodes.length ? s.onComputer(nodes.join("、")) : s.onBrain;
   const provides = (["channels", "capabilities", "sources"] as const).filter(kind => plugin.provides[kind].length);
+  const summary = registered(catalog, s) || provides.map(kind => s.registers[kind]).join(" · ");
 
   return (
-    <article className={`plugin-card card ${plugin.status.state}${open ? " open" : ""}`}>
-      <header>
-        <button className="plugin-head" onClick={() => setOpen(!open)} aria-expanded={open}>
-          <b>{plugin.name}</b>
-          <span className={`plugin-state ${plugin.status.state}`}>{t.states[plugin.status.state]}</span>
-          <CaretDown className={open ? "flip" : ""} />
+    <li>
+      <div className="list-row">
+        <i className={`list-dot${needsYou(state) ? " alert" : plugin.enabled ? "" : " off"}`} aria-hidden />
+        <button className="list-main" onClick={() => setOpen(!open)} aria-expanded={open}>
+          <span className="list-title"><b>{plugin.name}</b><small>{place}</small></span>
+          {needsYou(state)
+            ? <span className="list-meta alert">{t.states[state]}{plugin.status.detail && ` · ${plugin.status.detail}`}</span>
+            : <span className="list-meta">{state === "ok" ? summary : t.states[state] ?? state}</span>}
         </button>
-        <label className="switch" title={plugin.enabled ? t.disable : t.enable}>
-          <input type="checkbox" checked={plugin.enabled} disabled={busy}
-            onChange={e => void act(() => api.updatePlugin(plugin.id, { enabled: e.target.checked }))} />
-          <span aria-hidden />
-        </label>
-      </header>
-      {plugin.status.detail && <p className="plugin-detail">{plugin.status.detail}</p>}
-      <div className="tags">
-        <span className="tag place">{all.shell.onBrain}</span>
-        {provides.map(kind => <span key={kind} className="tag" title={plugin.provides[kind].join("、")}>{all.shell.registers[kind]}</span>)}
+        <span className="list-trail">
+          <CaretDown className={`list-caret${open ? " flip" : ""}`} aria-hidden />
+          <label className="switch" title={plugin.enabled ? t.disable : t.enable}>
+            <input type="checkbox" checked={plugin.enabled} disabled={busy}
+              onChange={e => void act(() => api.updatePlugin(plugin.id, { enabled: e.target.checked }))} />
+            <span aria-hidden />
+          </label>
+        </span>
       </div>
-      {extra}
+      {(open || extraAlways) && extra}
       {open && (
-        <div className="plugin-body">
+        <div className="list-detail">
           {guide && (
-            <details className="guide" open={plugin.status.state !== "ok"}>
+            <details className="guide" open={state !== "ok"}>
               <summary>{t.guideTitle}</summary>
               <ol>{guide.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
               <Copyable label={t.permissionsJson} value={guide.permissionsJson} />
@@ -155,8 +163,18 @@ function PluginCard({ plugin, onChanged, extra }: { plugin: PluginView; onChange
           )}
         </div>
       )}
-    </article>
+    </li>
   );
+}
+
+const needsYou = (state: string) => state === "error" || state === "needs-config";
+
+// "5 個工具 · 1 個消息來源", summed over every place the plugin runs.
+function registered(items: CatalogItem[], s: ReturnType<typeof useT>["shell"]) {
+  const r = { mainTools: 0, sources: 0, channels: 0 };
+  for (const item of items) for (const key of ["mainTools", "sources", "channels"] as const) r[key] += item.registers[key];
+  return [r.mainTools > 0 && s.counts.tools(r.mainTools), r.sources > 0 && s.counts.sources(r.sources), r.channels > 0 && s.counts.channels(r.channels)]
+    .filter(Boolean).join(" · ");
 }
 
 const objectFields = new Set(["headers", "secrets"]);
@@ -255,35 +273,36 @@ function Sources() {
   return (
     <section className="page-group">
       <h2>{all.shell.groups.sources}</h2>
-      <p className="settings-hint">{all.shell.groupHints.sources}</p>
-      <div className="card-grid">
-      {sources.map(source => (
-        <article key={source.id} className={`plugin-card card source ${source.enabled ? "" : "off"}`}>
-          <header>
-            <div className="plugin-head static">
-              <b>{source.name}</b>
-              <span className={`plugin-state ${source.status.error ? "error" : source.enabled ? "ok" : "off"}`}>
-                {source.status.error ? t.failing : source.enabled ? templates.find(x => x.template === source.template)?.name ?? source.template : t.off}
-              </span>
-            </div>
-            <label className="switch" title={source.enabled ? t.disable : t.enable}>
-              <input type="checkbox" checked={source.enabled}
-                onChange={e => void api.updateSource(source.id, { enabled: e.target.checked }).then(replace, () => {})} />
-              <span aria-hidden />
-            </label>
-          </header>
-          <div className="plugin-provides">
-            <span><i>{t.interval}</i> {t.every(source.intervalMinutes)}</span>
-            <span><i>{t.today}</i> {source.status.todayCount}</span>
-            {source.status.lastPollAt > 0 && <span><i>{t.last}</i> {clock(source.status.lastPollAt)}</span>}
-            <button className="text-btn danger" onClick={() => {
-              if (confirm(t.confirmRemove(source.name))) void api.deleteSource(source.id).then(() => setSources(l => l?.filter(s => s.id !== source.id) ?? null), () => {});
-            }}>{t.remove}</button>
-          </div>
-          {source.status.error && <p className="plugin-detail">{source.status.error}</p>}
-        </article>
-      ))}
-      </div>
+      <Lead className="settings-hint" text={all.shell.groupHints.sources} />
+      {sources.length > 0 && (
+        <ul className="list">
+          {sources.map(source => (
+            <li key={source.id}>
+              <div className="list-row">
+                <i className={`list-dot${source.status.error ? " alert" : source.enabled ? "" : " off"}`} aria-hidden />
+                <div className="list-main">
+                  <span className="list-title"><b>{source.name}</b><small>{templates.find(x => x.template === source.template)?.name ?? source.template}</small></span>
+                  {source.status.error
+                    ? <span className="list-meta alert">{t.failing} · {source.status.error}</span>
+                    : <span className="list-meta">{source.enabled
+                      ? [t.every(source.intervalMinutes), `${t.today} ${source.status.todayCount}`, source.status.lastPollAt > 0 && `${t.last} ${clock(source.status.lastPollAt)}`].filter(Boolean).join(" · ")
+                      : t.off}</span>}
+                </div>
+                <span className="list-trail">
+                  <button className="text-btn" onClick={() => {
+                    if (confirm(t.confirmRemove(source.name))) void api.deleteSource(source.id).then(() => setSources(l => l?.filter(s => s.id !== source.id) ?? null), () => {});
+                  }}>{t.remove}</button>
+                  <label className="switch" title={source.enabled ? t.disable : t.enable}>
+                    <input type="checkbox" checked={source.enabled}
+                      onChange={e => void api.updateSource(source.id, { enabled: e.target.checked }).then(replace, () => {})} />
+                    <span aria-hidden />
+                  </label>
+                </span>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
       {sources.length === 0 && !adding && <p className="empty">{t.empty}</p>}
       {notice && <p className="settings-hint">{notice}</p>}
       {adding && templates.length > 0
@@ -292,7 +311,7 @@ function Sources() {
             setAdding(false);
             setNotice(t.created(source.name, samples.length));
           }} />
-        : <button className="btn" onClick={() => { setAdding(true); setNotice(""); }}>{t.addSource}</button>}
+        : <button className="btn add-btn" onClick={() => { setAdding(true); setNotice(""); }}>{t.addSource}</button>}
     </section>
   );
 }
@@ -338,81 +357,51 @@ function FeishuState({ feishu, onChanged }: { feishu: FeishuPairing; onChanged: 
   );
 }
 
-// Every plugin at a glance, grouped by where it runs; the sections below configure them.
-function CatalogOverview() {
-  const s = useT().shell;
-  const [items, setItems] = useState<CatalogItem[] | null>(null);
-  useEffect(() => { api.catalog().then(setItems, () => setItems([])); }, []);
-  if (!items?.length) return null;
-  const groups = new Map<string, { title: string; items: CatalogItem[] }>();
-  for (const item of items) {
-    const key = item.placement.type === "brain" ? "" : item.placement.nodeId;
-    const title = item.placement.type === "brain" ? s.onBrainGroup : s.onComputer(item.placement.nodeName);
-    if (!groups.has(key)) groups.set(key, { title, items: [] });
-    groups.get(key)!.items.push(item);
-  }
-  const summary = ({ registers: r }: CatalogItem) => [
-    r.mainTools > 0 && s.counts.tools(r.mainTools), r.sources > 0 && s.counts.sources(r.sources), r.channels > 0 && s.counts.channels(r.channels),
-  ].filter(Boolean).join(" · ") || s.nothingRegistered;
-  return (
-    <section className="page-group">
-      <h2>{s.overview}</h2>
-      <p className="settings-hint">{s.overviewHint}</p>
-      <div className="catalog">
-        {[...groups.values()].map(group => (
-          <div key={group.title} className="catalog-group">
-            <h3>{group.title}<span>{group.items.length}</span></h3>
-            <ul>
-              {group.items.map(item => (
-                <li key={item.placement.type + item.id} className={item.state} title={item.detail}>
-                  <i className="catalog-dot" aria-hidden />
-                  <b>{item.name}</b>
-                  <span className="tag">{s.kinds[item.kind] ?? item.kind}</span>
-                  <small>{item.state === "ok" ? summary(item) : s.catalogStates[item.state]}</small>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
-      </div>
-    </section>
-  );
-}
-
 export function CapabilitiesPage({ extPlugins = [], onOpenComputers }: { extPlugins?: ExtPluginView[]; onOpenComputers?: () => void }) {
   const all = useT();
   const s = all.shell;
   const c = all.console;
   const [plugins, setPlugins] = useState<PluginView[] | null>(null);
+  const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [restricted, setRestricted] = useState<string[]>([]);
   const [error, setError] = useState("");
   const { feishu, refresh } = useFeishu();
   useEffect(() => {
     api.service().then(state => setRestricted(state.restrictedCapabilities ?? []), () => {});
     api.plugins().then(setPlugins, err => setError(String(err.message ?? err)));
+    api.catalog().then(setCatalog, () => {});
   }, []);
   const replace = (view: PluginView) => setPlugins(list => list?.map(p => p.id === view.id ? view : p) ?? null);
+  // What needs you comes first, then what is on; the order is fixed when the list loads so a toggle does not move a row.
+  const rank = (plugin: PluginView) => needsYou(plugin.status.state) ? 0 : plugin.enabled ? 1 : 2;
+  const [order, setOrder] = useState<string[]>([]);
+  useEffect(() => { if (plugins && !order.length) setOrder([...plugins].sort((a, b) => rank(a) - rank(b)).map(p => p.id)); }, [plugins]);
+  const sorted = plugins && [...plugins].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  const alerts = plugins?.filter(plugin => needsYou(plugin.status.state)).length ?? 0;
 
   return (
     <section className="page wide">
-      <header className="page-head"><h1>{s.capabilities}</h1><p className="page-lead">{s.capabilitiesLead}</p></header>
+      <header className="page-head"><h1>{s.capabilities}</h1><Lead text={s.capabilitiesLead} /></header>
       <div className="page-body">
         {error && <p className="form-error">{error}</p>}
-        <CatalogOverview />
         <section className="page-group">
-          <h2>{s.groups.plugins}</h2>
+          <h2>{s.groups.plugins}<small>{alerts > 0 ? s.needsYouCount(alerts) : plugins?.length}</small></h2>
           {!plugins && !error && <p className="empty">{all.loading}</p>}
-          <div className="card-grid">
-            {plugins?.map(plugin => (
-              <PluginCard key={plugin.id} plugin={plugin} onChanged={replace}
-                extra={plugin.id === "feishu" && feishu ? <FeishuState feishu={feishu} onChanged={refresh} /> : undefined} />
-            ))}
-          </div>
+          {sorted && (
+            <ul className="list">
+              {sorted.map(plugin => (
+                <PluginRow key={plugin.id} plugin={plugin} onChanged={replace}
+                  catalog={catalog.filter(item => item.kind === "builtin" && (item.id === plugin.id || item.id.startsWith(plugin.id + "-")))}
+                  extra={plugin.id === "feishu" && feishu ? <FeishuState feishu={feishu} onChanged={refresh} /> : undefined}
+                  extraAlways={plugin.id === "feishu" && !!feishu && plugin.enabled && (!feishu.paired || !feishu.account.connected)} />
+              ))}
+            </ul>
+          )}
         </section>
         <Sources />
         <section className="page-group">
           <h2>{s.groups.external}</h2>
-          <p className="settings-hint">{s.groupHints.external}</p>
+          <Lead className="settings-hint" text={s.groupHints.external} />
           {restricted.includes("adapters") ? (
             <div className="console-notice">
               <h3>{c.restrictedAdaptersTitle}</h3>

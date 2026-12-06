@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { useT } from "../i18n.tsx";
 import type { ModelCapabilities, Settings } from "../types.ts";
+import { Lead } from "./Ui.tsx";
 
 // 1000000 → 1M, 131072 → 131K: model limits read better rounded.
 function tokens(n: number) {
@@ -37,20 +38,24 @@ function ModelRow({ model, onChanged }: { model: ModelCapabilities; onChanged: (
   const valid = Number.isSafeInteger(+window) && +window > 0 && Number.isSafeInteger(+output) && +output > 0;
 
   return (
-    <div className="plugin-card model-row">
-      <header>
-        <code>{model.id}</code>
-        {manual && <span className="chip">{t.manual}</span>}
-        {model.sources.input === "learned" && <span className="chip">{t.learned}</span>}
-        {guessed && <span className="chip warn">{t.guessed}</span>}
-        <button className="btn quiet model-edit" onClick={() => setEditing(!editing)}>{editing ? t.cancel : t.edit}</button>
-      </header>
-      <p className="model-caps">
-        {t.window} {tokens(model.contextWindow)} · {t.output} {tokens(model.maxTokens)} · {model.input.includes("image") ? t.textImage : t.textOnly}
-        {model.reasoning && ` · ${t.thinking} ${levels.length ? levels.join(" / ") : t.yes}`}
-      </p>
+    <li>
+      <div className="list-row">
+        <div className="list-main">
+          <span className="list-title">
+            <code>{model.id}</code>
+            {manual && <small>{t.manual}</small>}
+            {model.sources.input === "learned" && <small>{t.learned}</small>}
+            {guessed && <small>{t.guessed}</small>}
+          </span>
+          <span className="list-meta">
+            {t.window} {tokens(model.contextWindow)} · {t.output} {tokens(model.maxTokens)} · {model.input.includes("image") ? t.textImage : t.textOnly}
+            {model.reasoning && ` · ${t.thinking} ${levels.length ? levels.join(" / ") : t.yes}`}
+          </span>
+        </div>
+        <span className="list-trail"><button className="text-btn" onClick={() => setEditing(!editing)}>{editing ? t.cancel : t.edit}</button></span>
+      </div>
       {editing && (
-        <div className="model-form">
+        <div className="list-detail model-form">
           <label className="field">{t.window}<input type="text" inputMode="numeric" value={window} onChange={e => setWindow(e.target.value.trim())} /></label>
           <label className="field">{t.output}<input type="text" inputMode="numeric" value={output} onChange={e => setOutput(e.target.value.trim())} /></label>
           <label className="field toggle-field">
@@ -65,7 +70,7 @@ function ModelRow({ model, onChanged }: { model: ModelCapabilities; onChanged: (
           </div>
         </div>
       )}
-    </div>
+    </li>
   );
 }
 
@@ -85,9 +90,13 @@ export function Models({ settings, onPatch }: { settings: Settings; onPatch: (ne
   return (
     <section className="settings-block">
       <h3>{t.title}</h3>
-      <p className="settings-hint">{t.hint}</p>
-      {models?.map(model => <ModelRow key={model.id} model={model}
-        onChanged={next => setModels(list => list?.map(m => m.id === next.id ? next : m) ?? null)} />)}
+      <Lead className="settings-hint" text={t.hint} />
+      {models && models.length > 0 && (
+        <ul className="list">
+          {models.map(model => <ModelRow key={model.id} model={model}
+            onChanged={next => setModels(list => list?.map(m => m.id === next.id ? next : m) ?? null)} />)}
+        </ul>
+      )}
       <label className="field">
         {t.compactAt}
         <input type="text" inputMode="numeric" value={threshold} onChange={e => setThreshold(e.target.value.trim())}
