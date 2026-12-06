@@ -459,8 +459,9 @@ it("matches concurrent HTTP and tool session lists to their replies without task
   const second = await node.take("sessions.list");
   expect(second.requestId).not.toBe(first.requestId);
   expect(second).not.toHaveProperty("cwd");
-  const sessions = [{ title: "迁移工作", sessionId: "native-1", cwd, updatedAt: 12345 }];
-  node.send({ type: "sessions.result", requestId: second.requestId, harness: "dsh", sessions });
+  const legacy = { title: "迁移工作", sessionId: "native-1", cwd, updatedAt: 12345 };
+  const sessions = [{ ...legacy, inRoots: true }];
+  node.send({ type: "sessions.result", requestId: second.requestId, harness: "dsh", sessions: [legacy] });
   await tool;
   const toolOutputs = web.modelInputs.flatMap(input => JSON.parse(input)).filter(m => m.role === "tool").map(m => m.content);
   expect(toolOutputs).toContain(JSON.stringify(sessions));
@@ -579,7 +580,7 @@ it("lists native sessions alongside live Alter tasks and caches each harness ind
       expect(limit).toBe(30);
       if (harness === "dsh") node.send({ type: "sessions.result", requestId, harness, sessions: [], error: "代理離線" });
       else node.send({ type: "sessions.result", requestId, harness, sessions: [
-        { sessionId: "external", title: "TUI 任務", cwd: "/work", updatedAt: Date.now() + 100_000 },
+        { sessionId: "external", title: "TUI 任務", cwd: "/elsewhere", updatedAt: Date.now() + 100_000, inRoots: false },
         { sessionId: "native/id 中文", title: "原生標題", cwd: "/work", updatedAt: 5 },
       ] });
     }
@@ -593,9 +594,9 @@ it("lists native sessions alongside live Alter tasks and caches each harness ind
     { node: web.created.id, name: device.name, online: true, harnesses: [
       { harness: "codex", available: true, sessions: [
         { key: expect.stringMatching(/^[\w:-]+$/), node: web.created.id, harness: "codex", sessionId: "native/id 中文",
-          title: "原生標題", cwd: "/work", updatedAt: expect.any(Number), taskId, stage: "needs-you", pending: 1 },
+          title: "原生標題", cwd: "/work", inRoots: true, updatedAt: expect.any(Number), taskId, stage: "needs-you", pending: 1 },
         { key: expect.any(String), node: web.created.id, harness: "codex", sessionId: "external",
-          title: "TUI 任務", cwd: "/work", updatedAt: expect.any(Number) },
+          title: "TUI 任務", cwd: "/elsewhere", inRoots: false, updatedAt: expect.any(Number) },
       ] },
       { harness: "dsh", available: true, sessions: [], error: "代理離線" },
       { harness: "pi", available: false, sessions: [] },
@@ -650,15 +651,35 @@ it("reads native history with an exclusive cursor and explains old nodes and rea
   const items = [{ kind: "assistant", at: 22, text: "後續回覆" }];
   node.send({ type: "sessions.read.chunk", requestId: request.requestId, harness: "dsh", data: JSON.stringify(items).slice(0, 20) });
   node.send({ type: "sessions.read.chunk", requestId: request.requestId, harness: "dsh", data: JSON.stringify(items).slice(20) });
-  node.send({ type: "sessions.read.result", requestId: request.requestId, harness: "dsh", cwd: "/work", items: [] });
+  node.send({ type: "sessions.read.result", requestId: request.requestId, harness: "dsh", cwd: "/elsewhere", inRoots: false, items: [] });
   expect(await (await transcript).json()).toEqual({ items, running: false });
 
   const future = web.read(path);
   const read = await node.take("sessions.read");
-  node.send({ type: "sessions.read.result", requestId: read.requestId, harness: "dsh", items: [], error: "工作目录超出 roots" });
+  node.send({ type: "sessions.read.result", requestId: read.requestId, harness: "dsh", items: [], error: "找不到原生会话" });
   const failure = await future;
   expect(failure.status).toBe(502);
-  expect(await failure.json()).toEqual({ error: "工作目录超出 roots" });
+  expect(await failure.json()).toEqual({ error: "找不到原生会话" });
+});
+
+it("rejects a native session message outside the node's roots before dispatch", async () => {
+  const web = await fixture();
+  const node = await socket(web, web.created.token);
+  await node.hello([], { capabilities: ["sessions.read"] });
+  const sessionId = "outside";
+  const cwd = "/home/ray/其他專案";
+  const key = `native:${web.created.id}:dsh:${Buffer.from(sessionId).toString("base64url")}`;
+  const pending = web.post(`/api/sessions/${key}/messages`, { text: "接著聊" });
+  const read = await node.take("sessions.read");
+  expect(read).toMatchObject({ harness: "dsh", sessionId, limit: 0 });
+  node.send({ type: "sessions.read.result", requestId: read.requestId, harness: "dsh", cwd, inRoots: false, items: [] });
+  const response = await pending;
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({
+    error: `這個會話在允許的資料夾之外，只能查看。要接著聊，先在電腦設置裡把 ${cwd} 加進允許的資料夾。`,
+  });
+  expect((await web.state()).tasks).toEqual([]);
+  expect(node.frames.some(frame => frame.type === "task.start")).toBe(false);
 });
 
 it("continues native sessions verbatim and steers the established task from both message endpoints", async () => {
@@ -704,7 +725,7 @@ it("continues native sessions verbatim and steers the established task from both
   await node.take("ack");
   const next = web.post(`/api/tasks/${started.taskId}/messages`, { text: "接著做" });
   const meta = await node.take("sessions.read");
-  node.send({ type: "sessions.read.result", requestId: meta.requestId, harness: "dsh", cwd: "/work/subdir", items: [] });
+  node.send({ type: "sessions.read.result", requestId: meta.requestId, harness: "dsh", cwd: "/work/subdir", inRoots: true, items: [] });
   const continuation = await node.take("task.start");
   expect(await (await next).json()).toEqual({ taskId: continuation.taskId });
   expect(continuation).toMatchObject({ resume: sessionId, cwd: "/work/subdir", brief: "接著做", permission: "restricted" });

@@ -494,6 +494,7 @@ export function createTaskReplies(main: Conversation, harness: Harness, nodes: N
       if (nativeTarget && !session.running && !matches(verified, nativeTarget)) {
         const meta = await nodes.readSession(nativeTarget.node, nativeTarget.harness, nativeTarget.sessionId, { limit: 0 });
         if (!meta.cwd) return { error: "节点未返回会话工作目录", status: 502 };
+        if (!meta.inRoots) return { error: `這個會話在允許的資料夾之外，只能查看。要接著聊，先在電腦設置裡把 ${meta.cwd} 加進允許的資料夾。`, status: 409 };
         verified = { ...nativeTarget, cwd: meta.cwd };
       }
       const result = await main.commit<TaskReplyResult>(async tx => {

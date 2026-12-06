@@ -3,16 +3,16 @@ import {
   context, nativeSessionForTask, readTranscript, Requests, Tasks, taskSessionStatus, taskStage, validHarness,
   type AlterApp, type NativeSessionTarget, type TaskMessageTarget, type TaskStage,
 } from "@alter/core";
-import type { HarnessId, NativeSession } from "@alter/node-protocol";
+import type { HarnessId } from "@alter/node-protocol";
 import { HttpError } from "./static.ts";
 
 type SessionSummary = {
   key: string; node: string | null; harness: HarnessId | "brain"; sessionId?: string;
-  title: string; cwd?: string; updatedAt: number; taskId?: string; stage?: TaskStage; pending?: number;
+  title: string; cwd?: string; inRoots: boolean; updatedAt: number; taskId?: string; stage?: TaskStage; pending?: number;
 };
 type SessionGroup = { harness: SessionSummary["harness"]; available: boolean; error?: string; sessions: SessionSummary[] };
 type SessionsOverview = { computers: { node: string | null; name: string; online: boolean; harnesses: SessionGroup[] }[] };
-type Listing = { sessions: NativeSession[]; error?: string };
+type Listing = { sessions: Awaited<ReturnType<AlterApp["nodes"]["sessions"]>>; error?: string };
 
 function nativeKey({ node, harness, sessionId }: NativeSessionTarget) {
   return `native:${node}:${harness}:${Buffer.from(sessionId).toString("base64url")}`;
@@ -69,9 +69,9 @@ export function createSessionsApi(app: AlterApp) {
       node: node.id, name: node.name, online: node.online,
       harnesses: await Promise.all(node.harnesses.map(async (h): Promise<SessionGroup> => {
         const listing = node.online && h.available && h.sessions ? await list(node.id, h.id, node.roots, refresh) : undefined;
-        const sessions = (listing?.sessions ?? []).map(({ sessionId, title, cwd, updatedAt }) => ({
+        const sessions = (listing?.sessions ?? []).map(({ sessionId, title, cwd, inRoots, updatedAt }) => ({
           key: nativeKey({ node: node.id, harness: h.id, sessionId }), node: node.id, harness: h.id, sessionId,
-          title: title || sessionId, cwd, updatedAt: updatedAt ?? 0,
+          title: title || sessionId, cwd, inRoots, updatedAt: updatedAt ?? 0,
         }));
         return { harness: h.id, available: h.available, ...(listing?.error !== undefined && { error: listing.error }), sessions };
       })),
@@ -119,7 +119,7 @@ export function createSessionsApi(app: AlterApp) {
           computer.harnesses.push(group);
         }
         group.sessions.push({ key, node, harness, ...(native && { sessionId: native.sessionId }), title: task.brief.trim() || taskId,
-          ...(task.cwd && { cwd: task.cwd }), updatedAt, taskId, stage, pending: count });
+          ...(task.cwd && { cwd: task.cwd }), inRoots: true, updatedAt, taskId, stage, pending: count });
       }
       for (const computer of computers) for (const group of computer.harnesses) {
         group.sessions.sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);

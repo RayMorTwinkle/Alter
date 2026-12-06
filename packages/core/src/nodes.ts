@@ -2,7 +2,7 @@ import { NodeAdapters, NodeRpcError } from "./node-adapters.ts";
 import { NodeBrowser } from "./node-browser.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { isTranscriptItem, parseNodeToken, protocolVersion, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, type BrowserOperation, type HarnessId, type Hello, type HubMessage, type NativeSession, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
+import { isTranscriptItem, parseNodeToken, protocolVersion, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, type BrowserOperation, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { harnessOrder, harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
 import { context, conversationDoc, defineTask, defineTool, reply, type Conversation, type JsonObject, type Tx } from "./runtime.ts";
@@ -143,7 +143,7 @@ export class NodeHub {
     if (!peer?.open()) throw new NodeRpcError(409, "Node is offline");
     return this.adapters.manage(id, peer, command);
   }
-  async sessions(target: string, harness: HarnessId, cwd?: string, limit?: number): Promise<NativeSession[]> {
+  async sessions(target: string, harness: HarnessId, cwd?: string, limit?: number) {
     const nodes = await this.all();
     const node = nodes.find(n => n.id === target) ?? nodes.find(n => n.name === target);
     if (!node) throw new NodeRpcError(404, "Unknown node: " + target);
@@ -161,7 +161,7 @@ export class NodeHub {
         peer.send({ type: "sessions.list", requestId, harness, ...(cwd && { cwd }), ...(limit !== undefined && { limit }) });
       });
       if (result.error !== undefined) throw new NodeRpcError(502, result.error);
-      return result.sessions;
+      return result.sessions.map(session => ({ ...session, inRoots: session.inRoots ?? true }));
     } finally {
       clearTimeout(timer);
       this.pendingSessions.delete(requestId);
@@ -185,7 +185,7 @@ export class NodeHub {
         peer.send({ type: "sessions.read", requestId, harness, sessionId, ...options });
       });
       if (result.error !== undefined) throw new NodeRpcError(502, result.error);
-      return { items: result.items, cwd: result.cwd };
+      return { items: result.items, cwd: result.cwd, inRoots: result.inRoots ?? true };
     } finally {
       clearTimeout(timer);
       this.pendingReads.delete(requestId);

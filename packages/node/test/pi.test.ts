@@ -77,8 +77,11 @@ test("discovers pi, refreshes model config, streams progress and resumes a saved
     expect(statSync(modelsFile).mode & 0o777).toBe(0o600);
   }
   const session = first.nativeSessionId!;
-  expect(await listSessions(f.dir, [f.harness!], { type: "sessions.list", requestId: "list", harness: "pi" }, AbortSignal.timeout(1000)))
-    .toMatchObject({ sessions: [{ sessionId: session, cwd: f.root, title: "查看笔记" }] });
+  const list = () => listSessions(f.dir, [f.harness!], { type: "sessions.list", requestId: "list", harness: "pi" }, AbortSignal.timeout(1000));
+  expect(await list()).toMatchObject({ sessions: [{ sessionId: session, cwd: f.root, title: "查看笔记", inRoots: true }] });
+  saveConfig(f.dir, { ...f.config, roots: [] });
+  expect(await list()).toMatchObject({ sessions: [{ sessionId: session, cwd: f.root, inRoots: false }] });
+  saveConfig(f.dir, f.config);
   f.tasks.start({ type: "task.start", taskId: "next", harness: "pi", brief: "接着做", permission: "auto", resume: session });
   await until(() => f.entries("next").find(row => row.type === "task.event" && row.kind === "tool_call"));
   f.tasks.active.get("next")!.queue.push("补充要求");

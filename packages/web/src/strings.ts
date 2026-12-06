@@ -82,7 +82,7 @@ const hant = {
     stages: { "needs-you": "等你處理", failed: "失敗", queued: "排隊中", running: "進行中", done: "已完成", stopped: "已停止" },
     working: "正在做", thinking: "思考", steerPlaceholder: "補充給這個任務，它下一步就能看到…", continuePlaceholder: "在這個會話裡接著說…",
     usedTools: (n: number) => `用了 ${n} 個工具`, toolFailed: "有失敗", call: "調用", result: "結果",
-    dispatched: "派了任務", waitingOnYou: "等你批准", readOnly: "Brain 更新後就能在這裡直接給任務發消息。",
+    dispatched: "派了任務", waitingOnYou: "等你批准", readOnly: "Brain 更新後就能在這裡直接給任務發消息。", outsideRoots: (cwd: string) => `這個會話在允許的資料夾之外，只能查看。要接著聊，先在「電腦」裡把 ${cwd} 加進允許的資料夾。`,
   },
   shell: {
     chat: "對話", computers: "電腦", capabilities: "能力", settings: "設置", admin: "管理", account: "賬號",
@@ -636,7 +636,7 @@ const hans: Strings = {
     stages: { "needs-you": "等你处理", failed: "失败", queued: "排队中", running: "进行中", done: "已完成", stopped: "已停止" },
     working: "正在做", thinking: "思考", steerPlaceholder: "補充給這个任務，它下一步就能看到…", continuePlaceholder: "在這个會話裡接著說…",
     usedTools: (n: number) => `用了 ${n} 个工具`, toolFailed: "有失败", call: "调用", result: "结果",
-    dispatched: "派了任务", waitingOnYou: "等你批准", readOnly: "Brain 更新后就能在这里直接给任务发消息。",
+    dispatched: "派了任务", waitingOnYou: "等你批准", readOnly: "Brain 更新后就能在这里直接给任务发消息。", outsideRoots: (cwd: string) => `这个会话在允许的文件夹之外，只能查看。要接着聊，先在「电脑」里把 ${cwd} 加进允许的文件夹。`,
   },
   shell: {
     chat: "对话", computers: "电脑", capabilities: "能力", settings: "设置", admin: "管理", account: "账号",
