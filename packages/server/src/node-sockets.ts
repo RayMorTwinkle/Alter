@@ -3,7 +3,7 @@ import type { Server, IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { posix, win32 } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
-import { connectPath, protocolVersion, validCliEffects, type HubMessage, type NodeMessage } from "@alter/node-protocol";
+import { connectPath, isTranscriptItem, protocolVersion, validCliEffects, type HubMessage, type NodeMessage } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
 
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -33,6 +33,10 @@ function valid(m: unknown): m is NodeMessage {
     (m.error === undefined || string(m.error)) && Array.isArray(m.sessions) && m.sessions.every(s =>
       record(s) && id(s.sessionId) && string(s.cwd) && (s.title === undefined || string(s.title)) &&
       (s.updatedAt === undefined || integer(s.updatedAt)));
+  if (m.type === "sessions.read.result") return id(m.requestId) && validHarness.check(m.harness) &&
+    (m.error === undefined || string(m.error)) && (m.cwd === undefined || absolute(m.cwd)) &&
+    Array.isArray(m.items) && m.items.every(isTranscriptItem);
+  if (m.type === "sessions.read.chunk") return id(m.requestId) && validHarness.check(m.harness) && string(m.data);
   if (m.type === "adapters.state") return validAdapters(m.adapters) && validAdapterCliEffects(m.adapterCliEffects);
   if (m.type === "adapters.manage.result") return id(m.requestId) && typeof m.ok === "boolean" &&
     (m.status === undefined || integer(m.status)) && (m.error === undefined || string(m.error));
@@ -47,6 +51,8 @@ function valid(m: unknown): m is NodeMessage {
   if (m.type === "task.event") return oneOf(m.kind, "text", "thinking", "tool_call", "tool_result", "status") &&
     (m.text === undefined || string(m.text)) && (m.tool === undefined || string(m.tool)) &&
     (m.isError === undefined || typeof m.isError === "boolean") &&
+    (m.nativeSessionId === undefined || m.kind === "status" && id(m.nativeSessionId)) &&
+    (m.cwd === undefined || m.kind === "status" && absolute(m.cwd)) &&
     (m.artifacts === undefined || m.kind === "status" && Array.isArray(m.artifacts) && m.artifacts.every(absolute));
   if (m.type === "approval.request") return id(m.requestId) && id(m.tool) && "args" in m &&
     oneOf(m.effect, "read", "write", "irreversible") && string(m.summary);

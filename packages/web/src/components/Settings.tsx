@@ -1,6 +1,6 @@
-import { CaretDown, Check, Copy, X as Cross } from "@phosphor-icons/react";
+import { Brain, CalendarBlank, CaretDown, ChatsCircle, Check, Copy, EnvelopeSimple, GithubLogo, Globe, PuzzlePiece, RssSimple, X as Cross } from "@phosphor-icons/react";
 import { useEffect, useState, type ReactNode } from "react";
-import { api } from "../api.ts";
+import { api, peek } from "../api.ts";
 import { useT } from "../i18n.tsx";
 import { clock } from "../format.ts";
 import { Adapters } from "./Adapters.tsx";
@@ -12,8 +12,8 @@ import { ModelAccount } from "./ModelAccount.tsx";
 import { AlwaysAllowed } from "./AlwaysAllowed.tsx";
 import { Service } from "./Service.tsx";
 import { StatsPanel } from "./Stats.tsx";
-import type { ApprovalStats, CatalogItem, ExtPluginView, FeishuGuide, FeishuPairing, GatewayUser, HeartbeatView, PluginField, PluginView, Settings, SourceCreate, SourceItem, SourceTemplate, SourceView } from "../types.ts";
-import { Lead } from "./Ui.tsx";
+import type { ApprovalStats, CatalogItem, ExtPluginView, FeishuGuide, FeishuPairing, GatewayUser, HeartbeatView, PluginField, PluginView, ServiceState, Settings, SourceCreate, SourceItem, SourceTemplate, SourceView } from "../types.ts";
+import { ItemIcon, Lead, SettingRow, Switch } from "./Ui.tsx";
 
 
 type Draft = Record<string, string | boolean>;
@@ -110,7 +110,7 @@ function PluginRow({ plugin, catalog, onChanged, extra, extraAlways }: {
   return (
     <li>
       <div className="list-row">
-        <i className={`list-dot${needsYou(state) ? " alert" : plugin.enabled ? "" : " off"}`} aria-hidden />
+        <ItemIcon icon={pluginIcon(plugin.id)} state={needsYou(state) ? "alert" : plugin.enabled ? "on" : "off"} />
         <button className="list-main" onClick={() => setOpen(!open)} aria-expanded={open}>
           <span className="list-title"><b>{plugin.name}</b><small>{place}</small></span>
           {needsYou(state)
@@ -167,6 +167,9 @@ function PluginRow({ plugin, catalog, onChanged, extra, extraAlways }: {
   );
 }
 
+const pluginIcons: [string, typeof PuzzlePiece][] = [["feishu", ChatsCircle], ["github", GithubLogo], ["calendar", CalendarBlank],
+  ["mail", EnvelopeSimple], ["browser", Globe], ["source", RssSimple], ["memory", Brain]];
+const pluginIcon = (id: string) => pluginIcons.find(([key]) => id.includes(key))?.[1] ?? PuzzlePiece;
 const needsYou = (state: string) => state === "error" || state === "needs-config";
 
 // "5 個工具 · 1 個消息來源", summed over every place the plugin runs.
@@ -260,8 +263,8 @@ function SourceForm({ templates, onCreated, onCancel }: {
 function Sources() {
   const all = useT();
   const t = all.sources;
-  const [sources, setSources] = useState<SourceView[] | null>(null);
-  const [templates, setTemplates] = useState<SourceTemplate[]>([]);
+  const [sources, setSources] = useState<SourceView[] | null>(() => peek<SourceView[]>("/api/sources") ?? null);
+  const [templates, setTemplates] = useState<SourceTemplate[]>(() => peek<SourceTemplate[]>("/api/sources/templates") ?? []);
   const [adding, setAdding] = useState(false);
   const [notice, setNotice] = useState("");
   useEffect(() => {
@@ -279,7 +282,7 @@ function Sources() {
           {sources.map(source => (
             <li key={source.id}>
               <div className="list-row">
-                <i className={`list-dot${source.status.error ? " alert" : source.enabled ? "" : " off"}`} aria-hidden />
+                <ItemIcon icon={RssSimple} state={source.status.error ? "alert" : source.enabled ? "on" : "off"} />
                 <div className="list-main">
                   <span className="list-title"><b>{source.name}</b><small>{templates.find(x => x.template === source.template)?.name ?? source.template}</small></span>
                   {source.status.error
@@ -303,9 +306,17 @@ function Sources() {
           ))}
         </ul>
       )}
-      {sources.length === 0 && !adding && <p className="empty">{t.empty}</p>}
+      {sources.length === 0 && !adding && (
+        <ul className="list">
+          <li className="list-row">
+            <ItemIcon icon={RssSimple} state="off" />
+            <span className="list-main"><span className="list-title"><b>{t.empty}</b></span><span className="list-meta">{t.emptyHint}</span></span>
+            <span className="list-trail"><button className="btn" onClick={() => { setAdding(true); setNotice(""); }}>{t.addSource}</button></span>
+          </li>
+        </ul>
+      )}
       {notice && <p className="settings-hint">{notice}</p>}
-      {adding && templates.length > 0
+      {sources.length === 0 && !adding ? null : adding && templates.length > 0
         ? <SourceForm templates={templates} onCancel={() => setAdding(false)} onCreated={(source, samples) => {
             setSources(list => [...(list ?? []), source]);
             setAdding(false);
@@ -361,9 +372,9 @@ export function CapabilitiesPage({ extPlugins = [], onOpenComputers }: { extPlug
   const all = useT();
   const s = all.shell;
   const c = all.console;
-  const [plugins, setPlugins] = useState<PluginView[] | null>(null);
-  const [catalog, setCatalog] = useState<CatalogItem[]>([]);
-  const [restricted, setRestricted] = useState<string[]>([]);
+  const [plugins, setPlugins] = useState<PluginView[] | null>(() => peek<PluginView[]>("/api/plugins") ?? null);
+  const [catalog, setCatalog] = useState<CatalogItem[]>(() => peek<CatalogItem[]>("/api/catalog") ?? []);
+  const [restricted, setRestricted] = useState<string[]>(() => peek<ServiceState>("/api/service")?.restrictedCapabilities ?? []);
   const [error, setError] = useState("");
   const { feishu, refresh } = useFeishu();
   useEffect(() => {
@@ -434,9 +445,9 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
   const t = all.settings;
   const s = all.shell;
   const [section, setSection] = useState<SettingsSection>(initial);
-  const [settings, setSettings] = useState<Settings | null>(null);
-  const [stats, setStats] = useState<ApprovalStats | null>(null);
-  const [restricted, setRestricted] = useState<string[]>([]);
+  const [settings, setSettings] = useState<Settings | null>(() => peek<Settings>("/api/settings") ?? null);
+  const [stats, setStats] = useState<ApprovalStats | null>(() => peek<ApprovalStats>("/api/approvals/stats") ?? null);
+  const [restricted, setRestricted] = useState<string[]>(() => peek<ServiceState>("/api/service")?.restrictedCapabilities ?? []);
   const [error, setError] = useState("");
   useEffect(() => { setSection(initial); }, [initial]);
   useEffect(() => {
@@ -467,18 +478,12 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
           {section === "safety" && <>
             {settings && (
               <section className="settings-block">
-                <h3>{t.approval}</h3>
-                <div className="seg" role="radiogroup" aria-label={t.approval}>
-                  {(["on", "off"] as const).map(mode => (
-                    <button key={mode} role="radio" aria-checked={settings.approvalModel === mode}
-                      className={settings.approvalModel === mode ? "active" : ""} onClick={() => void patch({ approvalModel: mode })}>
-                      {t.approvalModes[mode]}
-                    </button>
-                  ))}
-                </div>
-                <p className="settings-hint">{t.approvalHints[settings.approvalModel]}</p>
-                {stats && stats.modelAllowed + stats.askedUser > 0 &&
-                  <p className="settings-hint">{t.approvalCounts(stats.modelAllowed, stats.askedUser, stats.userApproved, stats.userDenied)}</p>}
+                <ul className="list">
+                  <SettingRow title={t.approval} hint={<>{t.approvalHints[settings.approvalModel]}
+                    {stats && stats.modelAllowed + stats.askedUser > 0 && <><br />{t.approvalCounts(stats.modelAllowed, stats.askedUser, stats.userApproved, stats.userDenied)}</>}</>}>
+                    <Switch checked={settings.approvalModel === "on"} label={t.approval} onChange={on => void patch({ approvalModel: on ? "on" : "off" })} />
+                  </SettingRow>
+                </ul>
               </section>
             )}
             <AlwaysAllowed />
@@ -488,15 +493,20 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
             {settings && (
               <section className="settings-block">
                 <h3>{t.heartbeat}</h3>
-                <label className="field toggle-field">
-                  <input type="checkbox" checked={settings.heartbeat.enabled} onChange={e => void patch({ heartbeat: { enabled: e.target.checked } })} />
-                  <span>{t.heartbeatOn}</span>
-                </label>
-                <div className="time-range">
-                  <label>{t.from}<input type="time" value={settings.heartbeat.start} onChange={e => void patch({ heartbeat: { start: e.target.value } })} /></label>
-                  <label>{t.to}<input type="time" value={settings.heartbeat.end} onChange={e => void patch({ heartbeat: { end: e.target.value } })} /></label>
-                </div>
-                <p className="settings-hint">{t.heartbeatHint}</p>
+                <ul className="list">
+                  <SettingRow title={t.heartbeatOn}>
+                    <Switch checked={settings.heartbeat.enabled} label={t.heartbeatOn} onChange={on => void patch({ heartbeat: { enabled: on } })} />
+                  </SettingRow>
+                  {settings.heartbeat.enabled && (
+                    <SettingRow title={t.heartbeatWindow} hint={t.heartbeatHint}>
+                      <span className="time-range">
+                        <input type="time" aria-label={t.from} value={settings.heartbeat.start} onChange={e => void patch({ heartbeat: { start: e.target.value } })} />
+                        <span>–</span>
+                        <input type="time" aria-label={t.to} value={settings.heartbeat.end} onChange={e => void patch({ heartbeat: { end: e.target.value } })} />
+                      </span>
+                    </SettingRow>
+                  )}
+                </ul>
               </section>
             )}
             <HeartbeatPanel view={heartbeat} onChange={onHeartbeatChange ?? (() => {})} />
@@ -506,8 +516,17 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
           {section === "system" && <Service />}
           {section === "general" && (
             <section className="settings-block">
-              <h3>{t.language}</h3>
-              <div className="form-actions"><button className="btn" onClick={onToggleLocale}>{all.language}</button></div>
+              <ul className="list">
+                <SettingRow title={t.language}>
+                  <span className="seg" role="radiogroup" aria-label={t.language}>
+                    {(["hant", "hans"] as const).map(id => {
+                      const on = (document.documentElement.lang === "zh-Hant") === (id === "hant");
+                      return <button key={id} role="radio" aria-checked={on} className={on ? "active" : ""}
+                        onClick={() => { if (!on) onToggleLocale(); }}>{t.locales[id]}</button>;
+                    })}
+                  </span>
+                </SettingRow>
+              </ul>
             </section>
           )}
         </div>
@@ -524,13 +543,13 @@ function WorkspaceRoot({ value, onSave }: { value: string; onSave: (next: string
   return (
     <section className="settings-block">
       <h3>{t.workspace}</h3>
-      <label className="field">
-        {t.workspaceRoot}
-        <input type="text" value={draft} spellCheck={false} onChange={e => setDraft(e.target.value)}
-          onBlur={() => { if (next && next !== value) void onSave(next); else setDraft(value); }}
-          onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
-        <small>{t.workspaceHint}</small>
-      </label>
+      <ul className="list">
+        <SettingRow title={t.workspaceRoot} hint={t.workspaceHint}>
+          <input type="text" className="setting-input wide" value={draft} spellCheck={false} aria-label={t.workspaceRoot} onChange={e => setDraft(e.target.value)}
+            onBlur={() => { if (next && next !== value) void onSave(next); else setDraft(value); }}
+            onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+        </SettingRow>
+      </ul>
     </section>
   );
 }

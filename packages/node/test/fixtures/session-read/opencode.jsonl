@@ -1,0 +1,8 @@
+{"sessionId":"other-session","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"do not include"}}}
+{"sessionId":"opencode-history","update":{"sessionUpdate":"user_message_chunk","messageId":"msg-1","timestamp":"2026-02-01T00:00:00.000Z","content":{"type":"text","text":"原生問題"}}}
+{"sessionId":"opencode-history","update":{"sessionUpdate":"agent_thought_chunk","messageId":"msg-2","timestamp":"2026-02-01T00:00:00.001Z","content":{"type":"text","text":"想一想"}}}
+{"sessionId":"opencode-history","update":{"sessionUpdate":"tool_call","toolCallId":"tool-1","title":"Read","rawInput":{"path":"foo.txt"}}}
+{"sessionId":"opencode-history","update":{"sessionUpdate":"tool_call_update","toolCallId":"tool-1","status":"in_progress"}}
+{"sessionId":"opencode-history","update":{"sessionUpdate":"tool_call_update","toolCallId":"tool-1","status":"failed","content":[{"type":"content","content":{"type":"text","text":"讀取失敗"}}]}}
+{"sessionId":"opencode-history","update":{"sessionUpdate":"agent_message_chunk","messageId":"msg-3","timestamp":"2026-02-01T00:00:00.002Z","content":{"type":"text","text":"完"}}}
+{"sessionId":"opencode-history","update":{"sessionUpdate":"agent_message_chunk","messageId":"msg-3","content":{"type":"text","text":"成"}}}

@@ -1,4 +1,4 @@
-import { CaretLeft, Plus } from "@phosphor-icons/react";
+import { CaretLeft, CaretRight, Cloud, Desktop, Laptop, Plus } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { clock } from "../format.ts";
@@ -9,7 +9,7 @@ import { AdapterCard, AddAdapter, nodeAdapterDisplay, PresetCard } from "./Adapt
 import { Sheet } from "./Sheets.tsx";
 import { LocalPage } from "./LocalNode.tsx";
 import { desktop } from "../desktop.ts";
-import { Lead } from "./Ui.tsx";
+import { ItemIcon, Lead } from "./Ui.tsx";
 
 function Command({ text }: { text: string }) {
   const t = useT().nodes;
@@ -187,27 +187,30 @@ function AgentChips({ node, full }: { node: Node; full?: boolean }) {
   );
 }
 
-function ComputerCard({ node, local, brain, onOpen }: { node: Node; local: boolean; brain: boolean; onOpen: () => void }) {
+// One line per computer: which agents it offers and what it is doing; versions and folders wait in its details.
+function ComputerRow({ node, local, brain, running, onOpen }: { node: Node; local: boolean; brain: boolean; running: number; onOpen: () => void }) {
   const all = useT();
   const t = all.nodes;
   const s = all.shell;
+  const agents = node.harnesses.filter(h => h.available).map(h => t.harnessNames[h.id] ?? h.id);
+  const meta = [
+    agents.length > 3 ? s.someAgents(agents.slice(0, 3).join("、"), agents.length) : agents.join("、") || t.none,
+    node.roots.length ? s.folders(node.roots.length) : s.noFolders,
+    !node.online ? `${t.lastSeen} ${node.lastSeen ? clock(node.lastSeen) : t.never}` : running ? s.runningTasks(running) : s.idleComputer,
+  ];
   return (
-    <button className={`card computer-card${node.online ? " online" : ""}`} onClick={onOpen}>
-      <header>
-        <span className={`node-state${node.online ? " online" : ""}`}><i /></span>
-        <b>{node.name}</b>
-        {node.platform && <small>{platformName(node.platform)}</small>}
-      </header>
-      <div className="tags">
-        {local && <span className="tag place">{s.thisMac}</span>}
-        {brain && <span className="tag place">{s.localBrain}</span>}
-      </div>
-      <AgentChips node={node} />
-      <footer>
-        <span>{node.roots.length ? s.folders(node.roots.length) : s.noFolders}</span>
-        <span>{node.online ? t.online : `${t.lastSeen} ${node.lastSeen ? clock(node.lastSeen) : t.never}`}</span>
-      </footer>
-    </button>
+    <li className="list-row">
+      <ItemIcon icon={node.cloud ? Cloud : node.platform === "win32" ? Desktop : Laptop} state={!node.online ? "off" : running ? "live" : "on"} />
+      <button className="list-main" onClick={onOpen}>
+        <span className="list-title">
+          <b>{node.name}</b>
+          {local && <small>{s.thisMac}</small>}{brain && <small>{s.localBrain}</small>}
+          {node.platform && <small>{platformName(node.platform)}</small>}
+        </span>
+        <span className="list-meta">{meta.join(" · ")}</span>
+      </button>
+      <span className="list-trail"><CaretRight className="list-caret" /></span>
+    </li>
   );
 }
 
@@ -244,8 +247,8 @@ function AddComputer({ gateway, onCreated }: { gateway?: boolean; onCreated: () 
   </>;
 }
 
-export function ComputersPage({ liveNodes, onNodesChanged, gateway }: {
-  liveNodes?: Node[] | null; onNodesChanged?: (nodes: Node[]) => void; gateway?: boolean;
+export function ComputersPage({ liveNodes, onNodesChanged, gateway, running = {} }: {
+  liveNodes?: Node[] | null; onNodesChanged?: (nodes: Node[]) => void; gateway?: boolean; running?: Record<string, number>;
 }) {
   const all = useT();
   const s = all.shell;
@@ -293,16 +296,19 @@ export function ComputersPage({ liveNodes, onNodesChanged, gateway }: {
 
   return (
     <section className="page wide">
-      <header className="page-head"><h1>{s.computers}</h1><Lead text={s.computersLead} /></header>
+      <header className="page-head">
+        <h1>{s.computers}<button className="btn quiet head-action" onClick={() => setAdding(true)}><Plus />{s.addComputer}</button></h1>
+        <Lead text={s.computersLead} />
+      </header>
       <div className="page-body">
         {error && <p className="form-error">{error}</p>}
-        <div className="card-grid">
+        <ul className="list">
           {ordered.map(node => (
-            <ComputerCard key={node.id} node={node} local={!!desktop && node.name === localName}
+            <ComputerRow key={node.id} node={node} local={!!desktop && node.name === localName} running={running[node.id] ?? 0}
               brain={localBrain && node.name === localName} onOpen={() => setOpen(node.id)} />
           ))}
-          <button className="card add-card" onClick={() => setAdding(true)}><Plus />{s.addComputer}</button>
-        </div>
+          {!ordered.length && nodes && <li className="list-empty empty">{all.nodes.empty}</li>}
+        </ul>
       </div>
       {adding && <Sheet title={s.addComputer} onClose={() => setAdding(false)}><AddComputer gateway={gateway} onCreated={load} /></Sheet>}
     </section>

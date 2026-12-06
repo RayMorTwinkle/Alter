@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 import { clock, pretty, remaining } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import { Inline } from "../markdown.tsx";
-import type { ApprovalDecision, Lease, LedgerEntry, NodeRunner, PermissionRequest, Task, Watch } from "../types.ts";
+import type { ApprovalDecision, Lease, LedgerEntry, NodeRunner, PermissionRequest, Task, TaskStage, Watch } from "../types.ts";
 
 // Computer names by node id; runners store the id, which can outlive a removed computer.
 export const NodeNames = createContext<Record<string, string>>({});
@@ -14,9 +14,20 @@ export function RunnerLabel({ runner }: { runner: NodeRunner }) {
   return <span title={runner.reason}>{t.nodes.harnessNames[runner.harness] ?? runner.harness} @ {name}</span>;
 }
 
-export function StatusChip({ status }: { status: Task["status"] }) {
-  const t = useT();
-  return <span className={`chip status-${status}`}>{status === "running" && <i className="live-dot" />}{t[status]}</span>;
+// Stages follow what a task waits for, so the list answers "what needs me" before "what ran".
+export function stageOf(task: Task): TaskStage {
+  if (task.stage) return task.stage;
+  if (task.pending.some(p => p.audience === "user")) return "needs-you";
+  if (task.status === "failed") return "failed";
+  if (task.status === "interrupted") return "stopped";
+  if (task.status === "queued") return "queued";
+  if (task.status === "running") return "running";
+  return "done";
+}
+
+export function StageChip({ stage }: { stage: TaskStage }) {
+  const t = useT().sessions;
+  return <span className={`chip stage-${stage}`}>{stage === "running" && <i className="live-dot" />}{t.stages[stage]}</span>;
 }
 
 function Watches({ items, onCancel }: { items: Watch[]; onCancel: (id: string) => void }) {
@@ -63,15 +74,18 @@ export function LoadOlder({ onLoad }: { onLoad?: () => Promise<void> }) {
   );
 }
 
-export function TasksPanel({ tasks, leases, watches, onOpen, onCancelWatch, onOlder }: {
-  tasks: Task[]; leases: Lease[]; watches: Watch[]; onOpen: (taskId: string) => void; onCancelWatch: (id: string) => void;
+// A failure keeps its red chip but sorts by age; old failures would otherwise sit above today's work forever.
+const panelRank: Record<TaskStage, number> = { "needs-you": 0, running: 1, queued: 2, failed: 3, done: 3, stopped: 3 };
+
+export function TasksPanel({ tasks, pending, leases, watches, onOpen, onAnswer, onCancelWatch, onOlder }: {
+  tasks: Task[]; pending: PermissionRequest[]; leases: Lease[]; watches: Watch[]; onOpen: (taskId: string) => void;
+  onAnswer: (id: string, decision: ApprovalDecision, note?: string) => Promise<void>; onCancelWatch: (id: string) => void;
   onOlder?: () => Promise<void>;
 }) {
   const t = useT();
-  // Tasks waiting on you first, then running ones, then the rest by age.
-  const needsYou = (task: Task) => task.pending.some(p => p.audience === "user");
-  const ordered = [...tasks].sort((a, b) => Number(needsYou(b)) - Number(needsYou(a)) ||
-    Number(b.status === "running") - Number(a.status === "running") || b.createdAt - a.createdAt);
+  // Approvals live with the tasks that raised them; what waits on you leads, then running work, then the rest by age.
+  const asks = pending.filter(request => request.audience === "user");
+  const ordered = [...tasks].sort((a, b) => panelRank[stageOf(a)] - panelRank[stageOf(b)] || b.createdAt - a.createdAt);
   return (
     <div className="panel-body">
       {leases.length > 0 && (
@@ -83,6 +97,12 @@ export function TasksPanel({ tasks, leases, watches, onOpen, onCancelWatch, onOl
           ))}
         </div>
       )}
+      {asks.length > 0 && (
+        <section className="panel-asks">
+          <h3>{t.sessions.waitingOnYou}<small>{asks.length}</small></h3>
+          {asks.map(request => <ApprovalCard key={request.id} request={request} onAnswer={onAnswer} />)}
+        </section>
+      )}
       <Watches items={watches} onCancel={onCancelWatch} />
       {ordered.length === 0 && <p className="empty">{t.emptyTasks}</p>}
       <ul className="rows">
@@ -92,8 +112,7 @@ export function TasksPanel({ tasks, leases, watches, onOpen, onCancelWatch, onOl
               <div className="row-main">
                 <div className="row-title"><Inline text={task.brief} /></div>
                 <div className="row-meta">
-                  <StatusChip status={task.status} />
-                  {needsYou(task) && <span className="badge">{t.needsYou}</span>}
+                  <StageChip stage={stageOf(task)} />
                   {task.runner && <RunnerLabel runner={task.runner} />}
                   <time>{clock(task.createdAt)}</time>
                 </div>
@@ -173,19 +192,6 @@ export function ApprovalCard({ request, onAnswer, inline = false }: {
         </div>
       )}
     </article>
-  );
-}
-
-export function ApprovalsPanel({ pending, onAnswer }: {
-  pending: PermissionRequest[]; onAnswer: (id: string, decision: ApprovalDecision, note?: string) => Promise<void>;
-}) {
-  const t = useT();
-  const ordered = [...pending].sort((a, b) => Number(b.audience === "user") - Number(a.audience === "user"));
-  return (
-    <div className="panel-body">
-      {ordered.length === 0 && <p className="empty">{t.emptyApprovals}</p>}
-      {ordered.map(request => <ApprovalCard key={request.id} request={request} onAnswer={onAnswer} />)}
-    </div>
   );
 }
 

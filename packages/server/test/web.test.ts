@@ -188,7 +188,7 @@ it.each([
   const task = state.tasks[0]!;
   const request = state.pending[0]!;
   expect(task).toEqual({ taskId: expect.any(String), conversationId: expect.any(String), createdAt: expect.any(Number),
-    cwd: expect.any(String), context: "fresh", brief: "send greeting", permission, thinking: "high", status: "running", allow: [], pending: [request] });
+    cwd: expect.any(String), context: "fresh", brief: "send greeting", permission, thinking: "high", status: "running", stage: "needs-you", allow: [], pending: [request] });
   expect(task.createdAt).toBeGreaterThan(0);
   expect(request).toEqual({ id: expect.any(String), taskId: task.taskId, audience,
     capability: call.capability, tool: call.tool, arguments: call.arguments, reason: call.reason,

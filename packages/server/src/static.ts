@@ -46,7 +46,9 @@ export async function serveStatic(dist: string, path: string, res: ServerRespons
     const bytes = await readFile(asset);
     const type = mime[extname(asset).toLowerCase()] ?? "application/octet-stream";
     // HTML names the current hashed bundles, so it must revalidate or the desktop App keeps showing the build before a deploy.
-    if (type.startsWith("text/html")) res.setHeader("Cache-Control", "no-cache");
+    // A caller's stricter policy (private pages use no-store) wins.
+    if (res.hasHeader("Cache-Control")) { /* keep it */ }
+    else if (type.startsWith("text/html")) res.setHeader("Cache-Control", "no-cache");
     else if (path.startsWith("/assets/")) res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     res.writeHead(200, { "Content-Type": type }).end(bytes);
   } catch (error) {

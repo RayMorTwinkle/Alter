@@ -1,0 +1,8 @@
+{"type":"session_meta","timestamp":"2026-02-01T00:00:00.000Z","payload":{"id":"codex-history","cwd":"$cwd"}}
+{"type":"response_item","timestamp":"2026-02-01T00:00:00.000Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>internal</environment_context>"}]}}
+{"type":"event_msg","timestamp":"2026-02-01T00:00:00.000Z","payload":{"type":"user_message","message":"原生問題"}}
+{"type":"response_item","timestamp":"2026-02-01T00:00:00.000Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"原生問題"}]}}
+{"type":"response_item","timestamp":"2026-02-01T00:00:00.001Z","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"想一想"}]}}
+{"type":"response_item","timestamp":"2026-02-01T00:00:00.001Z","payload":{"type":"function_call","call_id":"tool-1","name":"Read","arguments":"{\"path\":\"foo.txt\"}"}}
+{"type":"response_item","timestamp":"2026-02-01T00:00:00.001Z","payload":{"type":"function_call_output","call_id":"tool-1","output":{"success":false,"content":[{"type":"input_text","text":"讀取失敗"}]}}}
+{"type":"response_item","timestamp":"2026-02-01T00:00:00.002Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"完成"}]}}

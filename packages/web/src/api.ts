@@ -2,9 +2,14 @@ import type { GatewayAdminUser, GatewayInvite, GatewayUser, GatewayUserPatch, Ga
 import type { Node, NodeAdapterSummary, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery } from "./types.ts";
 import type { Action } from "./store.ts";
 import type { CatalogItem, HistoryKind, HistoryPage } from "./types.ts";
-import type { AdapterCreate, AdapterPatch, AdapterPreset, AdapterPresetCreate, AdapterView, Agenda, AlwaysAllowedCapabilities, ApprovalDecision, ApprovalStats, ExtPluginView, FeedbackAnswer, FeedbackQuestion, FeedbackStats, FeedbackView, FeishuGuide, FeishuPairing, Funnel, HeartbeatView, ModelCapabilities, ModelOverrides, MemoryChange, MemoryPatch, MemoryView, PluginPatch, PluginView, ServiceFlag, ServiceState, Settings, SettingsPatch, Snapshot, SourceCreate, SourceCreateResult, SourcePatch, SourcePreview, SourcePreviewResult, SourceTemplate, SourceView, Stats, StatsRange, TranscriptItem, UsageRow } from "./types.ts";
+import type { AdapterCreate, AdapterPatch, AdapterPreset, AdapterPresetCreate, AdapterView, Agenda, AlwaysAllowedCapabilities, ApprovalDecision, ApprovalStats, ExtPluginView, FeedbackAnswer, FeedbackQuestion, FeedbackStats, FeedbackView, FeishuGuide, FeishuPairing, Funnel, HeartbeatView, ModelCapabilities, ModelOverrides, MemoryChange, MemoryPatch, MemoryView, PluginPatch, PluginView, ServiceFlag, ServiceState, Settings, SettingsPatch, Snapshot, SourceCreate, SourceCreateResult, SourcePatch, SourcePreview, SourcePreviewResult, SourceTemplate, SourceView, Stats, StatsRange, TranscriptItem, UsageRow, SessionsOverview, SessionTranscript } from "./types.ts";
 
 export class Unauthorized extends Error {}
+
+// Pages remount on every visit and each request crosses a slow link, so the last GET answer per path paints a revisit at once
+// while the page fetches again behind it.
+const lastAnswer = new Map<string, unknown>();
+export const peek = <T,>(path: string) => lastAnswer.get(path) as T | undefined;
 
 async function request<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
   const response = await fetch(path, {
@@ -19,7 +24,9 @@ async function request<T>(path: string, init?: { method?: string; body?: unknown
     throw new Error(error.error ?? response.statusText);
   }
   const text = await response.text();
-  return (text ? JSON.parse(text) : undefined) as T;
+  const value = (text ? JSON.parse(text) : undefined) as T;
+  if (!init?.method && init?.body === undefined) lastAnswer.set(path, value);
+  return value;
 }
 
 export const gatewayApi = {
@@ -90,6 +97,11 @@ export const api = {
   stop: () => request<void>("/api/stop", { method: "POST", body: {} }),
   transcript: (taskId: string) =>
     request<{ items: TranscriptItem[] }>(`/api/tasks/${encodeURIComponent(taskId)}/transcript`),
+  sessions: (refresh = false) => request<SessionsOverview>(`/api/sessions${refresh ? "?refresh=1" : ""}`),
+  sessionTranscript: (key: string, since?: number) =>
+    request<SessionTranscript>(`/api/sessions/${encodeURIComponent(key)}/transcript${since ? `?since=${since}` : ""}`),
+  sendToSession: (key: string, text: string) => request<{ taskId: string }>(`/api/sessions/${encodeURIComponent(key)}/messages`, { body: { text } }),
+  sendToTask: (taskId: string, text: string) => request<{ taskId: string }>(`/api/tasks/${encodeURIComponent(taskId)}/messages`, { body: { text } }),
   usage: () => request<UsageRow[]>("/api/usage"),
   cancelWatch: (id: string) => request<void>(`/api/watches/${encodeURIComponent(id)}`, { method: "DELETE" }),
   pauseSchedule: (id: string, paused: boolean) => request<void>(`/api/schedules/${encodeURIComponent(id)}`, { method: "PATCH", body: { paused } }),

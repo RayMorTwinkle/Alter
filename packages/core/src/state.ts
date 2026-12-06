@@ -27,12 +27,27 @@ export type TaskRecord = {
   reportSource?: TaskEnd["reportSource"];
   status: "queued" | "interrupted" | "running" | "completed" | "failed" | "cancelled";
   failure?: string;
+  stopped?: true;
   triggerSource?: "scheduled";
   proactive?: true;
   watch?: WatchSettings;
   heartbeatAt?: number; heartbeatId?: string;
   goal?: { text: string; timeZone: string };
 };
+
+export type TaskStage = "needs-you" | "failed" | "queued" | "running" | "done" | "stopped";
+
+export function taskStage(task: Pick<TaskRecord, "status" | "stopped" | "failure">, pending = 0): TaskStage {
+  if (pending > 0) return "needs-you";
+  switch (task.status) {
+    case "queued": return "queued";
+    case "running": return "running";
+    case "completed": return "done";
+    case "cancelled": return "stopped";
+    case "interrupted": return task.stopped || task.failure === "已取消排队任务" || task.failure?.split("\n", 1)[0] === "用户停止任务" ? "stopped" : "failed";
+    case "failed": return task.stopped || task.failure === "cancelled" ? "stopped" : "failed";
+  }
+}
 
 export const Tasks = conversationDoc<{ byId: Record<string, TaskRecord> }>("tasks", () => ({ byId: {} }));
 export const TaskIdentity = conversationDoc<{ taskId: string; reminders: number; sourcePlugin?: string; wakeId?: string; scheduled?: true; watchWakeId?: string }>(

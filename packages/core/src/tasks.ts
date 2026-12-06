@@ -1,3 +1,4 @@
+import { matches, resolveTaskSession, taskSessionStatus, TaskMessageError, type NativeSessionTarget } from "./task-messages.ts";
 import { reportContent, settleTask } from "./task-lifecycle.ts";
 import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
@@ -77,6 +78,7 @@ export async function endNodeTask(tx: Tx, main: ConversationHandle, taskId: stri
   await withdrawNodeRequests(tx, main.id, taskId);
   const run = (await tx.doc(NodeRuns, task.conversationId)).byId[taskId];
   const artifacts = run?.artifacts ? [...new Set([...run.artifacts, ...(result.artifacts ?? [])])] : result.artifacts;
+  if (status === "interrupted" && run?.stopping) task.stopped = true;
   if (run) delete run.artifacts;
   const filed = await taskResult(tx, taskId, task, { ...result, summary, artifacts });
   (await tx.doc(Ledger, main.id)).entries.push({ taskId, at, ...filed });
@@ -186,7 +188,7 @@ export const BackgroundTask = defineTask<{ taskId: string; timePrefix?: string }
 });
 
 type DispatchArgs = Pick<TaskRecord, "runner" | "cwd" | "brief" | "context" | "permission" | "continuedFrom" | "triggerSource" | "heartbeatId"> & {
-  thinking?: ModelThinkingLevel; userReply?: true;
+  thinking?: ModelThinkingLevel; userReply?: true; exactUserMessage?: true;
 };
 class TaskWorkspaceError extends Error {}
 export function createDispatcher(extensions: Extension[], model: ModelRef, clock: ReturnType<typeof inputClock>,
@@ -196,7 +198,7 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     const tasks = await tx.doc(Tasks, mainId);
     if (tasks.byId[taskId]) return;
     const stamp = clock();
-    const inputs = await recentUserText(tx, mainId, stamp.at);
+    const inputs = args.exactUserMessage ? [] : await recentUserText(tx, mainId, stamp.at);
     const wake = !args.triggerSource && !args.userReply ? await activeWake(tx, mainId, stamp.at) : undefined;
     const originSilent = wake && (await tx.doc(Wakes, mainId)).silent?.[wake.wakeId];
     const inspection = args.heartbeatId ? { heartbeatId: args.heartbeatId, heartbeatAt: stamp.at } :
@@ -205,7 +207,7 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     const previous = args.continuedFrom ? tasks.byId[args.continuedFrom] : undefined;
     const goal = previous?.goal; // Preserve read-only scope when resuming historical research.
     const runner = previous?.runner ? { node: previous.runner.node, harness: previous.runner.harness, reason: "沿用原任务的电脑和代理" } : args.runner;
-    let cwd = previous?.cwd ?? args.cwd;
+    let cwd = args.userReply && args.cwd ? args.cwd : previous?.cwd ?? args.cwd;
     if (!runner) {
       try {
         // pi-durable runs the commit callback once, then sends its prepared writes to storage.
@@ -224,7 +226,7 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
       if (end !== undefined) latest.lastEntry = end;
     }
     const worker = runner ? await tx.createTask(nodes.worker, runner.node, { ownership: { kind: "conversation" }, background: true })
-      : watch ? await watch.createWorker() : await tx.createTask(BackgroundTask, { taskId, timePrefix: stamp.prefix }, {
+      : watch ? await watch.createWorker() : await tx.createTask(BackgroundTask, { taskId, ...(!args.exactUserMessage && { timePrefix: stamp.prefix }) }, {
       ownership: { kind: "conversation" }, background: true,
     });
     const options = { ownership: { kind: "task" as const, taskId: worker } };
@@ -261,12 +263,12 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     else delete identity.wakeId;
     identity.reminders = 0;
     const permission = inspection && args.permission === "full" ? "restricted" : args.permission;
+    const resume = previous?.nativeSessionId ?? (!previous || args.userReply ? args.runner?.session : undefined);
     if (runner) {
       const runs = await tx.doc(NodeRuns, childId);
-      const resume = previous ? previous.nativeSessionId : args.runner?.session;
       runs.byId[taskId] = { ackSeq: 0, messages: [], approvals: {}, start: {
         type: "task.start", taskId, harness: runner.harness, brief, permission,
-        ...(cwd && { cwd }), ...(resume && { resume }),
+        ...(cwd && { cwd }), ...(resume && { resume }), ...(args.exactUserMessage && { userMessage: true }),
         ...(thinking === "low" || thinking === "medium" || thinking === "high" || thinking === "max" ? { thinking } : {}),
       } };
       await tx.appendEntry(childId, { kind: "alter.node-event", data: { kind: "user", at: stamp.at, text: args.brief } });
@@ -277,6 +279,7 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
       permission, status: runner ? "queued" : "running",
       ...inspection, ...(goal && { proactive: true, goal: { ...goal } }),
       ...(args.continuedFrom && { continuedFrom: args.continuedFrom }),
+      ...(previous && resume && { nativeSessionId: resume }),
     };
     if (!runner) await startWorkspace(tx, taskId, task);
   };
@@ -426,6 +429,7 @@ async function steerTask(tx: Tx, taskId: string, task: TaskRecord, child: Conver
     const run = (await tx.doc(NodeRuns, child.id)).byId[taskId]!;
     if (run.messages.some(m => m.id === requestId)) return "queued";
     if (task.status !== "queued" && task.status !== "running") return "ended";
+    if (run.stopping) return "stopping";
     run.messages.push({ id: requestId, text: message });
     await tx.appendEntry(child.id, { kind: "alter.node-event", data: { kind: "user", text: message, at } });
     return "queued";
@@ -457,6 +461,7 @@ export const taskMessage = (nodes: NodeHub) => defineTool({
       if (status === "queued") return reply("Message queued");
       if (status === "starting") return { sleep: { until: api.now() + 10 } };
       if (status === "sleeping") return reply("Watch is sleeping", true);
+      if (status === "stopping") return reply("Task is stopping", true);
       return reply(task.runner ? "Task has ended" : "Task has ended; use dispatch_task with continue_from", true);
     }, ctx);
     if (task.runner) await nodes.flush(task.runner.node);
@@ -466,49 +471,77 @@ export const taskMessage = (nodes: NodeHub) => defineTool({
 
 const TaskReplies = defineDocFamily<{ taskId?: string; node?: string }, null>({ kind: "alter.task-reply", version: 1,
   family: true, scope: "session", initial: () => ({}), checkpointWhen: () => false });
-type TaskReplyResult = { taskId: string; node?: string } | { error: string } | { wait: TaskId } | { starting: true };
+type TaskReplyResult = { taskId: string; node?: string } | { error: string; status?: number } | { wait: TaskId } | { starting: true };
 
 export function createTaskReplies(main: Conversation, harness: Harness, nodes: NodeHub, dispatch: ReturnType<typeof createDispatcher>, now: () => number) {
-  return async (quotedTaskId: string, text: string, requestId: string, files?: readonly Attachment[]) => {
+  return async (target: string | NativeSessionTarget, text: string, requestId: string, files?: readonly Attachment[], options?: { fresh?: true }) => {
     const message = files?.length ? [text, attachmentPrompt(files)].filter(Boolean).join("\n\n") : text;
-    const tasks = await harness.snapshot(Tasks, main.id, context);
-    const quoted = tasks && lookup(tasks.byId, quotedTaskId);
-    if (!quoted) return { error: "找不到引用的任务。" };
-    const child = await harness.conversation(quoted.conversationId, context);
-    if (!child) return { error: "找不到引用的任务会话。" };
+    const targetRef = typeof target === "string" ? { taskId: target } : target;
     let settled: TaskId | undefined;
+    let verified: (NativeSessionTarget & { cwd: string }) | undefined;
     for (;;) {
+      let session;
+      try { session = await taskSessionStatus(main, targetRef); }
+      catch (error) {
+        if (error instanceof TaskMessageError) return { error: "找不到引用的任务。", status: error.status };
+        throw error;
+      }
+      const child = session.conversationId !== undefined ? await harness.conversation(session.conversationId, context) : undefined;
+      if (session.conversationId !== undefined && !child) return { error: "找不到引用的任务会话。", status: 404 };
+      // A native target without a live task must be validated against the node's
+      // current roots before it can be resumed.
+      const nativeTarget = typeof target === "string" ? options?.fresh && session.native : target;
+      if (nativeTarget && !session.running && !matches(verified, nativeTarget)) {
+        const meta = await nodes.readSession(nativeTarget.node, nativeTarget.harness, nativeTarget.sessionId, { limit: 0 });
+        if (!meta.cwd) return { error: "节点未返回会话工作目录", status: 502 };
+        verified = { ...nativeTarget, cwd: meta.cwd };
+      }
       const result = await main.commit<TaskReplyResult>(async tx => {
         const receipt = await tx.doc(TaskReplies, requestId, null);
         if (receipt.taskId) return { taskId: receipt.taskId, node: receipt.node };
-        const { byId } = await tx.doc(Tasks, main.id);
-        const identity = await tx.doc(TaskIdentity, quoted.conversationId);
-        const taskId = identity.taskId || quotedTaskId;
-        const task = lookup(byId, taskId);
-        if (!task) return { error: "找不到引用的任务会话。" };
+        const { native, latest } = await resolveTaskSession(tx, main, targetRef);
+        const task = latest?.[1];
         const at = now();
-        let target = taskId;
-        if (task.status === "running" || task.status === "queued") {
+        let taskId = latest?.[0];
+        let node = task?.runner?.node;
+        if (task && taskId && (task.status === "running" || task.status === "queued")) {
+          if (!child || child.id !== task.conversationId) return { starting: true };
           const status = await steerTask(tx, taskId, task, child, requestId, message, at);
           if (status === "starting") return { starting: true };
-          if (status === "sleeping") return { error: "这个监视任务正在休眠。" };
+          if (status === "sleeping") return { error: "这个监视任务正在休眠。", status: 409 };
+          if (status === "stopping") return { error: "任务正在停止。", status: 409 };
           if (status === "ended") return { wait: task.worker };
         } else {
-          if (task.runner && !task.nativeSessionId) return { error: "原任务没有可续接的代理会话。" };
-          if (task.runner && !(await nodes.list(tx)).some(n => n.id === task.runner!.node)) return { error: "找不到原任务的电脑。" };
-          if (settled !== task.worker) return { wait: task.worker };
-          target = `task-reply-${randomUUID()}`;
+          if (task && settled !== task.worker) return { wait: task.worker };
+          if (typeof target === "string" && task?.runner && !native) return { error: "原任务没有可续接的代理会话。", status: 409 };
+          if (task?.runner && !(await nodes.list(tx)).some(n => n.id === task.runner!.node)) return { error: "找不到原任务的电脑。", status: 404 };
+          let runner = task?.runner, cwd: string | undefined;
+          if (native && (typeof target !== "string" || options?.fresh)) {
+            if (!verified || !matches(verified, native)) return { starting: true };
+            const selected = await nodes.selectRunner(tx, { node: native.node, harness: native.harness, session: native.sessionId });
+            if ("error" in selected) return { error: selected.error, status: 409 };
+            runner = selected.runner;
+            cwd = verified.cwd;
+            node = native.node;
+          }
+          const previousId = taskId;
+          taskId = `task-reply-${randomUUID()}`;
           try {
-            await dispatch(tx, main.id, target, { brief: message, context: task.context, permission: task.permission, continuedFrom: taskId, userReply: true });
+            await dispatch(tx, main.id, taskId, { brief: message,
+              context: options?.fresh ? "fresh" : task?.context ?? "fresh",
+              permission: options?.fresh ? "restricted" : task?.permission ?? "restricted",
+              ...(previousId && { continuedFrom: previousId }), ...(runner && { runner }), ...(cwd && { cwd }),
+              userReply: true, ...(options?.fresh && { exactUserMessage: true }) });
           } catch (error) {
-            if (error instanceof TaskWorkspaceError) return { error: error.message };
+            if (error instanceof TaskWorkspaceError) return { error: error.message, status: 409 };
             throw error;
           }
         }
+        if (!taskId) return { error: "找不到引用的任务。", status: 404 };
         await interacted(tx, at);
-        receipt.taskId = target;
-        if (task.runner) receipt.node = task.runner.node;
-        return { taskId: target, node: receipt.node };
+        receipt.taskId = taskId;
+        if (node) receipt.node = node;
+        return { taskId, node };
       }, context);
       if ("wait" in result) { await harness.waitForTask(result.wait, context); settled = result.wait; continue; }
       if ("starting" in result) { await setTimeout(10); continue; }
@@ -560,6 +593,7 @@ export function createTaskCancellation(host: () => Harness, nodes: NodeHub) {
         const result = await api.commit(async tx => {
           const current = (await tx.doc(Tasks, main.id)).byId[taskId]!;
           if (current.status === "queued") {
+            current.stopped = true;
             await endNodeTask(tx, main, taskId, current, api.now(), "interrupted", { summary: "已取消排队任务", refs: [] }, "failure");
             return reply("已取消排队任务");
           }

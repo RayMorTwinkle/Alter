@@ -1,0 +1,7 @@
+{"type":"session","version":3,"id":"dsh-history","createdAt":1769904000000,"cwd":"$cwd"}
+{"type":"user/message","seq":0,"time":1769904000000,"data":{"role":"user","source":{"kind":"user"},"content":[{"type":"text","text":"原生問題"}]}}
+{"type":"user/message","seq":1,"time":1769904000000,"data":{"role":"user","source":{"kind":"plugin"},"content":[{"type":"text","text":"internal"}]}}
+{"type":"assistant/message","seq":2,"time":1769904000001,"data":{"message":{"role":"assistant","content":[{"type":"reasoning","text":"想一想"}]}}}
+{"type":"tool/call","seq":3,"time":1769904000001,"data":{"callId":"tool-1","name":"Read","arguments":"{\"path\":\"foo.txt\"}"}}
+{"type":"tool/result","seq":4,"time":1769904000001,"data":{"message":{"role":"tool","toolCallId":"tool-1","content":[{"type":"text","text":"讀取失敗"}],"isError":true}}}
+{"type":"assistant/message","seq":5,"time":1769904000002,"data":{"message":{"role":"assistant","content":[{"type":"text","text":"完成"}]}}}

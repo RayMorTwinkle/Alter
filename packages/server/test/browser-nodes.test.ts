@@ -57,7 +57,7 @@ async function fixture(mode: string, localAvailable: boolean) {
     const node = runNode(dir, [{ id: "codex", executable: "codex", available: true }], { egoRunner });
     cleanup.push(node.stop);
     await expect.poll(() => web.app.nodes.all()).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id, online: true, capabilities: ["browser"] }),
+      expect.objectContaining({ id, online: true, capabilities: ["sessions.read", "browser"] }),
     ]));
     return { id, fake, stop: node.stop };
   }

@@ -148,7 +148,11 @@ export class Tasks {
     const timer = setTimeout(() => void stop({ status: "failed", reason: "任务执行超时" }), this.timeoutMs);
     this.active.set(id, { queue, stop });
     const sink: Sink = {
-      session(value) { if (!closing) session = value; },
+      session(value) {
+        if (closing || session === value) return;
+        session = value;
+        publish({ type: "task.event", kind: "status", nativeSessionId: value, cwd });
+      },
       event(e) { if (!closing) { if (e.text?.trim()) output = e.text; publish({ type: "task.event", ...e }); } },
       assistant(text) { if (!closing && text.trim()) last = text; },
       approve: async (tool, args, signal, nativeEffect) => {
@@ -198,7 +202,7 @@ export class Tasks {
       this.box.saveWorkspace(id, cwd, baseline);
       folder = mkdtempSync(path.join(tmpdir(), "alter-finish-")); reportFile = path.join(folder, "report.json");
       const model = task.resume ? undefined : config.models?.[task.harness];
-      const brief = this.ghVersion ? task.brief + "\n\n环境里有 gh（GitHub CLI），需要时直接用；不熟悉的子命令先 `gh <命令> --help`。" : task.brief;
+      const brief = this.ghVersion && !task.userMessage ? task.brief + "\n\n环境里有 gh（GitHub CLI），需要时直接用；不熟悉的子命令先 `gh <命令> --help`。" : task.brief;
       const input = { ...task, brief, cwd, executable, model, finish: { command: process.execPath, args: [cliScript, "finish-mcp", reportFile] } };
       handle = task.harness === "pi" ? startPi(input, sink, this.dir, config)
         : { codex, "claude-code": claude, dsh: acp, opencode: acp }[task.harness].start(input, sink);

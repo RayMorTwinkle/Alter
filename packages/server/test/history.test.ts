@@ -46,6 +46,11 @@ it("omits history cursors at the snapshot boundaries and authenticates and valid
   expect([snapshot.timeline.length, snapshot.tasks.length, snapshot.ledger.length, snapshot.notifications.length]).toEqual([40, 134, 20, 20]);
   expect(snapshot.tasks.filter(item => item.status === "running")).toHaveLength(52);
   expect(snapshot.tasks.filter(item => item.status === "queued")).toHaveLength(52);
+  expect(snapshot.tasks.find(item => item.taskId === "finished-0")).toMatchObject({ stage: "stopped" });
+  expect(snapshot.tasks.find(item => item.taskId === "finished-1")).toMatchObject({ stage: "failed" });
+  expect(snapshot.tasks.find(item => item.taskId === "finished-3")).toMatchObject({ stage: "done" });
+  expect(snapshot.tasks.find(item => item.taskId === "active-0")).toMatchObject({ stage: "running" });
+  expect(snapshot.tasks.find(item => item.taskId === "active-1")).toMatchObject({ stage: "queued" });
   expect(snapshot.notifications.filter(item => item.status === "unread")).toHaveLength(5);
   expect(snapshot).not.toHaveProperty("more");
   expect((await web.read("/api/history/toString")).status).toBe(404);
@@ -147,7 +152,7 @@ it("pages the retained history through tied timestamps, keeps live items, and sh
   await feed.seen(e => e.event === "timeline" && e.data.text === "live");
   await feed.seen(e => e.event === "notifications" && e.data.length === 20 && e.data[0]?.id === newest.id);
   await feed.seen(e => e.event === "ledger" && e.data.length === 20 && e.data.some(item => item.summary === "live ledger"));
-  await feed.seen(e => e.event === "tasks" && e.data.some(item => item.taskId === "active-0" && item.status === "completed"));
+  await feed.seen(e => e.event === "tasks" && e.data.some(item => item.taskId === "active-0" && item.status === "completed" && "stage" in item && item.stage === "done"));
   const current = await reopened.state();
   for (const kind of ["tasks", "ledger", "notifications"] as const) {
     const event = feed.events.findLast(e => e.event === kind);
@@ -172,6 +177,7 @@ it("preserves every pending approval and its taskId beyond the snapshot history 
   const snapshot = await web.state();
   expect(snapshot.more).toHaveProperty("tasks");
   expect(snapshot.pending).toEqual(requests.map(request => ({ ...request, arguments: {} })));
+  expect(snapshot.tasks.filter(task => task.taskId.startsWith("active-")).every(task => task.stage === "needs-you")).toBe(true);
   expect(snapshot.tasks.flatMap(task => task.pending.map(request => [task.taskId, request.id])))
     .toEqual(requests.map(request => [request.taskId, request.id]));
 });

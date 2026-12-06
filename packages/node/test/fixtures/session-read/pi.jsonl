@@ -1,0 +1,6 @@
+{"type":"session","version":3,"id":"pi-history","cwd":"$cwd","timestamp":"2026-02-01T00:00:00.000Z"}
+{"type":"message","id":"old","parentId":null,"timestamp":"2026-01-01T00:00:00.000Z","message":{"role":"user","content":"被棄用的分支"}}
+{"type":"message","id":"root","parentId":null,"timestamp":"2026-02-01T00:00:00.000Z","message":{"role":"user","content":"原生問題"}}
+{"type":"message","id":"assistant","parentId":"root","timestamp":"2026-02-01T00:00:00.001Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"想一想"},{"type":"toolCall","id":"tool-1","name":"Read","arguments":{"path":"foo.txt"}}]}}
+{"type":"message","id":"result","parentId":"assistant","timestamp":"2026-02-01T00:00:00.001Z","message":{"role":"toolResult","toolCallId":"tool-1","toolName":"Read","content":[{"type":"text","text":"讀取失敗"}],"isError":true}}
+{"type":"message","id":"final","parentId":"result","timestamp":"2026-02-01T00:00:00.002Z","message":{"role":"assistant","content":[{"type":"text","text":"完成"}]}}

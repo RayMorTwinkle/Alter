@@ -9,7 +9,7 @@ import type { Input, Outcome, RunningTask, Sink } from "./types.ts";
 
 const tokenEnv = "ALTER_PI_NODE_TOKEN";
 const agentDirectory = (dir: string) => path.join(dir, "pi-agent");
-const sessionDirectory = (dir: string) => path.join(agentDirectory(dir), "sessions");
+export const sessionDirectory = (dir: string) => path.join(agentDirectory(dir), "sessions");
 const activeSessions = new Set<string>();
 
 type Block = { type: string; text?: string };
@@ -52,7 +52,7 @@ async function* sessionFiles(dir: string, signal: AbortSignal) {
             break;
           }
         }
-        return { sessionId: header.id, cwd: header.cwd, title, updatedAt: (await handle.stat()).mtimeMs };
+        return { sessionId: header.id, cwd: header.cwd, title, updatedAt: Math.trunc((await handle.stat()).mtimeMs) };
       } finally { await handle.close(); }
     }).catch(() => undefined); // Pi may still be writing the session, or the user may have deleted it.
     if (row) yield { ...row, filename };

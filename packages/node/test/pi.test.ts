@@ -62,6 +62,7 @@ test("discovers pi, refreshes model config, streams progress and resumes a saved
     usage: { inputTokens: 7, outputTokens: 4, cacheReadTokens: 2 } });
   const events = f.entries("first").filter(row => row.type === "task.event");
   expect(events.slice(1)).toMatchObject([
+    { kind: "status", nativeSessionId: first.nativeSessionId, cwd: f.root },
     { kind: "tool_call", tool: "read", args: { path: "note.txt" } },
     { kind: "tool_result", tool: "read", text: "笔记", isError: false },
     { kind: "thinking", text: "检查" }, { kind: "text", text: "完成\u2028查看笔记" },

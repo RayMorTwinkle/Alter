@@ -1,4 +1,4 @@
-import type { SurfaceState, TimelineItem } from "@alter/core";
+import { taskStage, type SurfaceState, type TimelineItem, type TaskStage } from "@alter/core";
 import { HttpError } from "./static.ts";
 
 const limits = { timeline: 40, tasks: 30, ledger: 20, notifications: 20 };
@@ -6,7 +6,7 @@ type HistoryKind = keyof typeof limits;
 type Item<K extends HistoryKind> = SurfaceState[K][number];
 type Position = { at: number; key: string | number };
 type Row<T> = Position & { item: T; index: number; pinned: boolean };
-export type WebSnapshot = SurfaceState & { more?: Partial<Record<HistoryKind, string>> };
+export type WebSnapshot = Omit<SurfaceState, "tasks"> & { tasks: (SurfaceState["tasks"][number] & { stage: TaskStage })[]; more?: Partial<Record<HistoryKind, string>> };
 
 const positions: { [K in HistoryKind]: (item: Item<K>, index: number) => Position & { pinned?: boolean } } = {
   timeline: item => ({ at: item.at, key: item.id }),
@@ -64,13 +64,16 @@ function recent<T>(kind: HistoryKind, rows: Row<T>[], more: NonNullable<WebSnaps
 }
 
 export function historyWindow<K extends Exclude<HistoryKind, "timeline">>(kind: K, items: readonly Item<K>[], more: NonNullable<WebSnapshot["more"]> = {}) {
-  return recent(kind, rank(kind, items), more);
+  const window = recent(kind, rank(kind, items), more);
+  return kind === "tasks" ? window.map(item => {
+    const task = item as SurfaceState["tasks"][number];
+    return { ...task, stage: taskStage(task, task.pending.length) };
+  }) as typeof window : window;
 }
 
 export function webSnapshot(state: SurfaceState, timeline: readonly TimelineItem[]): WebSnapshot {
   const more: NonNullable<WebSnapshot["more"]> = {};
-  // TODO: use core's taskStage() here when the task sessions work exports it.
-  return { ...state, timeline: recent("timeline", rankTimeline(timeline), more), tasks: historyWindow("tasks", state.tasks, more),
+  return { ...state, timeline: recent("timeline", rankTimeline(timeline), more), tasks: historyWindow("tasks", state.tasks, more) as WebSnapshot["tasks"],
     ledger: historyWindow("ledger", state.ledger, more), notifications: historyWindow("notifications", state.notifications, more),
     ...(Object.keys(more).length && { more }) };
 }
@@ -87,7 +90,8 @@ export function historyPage(kind: string, query: URLSearchParams, state: Surface
   }
   if (cursors.length > 1) throw new HttpError(400, "Invalid history cursor");
   const before = cursors[0] === undefined ? undefined : readCursor(list, cursors[0]);
-  const rows = list === "timeline" ? rankTimeline(timeline) : rank(list, state[list]);
+  const tasks = list === "tasks" ? state.tasks.map(task => ({ ...task, stage: taskStage(task, task.pending.length) })) : state.tasks;
+  const rows = list === "timeline" ? rankTimeline(timeline) : list === "tasks" ? rank("tasks", tasks) : rank(list, state[list]);
   let start = 0;
   if (before) {
     let end = rows.length;

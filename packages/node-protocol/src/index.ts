@@ -5,6 +5,8 @@ import type { CliEffectRules } from "./cli-effects.ts";
 export { cliEffectFor, validCliEffects, type CliEffectRules, type CliEffects } from "./cli-effects.ts";
 
 export const protocolVersion = 1;
+export const sessionsReadCapability = "sessions.read";
+export const sessionTranscriptMaxBytes = 64 * 1024 * 1024;
 
 /** Path the node opens a WebSocket to, relative to the gateway origin. */
 export const connectPath = "/api/node/connect";
@@ -25,6 +27,19 @@ export type Harness = {
 
 /** One of the user's existing conversations inside a harness. */
 export type NativeSession = { sessionId: string; cwd: string; title?: string; updatedAt?: number };
+export type TranscriptItem =
+  | { kind: "user" | "assistant" | "thinking" | "status"; text: string; at: number }
+  | { kind: "tool_call"; tool: string; arguments: unknown; at: number }
+  | { kind: "tool_result"; tool: string; text: string; isError: boolean; at: number };
+export function isTranscriptItem(value: unknown): value is TranscriptItem {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  if (typeof item.at !== "number" || !Number.isSafeInteger(item.at) || item.at < 0) return false;
+  if (item.kind === "tool_call") return typeof item.tool === "string" && "arguments" in item;
+  if (item.kind === "tool_result") return typeof item.tool === "string" && typeof item.text === "string" && typeof item.isError === "boolean";
+  return (item.kind === "user" || item.kind === "assistant" || item.kind === "thinking" || item.kind === "status") && typeof item.text === "string";
+}
+
 export type Report = {
   summary: string; refs: { kind: string; ref: string }[];
   artifacts?: string[]; artifactOmitted?: number; artifactScanFailed?: true;
@@ -75,6 +90,8 @@ export type TaskEvent = {
   text?: string; tool?: string; args?: unknown; isError?: boolean;
   /** Large sets of artifact paths can be sent in status events before task.end. */
   artifacts?: string[];
+  /** Published as a status event once the harness opens its native session. */
+  nativeSessionId?: string; cwd?: string;
 };
 
 export type ApprovalRequest = {
@@ -94,8 +111,12 @@ export type Pong = { type: "pong"; at: number };
 
 /** Reply to sessions.list. Not sequenced: the hub times out and asks again if the connection drops. */
 export type SessionsResult = { type: "sessions.result"; requestId: string; harness: HarnessId; sessions: NativeSession[]; error?: string };
+/** Unsequenced transcript reply. A large history streams its JSON items before the final result. */
+export type SessionsReadResult = { type: "sessions.read.result"; requestId: string; harness: HarnessId; items: TranscriptItem[];
+  cwd?: string; error?: string };
+export type SessionsReadChunk = { type: "sessions.read.chunk"; requestId: string; harness: HarnessId; data: string };
 
-export type NodeMessage = { type: "adapters.state"; adapters: NodeAdapterSummary[]; adapterCliEffects?: Hello["adapterCliEffects"] } | AdapterManagementResult | ToolResult | BrowserResult | Hello | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult;
+export type NodeMessage = { type: "adapters.state"; adapters: NodeAdapterSummary[]; adapterCliEffects?: Hello["adapterCliEffects"] } | AdapterManagementResult | ToolResult | BrowserResult | Hello | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk;
 
 // ---- hub → node ----------------------------------------------------------
 
@@ -107,6 +128,8 @@ export type TaskStart = {
   cwd?: string;
   /** Continue a native session: the previous task's (continue_from) or one of the user's own (sessions.list). */
   resume?: string;
+  /** A direct user message, forwarded verbatim. */
+  userMessage?: true;
   thinking?: "low" | "medium" | "high" | "max";
 };
 
@@ -118,9 +141,11 @@ export type Ping = { type: "ping"; at: number };
 export type Rejected = { type: "rejected"; reason: string };
 /** Newest first; cwd filters to one directory, otherwise all of the node's roots. */
 export type SessionsList = { type: "sessions.list"; requestId: string; harness: HarnessId; cwd?: string; limit?: number };
+/** Oldest first. since is an exclusive Unix-millisecond cursor; limit selects the newest matches. */
+export type SessionsRead = { type: "sessions.read"; requestId: string; harness: HarnessId; sessionId: string; since?: number; limit?: number };
 
 export type ToolCall = { type: "tool.call"; callId: string; adapterId: string; toolName: string; args: unknown; expectedEffect?: Effect };
-export type HubMessage = ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | (AdapterManagement & { type: "adapters.manage"; requestId: string }) | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | Ping | Rejected | SessionsList;
+export type HubMessage = ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | (AdapterManagement & { type: "adapters.manage"; requestId: string }) | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | Ping | Rejected | SessionsList | SessionsRead;
 
 /** Node tokens are `<userId>.<secret>`; the gateway routes by userId, the instance verifies the secret. */
 export function parseNodeToken(token: string): { userId: string; secret: string } | undefined {

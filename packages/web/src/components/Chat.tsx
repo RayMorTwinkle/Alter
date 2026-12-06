@@ -1,11 +1,11 @@
-import { ArrowUp, CheckCircle, DownloadSimple, File as FileIcon, Paperclip, Stop, WarningCircle, HandPalm, Wrench, X } from "@phosphor-icons/react";
+import { ArrowUp, CaretDown, CaretRight, CheckCircle, ListChecks, DownloadSimple, File as FileIcon, Paperclip, Stop, WarningCircle, HandPalm, Wrench, X } from "@phosphor-icons/react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { clock, pretty } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import { Markdown } from "../markdown.tsx";
 import type { State } from "../store.ts";
-import type { ApprovalDecision, Attachment, PermissionRequest, TimelineItem } from "../types.ts";
-import { ApprovalCard, LoadOlder } from "./Panels.tsx";
+import type { ApprovalDecision, Attachment, PermissionRequest, Task, TimelineItem } from "../types.ts";
+import { ApprovalCard, LoadOlder, RunnerLabel, StageChip, stageOf } from "./Panels.tsx";
 
 type Props = {
   state: State;
@@ -47,9 +47,9 @@ export function Chat({ state, onSend, onStop, onAnswer, onOpenTask, onOlder }: P
         <div className="chat-inner">
           <LoadOlder onLoad={loadOlder} />
           {empty && <p className="empty chat-empty">{t.emptyConversation}</p>}
-          {state.timeline.map(item => (
-            <Item key={item.id} item={item} pending={state.pending} onAnswer={onAnswer} onOpenTask={onOpenTask} />
-          ))}
+          {blocks(state.timeline).map(block => block.length > 1
+            ? <ToolRun key={block[0]!.id} items={block} onOpenTask={onOpenTask} />
+            : <Item key={block[0]!.id} item={block[0]!} tasks={state.tasks} pending={state.pending} onAnswer={onAnswer} onOpenTask={onOpenTask} />)}
           {state.draft && (
             <article className="draft streaming">
               <Markdown text={state.draft.text} />
@@ -92,8 +92,56 @@ export function ToolCall({ item, onOpenTask }: { item: TimelineItem; onOpenTask:
   );
 }
 
-function Item({ item, pending, onAnswer, onOpenTask }: {
-  item: TimelineItem; pending: PermissionRequest[];
+// Consecutive tool calls fold into one line; a dispatched task stays out of the fold because it has its own card.
+const foldable = (item: TimelineItem) => item.kind === "tool" && item.tool !== "stay_silent" && !(item.tool === "dispatch_task" && item.taskId);
+function blocks(timeline: TimelineItem[]) {
+  const out: TimelineItem[][] = [];
+  for (const item of timeline) {
+    const last = out[out.length - 1];
+    if (foldable(item) && last && foldable(last[0]!)) last.push(item);
+    else out.push([item]);
+  }
+  return out;
+}
+
+function ToolRun({ items, onOpenTask }: { items: TimelineItem[]; onOpenTask: Props["onOpenTask"] }) {
+  const t = useT();
+  const failed = items.some(item => item.isError);
+  const [open, setOpen] = useState(failed);
+  const names = [...new Set(items.map(item => item.tool!))];
+  return (
+    <div className={`tool-fold${failed ? " failed" : ""}`}>
+      <button className="tool-fold-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <Wrench /><span>{t.sessions.usedTools(items.length)}</span>
+        <small>{names.slice(0, 4).join("、")}{names.length > 4 ? "…" : ""}</small>
+        {failed && <b>{t.sessions.toolFailed}</b>}
+        {open ? <CaretDown /> : <CaretRight />}
+      </button>
+      {open && <div className="tool-fold-body">{items.map(item => <ToolCall key={item.id} item={item} onOpenTask={onOpenTask} />)}</div>}
+    </div>
+  );
+}
+
+function TaskCard({ item, task, onOpenTask }: { item: TimelineItem; task?: Task; onOpenTask: Props["onOpenTask"] }) {
+  const t = useT();
+  let brief = task?.brief ?? "";
+  if (!brief) try { brief = String(JSON.parse(item.args ?? "{}").brief ?? ""); } catch { /* arguments still streaming */ }
+  return (
+    <button className="task-card" onClick={() => onOpenTask(item.taskId!)}>
+      <span className="task-card-label"><ListChecks />{t.sessions.dispatched}</span>
+      <span className="task-card-title">{brief.replace(/[#*`>]/g, "").split("\n").find(line => line.trim())}</span>
+      <span className="task-card-meta">
+        {task && <StageChip stage={stageOf(task)} />}
+        {task?.runner && <RunnerLabel runner={task.runner} />}
+        <time>{clock(item.at)}</time>
+        <CaretRight />
+      </span>
+    </button>
+  );
+}
+
+function Item({ item, tasks, pending, onAnswer, onOpenTask }: {
+  item: TimelineItem; tasks: Task[]; pending: PermissionRequest[];
   onAnswer: Props["onAnswer"]; onOpenTask: Props["onOpenTask"];
 }) {
   const t = useT();
@@ -134,6 +182,7 @@ function Item({ item, pending, onAnswer, onOpenTask }: {
     case "tool":
       // stay_silent only marks the turn; the silent draft above already shows its reason.
       if (item.tool === "stay_silent") return null;
+      if (item.tool === "dispatch_task" && item.taskId) return <TaskCard item={item} task={tasks.find(task => task.taskId === item.taskId)} onOpenTask={onOpenTask} />;
       return <ToolCall item={item} onOpenTask={onOpenTask} />;
     case "report": {
       const failed = /^task \S+ failed/i.test(item.text);
@@ -199,7 +248,9 @@ function Attachments({ files }: { files?: Attachment[] }) {
 
 const maxUpload = 25 * 1024 * 1024;
 
-function Composer({ busy, onSend, onStop }: { busy: boolean; onSend: Props["onSend"]; onStop: () => void }) {
+export function Composer({ busy, onSend, onStop, attach = true, placeholder }: {
+  busy: boolean; onSend: (text: string, file?: File) => Promise<void>; onStop: () => void; attach?: boolean; placeholder?: string;
+}) {
   const t = useT();
   const [text, setText] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -247,7 +298,7 @@ function Composer({ busy, onSend, onStop }: { busy: boolean; onSend: Props["onSe
   return (
     <div className="composer-wrap"
       onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
-      onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); pick(event.dataTransfer.files[0]); } }}>
+      onDrop={event => { if (attach && event.dataTransfer.files.length) { event.preventDefault(); pick(event.dataTransfer.files[0]); } }}>
       {(file || tooLarge) && (
         <div className="composer-file">
           {file
@@ -258,12 +309,14 @@ function Composer({ busy, onSend, onStop }: { busy: boolean; onSend: Props["onSe
         </div>
       )}
       <div className="composer">
-        <input ref={picker} type="file" hidden onChange={event => { pick(event.target.files?.[0]); event.target.value = ""; }} />
-        <button className="icon-btn" onClick={() => picker.current?.click()} title={t.attach.add} aria-label={t.attach.add}><Paperclip /></button>
-        <textarea ref={area} rows={1} value={text} placeholder={t.placeholder}
+        {attach && <>
+          <input ref={picker} type="file" hidden onChange={event => { pick(event.target.files?.[0]); event.target.value = ""; }} />
+          <button className="icon-btn" onClick={() => picker.current?.click()} title={t.attach.add} aria-label={t.attach.add}><Paperclip /></button>
+        </>}
+        <textarea ref={area} rows={1} value={text} placeholder={placeholder ?? t.placeholder}
           onChange={event => setText(event.target.value)} onKeyDown={onKeyDown}
           onPaste={event => {
-            const pasted = [...event.clipboardData.items].find(entry => entry.kind === "file")?.getAsFile();
+            const pasted = attach && [...event.clipboardData.items].find(entry => entry.kind === "file")?.getAsFile();
             if (pasted) { event.preventDefault(); pick(pasted); }
           }} />
         {busy && !ready

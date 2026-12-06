@@ -2,7 +2,7 @@ import { NodeAdapters, NodeRpcError } from "./node-adapters.ts";
 import { NodeBrowser } from "./node-browser.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { parseNodeToken, protocolVersion, type AdapterManagement, type ApprovalRequest, type BrowserOperation, type HarnessId, type Hello, type HubMessage, type NativeSession, type NodeMessage, type SessionsResult } from "@alter/node-protocol";
+import { isTranscriptItem, parseNodeToken, protocolVersion, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, type BrowserOperation, type HarnessId, type Hello, type HubMessage, type NativeSession, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { harnessOrder, harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
 import { context, conversationDoc, defineTask, defineTool, reply, type Conversation, type JsonObject, type Tx } from "./runtime.ts";
@@ -39,6 +39,8 @@ export class NodeHub {
   readonly userId = process.env.ALTER_USER_ID?.trim() || "admin";
   private peers = new Map<string, NodePeer>();
   private pendingSessions = new Map<string, { peer: NodePeer; harness: HarnessId; resolve: (result: SessionsResult) => void }>();
+  private pendingReads = new Map<string, { peer: NodePeer; harness: HarnessId; chunks: string[]; size: number;
+    resolve: (result: SessionsReadResult) => void; reject: (error: Error) => void }>();
   private sentStops = new WeakMap<NodePeer, Set<string>>();
   private tail = Promise.resolve();
   private main: () => Conversation;
@@ -141,8 +143,9 @@ export class NodeHub {
     if (!peer?.open()) throw new NodeRpcError(409, "Node is offline");
     return this.adapters.manage(id, peer, command);
   }
-  async sessions(target: string, harness: HarnessId, cwd?: string): Promise<NativeSession[]> {
-    const node = (await this.all()).find(n => n.id === target || n.name === target);
+  async sessions(target: string, harness: HarnessId, cwd?: string, limit?: number): Promise<NativeSession[]> {
+    const nodes = await this.all();
+    const node = nodes.find(n => n.id === target) ?? nodes.find(n => n.name === target);
     if (!node) throw new NodeRpcError(404, "Unknown node: " + target);
     const peer = this.peers.get(node.id);
     if (!peer?.open()) throw new NodeRpcError(503, "电脑不在线");
@@ -155,13 +158,43 @@ export class NodeHub {
       const result = await new Promise<SessionsResult>((resolve, reject) => {
         timer = setTimeout(() => reject(new NodeRpcError(504, "查询已有会话超时")), 25_000);
         this.pendingSessions.set(requestId, { peer, harness, resolve });
-        peer.send({ type: "sessions.list", requestId, harness, ...(cwd && { cwd }) });
+        peer.send({ type: "sessions.list", requestId, harness, ...(cwd && { cwd }), ...(limit !== undefined && { limit }) });
       });
       if (result.error !== undefined) throw new NodeRpcError(502, result.error);
       return result.sessions;
     } finally {
       clearTimeout(timer);
       this.pendingSessions.delete(requestId);
+    }
+  }
+  async readSession(id: string, harness: HarnessId, sessionId: string, options: Pick<SessionsRead, "since" | "limit"> = {}) {
+    const node = (await this.all()).find(n => n.id === id);
+    if (!node) throw new NodeRpcError(404, "Unknown node: " + id);
+    const peer = this.peers.get(id);
+    if (!peer?.open()) throw new NodeRpcError(503, "电脑不在线");
+    if (!node.capabilities?.includes(sessionsReadCapability)) throw new NodeRpcError(409, "节点版本不支持读取会话，请更新节点");
+    if (!node.harnesses.some(h => h.id === harness && h.available && h.sessions))
+      throw new NodeRpcError(409, harness + " 不支持读取已有会话");
+
+    const requestId = randomUUID();
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const result = await new Promise<SessionsReadResult>((resolve, reject) => {
+        timer = setTimeout(() => reject(new NodeRpcError(504, "读取已有会话超时")), 25_000);
+        this.pendingReads.set(requestId, { peer, harness, chunks: [], size: 0, resolve, reject });
+        peer.send({ type: "sessions.read", requestId, harness, sessionId, ...options });
+      });
+      if (result.error !== undefined) throw new NodeRpcError(502, result.error);
+      return { items: result.items, cwd: result.cwd };
+    } finally {
+      clearTimeout(timer);
+      this.pendingReads.delete(requestId);
+    }
+  }
+
+  private disconnectReads(peer: NodePeer) {
+    for (const read of this.pendingReads.values()) {
+      if (read.peer === peer) read.reject(new NodeRpcError(503, "电脑已断线"));
     }
   }
   async prompt(tx: Tx) {
@@ -213,6 +246,7 @@ export class NodeHub {
   private async detach(id: string, peer: NodePeer) {
     this.adapters.disconnect(peer);
     this.browser.disconnect(peer);
+    this.disconnectReads(peer);
     this.advertised.delete(id);
     this.peers.delete(id);
     this.labels.delete(id);
@@ -270,7 +304,7 @@ export class NodeHub {
       }, context);
       if (!peer.open()) return;
       const previous = this.peers.get(id);
-      if (previous) { this.adapters.disconnect(previous); this.browser.disconnect(previous); previous.close(); }
+      if (previous) { this.adapters.disconnect(previous); this.browser.disconnect(previous); this.disconnectReads(previous); previous.close(); }
       this.peers.set(id, peer);
       this.advertised.set(id, [...new Set(hello.capabilities)].filter(cap => !cloud || cap !== "browser"));
       this.labels.set(id, label);
@@ -331,6 +365,23 @@ export class NodeHub {
         if (pending?.peer === peer && pending.harness === msg.harness) pending.resolve(msg);
         return;
       }
+      if (msg.type === "sessions.read.chunk" || msg.type === "sessions.read.result") {
+        const pending = this.pendingReads.get(msg.requestId);
+        if (pending?.peer !== peer || pending.harness !== msg.harness) return;
+        if (msg.type === "sessions.read.chunk") {
+          pending.size += Buffer.byteLength(msg.data);
+          if (pending.size <= sessionTranscriptMaxBytes) pending.chunks.push(msg.data);
+          else pending.reject(new NodeRpcError(502, "会话记录超过 64 MiB，请缩小查询范围"));
+        } else if (!pending.chunks.length || msg.error !== undefined) pending.resolve(msg);
+        else {
+          try {
+            const items = JSON.parse(pending.chunks.join(""));
+            if (!Array.isArray(items) || !items.every(isTranscriptItem)) throw new Error();
+            pending.resolve({ ...msg, items });
+          } catch { pending.reject(new NodeRpcError(502, "节点返回无效的会话记录")); }
+        }
+        return;
+      }
       const main = this.main();
       if (msg.type === "pong") return main.commit(tx => this.touch(tx, id), context);
       const replies = await main.commit(async tx => {
@@ -349,6 +400,9 @@ export class NodeHub {
             run.approvals[key] = {};
             await this.requestApproval(tx, task, msg);
           }
+        } else if (fresh && msg.type === "task.event" && msg.nativeSessionId) {
+          task.nativeSessionId = msg.nativeSessionId;
+          if (msg.cwd) task.cwd = msg.cwd;
         } else if (fresh && msg.type === "task.event" && msg.artifacts) {
           run.artifacts = [...(run.artifacts ?? []), ...msg.artifacts];
         } else if (fresh && msg.type === "task.event") {
