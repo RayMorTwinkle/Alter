@@ -1,5 +1,5 @@
 import { matches, resolveTaskSession, taskSessionStatus, TaskMessageError, type NativeSessionTarget } from "./task-messages.ts";
-import { reportContent, settleTask } from "./task-lifecycle.ts";
+import { finishReminder, reportContent, settleTask } from "./task-lifecycle.ts";
 import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import { defineDocFamily } from "@earendil-works/pi-durable";
@@ -28,7 +28,7 @@ import { Ledger, ScopeDoc, TaskIdentity, Tasks, type TaskRecord } from "./state.
 import { startWorkspace, taskResult } from "./task-workspace.ts";
 
 const nonempty = str({ minLength: 1 });
-const reminder = "Complete the task by calling finish with a summary and refs. Call finish alone.";
+const reminder = finishReminder;
 const maxReminders = 3;
 export const workerInstructions = "Carry out the assigned brief using the enabled plugin tools. " +
   "Call the tool directly; the system handles approval. If approval is pending, work on something else or finish and report. " +
