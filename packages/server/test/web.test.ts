@@ -4,12 +4,24 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import {
-  context, Leases, Notifications, Tasks, type HeartbeatRun, type MemoryItem, type SurfaceState,
+  context, Leases, Notifications, PublicOrigin, Tasks, type HeartbeatRun, type MemoryItem, type SurfaceState, type TaskRecord,
 } from "@alter/core";
 import { delta, say, toolCall } from "../../core/test/fixtures/gateway.ts";
-import { createFeishuConnector, feishuGuide, type FeishuPairing } from "@alter/plugin-feishu";
+import { createFeishuConnector, createFeishuSurface, feishuDescription, feishuGuide, feishuWeb, type FeishuHandlers, type FeishuPairing, type FeishuTransport } from "@alter/plugin-feishu";
+import { addNotification } from "../../core/src/notifications.ts";
 import { createWebServer } from "../src/server.ts";
+import { createPluginManager } from "../src/plugin-manager.ts";
 import { cleanup, setup, stream } from "./web-fixture.ts";
+
+function requestWithHost(url: string, headers: Record<string, string>) {
+  return new Promise<{ status: number; location?: string }>((resolve, reject) => {
+    get(url, { headers }, response => {
+      response.resume();
+      response.on("end", () => resolve({ status: response.statusCode!, location: response.headers.location }));
+      response.on("error", reject);
+    }).on("error", reject);
+  });
+}
 
 it("authenticates API requests, enforces JSON writes, and revokes the session including its open streams", async () => {
   const web = await setup();
@@ -47,10 +59,59 @@ it("also accepts the gateway secret on the password-authenticated administrator 
     const trusted = await state("fixture-secret");
     expect(trusted.status).toBe(200);
     expect(trusted.headers.get("set-cookie")).toBeNull();
+    const gatewayRequest = await requestWithHost(web.base + "/api/state", {
+      host: "alter.raymor.top", "X-Forwarded-Proto": "https", "X-Alter-Gateway-Secret": "fixture-secret",
+    });
+    expect(gatewayRequest.status).toBe(200);
+    expect((await web.app.harness.snapshot(PublicOrigin, web.app.main.id, context))?.origin).toBe("https://alter.raymor.top");
     expect((await web.read("/api/state")).status).toBe(401);
     await web.login();
     expect((await web.read("/api/state")).status).toBe(200);
   } finally { vi.unstubAllEnvs(); }
+});
+
+it("remembers only authenticated public origins and uses them for Feishu cards after restart", async () => {
+  const web = await setup();
+  const publicState = (cookie = "", host = "alter.raymor.top", proto = "https") =>
+    requestWithHost(web.base + "/api/state", { cookie, host, "X-Forwarded-Proto": proto });
+  const stored = () => web.app.harness.snapshot(PublicOrigin, web.app.main.id, context);
+  expect((await publicState()).status).toBe(401);
+  expect((await stored())?.origin).toBeUndefined();
+  await web.login();
+  expect((await publicState(web.sessionCookie())).status).toBe(200);
+  expect((await stored())?.origin).toBe("https://alter.raymor.top");
+  expect((await publicState(web.sessionCookie(), "localhost:4317")).status).toBe(200);
+  expect((await stored())?.origin).toBe("https://alter.raymor.top");
+  expect((await publicState(web.sessionCookie(), "127.0.0.1:4317")).status).toBe(200);
+  expect((await stored())?.origin).toBe("https://alter.raymor.top");
+  await web.close();
+
+  const reopened = await web.reopen();
+  expect((await reopened.app.harness.snapshot(PublicOrigin, reopened.app.main.id, context))?.origin).toBe("https://alter.raymor.top");
+  const handlers: { current?: FeishuHandlers } = {};
+  const transport = {
+    start: vi.fn(async (value: FeishuHandlers) => { handlers.current = value; }),
+    sendText: vi.fn(async () => undefined), sendMarkdown: vi.fn(async () => undefined),
+    sendCard: vi.fn(async (_chatId: string, _card: object, uuid: string) => "om_" + uuid),
+    updateCard: vi.fn(async () => undefined), react: vi.fn(async () => undefined), close: vi.fn(async () => undefined),
+  } satisfies FeishuTransport;
+  const surface = createFeishuSurface({ dataDir: web.dir, transport });
+  const stop = await surface.start(reopened.app);
+  cleanup.push(stop);
+  const pairing = surface.pairing();
+  if (pairing.paired) throw new Error("Expected a pairing code");
+  await handlers.current!.message({ id: "pair-public-origin", text: pairing.code, chatId: "private", chatType: "p2p",
+    openId: "owner", type: "text", at: Date.now() });
+  await reopened.app.main.commit(async tx => {
+    (await tx.doc(Tasks, reopened.app.main.id)).byId["task-public"] = {
+      worker: 1 as TaskRecord["worker"], conversationId: reopened.app.main.id, context: "fresh", thinking: "low",
+      permission: "restricted", brief: "核对资料", status: "completed", createdAt: Date.now(),
+    };
+    await addNotification(tx, { id: "public-link", kind: "message", level: "now", source: "alter", title: "已核对",
+      status: "unread", at: Date.now(), taskId: "task-public" });
+  }, context);
+  await expect.poll(() => transport.sendCard.mock.calls.length).toBe(1);
+  expect(JSON.stringify(transport.sendCard.mock.calls[0]![1])).toContain("https://alter.raymor.top/app?task=task-public");
 });
 
 it("replays live text on reconnect and interrupts the stream with a new message", async () => {
@@ -173,7 +234,7 @@ it.each([
     const last = messages.at(-1)!;
     if (model === "offline/task") {
       if (!tools?.length) return say(res, '{"inScope":true,"reason":"符合说明"}');
-      if (last.role === "tool") return toolCall(res, "finish", { summary: "sent invitation", refs: [{ kind: "message", ref: "demo" }] });
+      if (last.role === "tool") return toolCall(res, "finish", { headline: "已发出邀请", summary: "sent invitation", refs: [{ kind: "message", ref: "demo" }] });
       return toolCall(res, call.tool, call.arguments);
     }
     if (last.content?.endsWith("\ndelegate")) return toolCall(res, "dispatch_task", { brief: "send greeting", context: "fresh", permission });
@@ -188,7 +249,8 @@ it.each([
   const task = state.tasks[0]!;
   const request = state.pending[0]!;
   expect(task).toEqual({ taskId: expect.any(String), conversationId: expect.any(String), createdAt: expect.any(Number),
-    cwd: expect.any(String), context: "fresh", brief: "send greeting", permission, thinking: "high", status: "running", stage: "needs-you", allow: [], pending: [request] });
+    startedAt: expect.any(Number), source: "user", cwd: expect.any(String), context: "fresh", brief: "send greeting", permission,
+    thinking: "high", status: "running", stage: "needs-you", allow: [], pending: [request] });
   expect(task.createdAt).toBeGreaterThan(0);
   expect(request).toEqual({ id: expect.any(String), taskId: task.taskId, audience,
     capability: call.capability, tool: call.tool, arguments: call.arguments, reason: call.reason,
@@ -202,6 +264,8 @@ it.each([
   await feed.seen(e => e.event === "timeline" && e.data.kind === "report" && e.data.taskId === task.taskId);
   await feed.seen(e => e.event === "ledger" && e.data.some((row: { taskId: string }) => row.taskId === task.taskId));
   const updated = await web.state();
+  expect(updated.tasks[0]).toMatchObject({ headline: "已发出邀请", source: "user" });
+  await feed.seen(e => e.event === "tasks" && e.data.some(task => task.headline === "已发出邀请" && task.source === "user"));
   expect(updated.ledger.filter(row => row.taskId === task.taskId)).toEqual([{ taskId: task.taskId, summary: "sent invitation", refs: [{ kind: "message", ref: "demo" }], at: expect.any(Number) }]);
   expect(updated.timeline.filter(i => i.kind === "tool" && i.tool === "dispatch_task")).toMatchObject([{ taskId: task.taskId, isError: false }]);
   expect(updated.tasks[0]).toMatchObject({ status: "completed", pending: [] });
@@ -432,6 +496,23 @@ it("authenticates start and disconnect, accepting only a live single-use state o
   expect((await web.post(disconnect, {}, "text/plain")).status).toBe(415);
   expect((await web.post(disconnect)).status).toBe(204);
   expect(await (await web.read("/api/feishu")).json()).toEqual({ paired: true, account: { connected: false } });
+});
+
+it("uses forwarded HTTPS for the Feishu OAuth redirect and ignores other forwarded protocols", async () => {
+  const { feishu } = await feishuFixture();
+  const web = await setup(undefined, false, undefined, Date.now, (app, dir) => createPluginManager(app, dir, [{
+    description: feishuDescription,
+    open: () => ({ plugin: { capability: { id: "feishu", actions: [], mainLeasable: false }, tools: [] },
+      status: () => ({ state: "ok" }), ...feishuWeb(undefined, feishu.connector.account, ctx => ctx.origin() + "/api/feishu/oauth/callback") }),
+  }], { ALTER_FEISHU_APP_ID: "cli_fixture", ALTER_FEISHU_APP_SECRET: "fixture-secret" }));
+  await web.login();
+  for (const [proto, expected] of [["https", "https"], ["http", "http"], ["https,http", "http"], ["ftp", "http"], ["HTTPS", "http"]]) {
+    const response = await requestWithHost(web.base + "/api/feishu/oauth/start", {
+      cookie: web.sessionCookie(), host: "alter.raymor.top", "X-Forwarded-Proto": proto!,
+    });
+    expect(response.status).toBe(302);
+    expect(new URL(response.location!).searchParams.get("redirect_uri")).toBe(expected + "://alter.raymor.top/api/feishu/oauth/callback");
+  }
 });
 
 it("requires user approval before sending as a Feishu user after a full task reads messages", async () => {

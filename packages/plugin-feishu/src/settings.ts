@@ -43,7 +43,8 @@ export function feishuInstance(env: NodeJS.ProcessEnv, dir: string, changed: () 
   const dataDir = identityDirectory(dir, identity, legacy ? hash(legacyEnv.ALTER_FEISHU_DOMAIN?.trim() || "feishu", legacy) : identity);
   const connector = createFeishuConnector({ config, dataDir, changed });
   const transport = sdkTransport(config, changed);
-  const surface = createFeishuSurface({ transport, dataDir, changed });
+  const redirectUri = env.ALTER_FEISHU_REDIRECT_URI?.trim();
+  const surface = createFeishuSurface({ transport, dataDir, changed, redirectUri });
   let credentialError: string | undefined = "尚未验证应用凭证。";
   async function status(probe = true): Promise<PluginStatus> {
     if (probe) {
@@ -69,5 +70,5 @@ export function feishuInstance(env: NodeJS.ProcessEnv, dir: string, changed: () 
     return paired && account.connected ? { state: "ok", checks } : { state: "needs-config", detail: account.detail ?? "请完成机器人配对和用户账号授权。", checks };
   }
   return { plugin: connector.plugin, surface, status, ...feishuWeb(surface, connector.account, ctx =>
-    env.ALTER_FEISHU_REDIRECT_URI || ctx.origin() + "/api/feishu/oauth/callback") };
+    redirectUri || ctx.origin() + "/api/feishu/oauth/callback") };
 }

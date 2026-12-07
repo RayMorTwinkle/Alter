@@ -13,7 +13,7 @@ import { Heartbeat, heartbeatKind, userActivity } from "./heartbeat-state.ts";
 import { silentHint, silentTaskHint, wakeNotifications } from "./notifications.ts";
 import { recordUserMessage } from "./memory-inbox.ts";
 import { inputClock } from "./clock.ts";
-import { finishReminder } from "./task-lifecycle.ts";
+import { isFinishReminder } from "./task-lifecycle.ts";
 import { context, InboxDoc, LiveDoc, type TaskId, type ConversationId, type Conversation, type ConversationHandle, type Tx, type JsonObject, type Cursor, type EntryRecord, type InboxState } from "./runtime.ts";
 
 export type TimelineItem = {
@@ -356,7 +356,7 @@ export async function readTranscript(conversation: Conversation): Promise<Transc
         if (msg.role === "system") continue;
         if (msg.role === "user") {
           const text = contentText(msg.content);
-          if (text.endsWith(finishReminder)) continue;
+          if (isFinishReminder(text)) continue;
           items.push({ kind: "user", text: surfaceText(entry, text), at });
         } else if (msg.role === "toolResult") {
           items.push({ kind: "tool_result", tool: msg.toolName, text: contentText(msg.content), at, isError: msg.isError });

@@ -82,6 +82,8 @@ const hant = {
     stages: { "needs-you": "等你處理", failed: "失敗", queued: "排隊中", running: "進行中", done: "已完成", stopped: "已停止" },
     working: "正在做", thinking: "思考", steerPlaceholder: "補充給這個任務，它下一步就能看到…", continuePlaceholder: "在這個會話裡接著說…",
     usedTools: (n: number) => `用了 ${n} 個工具`, toolFailed: "有失敗", call: "調用", result: "結果",
+    tabs: { alter: "Alter 的任務", local: "電腦上的會話" }, search: "搜索標題、資料夾、內容", noMatch: "沒有符合的。", emptyTasks: "Alter 還沒做過任務。",
+    sources: { heartbeat: "巡檢", scheduled: "定時", user: "你派的" }, periods: { today: "今天", yesterday: "昨天", week: "本週", earlier: "更早" },
     dispatched: "派了任務", waitingOnYou: "等你批准", readOnly: "Brain 更新後就能在這裡直接給任務發消息。", outsideRoots: (cwd: string) => `這個會話在允許的資料夾之外，只能查看。要接著聊，先在「電腦」裡把 ${cwd} 加進允許的資料夾。`,
   },
   shell: {
@@ -636,6 +638,8 @@ const hans: Strings = {
     stages: { "needs-you": "等你处理", failed: "失败", queued: "排队中", running: "进行中", done: "已完成", stopped: "已停止" },
     working: "正在做", thinking: "思考", steerPlaceholder: "補充給這个任務，它下一步就能看到…", continuePlaceholder: "在這个會話裡接著說…",
     usedTools: (n: number) => `用了 ${n} 个工具`, toolFailed: "有失败", call: "调用", result: "结果",
+    tabs: { alter: "Alter 的任务", local: "电脑上的会话" }, search: "搜索标题、文件夹、内容", noMatch: "没有符合的。", emptyTasks: "Alter 还没做过任务。",
+    sources: { heartbeat: "巡检", scheduled: "定时", user: "你派的" }, periods: { today: "今天", yesterday: "昨天", week: "本周", earlier: "更早" },
     dispatched: "派了任务", waitingOnYou: "等你批准", readOnly: "Brain 更新后就能在这里直接给任务发消息。", outsideRoots: (cwd: string) => `这个会话在允许的文件夹之外，只能查看。要接着聊，先在「电脑」里把 ${cwd} 加进允许的文件夹。`,
   },
   shell: {

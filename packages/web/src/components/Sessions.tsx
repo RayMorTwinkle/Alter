@@ -1,4 +1,4 @@
-import { ArrowClockwise, ArrowLeft, CaretDown, CaretRight, ChatsCircle, Wrench } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowLeft, CaretDown, CaretRight, ChatsCircle, MagnifyingGlass, Wrench } from "@phosphor-icons/react";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, peek } from "../api.ts";
 import { clock, pretty } from "../format.ts";
@@ -16,16 +16,41 @@ const active = (stage?: TaskStage) => stage === "needs-you" || stage === "runnin
 // Matches the Brain's session keys: the native id is base64url so any harness id survives the URL.
 const base64url = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
-function taskSummary(task: Task, title: string): SessionSummary {
+export type TaskSource = "heartbeat" | "scheduled" | "user";
+const sourceOf = (task: Task): TaskSource => task.source ?? (task.heartbeatAt !== undefined ? "heartbeat" : task.triggerSource === "scheduled" ? "scheduled" : "user");
+
+// Until the Brain sends a headline, the exploration brief's first line is only a timestamp.
+function taskTitle(task: Task) {
+  if (task.headline) return task.headline;
+  const line = firstLine(task.brief);
+  return /^巡检探索 /.test(line) ? "巡检探索" : line;
+}
+
+function taskSummary(task: Task): SessionSummary {
   const native = task.runner && task.nativeSessionId;
   return {
     key: native ? `native:${task.runner!.node}:${task.runner!.harness}:${base64url(task.nativeSessionId!)}` : `task:${task.taskId}`,
     node: task.runner?.node ?? null, harness: task.runner?.harness ?? "brain", sessionId: task.nativeSessionId,
-    title, cwd: task.cwd, updatedAt: task.endedAt ?? task.createdAt, taskId: task.taskId, stage: stageOf(task),
-    pending: task.pending.filter(p => p.audience === "user").length,
+    title: taskTitle(task), cwd: task.cwd, updatedAt: task.endedAt ?? task.createdAt, taskId: task.taskId, stage: stageOf(task),
+    pending: task.pending.filter(p => p.audience === "user").length, source: sourceOf(task),
   };
 }
 const firstLine = (text: string) => text.replace(/[#*`>]/g, "").split("\n").find(line => line.trim())?.trim() ?? "";
+
+type Tab = "alter" | "local";
+type Period = "today" | "yesterday" | "week" | "earlier";
+function periodOf(at: number, now = new Date()): Period {
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (at >= day) return "today";
+  if (at >= day - 86_400_000) return "yesterday";
+  if (at >= day - 6 * 86_400_000) return "week";
+  return "earlier";
+}
+const periods: Period[] = ["today", "yesterday", "week", "earlier"];
+
+function readTab(): Tab {
+  try { return localStorage.getItem("alter.tasks.tab") === "local" ? "local" : "alter"; } catch { return "alter"; }
+}
 
 export function TasksPage({ tasks, pending, focus, onAnswer }: {
   tasks: Task[]; pending: PermissionRequest[]; focus: SessionFocus | null;
@@ -39,6 +64,12 @@ export function TasksPage({ tasks, pending, focus, onAnswer }: {
   const [refreshing, setRefreshing] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [wanted, setWanted] = useState<string | null>(null);
+  const [tab, setTabState] = useState<Tab>(readTab);
+  const [query, setQuery] = useState("");
+  const setTab = (next: Tab) => {
+    setTabState(next);
+    try { localStorage.setItem("alter.tasks.tab", next); } catch { /* The tab is only a convenience. */ }
+  };
 
   const load = (refresh = false) => {
     setRefreshing(refresh);
@@ -51,37 +82,49 @@ export function TasksPage({ tasks, pending, focus, onAnswer }: {
     return () => clearInterval(timer);
   }, []);
 
-  // The live task list is fresher than the overview, which the Brain caches; it overrides stages and adds new tasks.
-  const groups = useMemo(() => {
+  // Alter's own tasks come from the live list, which is fresher than the cached overview; the overview adds older ones.
+  // Everything else in the overview is a session the user started on a computer.
+  const { alterTasks, computers } = useMemo(() => {
     const live = new Map(tasks.map(task => [task.taskId, task]));
-    const seen = new Set<string>();
+    const byTask = new Map<string, SessionSummary>(tasks.map(task => [task.taskId, taskSummary(task)]));
     const computers = (overview?.computers ?? []).map(computer => ({
       ...computer,
       // The Brain falls back to the bare id for a computer that was removed.
       name: computer.node ? names[computer.node] ?? (computer.name === computer.node ? t.nodes.removedComputer : computer.name) : computer.name,
-      harnesses: computer.harnesses.map(h => ({ ...h, sessions: h.sessions.map(session => {
-        const task = session.taskId ? live.get(session.taskId) : undefined;
-        if (session.taskId) seen.add(session.taskId);
-        return task ? { ...session, stage: stageOf(task), pending: task.pending.filter(p => p.audience === "user").length } : session;
+      harnesses: computer.harnesses.map(h => ({ ...h, sessions: h.sessions.filter(session => {
+        if (!session.taskId) return true;
+        const task = live.get(session.taskId);
+        // The overview knows the native session key and cwd; the live task knows the stage and title.
+        byTask.set(session.taskId, task ? { ...session, ...taskSummary(task), key: session.key, cwd: session.cwd ?? task.cwd }
+          : { ...session, title: session.headline ?? session.title });
+        return false;
       }) })),
-    }));
-    for (const task of tasks) {
-      if (seen.has(task.taskId) || (!active(stageOf(task)) && overview)) continue;
-      const node = task.runner?.node ?? null;
-      const harness = task.runner?.harness ?? "brain";
-      let computer = computers.find(c => c.node === node);
-      if (!computer) computers.push(computer = { node, name: node ? names[node] ?? t.nodes.removedComputer : "Brain", online: true, harnesses: [] });
-      let group = computer.harnesses.find(h => h.harness === harness);
-      if (!group) computer.harnesses.push(group = { harness, available: true, sessions: [] });
-      group.sessions.unshift(taskSummary(task, firstLine(task.brief)));
-    }
-    // Agents that are not installed and computers with nothing to show only add noise.
-    return computers
+    }))
+      // Agents that are not installed and computers with nothing to show only add noise.
       .map(c => ({ ...c, harnesses: c.harnesses.filter(h => h.sessions.length > 0 || (h.available && h.error)) }))
       .filter(c => c.harnesses.length > 0);
+    return { alterTasks: [...byTask.values()].sort((a, b) => b.updatedAt - a.updatedAt), computers };
   }, [overview, tasks, names]);
-  const all = groups.flatMap(c => c.harnesses.flatMap(h => h.sessions));
-  const current = all.filter(x => active(x.stage)).sort((a, b) => stageRank[a.stage!] - stageRank[b.stage!] || b.updatedAt - a.updatedAt);
+
+  const harnessName = (h: string) => h === "brain" ? s.brainTasks : t.nodes.harnessNames[h] ?? h;
+  const computerName = (node: string | null) => node ? names[node] ?? t.nodes.removedComputer : "Brain";
+  const place = (x: SessionSummary) => `${harnessName(x.harness)} @ ${computerName(x.node)}`;
+  // Brain-only tasks have no place worth naming; coding tasks say which agent on which computer.
+  const taskMeta = (x: SessionSummary) => [x.source && s.sources[x.source], x.harness === "brain" ? undefined : place(x)].filter(Boolean).join(" · ");
+
+  const needle = query.trim().toLowerCase();
+  const briefs = useMemo(() => new Map(tasks.map(task => [task.taskId, task.brief.toLowerCase()])), [tasks]);
+  const matches = (x: SessionSummary) => !needle || [x.title, x.cwd, x.taskId && briefs.get(x.taskId), place(x)]
+    .some(text => text?.toLowerCase().includes(needle));
+
+  const shownTasks = alterTasks.filter(matches);
+  const current = shownTasks.filter(x => active(x.stage)).sort((a, b) => stageRank[a.stage!] - stageRank[b.stage!] || b.updatedAt - a.updatedAt);
+  const now = new Date();
+  const byPeriod = periods.map(period => ({ period, items: shownTasks.filter(x => !active(x.stage) && periodOf(x.updatedAt, now) === period) }))
+    .filter(group => group.items.length > 0);
+  const shownComputers = computers.map(c => ({ ...c, harnesses: c.harnesses.map(h => ({ ...h, sessions: h.sessions.filter(matches) }))
+    .filter(h => h.sessions.length > 0 || (!needle && h.error)) })).filter(c => c.harnesses.length > 0);
+  const all = [...alterTasks, ...computers.flatMap(c => c.harnesses.flatMap(h => h.sessions))];
 
   // Opening a task from elsewhere names its task id; the overview may not list it yet, so retry as data arrives.
   useEffect(() => { if (focus) setWanted(focus.key ?? `task:${focus.taskId}`); }, [focus]);
@@ -89,16 +132,17 @@ export function TasksPage({ tasks, pending, focus, onAnswer }: {
     if (!wanted) return;
     const id = wanted.startsWith("task:") ? wanted.slice(5) : undefined;
     const hit = all.find(x => x.key === wanted || (id && x.taskId === id));
-    if (hit || id) { setSelected(hit?.key ?? wanted); setWanted(null); }
+    if (hit || id) {
+      setSelected(hit?.key ?? wanted);
+      setWanted(null);
+      if (hit?.taskId || id) setTab("alter");
+    }
   }, [wanted, all]);
   const session = all.find(x => x.key === selected) ??
     (selected?.startsWith("task:") ? (() => {
       const task = tasks.find(x => x.taskId === selected.slice(5));
-      return task && taskSummary(task, firstLine(task.brief));
+      return task && taskSummary(task);
     })() : undefined);
-
-  const harnessName = (h: string) => h === "brain" ? s.brainTasks : t.nodes.harnessNames[h] ?? h;
-  const place = (x: SessionSummary) => `${harnessName(x.harness)} @ ${x.node ? names[x.node] ?? t.nodes.removedComputer : "Brain"}`;
 
   return (
     <section className={`sessions-page${session ? " has-session" : ""}`}>
@@ -109,24 +153,46 @@ export function TasksPage({ tasks, pending, focus, onAnswer }: {
             <ArrowClockwise className={refreshing ? "spin" : ""} />
           </button>
         </header>
+        <div className="session-tools">
+          <div className="seg" role="tablist">
+            <button role="tab" aria-selected={tab === "alter"} className={tab === "alter" ? "active" : ""} onClick={() => setTab("alter")}>
+              {s.tabs.alter}{current.length > 0 && <small>{current.length}</small>}
+            </button>
+            <button role="tab" aria-selected={tab === "local"} className={tab === "local" ? "active" : ""} onClick={() => setTab("local")}>
+              {s.tabs.local}
+            </button>
+          </div>
+          <label className="session-search">
+            <MagnifyingGlass />
+            <input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder={s.search} aria-label={s.search} />
+          </label>
+        </div>
         <div className="session-list-body">
           {unavailable && !overview && <p className="session-note">{s.olderBrain}</p>}
-          {current.length > 0 && (
-            <section className="session-group">
-              <h2>{s.current}<small>{current.length}</small></h2>
-              <ul>{current.map(x => <SessionRow key={x.key} session={x} meta={place(x)} selected={x.key === selected} onSelect={setSelected} />)}</ul>
-            </section>
-          )}
-          {groups.map(computer => (
-            <section key={computer.node ?? "brain"} className="session-group">
-              <h2><i className={`list-dot${computer.online ? "" : " off"}`} />{computer.name}{!computer.online && <small>{t.nodes.offline}</small>}</h2>
-              {computer.harnesses.map(h => (
-                <HarnessGroup key={h.harness} name={harnessName(h.harness)} error={h.error}
-                  sessions={h.sessions.filter(x => !active(x.stage))} selected={selected} onSelect={setSelected} />
-              ))}
-            </section>
-          ))}
-          {!all.length && overview && <p className="session-note">{s.empty}</p>}
+          {tab === "alter" ? <>
+            {current.length > 0 && (
+              <section className="session-group">
+                <h2>{s.current}<small>{current.length}</small></h2>
+                <ul>{current.map(x => <SessionRow key={x.key} session={x} meta={taskMeta(x)} selected={x.key === selected} onSelect={setSelected} />)}</ul>
+              </section>
+            )}
+            {byPeriod.map(({ period, items }) => (
+              <PeriodGroup key={period} title={s.periods[period]} sessions={items} meta={taskMeta}
+                selected={selected} onSelect={setSelected} />
+            ))}
+            {!shownTasks.length && <p className="session-note">{needle ? s.noMatch : s.emptyTasks}</p>}
+          </> : <>
+            {shownComputers.map(computer => (
+              <section key={computer.node ?? "brain"} className="session-group">
+                <h2><i className={`list-dot${computer.online ? "" : " off"}`} />{computer.name}{!computer.online && <small>{t.nodes.offline}</small>}</h2>
+                {computer.harnesses.map(h => (
+                  <HarnessGroup key={h.harness} name={harnessName(h.harness)} error={h.error}
+                    sessions={h.sessions} selected={selected} onSelect={setSelected} />
+                ))}
+              </section>
+            ))}
+            {!shownComputers.length && overview && <p className="session-note">{needle ? s.noMatch : s.empty}</p>}
+          </>}
         </div>
       </aside>
       <div className="session-pane">
@@ -137,6 +203,22 @@ export function TasksPage({ tasks, pending, focus, onAnswer }: {
               onAnswer={onAnswer} onBack={() => setSelected(null)} onSent={() => void load()} />
           : <div className="session-placeholder"><ChatsCircle /><p>{s.pick}</p></div>}
       </div>
+    </section>
+  );
+}
+
+// Older days fold behind a count so today's work stays in view.
+function PeriodGroup({ title, sessions, meta, selected, onSelect }: {
+  title: string; sessions: SessionSummary[]; meta: (x: SessionSummary) => string; selected: string | null; onSelect: (key: string) => void;
+}) {
+  const s = useT().sessions;
+  const [all, setAll] = useState(false);
+  const shown = all ? sessions : sessions.slice(0, 8);
+  return (
+    <section className="session-group">
+      <h2>{title}<small>{sessions.length}</small></h2>
+      <ul>{shown.map(x => <SessionRow key={x.key} session={x} meta={meta(x)} selected={x.key === selected} onSelect={onSelect} />)}</ul>
+      {sessions.length > shown.length && <button className="text-btn more" onClick={() => setAll(true)}>{s.more(sessions.length - shown.length)}</button>}
     </section>
   );
 }
@@ -176,7 +258,7 @@ function SessionRow({ session, meta, selected, onSelect }: {
         <span className="session-title">{session.title || s.untitled}</span>
         <span className="session-meta">
           {stage && stage !== "done" && <b className={`stage-text stage-${stage}`}>{s.stages[stage]}</b>}
-          {meta ?? folder}
+          <span className="session-place">{meta ?? folder}</span>
           <time>{clock(session.updatedAt)}</time>
         </span>
       </button>

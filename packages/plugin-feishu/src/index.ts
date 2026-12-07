@@ -1,7 +1,7 @@
 import { randomInt } from "node:crypto";
-import { AttachmentTooLarge, Events, Notifications, TaskIdentity, context, observeSurface, submitMessage, updateNotification, type AlterApp, type AlterSurface, type Attachment, type FileDelivery, type Notification } from "@alter/core";
+import { AttachmentTooLarge, Events, Notifications, PublicOrigin, TaskIdentity, context, notificationContext, observeSurface, submitMessage, updateNotification, type AlterApp, type AlterSurface, type Attachment, type FileDelivery, type Notification } from "@alter/core";
 import { approvalCards, cardUuid, notificationCard } from "./cards.ts";
-import type { FeishuConfig } from "./config.ts";
+import { alterOriginFromRedirect, type FeishuConfig } from "./config.ts";
 import { receiveResource } from "./download.ts";
 import { findMessage, rememberMessage } from "./message-receipts.ts";
 import { openState } from "./state.ts";
@@ -12,12 +12,13 @@ export type { FeishuAccount } from "./account.ts";
 export { feishuConfigFromEnv, type FeishuConfig } from "./config.ts";
 export type { FeishuHandlers, FeishuMessage, FeishuTransport } from "./transport.ts";
 export type FeishuPairing = { paired: true } | { paired: false; code: string; expiresAt: number };
-type Options = { dataDir: string; now?: () => number; changed?: () => void } & ({ transport: FeishuTransport } | { config: FeishuConfig });
+type Options = { dataDir: string; now?: () => number; changed?: () => void; redirectUri?: string } & ({ transport: FeishuTransport } | { config: FeishuConfig });
 const lifetime = 10 * 60_000;
 
 export function createFeishuSurface(options: Options): AlterSurface & { pairing(): FeishuPairing; isPaired(): boolean } {
   const store = openState(options.dataDir);
   const now = options.now ?? Date.now;
+  const alterOrigin = alterOriginFromRedirect(options.redirectUri);
   const attempts = new Map<string, number>();
   let challenge: { code: string; expiresAt: number } | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -35,6 +36,7 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
     return { paired: false, ...challenge };
   }
   async function start(app: AlterApp) {
+    const cardOrigin = async () => alterOrigin ?? alterOriginFromRedirect((await app.harness.snapshot(PublicOrigin, app.main.id, context))?.origin);
     // A crash after committing an event can precede the receipt file's rename.
     const recorded = new Set((await app.harness.snapshot(Events, app.main.id, context))?.entries
       .filter(event => event.source === "feishu" && event.kind === "message").map(event => event.ref));
@@ -119,21 +121,23 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
         if ((item.channel !== undefined && item.channel !== "feishu") || item.source === "feedback" || item.kind === "event" || item.level !== "now" || item.status !== "unread" || item.pushedAt !== undefined || queued.has(item.id) || store.value.notifications?.includes(item.id)) continue;
         queued.add(item.id);
         outbox = outbox.then(async () => {
+          const details = await notificationContext(app.main, item);
+          const origin = details ? await cardOrigin() : alterOrigin;
           // Reserve before sending: a crash after Feishu accepts the message must never replay it.
           if (!store.claimNotification(item.id)) return;
           const reference = { chatId, notificationId: item.id, ...(item.taskId && { taskId: item.taskId }) };
           let messageId: string;
           let compact = false;
-          try { messageId = await transport.sendCard(chatId, notificationCard(item), cardUuid(chatId, item.id)); }
+          try { messageId = await transport.sendCard(chatId, notificationCard(item, false, details, origin, app.timeZone), cardUuid(chatId, item.id)); }
           catch {
             const plainId = item.kind === "message" ? await transport.sendMarkdown(chatId, item.body ?? item.title)
               : await transport.sendText(chatId, [item.title, item.body].filter(Boolean).join("\n"));
             if (plainId) await app.main.commit(tx => rememberMessage(tx, plainId, reference), context);
             messageId = "";
-            if (item.askFeedback || item.feedback) {
+            if (item.askFeedback || item.feedback || details) {
               compact = true;
-              try { messageId = await transport.sendCard(chatId, notificationCard(item, true), cardUuid(chatId, item.id + "/feedback")); }
-              catch (error) { console.warn("Alter Feishu notification feedback card failed:", error instanceof Error ? error.message : "unknown error"); }
+              try { messageId = await transport.sendCard(chatId, notificationCard(item, true, details, origin, app.timeZone), cardUuid(chatId, item.id + "/feedback")); }
+              catch (error) { console.warn("Alter Feishu compact notification card failed:", error instanceof Error ? error.message : "unknown error"); }
             }
           }
           if (messageId) await app.main.commit(tx => rememberMessage(tx, messageId,
@@ -157,7 +161,10 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
       const notices = await app.harness.snapshot(Notifications, app.main.id, context);
       const item = notices?.entries.find(n => n.id === notificationId);
       if (item) {
-        try { await transport.updateCard(messageId, notificationCard(item, receipt.feedbackCard === "compact")); }
+        try {
+          const details = await notificationContext(app.main, item);
+          await transport.updateCard(messageId, notificationCard(item, receipt.feedbackCard === "compact", details, details ? await cardOrigin() : alterOrigin, app.timeZone));
+        }
         catch (error) {
           console.warn("Alter Feishu notification card update failed:", error instanceof Error ? error.message : "unknown error");
           return { toast: { type: "info", content: "反馈已记录，卡片更新失败，可再点一次" } };

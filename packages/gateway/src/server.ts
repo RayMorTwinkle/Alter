@@ -28,8 +28,7 @@ function clientIp(req: IncomingMessage) {
 }
 
 function externalOrigin(req: IncomingMessage) {
-  const direct = requestOrigin(req);
-  const url = URL.parse(req.headers["x-forwarded-proto"] === "https" ? direct.replace(/^http:/, "https:") : direct);
+  const url = URL.parse(requestOrigin(req));
   if (!url) throw new HttpError(400, "Invalid server origin");
   return url.origin;
 }

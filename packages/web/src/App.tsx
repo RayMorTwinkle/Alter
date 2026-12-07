@@ -93,8 +93,11 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
   const [side, setSide] = useState<Exclude<Tab, "chat">>("tasks");
   const [sideOpen, setSideOpen] = useState(() => { try { return localStorage.getItem("alter.side") !== "closed"; } catch { return true; } });
   const [navOpen, setNavOpen] = useState(false);
-  const [focus, setFocus] = useState<SessionFocus | null>(null);
-  const [view, setView] = useState<View>("chat");
+  // Links from Feishu cards open a task directly: /app?task=<id>.
+  const [linked] = useState(() => new URLSearchParams(location.search).get("task"));
+  const [focus, setFocus] = useState<SessionFocus | null>(() => linked ? { taskId: linked, at: Date.now() } : null);
+  const [view, setView] = useState<View>(linked ? "tasks" : "chat");
+  useEffect(() => { if (linked) history.replaceState(null, "", location.pathname); }, [linked]);
   const [section, setSection] = useState<SettingsSection>("models");
   useEffect(() => desktop?.onNavigate?.(next => setView(next === "local" || next === "nodes" ? "computers" : next)), []);
   useEffect(() => { try { localStorage.setItem("alter.side", sideOpen ? "open" : "closed"); } catch { /* storage unavailable */ } }, [sideOpen]);

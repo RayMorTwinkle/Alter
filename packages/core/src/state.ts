@@ -9,6 +9,7 @@ export type Permission = "restricted" | "auto" | "full";
 export type TaskRecord = {
   conversationId: ConversationId;
   brief: string;
+  headline?: string;
   worker: TaskId;
   heartbeatReview?: TaskId;
   lastEntry?: EntryId;
@@ -17,6 +18,7 @@ export type TaskRecord = {
   messages?: { at: number; text: string }[];
   context: "fork" | "fresh";
   createdAt: number;
+  startedAt?: number;
   endedAt?: number;
   wakeId?: string;
   originSilent?: true;
@@ -34,6 +36,13 @@ export type TaskRecord = {
   heartbeatAt?: number; heartbeatId?: string;
   goal?: { text: string; timeZone: string };
 };
+
+export type TaskSource = "heartbeat" | "scheduled" | "user";
+
+export function taskSource(task: Pick<TaskRecord, "heartbeatId" | "heartbeatAt" | "triggerSource">): TaskSource {
+  if (task.heartbeatId !== undefined || task.heartbeatAt !== undefined) return "heartbeat";
+  return task.triggerSource ?? "user";
+}
 
 export type TaskStage = "needs-you" | "failed" | "queued" | "running" | "done" | "stopped";
 

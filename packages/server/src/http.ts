@@ -34,7 +34,7 @@ export async function body(req: IncomingMessage, optional = false): Promise<Reco
 }
 
 export function requestOrigin(req: IncomingMessage) {
-  const protocol = "encrypted" in req.socket && req.socket.encrypted ? "https" : "http";
+  const protocol = ("encrypted" in req.socket && req.socket.encrypted) || req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
   const host = req.headers.host;
   if (!host || !/^(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::\d{1,5})?$/.test(host)) throw new HttpError(400, "Invalid Host");
   return protocol + "://" + host;

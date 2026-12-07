@@ -3,7 +3,7 @@ import { FeedbackOutcomes, interacted, triageScope } from "./feedback-settings.t
 import { defineDocFamily } from "@earendil-works/pi-durable";
 import { arr, obj, opt, str } from "@earendil-works/pi-schema";
 import { contentText } from "@earendil-works/pi-ai";
-import { Tasks } from "./state.ts";
+import { Tasks, taskSource, type TaskRecord } from "./state.ts";
 import { rateRun, recordHeartbeatReply, Runs } from "./heartbeat-runs.ts";
 import { activeWake, Wakes } from "./wake.ts";
 import { acknowledgeReport } from "./report-state.ts";
@@ -17,6 +17,39 @@ export type Notification = {
   pushedAt?: number; taskId?: string; heartbeatAt?: number; heartbeatId?: string; askFeedback?: true;
 };
 export const Notifications = conversationDoc<{ entries: Notification[] }>("notifications", () => ({ entries: [] }));
+
+export async function notificationContext(main: Conversation, item: Pick<Notification, "taskId" | "heartbeatId" | "heartbeatAt">) {
+  if (!item.taskId && !item.heartbeatId) return;
+  return main.commit(async tx => {
+    const { byId } = await tx.doc(Tasks, main.id);
+    const task = item.taskId && Object.hasOwn(byId, item.taskId) ? byId[item.taskId] : undefined;
+    const heartbeatId = item.heartbeatId ?? task?.heartbeatId;
+    const run = heartbeatId ? (await tx.doc(Runs, heartbeatId, null)).run : undefined;
+    const heartbeatAt = run?.at ?? item.heartbeatAt ?? task?.heartbeatAt;
+    const explorationTaskId = run?.explorationTaskId;
+    const taskDetails = (id: string, task: TaskRecord) => ({
+      brief: Array.from(task.brief.trim().split(/\r?\n/, 1)[0]!).slice(0, 160).join("") || id,
+      status: task.status, source: taskSource(task), startedAt: task.startedAt ?? (task.runner ? undefined : task.createdAt),
+      endedAt: task.endedAt,
+    });
+    const followups = !item.taskId && heartbeatId ? Object.entries(byId)
+      .filter(([id, record]) => id !== explorationTaskId && record.heartbeatId === heartbeatId) : [];
+    const exploration = explorationTaskId ? byId[explorationTaskId] : undefined;
+    return {
+      taskId: item.taskId ?? explorationTaskId,
+      task: item.taskId && task ? taskDetails(item.taskId, task) : undefined,
+      inspection: heartbeatId || heartbeatAt !== undefined ? {
+        at: heartbeatAt, counts: run?.counts && { ...run.counts },
+        conclusion: run?.conclusion && Array.from(run.conclusion.trim()).slice(0, 300).join(""),
+        followups: followups.slice(0, 5).map(([id, record]) => taskDetails(id, record)),
+        otherFollowups: Math.max(0, followups.length - 5),
+        exploration: explorationTaskId && exploration ? taskDetails(explorationTaskId, exploration) : undefined,
+      } : undefined,
+    };
+  }, context);
+}
+
+export type NotificationContext = NonNullable<Awaited<ReturnType<typeof notificationContext>>>;
 
 const DigestDay = conversationDoc<{ day?: number; sent?: true; overflow: Notification[] }>("digest-day", () => ({ overflow: [] }));
 
@@ -147,9 +180,12 @@ export async function deliverReply(tx: Tx, first: EntryId, answer: EntryId, at: 
   const channel = input?.kind === "alter.user-input" ? origin?.source : undefined;
   const reportTask = input?.kind === "alter.task-report" && typeof origin?.taskId === "string"
     ? (await tx.doc(Tasks, root)).byId[origin.taskId] : undefined;
+  const reportHeartbeatId = input?.kind === "alter.task-report" && typeof origin?.heartbeatId === "string"
+    ? origin.heartbeatId : reportTask?.heartbeatId;
   const heartbeat = input?.kind === "alter.heartbeat" && typeof origin?.id === "string" && typeof origin.at === "number"
     ? { heartbeatId: origin.id, heartbeatAt: origin.at }
-    : reportTask?.heartbeatId ? { heartbeatId: reportTask.heartbeatId, heartbeatAt: reportTask.heartbeatAt } : undefined;
+    : reportHeartbeatId ? { heartbeatId: reportHeartbeatId,
+      heartbeatAt: typeof origin?.heartbeatAt === "number" ? origin.heartbeatAt : reportTask?.heartbeatAt } : undefined;
   const title = Array.from(text.split(/\r?\n/, 1)[0]!).slice(0, 60).join("");
   const taskId = channel !== undefined && channel !== "feishu" ? undefined : await replyTask(tx, first, answer);
   await addNotification(tx, { id: `message-answer-${answer}`, at, kind: "message", level: "now", title, body: text,

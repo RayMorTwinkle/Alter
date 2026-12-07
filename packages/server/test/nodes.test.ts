@@ -594,7 +594,7 @@ it("lists native sessions alongside live Alter tasks and caches each harness ind
     { node: web.created.id, name: device.name, online: true, harnesses: [
       { harness: "codex", available: true, sessions: [
         { key: expect.stringMatching(/^[\w:-]+$/), node: web.created.id, harness: "codex", sessionId: "native/id 中文",
-          title: "原生標題", cwd: "/work", inRoots: true, updatedAt: expect.any(Number), taskId, stage: "needs-you", pending: 1 },
+          title: "原生標題", cwd: "/work", inRoots: true, updatedAt: expect.any(Number), taskId, stage: "needs-you", pending: 1, source: "user" },
         { key: expect.any(String), node: web.created.id, harness: "codex", sessionId: "external",
           title: "TUI 任務", cwd: "/elsewhere", inRoots: false, updatedAt: expect.any(Number) },
       ] },
@@ -623,10 +623,11 @@ it("lists native sessions alongside live Alter tasks and caches each harness ind
   await web.call("task_stop", { taskId });
   await node.take("task.stop");
   node.send({ type: "task.end", taskId, seq: 3, at: Date.now(), status: "interrupted", reportSource: "failure",
-    report: { summary: "用户停止任务\n部分輸出", refs: [] } });
+    report: { summary: "# 执行报告\n**结果**\n已整理部分輸出。\n后续内容", refs: [] } });
   await node.take("ack");
   const stopped = await (await web.read("/api/sessions")).json();
-  expect(stopped.computers[0].harnesses[0].sessions.find((row: { taskId?: string }) => row.taskId === taskId)).toMatchObject({ stage: "stopped" });
+  expect(stopped.computers[0].harnesses[0].sessions.find((row: { taskId?: string }) => row.taskId === taskId))
+    .toMatchObject({ stage: "stopped", source: "user", headline: "已整理部分輸出", title: "已整理部分輸出" });
 });
 
 it("reads native history with an exclusive cursor and explains old nodes and read failures", async () => {

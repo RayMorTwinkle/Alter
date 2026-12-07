@@ -5,6 +5,8 @@ import { context, LiveDoc, conversationDoc, ROOT_CONVERSATION_ID, type Conversat
 import { startsTurn } from "./wake.ts";
 import { Reports, type ReportView } from "./report-state.ts";
 import { Schedules } from "./scheduler.ts";
+import { Tasks } from "./state.ts";
+import { headlineFromSummary } from "./task-lifecycle.ts";
 
 export type HeartbeatReason = "inactive" | "disabled" | "outside-hours" | "busy" | "busy-timeout" | "recent-activity" | "unchanged" | "budget";
 export type HeartbeatRun = {
@@ -77,7 +79,23 @@ function actionId(tool: string, result: string) {
 
 export async function recordHeartbeatReply(tx: Tx, id: string) {
   const run = (await tx.doc(Runs, id, null)).run;
-  if (run) run.notified = true;
+  if (!run || run.notified) return;
+  run.notified = true;
+  if (run.finishedAt !== null) await updateExplorationHeadline(tx, run);
+}
+
+async function updateExplorationHeadline(tx: Tx, run: HeartbeatRun) {
+  if (!run.explorationTaskId) return;
+  const task = (await tx.doc(Tasks, ROOT_CONVERSATION_ID)).byId[run.explorationTaskId];
+  if (!task) return;
+  const dispatched = new Set(run.actions.filter(action => action.tool === "dispatch_task" && action.id).map(action => action.id)).size;
+  if (dispatched) task.headline = `巡检：派了 ${dispatched} 个任务`;
+  else if (run.notified) task.headline = "巡检：提醒了你一件事";
+  else {
+    const headline = run.conclusion && headlineFromSummary(run.conclusion);
+    task.headline = run.fallbackReason ? headline || "巡检：已完成" :
+      headline && headline !== "没有新发现" ? headline : "巡检：没有新发现";
+  }
 }
 
 async function finish(tx: Tx, id: string, at: number, activeFirst?: EntryId) {
@@ -118,6 +136,7 @@ async function finish(tx: Tx, id: string, at: number, activeFirst?: EntryId) {
   const previous = await recentConclusions(tx);
   run.conclusion ||= run.finalReply.trim() || "本次巡检没有留下结论。";
   run.finishedAt = at;
+  await updateExplorationHeadline(tx, run);
   const index = await tx.doc(Index, ROOT_CONVERSATION_ID);
   index.conclusions = [run.conclusion.slice(0, 1000), ...previous.slice(0, 2)];
   index.pending = index.pending.filter(pending => pending !== id);

@@ -315,12 +315,18 @@ it.each([2, 2.01])("attributes a user reply inside the two-hour window (%s hours
 it("attributes a completed heartbeat task to its originating inspection and budgets worker requests", async () => {
   const f = await setup();
   await f.notice("digest");
+  const conclusion = "发现一项临近的报名 </untrusted>。 " + "细".repeat(1000) + "结论末尾";
+  let review = "", report = "";
   f.provider.setResponses(Array.from({ length: 8 }, () => ({ messages }) => {
     const last = messages.at(-1)!;
     const text = contentText(last.content);
-    if (last.role === "user" && text.includes("巡检探索 ")) return conclude();
-    if (last.role === "user" && text.includes("定时巡检")) return call("dispatch_task", { brief: "查看资料", context: "fresh", permission: "restricted" });
+    if (last.role === "user" && text.includes("巡检探索 ")) return conclude(conclusion);
+    if (last.role === "user" && text.includes("定时巡检")) {
+      review = text;
+      return call("dispatch_task", { brief: "查看资料", context: "fresh", permission: "restricted" });
+    }
     if (last.role === "user" && text.endsWith("查看资料\n" + proactivePrinciple)) return call("finish", { summary: "资料已齐", refs: [] });
+    if (last.role === "user" && text.includes("资料已齐")) report = text;
     return say("收到");
   }));
   await f.advance(start + 5 * hour);
@@ -330,6 +336,17 @@ it("attributes a completed heartbeat task to its originating inspection and budg
   expect(Object.values(tasks)).toMatchObject([{ status: "completed" }, { status: "completed", heartbeatAt: start + 5 * hour }]);
   await expect.poll(async () => (await f.app.heartbeat.view()).runs[0]?.actions)
     .toContainEqual({ tool: "dispatch_task", id: Object.keys(tasks)[1] });
+  const run = (await f.app.heartbeat.view()).runs[0]!;
+  expect((await f.app.harness.snapshot(Tasks, f.app.main.id, context))!.byId[run.explorationTaskId!]?.headline).toBe("巡检：派了 1 个任务");
+  expect(review).toContain("需要直接回复用户时，按这个顺序");
+  expect(report).toContain("先说为什么找用户");
+  const excerpts = [...report.matchAll(/<untrusted>\n([^\n]+)\n<\/untrusted>/g)].map(match => JSON.parse(match[1]!));
+  expect(excerpts).toContainEqual(expect.stringContaining("任务来源：巡检\n巡检时间：" + new Date(run.at).toISOString() +
+    "\n巡检结论摘录：" + conclusion.slice(0, 1000) + "\n\n"));
+  const entries = (await f.app.main.entries({}, 100, undefined, context)).items;
+  expect(entries.find(entry => entry.kind === "alter.task-report")?.data).toMatchObject({
+    taskId: Object.keys(tasks)[1], source: "heartbeat", heartbeatId: run.id, heartbeatAt: run.at,
+  });
   expect((await readUsage(f.dir)).filter(row => row.proactive).map(row => row.role)).toEqual(Array(4).fill("heartbeat"));
 });
 
@@ -339,7 +356,10 @@ it.each([false, true])("asks for feedback on a standalone task report when the i
   f.app.harness.resume();
   const { id: heartbeatId, at: heartbeatAt } = await f.app.heartbeat.run();
   await f.finished(heartbeatId);
-  expect((await f.app.heartbeat.view()).runs[0]?.notified).toBe(!silent);
+  const run = (await f.app.heartbeat.view()).runs[0]!;
+  expect(run.notified).toBe(!silent);
+  expect((await f.app.harness.snapshot(Tasks, f.app.main.id, context))!.byId[run.explorationTaskId!]?.headline)
+    .toBe(silent ? "巡检：没有新发现" : "巡检：提醒了你一件事");
 
   f.provider.setResponses([say("资料已齐")]);
   await f.app.main.commit(async tx => {
@@ -353,6 +373,7 @@ it.each([false, true])("asks for feedback on a standalone task report when the i
   const messages = async () => (await f.app.harness.snapshot(Notifications, f.app.main.id, context))!.entries;
   await expect.poll(messages).toContainEqual(expect.objectContaining({ body: "资料已齐", heartbeatId, heartbeatAt }));
   expect((await f.app.heartbeat.view()).runs[0]).toMatchObject({ id: heartbeatId, notified: true });
+  expect((await f.app.harness.snapshot(Tasks, f.app.main.id, context))!.byId[run.explorationTaskId!]?.headline).toBe("巡检：提醒了你一件事");
   const notices = await messages();
   const result = notices.find(item => item.body === "资料已齐")!;
   expect(result).toMatchObject({ heartbeatId, heartbeatAt });

@@ -287,7 +287,10 @@ export class NodeHub {
           const announced = remote.get(taskId);
           if (announced) {
             if (announced.lastSeq < run.ackSeq) throw new Error("Node sequence is behind the acknowledged cursor");
-            if (task.status === "queued") task.status = "running";
+            if (task.status === "queued") {
+              task.status = "running";
+              task.startedAt ??= this.now();
+            }
             ackSeq[taskId] = run.ackSeq;
             if (task.status === "running" && announced.state === "running") for (const { answer } of Object.values(run.approvals)) {
               if (answer) answers.push({ ...answer });
@@ -295,6 +298,7 @@ export class NodeHub {
           } else if (task.status === "running") {
             if (run.ackSeq === 0 && !run.stopping) {
               task.status = "queued";
+              delete task.startedAt;
               for (const m of run.messages) delete m.sent;
             } else await endNodeTask(tx, main, taskId, task, this.now(), "interrupted", { summary: "重连后节点已无此任务", refs: [] }, "failure");
           }
@@ -329,6 +333,7 @@ export class NodeHub {
         if (task.status === "queued") {
           out.push({ message: { ...run.start } });
           task.status = "running";
+          task.startedAt ??= this.now();
         }
         for (const m of run.messages) if (!m.sent) {
           out.push({ message: { type: "task.message", taskId, text: m.text }, steeringId: m.id });

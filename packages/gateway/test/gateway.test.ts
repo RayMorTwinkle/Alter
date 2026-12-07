@@ -346,6 +346,12 @@ test("HTTP, incremental SSE, session and node WebSocket proxying and child recov
   expect(result).toMatchObject({ url: "/echo?a=b", method: "POST", body: '{"hello":42}', data: join(dir, user.id),
     headers: { cookie: "theme=dark", "x-alter-user": user.id, "x-alter-username": user.username } });
   expect(result.headers["x-alter-gateway-secret"]).toMatch(/^[0-9a-f]{64}$/);
+  const forwarded = await (await call("/echo", "GET", undefined, cookie, { "X-Forwarded-Proto": "https" })).json();
+  expect(forwarded.headers["x-forwarded-proto"]).toBe("https");
+  const stripped = await (await call("/echo", "GET", undefined, cookie, { "X-Forwarded-Proto": "https", Connection: "x-forwarded-proto" })).json();
+  expect(stripped.headers["x-forwarded-proto"]).toBe("https");
+  const invalid = await (await call("/echo", "GET", undefined, cookie, { "X-Forwarded-Proto": "ftp" })).json();
+  expect(invalid.headers["x-forwarded-proto"]).toBe("http");
   const nodeHeader = { Authorization: "Bearer " + user.id + ".fixture" };
   expect((await call("/api/node/connect", "GET", undefined, admin)).status).toBe(401);
   expect(await (await call("/api/node/connect", "GET", undefined, admin, nodeHeader)).json()).toMatchObject({
