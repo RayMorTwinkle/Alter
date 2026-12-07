@@ -6,7 +6,7 @@ import { useT } from "../i18n.tsx";
 import { Markdown } from "../markdown.tsx";
 import type { ApprovalDecision, PermissionRequest, SessionSummary, SessionsOverview, Task, TaskStage, TranscriptItem } from "../types.ts";
 import { Composer } from "./Chat.tsx";
-import { ApprovalCard, NodeNames, StageChip, stageOf } from "./Panels.tsx";
+import { ApprovalCard, NodeNames, StageChip, stageOf, taskTitle } from "./Panels.tsx";
 
 export type SessionFocus = { key?: string; taskId?: string; at: number };
 
@@ -19,13 +19,6 @@ const base64url = (text: string) => btoa(String.fromCharCode(...new TextEncoder(
 export type TaskSource = "heartbeat" | "scheduled" | "user";
 const sourceOf = (task: Task): TaskSource => task.source ?? (task.heartbeatAt !== undefined ? "heartbeat" : task.triggerSource === "scheduled" ? "scheduled" : "user");
 
-// Until the Brain sends a headline, the exploration brief's first line is only a timestamp.
-function taskTitle(task: Task) {
-  if (task.headline) return task.headline;
-  const line = firstLine(task.brief);
-  return /^巡检探索 /.test(line) ? "巡检探索" : line;
-}
-
 function taskSummary(task: Task): SessionSummary {
   const native = task.runner && task.nativeSessionId;
   return {
@@ -35,7 +28,6 @@ function taskSummary(task: Task): SessionSummary {
     pending: task.pending.filter(p => p.audience === "user").length, source: sourceOf(task),
   };
 }
-const firstLine = (text: string) => text.replace(/[#*`>]/g, "").split("\n").find(line => line.trim())?.trim() ?? "";
 
 type Tab = "alter" | "local";
 type Period = "today" | "yesterday" | "week" | "earlier";

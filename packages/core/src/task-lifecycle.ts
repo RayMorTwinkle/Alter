@@ -22,8 +22,11 @@ export function headlineFromSummary(summary: string) {
     if (fence || /^\s{0,3}#{1,6}(?:\s|$)/.test(raw) || /^\s*(?:=+|-+)\s*$/.test(lines[index + 1] ?? "")) continue;
     const line = raw.trim().replace(/^(?:>\s*|[-*+]\s+|\d+[.)、]\s*)+/, "")
       .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/<[^>]+>/g, "")
-      .replace(/(\*\*|__|~~|`+|\*|_)(.+?)\1/g, "$2").trim().replace(sectionLabel, "");
+      .replace(/(\*\*|__|~~|`+|\*|_)(.+?)\1/g, "$2").trim().replace(sectionLabel, "")
+      // Inspection reports number findings, tag them, and append a confidence note; none of it says what was found.
+      .replace(/^[\u2460-\u2473]\s*/, "").replace(/^(?:【[^】]*】\s*)+/, "").replace(/[（(]把握[：:][^）)]*[）)]?/g, "").trim();
     if (!line || /^(无|暂无|無|暫無)[。.!！]?$/.test(line) || /^[=|:\s-]+$/.test(line)) continue;
+    if (/^\d{1,2}:\d{2}\s*巡[检檢](?:\s*[（(][^）)]*[）)])?$/.test(line)) continue;
     const sentence = line.split(/[。！？!?；;]|\.(?=\s|$)/, 1)[0]!.trim();
     if (sentence) return Array.from(sentence.slice(0, 80)).slice(0, 40).join("");
   }

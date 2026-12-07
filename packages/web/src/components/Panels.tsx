@@ -15,6 +15,14 @@ export function RunnerLabel({ runner }: { runner: NodeRunner }) {
 }
 
 // Stages follow what a task waits for, so the list answers "what needs me" before "what ran".
+const firstLine = (text: string) => text.replace(/[#*`>]/g, "").split("\n").find(line => line.trim())?.trim() ?? "";
+// Until the Brain sends a headline, briefs open with boilerplate: an exploration timestamp or a "目标：" label.
+export function taskTitle(task: Task) {
+  if (task.headline) return task.headline;
+  const line = firstLine(task.brief);
+  return /^巡检探索 /.test(line) ? "巡检探索" : line.replace(/^(?:目标|目標)[：:]\s*/, "");
+}
+
 export function stageOf(task: Task): TaskStage {
   if (task.stage) return task.stage;
   if (task.pending.some(p => p.audience === "user")) return "needs-you";
@@ -110,7 +118,7 @@ export function TasksPanel({ tasks, pending, leases, watches, onOpen, onAnswer, 
           <li key={task.taskId}>
             <button className="row" onClick={() => onOpen(task.taskId)}>
               <div className="row-main">
-                <div className="row-title"><Inline text={task.brief} /></div>
+                <div className="row-title"><Inline text={taskTitle(task)} /></div>
                 <div className="row-meta">
                   <StageChip stage={stageOf(task)} />
                   {task.runner && <RunnerLabel runner={task.runner} />}
