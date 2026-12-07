@@ -1,10 +1,13 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { IncomingMessage, ServerResponse } from "node:http";
+import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WSClient } from "@larksuiteoapi/node-sdk";
 import { expect, it, vi } from "vitest";
 import { scopes } from "../src/account.ts";
 import { feishuInstance } from "../src/settings.ts";
+import { feishuWeb } from "../src/web.ts";
 
 it("probes tenant credentials independently of the socket, pairing and user account", async () => {
   const dir = await mkdtemp(join(tmpdir(), "alter-feishu-probe-"));
@@ -39,4 +42,19 @@ it("probes tenant credentials independently of the socket, pairing and user acco
     const switched = feishuInstance({ ...config, ALTER_FEISHU_APP_ID: "another" }, dir, () => {}, config);
     expect((await switched.status()).checks?.slice(-2).map(c => c.ok)).toEqual([false, false]);
   } finally { vi.restoreAllMocks(); await rm(dir, { force: true, recursive: true }); }
+});
+
+it("redirects a successful OAuth callback to the same-origin app", async () => {
+  const callback = vi.fn(async (_state: string | null, _code: string | null) => true);
+  const routes = feishuWeb(undefined, {
+    callback, start: () => "", status: async () => ({ connected: false }), disconnect: async () => {},
+  }).routes!;
+  const path = "/api/feishu/oauth/callback";
+  const req = new IncomingMessage(new Socket());
+  req.url = path + "?state=test-state&code=test-code";
+  const res = new ServerResponse(req), writeHead = vi.spyOn(res, "writeHead");
+  await routes.find(route => route.path === path)!.handle({ req, res, path, origin: () => "https://alter.example",
+    json: vi.fn(), body: async () => ({}), mutation: async () => {} });
+  expect(callback).toHaveBeenCalledExactlyOnceWith("test-state", "test-code");
+  expect(writeHead).toHaveBeenCalledWith(302, { Location: "/app" });
 });

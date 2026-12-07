@@ -425,7 +425,7 @@ it("authenticates start and disconnect, accepting only a live single-use state o
   const query = "code=secret&state=" + state;
   const connected = await callback(query);
   expect(connected.status).toBe(302);
-  expect(connected.headers.get("location")).toBe("/");
+  expect(connected.headers.get("location")).toBe("/app");
   expect(connected.headers.get("referrer-policy")).toBe("no-referrer");
   expect((await callback(query)).status).toBe(400);
   expect(await (await web.read("/api/feishu")).json()).toEqual({ paired: true, account: { connected: true, name: "陈" } });

@@ -23,6 +23,7 @@ async function fixture(onTestFinished: TestContext["onTestFinished"]) {
     app,
     BrowserWindow: class {
       webContents = { setWindowOpenHandler() {}, on() {} };
+      on() {}
       isDestroyed() { return false; }
       loadURL = loadURL;
     },

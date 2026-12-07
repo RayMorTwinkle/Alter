@@ -14,11 +14,11 @@ export function notificationCard(item: Notification, compact = false) {
   const content = item.kind === "message" && !compact ? { tag: "markdown", content: spaceMarkdownTables(body) } : { tag: "div", text: plain(body) };
   const labels = { useful: "有用", useless: "没用" } as const;
   const feedback = item.feedback ? { tag: "div", text: plain(`已选择：${labels[item.feedback]}`) }
-    : { tag: "column_set", columns: Object.entries(labels).map(([feedback, label]) => ({
+    : item.askFeedback ? { tag: "column_set", columns: Object.entries(labels).map(([feedback, label]) => ({
       tag: "column", width: "auto", elements: [{ tag: "button", type: "default", text: plain(label),
         behaviors: [{ type: "callback", value: { notificationId: item.id, feedback } }] }],
-    })) };
-  return { schema: "2.0", config: { update_multi: true }, body: { elements: [content, feedback] } };
+    })) } : undefined;
+  return { schema: "2.0", config: { update_multi: true }, body: { elements: feedback ? [content, feedback] : [content] } };
 }
 
 function card(request: PermissionRequest) {

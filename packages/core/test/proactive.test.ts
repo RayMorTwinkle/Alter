@@ -389,14 +389,15 @@ it("classifies pushed notices by their first-day signals without changing explic
   const pushedAt = Date.parse("2026-12-01T06:00Z");
   const deadline = pushedAt + 86_400_000;
   const notice = (id: string, fields: Partial<Notification> = {}): Notification => ({
-    id, at: pushedAt, kind: "notify", level: "now", source: "test", title: id, status: "unread", pushedAt, ...fields,
+    id, at: pushedAt, kind: "message", level: "now", source: "test", title: id, status: "unread", pushedAt, askFeedback: true, ...fields,
   });
   const items = [notice("read-only", { status: "read" }), notice("timely-action", { actedAt: deadline }),
     notice("late-action", { actedAt: deadline + 1 }), notice("timely-vote", { feedback: "useful", feedbackAt: deadline }),
     notice("late-vote", { feedback: "useless", feedbackAt: deadline + 1 }), notice("old-vote", { feedback: "useful" }),
-    notice("no-push", { pushedAt: undefined }), notice("reminder", { kind: "reminder" })];
+    notice("no-push", { pushedAt: undefined }), notice("reminder", { kind: "reminder", askFeedback: undefined }),
+    notice("unasked-action", { askFeedback: undefined, actedAt: deadline }), notice("unasked", { askFeedback: undefined })];
   expect(funnel(items, "UTC", 2, { at: deadline - 1 }).days[0]).toMatchObject({ acted: 0, ignored: 0 });
-  expect(funnel(items, "UTC", 2, { at: deadline }).days[0]).toMatchObject({ acted: 1, ignored: 4 });
+  expect(funnel(items, "UTC", 2, { at: deadline }).days[0]).toMatchObject({ acted: 2, ignored: 3 });
   expect(funnel(items, "UTC", 2, { at: deadline + 1 })).toMatchObject({ precision: 2 / 3,
-    days: [{ acted: 2, ignored: 4, read: 1, useful: 2, useless: 1, reminders: 1 }, { acted: 0, ignored: 0 }] });
+    days: [{ acted: 3, ignored: 3, read: 1, useful: 2, useless: 1, reminders: 1 }, { acted: 0, ignored: 0 }] });
 });

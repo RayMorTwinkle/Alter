@@ -73,12 +73,13 @@ export function NotificationsSheet({ items, onClose, onFeedback, onOlder }: {
                 <span>{t.noticeSources[item.source] ?? item.source}</span>
                 <time>{clock(item.at)}</time>
               </div>
-              <div className="notice-feedback">
+              {/* Only the first reply after an inspection asks; older votes stay visible. */}
+              {(item.askFeedback || item.feedback) && <div className="notice-feedback">
                 {(["useful", "useless"] as const).map(value => (
                   <button key={value} className={`text-btn ${item.feedback === value ? "chosen" : ""}`} aria-pressed={item.feedback === value}
                     onClick={() => onFeedback(item.id, value)}>{t.feedback[value]}</button>
                 ))}
-              </div>
+              </div>}
             </div>
           </li>
         ))}

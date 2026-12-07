@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { parseNodeToken } from "../../node-protocol/src/index.ts";
 import { atomicWrite, configDir, loadConfig, pair, saveConfig, unpair } from "../../node/src/config.ts";
 import { brainStatus, disableBrain, enableBrain, hasPendingBrain, loadBrain } from "../../node/src/brain.ts";
@@ -13,6 +13,7 @@ import { defaultLabel, loadOptions, loadPendingRoots, nodeState, savePendingRoot
 import { startReplacement } from "./update-install.ts";
 import { createUpdater } from "./updater.ts";
 import { devLogin } from "./dev-login.ts";
+import { keepAlterInWindow } from "./navigation.ts";
 
 const dir = configDir();
 const label = process.env.ALTER_DESKTOP_LABEL || defaultLabel;
@@ -305,8 +306,9 @@ async function startPairedNode() {
   }
 }
 
+let mainWindow: BrowserWindow | undefined;
 function open(devUser?: string) {
-  const win = new BrowserWindow({
+  const win = mainWindow = new BrowserWindow({
     // Below 900 px the web app switches to its phone layout; the window keeps the sidebar layout.
     width: 1200, height: 820, minWidth: 900, minHeight: 560, title: "Alter",
     show: !developmentLogin,
@@ -316,10 +318,7 @@ function open(devUser?: string) {
       additionalArguments: [`--alter-desktop-version=${app.getVersion()}`] },
   });
   const origin = new URL(server()).origin;
-  win.webContents.setWindowOpenHandler(({ url }) => { void shell.openExternal(url); return { action: "deny" }; });
-  win.webContents.on("will-navigate", (event, url) => {
-    if (URL.parse(url)?.origin !== origin) { event.preventDefault(); void shell.openExternal(url); }
-  });
+  keepAlterInWindow(win, origin);
   void account().catch(() => undefined).then(user => {
     if (win.isDestroyed()) return;
     const route = user?.brain?.online === false ? "/gateway/desktop/app" : "/app";
@@ -335,7 +334,7 @@ function open(devUser?: string) {
 }
 
 function showWindow(view?: "chat" | "local" | "nodes") {
-  const existing = BrowserWindow.getAllWindows()[0];
+  const existing = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
   const win = existing ?? open();
   if (win.isMinimized()) win.restore();
   win.show();
@@ -411,7 +410,7 @@ app.whenReady().then(async () => {
       setInterval(() => { void updates.check(); }, 6 * 60 * 60_000).unref();
     }, 10_000).unref();
   }
-  app.on("activate", () => { if (!BrowserWindow.getAllWindows().length) open(); });
+  app.on("activate", () => { if (!mainWindow || mainWindow.isDestroyed()) open(); });
 }).catch(error => {
   console.error("启动 Alter 失败", error);
   app.exit(1);
