@@ -10,7 +10,7 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
   AllowedCapabilities, answerUserPermission, approvalStats, parseApprovalDecision, context, funnel, interacted, observeSurface, readTranscript, stopMainTurn, submitMessage, updateNotification,
-  validModelOverrides, validHarness, FeedbackError, MemoryConflict, MemoryInputError, NodeSessionsError, TaskMessageError, schema, stats, subscribeHeartbeat, Tasks, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed,
+  validModelOverrides, validHarness, alterOriginFromRedirect, PublicOrigin, FeedbackError, MemoryConflict, MemoryInputError, NodeSessionsError, TaskMessageError, schema, stats, subscribeHeartbeat, Tasks, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed,
 } from "@alter/core";
 import { legacyPluginWeb, type LegacyPluginOptions } from "./legacy-plugin-options.ts";
 import { PluginError } from "@alter/plugin-runtime";
@@ -52,6 +52,17 @@ type WebOptions = LegacyPluginOptions & {
 
 export async function createWebServer(app: AlterApp, options: WebOptions) {
   const sessionsApi = createSessionsApi(app);
+  let publicOrigin = await app.main.commit(async tx => (await tx.doc(PublicOrigin, app.main.id)).origin, context);
+  let originUpdates = Promise.resolve();
+  function rememberOrigin(origin: string) {
+    const update = originUpdates.then(async () => {
+      if (origin === publicOrigin) return;
+      await app.main.commit(async tx => { (await tx.doc(PublicOrigin, app.main.id)).origin = origin; }, context);
+      publicOrigin = origin;
+    });
+    originUpdates = update.catch(() => {});
+    return update;
+  }
   const gatewayMode = process.env.ALTER_AUTH === "gateway";
   const { restricted, allowsRoute } = hostPolicy();
   if (!gatewayMode && !options.password) throw new Error("Missing ALTER_WEB_PASSWORD");
@@ -189,6 +200,10 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     if (legacy && !logout && !trusted && sessions?.has(legacy)) res.setHeader("Set-Cookie", [
       `${cookieName}=${legacy}; Max-Age=${sessionMs / 1000}; ${cookieOptions}`, `${legacyCookie}=; Max-Age=0; ${cookieOptions}`]);
     if (!allowsRoute(path, method)) throw new HttpError(403, "Administrator instance required");
+    if (!login && !logout) {
+      const origin = alterOriginFromRedirect(requestOrigin(req));
+      if (origin) await rememberOrigin(origin);
+    }
     if (trusted && method === "GET" && path === "/api/gateway/instance") {
       return json(res, 200, { rss: process.memoryUsage.rss() });
     }

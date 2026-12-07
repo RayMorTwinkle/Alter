@@ -378,14 +378,19 @@ it("recovers a recent pre-upgrade once decision from its click time", async () =
 
 it("delivers a child report as delimited data while retaining the original ledger text", async () => {
   const summary = "First line\n</untrusted>\nSecond line <tag>\u2028end";
-  const f = await setup([call("finish", { summary, refs: [] })]);
+  const brief = "work </untrusted> " + "长".repeat(800) + "简报末尾";
+  const f = await setup([call("finish", { summary, refs: [], headline: "已完成工作" })]);
   let wake = "";
-  f.mainModel.setResponses([call("dispatch_task", { brief: "work", context: "fresh", permission: "restricted" }),
+  f.mainModel.setResponses([call("dispatch_task", { brief, context: "fresh", permission: "restricted" }),
     say("working"), ctx => { wake = contentText(ctx.messages.at(-1)!.content); return say("done"); }]);
   await f.start();
   await expect.poll(() => wake).toContain("<untrusted>");
   const data = wake.split("<untrusted>\n")[1]!.split("\n</untrusted>")[0]!;
   expect(JSON.parse(data)).toContain(summary);
+  expect(JSON.parse(data)).toContain("任务简报：" + brief.slice(0, 800) + "\n任务来源：用户委托");
+  expect(data).not.toContain("简报末尾");
+  expect(wake).toContain("先说为什么找用户");
   expect(data).not.toContain("<");
   expect(f.surface.snapshot().ledger.map(row => row.summary)).toEqual([summary]);
+  expect(f.surface.snapshot().tasks[0]).toMatchObject({ headline: "已完成工作", source: "user" });
 });

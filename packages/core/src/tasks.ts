@@ -1,5 +1,5 @@
 import { matches, resolveTaskSession, taskSessionStatus, TaskMessageError, type NativeSessionTarget } from "./task-messages.ts";
-import { finishReminder, reportContent, settleTask } from "./task-lifecycle.ts";
+import { finishReminder, headlineFromSummary, reportContent, settleTask } from "./task-lifecycle.ts";
 import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import { defineDocFamily } from "@earendil-works/pi-durable";
@@ -14,6 +14,7 @@ import { hasArgument, missingArguments, withStrictToolArguments } from "./tool-v
 import { arr, bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { contentText } from "@earendil-works/pi-ai";
 import { proactivePrinciple, recordAdoption } from "./heartbeat-state.ts";
+import { Runs } from "./heartbeat-runs.ts";
 import { activeHeartbeat, recentUserText, submitWake } from "./timeline.ts";
 import { LeaseHistory, Leases } from "./leases.ts";
 import { Audit, Requests, withdrawNodeRequests } from "./broker.ts";
@@ -24,7 +25,7 @@ import {
 } from "./runtime.ts";
 import { activeWake, Wakes } from "./wake.ts";
 import { budgetExhausted } from "./usage.ts";
-import { Ledger, ScopeDoc, TaskIdentity, Tasks, type TaskRecord } from "./state.ts";
+import { Ledger, ScopeDoc, TaskIdentity, Tasks, taskSource, type TaskRecord } from "./state.ts";
 import { startWorkspace, taskResult } from "./task-workspace.ts";
 
 const nonempty = str({ minLength: 1 });
@@ -65,15 +66,27 @@ async function report(tx: Tx, main: ConversationHandle, task: TaskRecord, taskId
     summary = summary.slice(0, maxTaskReportLength).replace(/[\uD800-\uDBFF]$/u, "") + "\n\n" + location;
   }
   const text = `task ${taskId} ${failed ? task.status : "finished"}: ${summary}`;
+  const source = taskSource(task);
+  const run = task.heartbeatId ? (await tx.doc(Runs, task.heartbeatId, null)).run : undefined;
+  const heartbeatAt = run?.at ?? task.heartbeatAt;
+  const details = [
+    "任务简报：" + Array.from(task.brief.trim()).slice(0, 800).join(""),
+    "任务来源：" + { heartbeat: "巡检", scheduled: "定时", user: "用户委托" }[source],
+    heartbeatAt === undefined ? "" : "巡检时间：" + new Date(heartbeatAt).toISOString(),
+    run?.conclusion ? "巡检结论摘录：" + Array.from(run.conclusion.trim()).slice(0, 1000).join("") : "",
+  ].filter(Boolean).join("\n");
   await submitWake(tx, main, { id: `${failed ? "failure" : "report"}-${taskId}`, kind: "alter.task-report",
-    at, content: reportContent(text),
-    data: { taskId, at, text, ...(task.runner && { runner: task.runner }), ...(task.originSilent && { originSilent: true }), ...(task.wakeId && { wakeId: task.wakeId }), ...(task.watch && { wakeSource: "watch" }) } });
+    at, content: reportContent(details + "\n\n" + text),
+    data: { taskId, at, text, source, ...(task.heartbeatId && { heartbeatId: task.heartbeatId }), ...(heartbeatAt !== undefined && { heartbeatAt }),
+      ...(task.runner && { runner: task.runner }), ...(task.originSilent && { originSilent: true }), ...(task.wakeId && { wakeId: task.wakeId }), ...(task.watch && { wakeSource: "watch" }) } });
 }
 
 export async function endNodeTask(tx: Tx, main: ConversationHandle, taskId: string, task: TaskRecord, at: number,
   status: TaskEnd["status"], result: TaskEnd["report"], source: TaskEnd["reportSource"]) {
   const summary = task.runner?.harness === "pi" && source === "failure" ? result.summary : unescapeNewlines(result.summary);
   if (!settleTask(task, status, at, status === "completed" ? undefined : summary)) return;
+  const headline = task.headline ?? headlineFromSummary(summary);
+  if (headline) task.headline = headline;
   task.reportSource = source;
   await withdrawNodeRequests(tx, main.id, taskId);
   const run = (await tx.doc(NodeRuns, task.conversationId)).byId[taskId];
@@ -86,13 +99,13 @@ export async function endNodeTask(tx: Tx, main: ConversationHandle, taskId: stri
 }
 
 const finish = defineTool({
-  name: "finish", description: "Complete the task, record references, and report to main. Call this tool alone.",
-  parameters: obj({ summary: nonempty, refs: arr(obj({ kind: nonempty, ref: nonempty })) }),
+  name: "finish", description: "Complete the task, record references, and report to main. Provide a headline in Chinese of at most 30 characters stating the result in one sentence. Call this tool alone.",
+  parameters: obj({ summary: nonempty, refs: arr(obj({ kind: nonempty, ref: nonempty })), headline: opt(str({ minLength: 1, maxLength: 30, pattern: "^[^\\r\\n\\u2028\\u2029]+$" })) }),
   replay: "safe",
-  execute: (args, api, ctx) => finishTask(args.summary, args.refs, api, ctx),
+  execute: (args, api, ctx) => finishTask(args.summary, args.refs, api, ctx, args.headline),
 });
 
-export async function finishTask(raw: string, refs: { kind: string; ref: string }[], api: ToolExecutionApi, ctx: Context) {
+export async function finishTask(raw: string, refs: { kind: string; ref: string }[], api: ToolExecutionApi, ctx: Context, headline?: string) {
   const summary = unescapeNewlines(raw);
   if ((await api.snapshot(LiveDoc, api.conversationId, ctx))?.tools?.length !== 1) return reply("Call finish alone.", true);
   const main = (await api.conversation(ROOT_CONVERSATION_ID, ctx))!;
@@ -106,6 +119,8 @@ export async function finishTask(raw: string, refs: { kind: string; ref: string 
     const ledger = await tx.doc(Ledger, main.id);
     const at = api.now();
     settleTask(task, "completed", at);
+    const title = headline?.trim() || headlineFromSummary(summary);
+    if (title) task.headline = title;
     if (task.watch) task.watch.finished = true;
     const filed = await taskResult(tx, taskId, task, { summary, refs });
     await report(tx, main, task, taskId, at, filed.summary);
@@ -187,7 +202,7 @@ export const BackgroundTask = defineTask<{ taskId: string; timePrefix?: string }
   },
 });
 
-type DispatchArgs = Pick<TaskRecord, "runner" | "cwd" | "brief" | "context" | "permission" | "continuedFrom" | "triggerSource" | "heartbeatId"> & {
+type DispatchArgs = Pick<TaskRecord, "runner" | "cwd" | "brief" | "context" | "permission" | "continuedFrom" | "triggerSource" | "heartbeatId" | "heartbeatAt"> & {
   thinking?: ModelThinkingLevel; userReply?: true; exactUserMessage?: true;
 };
 class TaskWorkspaceError extends Error {}
@@ -201,7 +216,7 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     const inputs = args.exactUserMessage ? [] : await recentUserText(tx, mainId, stamp.at);
     const wake = !args.triggerSource && !args.userReply ? await activeWake(tx, mainId, stamp.at) : undefined;
     const originSilent = wake && (await tx.doc(Wakes, mainId)).silent?.[wake.wakeId];
-    const inspection = args.heartbeatId ? { heartbeatId: args.heartbeatId, heartbeatAt: stamp.at } :
+    const inspection = args.heartbeatId ? { heartbeatId: args.heartbeatId, heartbeatAt: args.heartbeatAt ?? stamp.at } :
       args.triggerSource || args.userReply ? undefined : await activeHeartbeat(tx, mainId);
     const brief = inspection && !args.heartbeatId ? args.brief + "\n" + proactivePrinciple : args.brief;
     const previous = args.continuedFrom ? tasks.byId[args.continuedFrom] : undefined;
@@ -237,7 +252,7 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
       model, thinkingLevel: thinking, tools: null, modelTools: null, maxTurns: 40,
       extensions: watch ? extensions.map(ext => ext === TaskTools ? watch.tools : ext) : extensions,
       ...(watch ? { compaction: { enabled: false } } : previous?.watch ? { compaction: null } : {}),
-      instructions: (watch?.instructions ?? (goal ? "完成只读调研后单独调用 finish，提供摘要与引用。" : workerInstructions)) +
+      instructions: (watch?.instructions ?? (goal ? "完成只读调研后汇报结果。 " + reminder : workerInstructions)) +
         "\n任务工作目录为 " + JSON.stringify(cwd) + "。默认在这里读写任务文件。需要路径的工具请传绝对路径。",
     });
     if (inspection || previous?.heartbeatAt !== undefined) {
@@ -276,7 +291,7 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     const task: TaskRecord = tasks.byId[taskId] = {
       ...(runner && { runner }), ...(cwd && { cwd }), worker, ...(originSilent && { originSilent: true }), ...(scheduled && { triggerSource: "scheduled" }), ...(watch && { watch: watch.settings }),
       ...(wake && { wakeId: wake.wakeId }), conversationId: childId, brief, context: args.context, createdAt: stamp.at, thinking,
-      permission, status: runner ? "queued" : "running",
+      permission, status: runner ? "queued" : "running", ...(!runner && { startedAt: stamp.at }),
       ...inspection, ...(goal && { proactive: true, goal: { ...goal } }),
       ...(args.continuedFrom && { continuedFrom: args.continuedFrom }),
       ...(previous && resume && { nativeSessionId: resume }),

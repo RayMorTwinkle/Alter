@@ -120,10 +120,14 @@ it("persists pause, resumes at the next interval and coalesces downtime to one a
 it("dispatches ordinary tasks, charges their usage and continues the settled conversation", async () => {
   const f = await setup();
   const finish = () => say(fauxToolCall("finish", { summary: "已记录", refs: [] }), { stopReason: "toolUse" });
-  f.faux.setResponses([finish(), say("已完成"), ({ messages }) => {
+  const acknowledge = ({ messages }: { messages: { content: Parameters<typeof contentText>[0] }[] }) => {
+    expect(contentText(messages.at(-1)!.content)).toContain("任务来源：定时");
+    return say("已完成");
+  };
+  f.faux.setResponses([finish(), acknowledge, ({ messages }) => {
     expect(messages.some(m => contentText(m.content).includes("原始目标"))).toBe(true);
     return finish();
-  }, say("已完成")]);
+  }, acknowledge]);
   async function run(brief: string, at: number, continue_from?: string) {
     const id = await f.app.schedules.create({ brief, type: "task", thinking: "low", ...(continue_from && { continue_from }),
       trigger: { kind: "at", at: new Date(at).toISOString() } });
@@ -136,7 +140,8 @@ it("dispatches ordinary tasks, charges their usage and continues the settled con
   }
   const first = await run("原始目标", initial + minute);
   const second = await run("接着做", initial + 2 * minute, first.id);
-  expect(second.task).toMatchObject({ triggerSource: "scheduled", permission: "restricted", conversationId: first.task.conversationId, continuedFrom: first.id });
+  expect(second.task).toMatchObject({ triggerSource: "scheduled", headline: "已记录", permission: "restricted",
+    conversationId: first.task.conversationId, continuedFrom: first.id });
   expect((await f.app.harness.snapshot(Ledger, f.app.main.id, context))?.entries).toHaveLength(2);
   const summary = await stats("all", f.app.timeZone, { app: f.app, dir: f.dir });
   expect(summary.byRole.find(r => r.role === "schedule")?.calls).toBe(2);

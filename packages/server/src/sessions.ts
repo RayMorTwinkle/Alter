@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
-  context, nativeSessionForTask, readTranscript, Requests, Tasks, taskSessionStatus, taskStage, validHarness,
-  type AlterApp, type NativeSessionTarget, type TaskMessageTarget, type TaskStage,
+  context, historicalTaskHeadlines, Ledger, nativeSessionForTask, readTranscript, Requests, Tasks, taskSessionStatus, taskSource, taskStage, validHarness,
+  type AlterApp, type NativeSessionTarget, type TaskMessageTarget, type TaskSource, type TaskStage,
 } from "@alter/core";
 import type { HarnessId } from "@alter/node-protocol";
 import { HttpError } from "./static.ts";
@@ -9,6 +9,7 @@ import { HttpError } from "./static.ts";
 type SessionSummary = {
   key: string; node: string | null; harness: HarnessId | "brain"; sessionId?: string;
   title: string; cwd?: string; inRoots: boolean; updatedAt: number; taskId?: string; stage?: TaskStage; pending?: number;
+  headline?: string; source?: TaskSource;
 };
 type SessionGroup = { harness: SessionSummary["harness"]; available: boolean; error?: string; sessions: SessionSummary[] };
 type SessionsOverview = { computers: { node: string | null; name: string; online: boolean; harnesses: SessionGroup[] }[] };
@@ -79,6 +80,8 @@ export function createSessionsApi(app: AlterApp) {
     computers.push({ node: null, name: "Brain", online: true, harnesses: [{ harness: "brain", available: true, sessions: [] }] });
     return app.main.commit(async tx => {
       const tasks = (await tx.doc(Tasks, app.main.id)).byId;
+      const historical = Object.values(tasks).some(task => task.status === "completed" && !task.headline)
+        ? historicalTaskHeadlines(tasks, (await tx.doc(Ledger, app.main.id)).entries) : undefined;
       const requests = (await tx.doc(Requests, app.main.id)).pending;
       const pending = new Map<string, number>();
       for (const req of Object.values(requests)) {
@@ -101,10 +104,13 @@ export function createSessionsApi(app: AlterApp) {
         const count = pending.get(taskId) ?? 0;
         const stage = taskStage(task, count);
         const updatedAt = Math.max(task.createdAt, task.endedAt ?? 0, task.messages?.at(-1)?.at ?? 0);
+        const headline = task.headline ?? historical?.get(taskId);
+        const metadata = { taskId, stage, pending: count, source: taskSource(task), ...(headline && { headline }) };
         const row = byKey.get(key);
         if (row) {
-          Object.assign(row, { taskId, stage, pending: count, updatedAt: Math.max(row.updatedAt, updatedAt) });
-          if (row.title === row.sessionId) row.title = task.brief.trim() || row.title;
+          Object.assign(row, metadata, { updatedAt: Math.max(row.updatedAt, updatedAt) });
+          if (headline) row.title = headline;
+          else if (row.title === row.sessionId) row.title = task.brief.trim() || row.title;
           continue;
         }
         let computer = byNode.get(node);
@@ -118,8 +124,8 @@ export function createSessionsApi(app: AlterApp) {
           group = { harness, available: false, sessions: [] };
           computer.harnesses.push(group);
         }
-        group.sessions.push({ key, node, harness, ...(native && { sessionId: native.sessionId }), title: task.brief.trim() || taskId,
-          ...(task.cwd && { cwd: task.cwd }), inRoots: true, updatedAt, taskId, stage, pending: count });
+        group.sessions.push({ key, node, harness, ...(native && { sessionId: native.sessionId }), title: headline || task.brief.trim() || taskId,
+          ...(task.cwd && { cwd: task.cwd }), inRoots: true, updatedAt, ...metadata });
       }
       for (const computer of computers) for (const group of computer.harnesses) {
         group.sessions.sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);

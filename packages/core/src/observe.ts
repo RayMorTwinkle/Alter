@@ -10,7 +10,8 @@ import {
 } from "./runtime.ts";
 import { ScheduledTasks, type ScheduledTask } from "./scheduled-tasks.ts";
 import { watchList, type WatchItem } from "./watch.ts";
-import { Ledger, Tasks, type LedgerEntry, type TaskRecord } from "./state.ts";
+import { Ledger, Tasks, taskSource, type LedgerEntry, type TaskRecord, type TaskSource } from "./state.ts";
+import { historicalTaskHeadlines } from "./task-lifecycle.ts";
 import { heartbeatKind } from "./heartbeat-state.ts";
 import { startsTurn } from "./wake.ts";
 import { assistantId, queuedItem, timelineEntries, type TimelineItem } from "./timeline.ts";
@@ -28,7 +29,7 @@ export async function startSurface(app: AlterApp, surface: AlterSurface) {
 export type PermissionRequest = Omit<PermissionState["pending"][string], "argumentsJson" | "toolTask" | "wakeKey" | "leaseId" | "checking" | "callEffect"> & { arguments: unknown };
 type Task = Omit<TaskRecord, "watch" | "conversationId" | "worker" | "heartbeatReview" | "lastEntry" | "messages" | "wakeId" | "status"> & {
   status: Exclude<TaskRecord["status"], "cancelled">;
-  taskId: string; conversationId: string; allow: string[]; pending: PermissionRequest[];
+  taskId: string; conversationId: string; source: TaskSource; allow: string[]; pending: PermissionRequest[];
 };
 export type SurfaceState = {
   timeline: TimelineItem[]; tasks: Task[]; pending: PermissionRequest[]; ledger: LedgerEntry[];
@@ -53,6 +54,7 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
   const turn: Parameters<typeof timelineEntries>[1] = {};
   let partial: Delta | undefined;
   let records: Record<string, TaskRecord> = {};
+  let historical = new Map<string, string>();
   let streamedId: string | undefined;
   const shownQueued = new Set<number>();
   const subscriptions: { detach(): void }[] = [];
@@ -87,10 +89,12 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
   }
 
   function updateTasks() {
-    state.tasks = Object.entries(records).map(([taskId, { worker, heartbeatReview, lastEntry, messages, wakeId, status, watch, ...task }]) => ({
-      ...task, allow: [], taskId, status: status === "cancelled" ? "failed" : status, ...(status === "cancelled" && { failure: status }),
-      conversationId: String(task.conversationId), pending: state.pending.filter(req => req.taskId === taskId),
-    }));
+    state.tasks = Object.entries(records).map(([taskId, { worker, heartbeatReview, lastEntry, messages, wakeId, status, watch, ...task }]) => {
+      const headline = task.headline ?? historical.get(taskId);
+      return { ...task, ...(headline && { headline }), source: taskSource(task), allow: [], taskId,
+        status: status === "cancelled" ? "failed" : status, ...(status === "cancelled" && { failure: status }),
+        conversationId: String(task.conversationId), pending: state.pending.filter(req => req.taskId === taskId) };
+    });
     emit({ event: "tasks", data: state.tasks });
   }
 
@@ -140,8 +144,18 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
       cursor = page.next;
     } while (cursor && recent.length < timelineLimit);
     if (segment.length) readTurn();
+    await watch(Ledger, value => {
+      state.ledger = value.entries;
+      emit({ event: "ledger", data: state.ledger });
+      const next = historicalTaskHeadlines(records, value.entries);
+      if (next.size !== historical.size || [...next].some(([id, title]) => historical.get(id) !== title)) {
+        historical = next;
+        updateTasks();
+      }
+    });
     await watch(Tasks, value => {
       records = value.byId;
+      historical = historicalTaskHeadlines(records, state.ledger);
       updateTasks();
       const watches = watchList(records);
       if (JSON.stringify(watches) !== JSON.stringify(state.watches)) {
@@ -184,7 +198,6 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
     });
     await watch(Feedback, value => emit({ event: "feedback", data: feedbackView(value) }));
     await watch(Notifications, value => { state.notifications = value.entries; emit({ event: "notifications", data: state.notifications }); });
-    await watch(Ledger, value => { state.ledger = value.entries; emit({ event: "ledger", data: state.ledger }); });
     await watch(Leases, value => {
       state.leases = Object.entries(value.lastUsed).map(([capability, last]) => ({
         capability, idleTurns: Math.max(0, value.turns - last), window: leaseWindow,

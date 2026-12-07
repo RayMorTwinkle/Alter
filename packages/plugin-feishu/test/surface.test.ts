@@ -6,13 +6,15 @@ import type { ServerResponse } from "node:http";
 import { defaultHttpInstance } from "@larksuiteoapi/node-sdk";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  Events, Notifications, Requests, updateNotification, answerUserPermission, context, createGatewayModels, gatewayConfig, observeSurface,
+  Events, Notifications, PublicOrigin, Requests, Tasks, type TaskRecord, updateNotification, answerUserPermission, context, createGatewayModels, gatewayConfig, observeSurface,
   openAlter, openNodeSqliteStorage, readUsage, submitMessage,
 } from "@alter/core";
 import { delta, fakeGateway, say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import { addNotification } from "../../core/src/notifications.ts";
+import { recordRun } from "../../core/src/heartbeat-runs.ts";
 import { createFeishuSurface, feishuConfigFromEnv, type FeishuHandlers, type FeishuMessage, type FeishuTransport } from "../src/index.ts";
 import { notificationCard } from "../src/cards.ts";
+import { alterOriginFromRedirect } from "../src/config.ts";
 import { dispatcher, sdkTransport } from "../src/transport.ts";
 
 const cleanup: (() => Promise<void> | void)[] = [];
@@ -32,7 +34,8 @@ function notificationCards(transport: Awaited<ReturnType<typeof setup>>["transpo
 const notificationTexts = (transport: Awaited<ReturnType<typeof setup>>["transport"]) => notificationCards(transport).map(card => card.text);
 
 async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) => say(res, "收到"),
-  { sendText, sendMarkdown, sendCard, ...files }: Partial<Pick<FeishuTransport, "download" | "sendFile" | "sendText" | "sendMarkdown" | "sendCard">> = {}) {
+  { sendText, sendMarkdown, sendCard, ...files }: Partial<Pick<FeishuTransport, "download" | "sendFile" | "sendText" | "sendMarkdown" | "sendCard">> = {},
+  options: { redirectUri?: string; timeZone?: string } = {}) {
   const gateway = await fakeGateway(route);
   cleanup.push(gateway.close);
   const dir = await mkdtemp(join(tmpdir(), "alter-feishu-"));
@@ -42,7 +45,7 @@ async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) => say(
   const clock = { now: Date.parse("2026-12-01T02:00Z") };
   async function open() {
     const app = await openAlter(await openNodeSqliteStorage(join(dir, "main.sqlite")), models, mainModel, taskModel, {},
-      { now: () => clock.now, isolateWorkspace: true });
+      { now: () => clock.now, isolateWorkspace: true, timeZone: options.timeZone });
     const transport = {
       ...files,
       start: vi.fn(async (_handlers: FeishuHandlers) => {}),
@@ -53,7 +56,7 @@ async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) => say(
       react: vi.fn(async (_id: string, _emoji: string) => {}),
       close: vi.fn(async () => {}),
     } satisfies FeishuTransport;
-    const surface = createFeishuSurface({ dataDir: dir, transport, now: () => clock.now });
+    const surface = createFeishuSurface({ dataDir: dir, transport, now: () => clock.now, redirectUri: options.redirectUri });
     const stop = await surface.start(app);
     const feed = await observeSurface(app, () => {});
     let closed = false;
@@ -382,6 +385,7 @@ it("records an owner vote after restart, settles the card, and records a quoted 
   expect(g.transport.updateCard).toHaveBeenCalledExactlyOnceWith(messageId, expect.objectContaining({ body: { elements: [
     { tag: "markdown", content: "通知内容" },
     { tag: "div", text: { tag: "plain_text", content: "已选择：没用" } },
+    expect.objectContaining({ tag: "collapsible_panel", expanded: false }),
   ] } }));
   expect(g.feed.snapshot().notifications.find(n => n.id === notificationId)).toMatchObject({ feedback: "useless", feedbackAt: f.clock.now });
   f.clock.now += 1000;
@@ -416,6 +420,67 @@ it("falls back to markdown alone when an ordinary reply card fails", async () =>
   expect(f.transport.sendMarkdown).toHaveBeenCalledExactlyOnceWith("private", "**普通回复**");
   expect(f.transport.sendCard).toHaveBeenCalledTimes(1);
   expect(notificationCards(f.transport)[0]?.notificationId).toBeUndefined();
+});
+
+it("sends a compact context card without feedback after a scheduled task reply falls back to Markdown", async () => {
+  const f = await setup(undefined, {}, { redirectUri: "https://alter.example/api/feishu/oauth/callback", timeZone: "UTC" });
+  f.transport.sendCard.mockRejectedValueOnce(new Error("Feishu rejected the full card"));
+  await f.pair();
+  const taskId = "task-a & b";
+  await f.app.main.commit(async tx => {
+    (await tx.doc(PublicOrigin, f.app.main.id)).origin = "https://remembered.example";
+    (await tx.doc(Tasks, f.app.main.id)).byId[taskId] = {
+      worker: 1 as TaskRecord["worker"], conversationId: f.app.main.id, context: "fresh", thinking: "low", permission: "restricted",
+      brief: "<at id=all> **查资料**\n第二行不会显示", status: "completed", triggerSource: "scheduled",
+      createdAt: f.clock.now - 120_000, startedAt: f.clock.now - 60_000, endedAt: f.clock.now,
+    };
+    await addNotification(tx, { id: "scheduled-reply", kind: "message", level: "now", taskId,
+      source: "alter", title: "已整理", body: "**已整理**", at: f.clock.now, status: "unread" });
+  }, context);
+  await expect.poll(() => f.feed.snapshot().notifications[0]?.pushedAt).toBe(f.clock.now);
+  expect(f.transport.sendMarkdown).toHaveBeenCalledExactlyOnceWith("private", "**已整理**");
+  expect(f.transport.sendCard).toHaveBeenCalledTimes(2);
+  const [full, compact] = f.transport.sendCard.mock.calls.map(([, card]) => card as ReturnType<typeof notificationCard>);
+  expect(compact?.body.elements).toEqual([
+    { tag: "div", text: { tag: "plain_text", content: "已整理" } },
+    expect.objectContaining({ tag: "collapsible_panel", expanded: false, elements: [
+      { tag: "div", text: { tag: "plain_text", content: "任务：<at id=all> **查资料**（已完成）\n来源：定时\n开始：2026-12-01 01:59 (周二)\n结束：2026-12-01 02:00 (周二)" } },
+    ] }),
+    { tag: "button", type: "default", text: { tag: "plain_text", content: "在 Alter 里看完整过程" },
+      behaviors: [{ type: "open_url", default_url: "https://alter.example/app?task=task-a+%26+b" }] },
+  ]);
+  expect(full?.body.elements.slice(1)).toEqual(compact?.body.elements.slice(1));
+});
+
+it("shows inspection counts, conclusion and dispatched task with plain text on the review card", async () => {
+  const f = await setup(undefined, {}, { redirectUri: "https://alter.example/api/feishu/oauth/callback", timeZone: "UTC" });
+  await f.pair();
+  const heartbeatId = "heartbeat-review";
+  const explorationTaskId = "task-heartbeat-review";
+  const conclusion = "[外部数据](https://example.test) " + "摘".repeat(300) + "结尾";
+  await f.app.main.commit(async tx => {
+    const task = { worker: 1 as TaskRecord["worker"], conversationId: f.app.main.id, context: "fresh", thinking: "low", permission: "restricted",
+      heartbeatId, heartbeatAt: f.clock.now, createdAt: f.clock.now } as const;
+    const { byId } = await tx.doc(Tasks, f.app.main.id);
+    byId[explorationTaskId] = { ...task, brief: "巡检探索", status: "completed" };
+    byId["task-followup"] = { ...task, brief: "确认会议材料\n详细说明", status: "running" };
+    await recordRun(tx, { id: heartbeatId, at: f.clock.now, finishedAt: null, status: "ran", skipReason: null, explorationTaskId, conclusion,
+      counts: { goals: 1, memories: 2, chat: 3, agenda: 4, tasks: 5, digests: 6 }, actions: [], notified: false, finalReply: "", tokens: 0, feedback: null });
+    await addNotification(tx, { id: "review", kind: "message", level: "now", heartbeatId,
+      source: "alter", title: "我去确认材料", at: f.clock.now, status: "unread" });
+  }, context);
+  await expect.poll(() => f.feed.snapshot().notifications[0]?.pushedAt).toBe(f.clock.now);
+  const card = f.transport.sendCard.mock.calls[0]![1] as ReturnType<typeof notificationCard>;
+  expect(card.body.elements.slice(-2)).toEqual([
+    expect.objectContaining({ tag: "collapsible_panel", expanded: false, header: expect.objectContaining({ title: { tag: "plain_text", content: "来龙去脉" } }),
+      elements: [{ tag: "div", text: { tag: "plain_text", content: [
+        "巡检时间：2026-12-01 02:00 (周二)", "巡检线索：目标 1 · 记忆 2 · 聊天 3 · 日程 4 · 任务 5 · 摘要 6",
+        "巡检结论：" + conclusion.slice(0, 300), "派出的任务：确认会议材料（运行中）",
+      ].join("\n") } }] }),
+    expect.objectContaining({ behaviors: [{ type: "open_url", default_url: "https://alter.example/app?task=task-heartbeat-review" }] }),
+  ]);
+  expect(alterOriginFromRedirect("http://127.0.0.1:4317/callback")).toBeUndefined();
+  expect(alterOriginFromRedirect("javascript:alert(1)")).toBeUndefined();
 });
 
 it("pushes only the main session's final reply for an urgent external event", async () => {

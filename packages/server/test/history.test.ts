@@ -5,6 +5,24 @@ import { setup, stream } from "./web-fixture.ts";
 
 const at = Date.parse("2026-12-01T16:05Z");
 
+it("derives a historical task title from the ledger in the snapshot, stream and sessions", async () => {
+  const web = await setup();
+  await web.login();
+  const { main } = web.app;
+  await main.commit(async tx => {
+    (await tx.doc(Tasks, main.id)).byId.legacy = { conversationId: main.id, worker: 1 as TaskRecord["worker"], thinking: "off",
+      context: "fresh", permission: "auto", status: "completed", brief: "定时整理资料", triggerSource: "scheduled", createdAt: at, endedAt: at + 1000 };
+    (await tx.doc(Ledger, main.id)).entries.push({ taskId: "legacy", summary: "# 完成报告\n**结果**\n已整理原始资料。下一步另议。", refs: [], at });
+  }, context);
+  const fields = { taskId: "legacy", headline: "已整理原始资料", source: "scheduled" };
+  expect((await web.state()).tasks).toMatchObject([fields]);
+  const feed = await stream(web.read);
+  expect(feed.events[0]).toMatchObject({ data: { tasks: [fields] } });
+  const sessions = await (await web.read("/api/sessions")).json();
+  expect(sessions.computers[0].harnesses[0].sessions).toMatchObject([{ ...fields, title: fields.headline }]);
+  expect((await web.app.harness.snapshot(Tasks, main.id, context))!.byId.legacy).not.toHaveProperty("headline");
+});
+
 async function seed(web: Awaited<ReturnType<typeof setup>>, timeline: number, completed: number, ledger: number, read: number, active = 0, unread = active) {
   const { main } = web.app;
   await main.commit(async tx => {

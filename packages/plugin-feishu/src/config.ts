@@ -1,4 +1,5 @@
 import { PluginConfigError } from "@alter/core";
+export { alterOriginFromRedirect } from "@alter/core";
 export type FeishuConfig = { appId: string; appSecret: string; domain: "feishu" | "lark" };
 
 export type FeishuUserConfig = FeishuConfig & { redirectUri: string };

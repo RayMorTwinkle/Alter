@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { FeedbackError, type IssuedFeedback, updateNotification, answerUserPermission, choices, isApprovalDecision, context, conversationDoc, type AlterApp, type Notification, type PermissionRequest } from "@alter/core";
+import { FeedbackError, type IssuedFeedback, updateNotification, answerUserPermission, calendarTime, choices, isApprovalDecision, context, conversationDoc, type AlterApp, type Notification, type NotificationContext, type PermissionRequest } from "@alter/core";
 import { rememberMessage } from "./message-receipts.ts";
 import type { openState } from "./state.ts";
 import { spaceMarkdownTables, type FeishuHandlers, type FeishuTransport } from "./transport.ts";
@@ -9,7 +9,46 @@ const Cards = conversationDoc<{ byId: Record<string, Receipt> }>("feishu-cards",
 const plain = (content: string) => ({ tag: "plain_text", content });
 export const cardUuid = (chatId: string, id: string) => createHash("sha256").update(chatId + "/" + id).digest("hex").slice(0, 32);
 
-export function notificationCard(item: Notification, compact = false) {
+const sources = { heartbeat: "巡检", scheduled: "定时", user: "用户委托" };
+const statuses = { queued: "排队中", running: "运行中", completed: "已完成", failed: "失败", interrupted: "已中断", cancelled: "已取消" };
+
+function notificationFooter(item: Notification, details: NotificationContext | undefined, alterOrigin: string | undefined, timeZone: string) {
+  if (!item.taskId && !item.heartbeatId) return [];
+  const time = calendarTime(timeZone);
+  const date = (at?: number) => at === undefined ? "未知" : time.describe(at).label;
+  const taskLine = (task: NonNullable<NotificationContext["task"]>) => `${task.brief}（${statuses[task.status]}）`;
+  const task = details?.task;
+  const run = details?.inspection;
+  const lines: string[] = [];
+  if (run || item.heartbeatId) {
+    lines.push("巡检时间：" + date(run?.at ?? item.heartbeatAt));
+    if (run?.counts) {
+      const { goals, memories, chat, agenda, tasks, digests } = run.counts;
+      lines.push(`巡检线索：目标 ${goals} · 记忆 ${memories} · 聊天 ${chat} · 日程 ${agenda} · 任务 ${tasks} · 摘要 ${digests}`);
+    }
+    if (run?.conclusion) lines.push("巡检结论：" + run.conclusion.replace(/\s+/g, " "));
+    if (task) lines.push("派出的任务：" + taskLine(task));
+    for (const followup of run?.followups ?? []) lines.push("派出的任务：" + taskLine(followup));
+    if (run?.otherFollowups) lines.push(`另有 ${run.otherFollowups} 个任务`);
+    if (!task && !run?.followups.length && run?.exploration) lines.push("探索任务：" + taskLine(run.exploration));
+  } else if (task) {
+    lines.push("任务：" + taskLine(task), "来源：" + sources[task.source],
+      "开始：" + (task.status === "queued" ? "尚未开始" : date(task.startedAt)), "结束：" + date(task.endedAt));
+  }
+  if (item.taskId && !task) lines.push("任务记录：" + item.taskId);
+  const taskId = details?.taskId ?? item.taskId;
+  const url = alterOrigin && taskId ? new URL("/app", alterOrigin) : undefined;
+  if (url && taskId) url.searchParams.set("task", taskId);
+  return [
+    { tag: "collapsible_panel", expanded: false, header: { title: plain("来龙去脉"),
+      icon: { tag: "standard_icon", token: "down-small-ccm_outlined", size: "16px 16px" }, icon_expanded_angle: -180 },
+      elements: [{ tag: "div", text: plain(lines.join("\n")) }] },
+    ...(url ? [{ tag: "button", type: "default", text: plain("在 Alter 里看完整过程"),
+      behaviors: [{ type: "open_url", default_url: url.href }] }] : []),
+  ];
+}
+
+export function notificationCard(item: Notification, compact = false, details?: NotificationContext, alterOrigin?: string, timeZone = "UTC") {
   const body = compact ? item.title.slice(0, 160) : item.kind === "message" ? item.body ?? item.title : [item.title, item.body].filter(Boolean).join("\n");
   const content = item.kind === "message" && !compact ? { tag: "markdown", content: spaceMarkdownTables(body) } : { tag: "div", text: plain(body) };
   const labels = { useful: "有用", useless: "没用" } as const;
@@ -18,7 +57,9 @@ export function notificationCard(item: Notification, compact = false) {
       tag: "column", width: "auto", elements: [{ tag: "button", type: "default", text: plain(label),
         behaviors: [{ type: "callback", value: { notificationId: item.id, feedback } }] }],
     })) } : undefined;
-  return { schema: "2.0", config: { update_multi: true }, body: { elements: feedback ? [content, feedback] : [content] } };
+  return { schema: "2.0", config: { update_multi: true }, body: { elements: [
+    content, ...(feedback ? [feedback] : []), ...notificationFooter(item, details, alterOrigin, timeZone),
+  ] } };
 }
 
 function card(request: PermissionRequest) {

@@ -2,7 +2,7 @@ import { request, type IncomingHttpHeaders, type IncomingMessage, type RequestOp
 import type { Duplex } from "node:stream";
 import type { Accounts, User } from "./accounts.ts";
 import type { Target } from "./instances.ts";
-import { json } from "../../server/src/http.ts";
+import { json, requestOrigin } from "../../server/src/http.ts";
 import { HttpError } from "../../server/src/static.ts";
 import { parseNodeToken } from "@alter/node-protocol";
 
@@ -70,6 +70,7 @@ export function targetRequest(target: Target, options: RequestOptions, body?: st
 
 function upstream(req: IncomingMessage, user: User, target: Target, upgrade = false) {
   const headers = endToEnd(req.headers);
+  headers["x-forwarded-proto"] = new URL(requestOrigin(req)).protocol.slice(0, -1);
   if (headers.cookie) {
     headers.cookie = headers.cookie.split(";").map(s => s.trim()).filter(s => !/^(?:alter_gw_\d+|alter_session(?:_\d+)?)=/.test(s)).join("; ");
     if (!headers.cookie) delete headers.cookie;
