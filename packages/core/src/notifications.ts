@@ -4,7 +4,7 @@ import { defineDocFamily } from "@earendil-works/pi-durable";
 import { arr, obj, opt, str } from "@earendil-works/pi-schema";
 import { contentText } from "@earendil-works/pi-ai";
 import { Tasks } from "./state.ts";
-import { recordHeartbeatReply } from "./heartbeat-runs.ts";
+import { rateRun, recordHeartbeatReply, Runs } from "./heartbeat-runs.ts";
 import { activeWake, Wakes } from "./wake.ts";
 import { acknowledgeReport } from "./report-state.ts";
 import { recordAdoption } from "./heartbeat-state.ts";
@@ -14,7 +14,7 @@ export type Notification = {
   id: string; at: number; kind: "reminder" | "event" | "digest" | "goal" | "notify" | "message"; channel?: string; level: "now" | "digest" | "silent";
   title: string; body?: string; source: string; category?: string; ref?: string; filtered?: "duplicate" | "mute" | "marketing";
   status: "unread" | "read"; feedback?: "useful" | "useless"; feedbackAt?: number; actedAt?: number;
-  pushedAt?: number; taskId?: string; heartbeatAt?: number; heartbeatId?: string;
+  pushedAt?: number; taskId?: string; heartbeatAt?: number; heartbeatId?: string; askFeedback?: true;
 };
 export const Notifications = conversationDoc<{ entries: Notification[] }>("notifications", () => ({ entries: [] }));
 
@@ -68,6 +68,8 @@ export async function wakeNotifications(tx: Tx, since = -Infinity) {
 
 const Delivered = defineDocFamily<{ seen: boolean }, null>({ kind: "alter.notification-delivery", version: 1,
   family: true, scope: "session", initial: () => ({ seen: false }), checkpointWhen: () => false });
+const FirstInspectionNotice = defineDocFamily<{ id?: string | null }, null>({ kind: "alter.first-inspection-notice", version: 1,
+  family: true, scope: "session", initial: () => ({}), checkpointWhen: () => false });
 
 export async function recordDeliveries(tx: Tx, items: readonly Notification[]) {
   const state = await wakeNotifications(tx);
@@ -143,14 +145,17 @@ export async function deliverReply(tx: Tx, first: EntryId, answer: EntryId, at: 
 
   const report = await acknowledgeReport(tx, trigger);
   const channel = input?.kind === "alter.user-input" ? origin?.source : undefined;
+  const reportTask = input?.kind === "alter.task-report" && typeof origin?.taskId === "string"
+    ? (await tx.doc(Tasks, root)).byId[origin.taskId] : undefined;
   const heartbeat = input?.kind === "alter.heartbeat" && typeof origin?.id === "string" && typeof origin.at === "number"
-    ? { heartbeatId: origin.id, heartbeatAt: origin.at } : undefined;
-  if (heartbeat) await recordHeartbeatReply(tx, heartbeat.heartbeatId);
+    ? { heartbeatId: origin.id, heartbeatAt: origin.at }
+    : reportTask?.heartbeatId ? { heartbeatId: reportTask.heartbeatId, heartbeatAt: reportTask.heartbeatAt } : undefined;
   const title = Array.from(text.split(/\r?\n/, 1)[0]!).slice(0, 60).join("");
   const taskId = channel !== undefined && channel !== "feishu" ? undefined : await replyTask(tx, first, answer);
   await addNotification(tx, { id: `message-answer-${answer}`, at, kind: "message", level: "now", title, body: text,
     status: "unread", source: report ? "report" : "alter", ...((typeof channel === "string" && isUserChannel(origin)) && { channel }),
     ...(taskId && { taskId }), ...heartbeat });
+  if (heartbeat) await recordHeartbeatReply(tx, heartbeat.heartbeatId);
   await tx.appendEntry(root, { kind: "alter.reply", data: { answer } });
 }
 
@@ -187,13 +192,28 @@ export const digestSource = defineTool({
   },
 });
 
-export async function addNotification(tx: Tx, item: Notification, _legacyDay?: number) {
+export async function addNotification(tx: Tx, item: Omit<Notification, "askFeedback">, _legacyDay?: number) {
   const { entries } = await tx.doc(Notifications, ROOT_CONVERSATION_ID);
+  let askFeedback: true | undefined;
+  if (item.heartbeatId) {
+    const first = await tx.doc(FirstInspectionNotice, item.heartbeatId, null);
+    if (first.id === undefined) {
+      // Older notices predate the receipt. Keep it beyond the notification history limit.
+      const prior = entries.findLast(n => n.heartbeatId === item.heartbeatId)
+        ?? (await tx.doc(DigestDay, ROOT_CONVERSATION_ID)).overflow.find(n => n.heartbeatId === item.heartbeatId);
+      if (prior) first.id = prior.id;
+      else if ((await tx.doc(Runs, item.heartbeatId, null)).run?.notified) first.id = null;
+      else {
+        first.id = item.id;
+        askFeedback = true;
+      }
+    }
+  }
   if (item.level === "digest") {
     digest((await wakeNotifications(tx)).digest, item);
     if (item.source !== "report") (await reportDigestCount(tx)).count++;
   }
-  entries.unshift(item);
+  entries.unshift(askFeedback ? { ...item, askFeedback } : item);
   if (entries.length > 500) entries.pop();
 }
 
@@ -209,10 +229,18 @@ export function updateNotification(main: Conversation, id: string, patch: { stat
       await recordDeliveries(tx, [item]);
       item.pushedAt = patch.pushedAt;
     }
-    if (patch.feedback && item.heartbeatAt !== undefined) {
-      await recordAdoption(tx, item.heartbeatId ?? item.heartbeatAt, { id, useful: patch.feedback === "useful" });
-    }
     if (patch.feedback) {
+      if (item.askFeedback && item.heartbeatId) {
+        // The notification and the inspection's own feedback endpoint edit the same vote.
+        if (await rateRun(tx, item.heartbeatId, patch.feedback) === "missing") {
+          await recordAdoption(tx, item.heartbeatId, { id: item.heartbeatId, useful: patch.feedback === "useful" });
+        }
+      } else if (item.heartbeatAt !== undefined) {
+        const first = item.heartbeatId ? (await tx.doc(FirstInspectionNotice, item.heartbeatId, null)).id : undefined;
+        if (first === undefined || first === id) {
+          await recordAdoption(tx, item.heartbeatId ?? item.heartbeatAt, { id, useful: patch.feedback === "useful" });
+        }
+      }
       // Untimed votes from older versions already count as feedback before the deadline.
       if (!item.feedback || item.feedbackAt !== undefined) item.feedbackAt = Math.min(item.feedbackAt ?? at, at);
       item.feedback = patch.feedback;

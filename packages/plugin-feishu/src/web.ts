@@ -16,7 +16,7 @@ function oauthCallback(account?: FeishuAccount): PluginRoute {
     let message = "授权请求无效或已过期，请从 Web 设置重新连接。";
     try {
       if (await account.callback(single("state"), single("code"))) {
-        res.writeHead(302, { Location: "/" }).end();
+        res.writeHead(302, { Location: "/app" }).end();
         return;
       }
     } catch (error) {
@@ -26,7 +26,7 @@ function oauthCallback(account?: FeishuAccount): PluginRoute {
       message = "飞书账号连接失败，请检查应用权限和回调地址后重试。";
     }
     res.writeHead(status, { "Content-Type": "text/html; charset=utf-8" })
-      .end(`<!doctype html><meta charset="utf-8"><title>飞书授权失败</title><p>${message}</p><a href="/">返回 Alter</a>`);
+      .end(`<!doctype html><meta charset="utf-8"><title>飞书授权失败</title><p>${message}</p><a href="/app">返回 Alter</a>`);
   } };
 }
 

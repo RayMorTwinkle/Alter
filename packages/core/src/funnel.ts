@@ -23,7 +23,7 @@ export function funnel(notifications: readonly Notification[], timeZone: string,
     const day = byDate.get(format.format(item.at));
     if (!day) continue;
     if (item.actedAt !== undefined && item.actedAt <= at) day.acted++;
-    if (item.pushedAt !== undefined) {
+    if (item.askFeedback && item.pushedAt !== undefined) {
       const deadline = item.pushedAt + 24 * 3600_000;
       if (at >= deadline && !(item.feedback && (item.feedbackAt ?? -Infinity) <= deadline) && (item.actedAt ?? Infinity) > deadline) day.ignored++;
     }

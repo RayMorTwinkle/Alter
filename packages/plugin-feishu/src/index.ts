@@ -129,11 +129,15 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
             const plainId = item.kind === "message" ? await transport.sendMarkdown(chatId, item.body ?? item.title)
               : await transport.sendText(chatId, [item.title, item.body].filter(Boolean).join("\n"));
             if (plainId) await app.main.commit(tx => rememberMessage(tx, plainId, reference), context);
-            compact = true;
-            try { messageId = await transport.sendCard(chatId, notificationCard(item, true), cardUuid(chatId, item.id + "/feedback")); }
-            catch (error) { console.warn("Alter Feishu notification feedback card failed:", error instanceof Error ? error.message : "unknown error"); messageId = ""; }
+            messageId = "";
+            if (item.askFeedback || item.feedback) {
+              compact = true;
+              try { messageId = await transport.sendCard(chatId, notificationCard(item, true), cardUuid(chatId, item.id + "/feedback")); }
+              catch (error) { console.warn("Alter Feishu notification feedback card failed:", error instanceof Error ? error.message : "unknown error"); }
+            }
           }
-          if (messageId) await app.main.commit(tx => rememberMessage(tx, messageId, { ...reference, feedbackCard: compact ? "compact" : "full" }), context);
+          if (messageId) await app.main.commit(tx => rememberMessage(tx, messageId,
+            { ...reference, ...(item.askFeedback && !item.feedback && { feedbackCard: compact ? "compact" : "full" }) }), context);
           if (!await updateNotification(app.main, item.id, { pushedAt: now() })) {
             await app.notifications.delivered([item]);
           }

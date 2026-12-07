@@ -11,6 +11,7 @@ import { answerUserPermission, Requests } from "../src/broker.ts";
 import type { AlterPlugin } from "../src/capabilities.ts";
 import { nextInterval } from "../src/heartbeat.ts";
 import { proactiveConfig } from "../src/config.ts";
+import { recordRun } from "../src/heartbeat-runs.ts";
 import { hour, proactivePrinciple } from "../src/heartbeat-state.ts";
 import { openAlter } from "../src/main.ts";
 import { addNotification, Notifications, updateNotification } from "../src/notifications.ts";
@@ -37,7 +38,7 @@ async function setup(plugins: AlterPlugin[] = []) {
   const ref = { provider: "offline", modelId: "faux-1" };
   async function open() {
     const app = await openAlter(await openNodeSqliteStorage(join(dir, "main.sqlite")), models, ref, ref, {},
-      { plugins, now: () => clock.now, timeZone: "UTC" });
+      { plugins, now: () => clock.now, timeZone: "UTC", isolateWorkspace: true });
     clean.push(app.close);
     const notice = (id: string, level: "digest" | "now" = "digest", title = id) => app.main.commit(tx =>
       addNotification(tx, { id, title, source: "mail", kind: "event", status: "unread", level, at: clock.now,
@@ -236,12 +237,14 @@ it("attributes a final reply and its feedback once per inspection, preserving EW
   const surface = await observeSurface(f.app, () => {});
   expect(surface.snapshot().timeline).toMatchObject([{ kind: "message", text: "提醒" }]);
   const item = surface.snapshot().notifications[0]!;
-  expect(item).toMatchObject({ source: "alter", level: "now", kind: "message", heartbeatAt: at });
+  expect(item).toMatchObject({ source: "alter", level: "now", kind: "message", heartbeatAt: at, askFeedback: true });
   surface.detach();
   for (const feedback of ["useful", "useful", "useless"] as const) {
     await updateNotification(f.app.main, item.id, { feedback });
     expect((await f.app.heartbeat.stats()).adoptionRate).toBeCloseTo(feedback === "useful" ? 0.65 : 0.35);
   }
+  await f.app.heartbeat.feedback(item.heartbeatId!, "useful");
+  expect((await f.app.heartbeat.stats()).adoptionRate).toBeCloseTo(0.65);
   expect((await readUsage(f.dir)).filter(row => row.proactive).map(row => row.role)).toEqual(Array(2).fill("heartbeat"));
   const stats = await f.app.heartbeat.stats();
   const next = await f.due();
@@ -328,6 +331,60 @@ it("attributes a completed heartbeat task to its originating inspection and budg
   await expect.poll(async () => (await f.app.heartbeat.view()).runs[0]?.actions)
     .toContainEqual({ tool: "dispatch_task", id: Object.keys(tasks)[1] });
   expect((await readUsage(f.dir)).filter(row => row.proactive).map(row => row.role)).toEqual(Array(4).fill("heartbeat"));
+});
+
+it.each([false, true])("asks for feedback on a standalone task report when the inspection was silent (%s)", async silent => {
+  const f = await setup();
+  f.provider.setResponses(silent ? [conclude(), call("stay_silent", {}), say("静默草稿")] : [conclude(), say("已派任务")]);
+  f.app.harness.resume();
+  const { id: heartbeatId, at: heartbeatAt } = await f.app.heartbeat.run();
+  await f.finished(heartbeatId);
+  expect((await f.app.heartbeat.view()).runs[0]?.notified).toBe(!silent);
+
+  f.provider.setResponses([say("资料已齐")]);
+  await f.app.main.commit(async tx => {
+    (await tx.doc(Tasks, f.app.main.id)).byId.research = {
+      worker: 123 as TaskId, conversationId: f.app.main.id, brief: "查看资料", context: "fresh", createdAt: heartbeatAt,
+      permission: "restricted", status: "completed", thinking: "low", heartbeatId, heartbeatAt,
+    };
+    await submitWake(tx, f.app.main, { id: "report-research", at: f.clock.now, kind: "alter.task-report",
+      content: "资料已齐", data: { taskId: "research", at: f.clock.now } });
+  }, context);
+  const messages = async () => (await f.app.harness.snapshot(Notifications, f.app.main.id, context))!.entries;
+  await expect.poll(messages).toContainEqual(expect.objectContaining({ body: "资料已齐", heartbeatId, heartbeatAt }));
+  expect((await f.app.heartbeat.view()).runs[0]).toMatchObject({ id: heartbeatId, notified: true });
+  const notices = await messages();
+  const result = notices.find(item => item.body === "资料已齐")!;
+  expect(result).toMatchObject({ heartbeatId, heartbeatAt });
+  expect(result.askFeedback).toBe(silent ? true : undefined);
+  expect(notices.filter(item => item.askFeedback).map(item => item.body)).toEqual([silent ? "资料已齐" : "已派任务"]);
+  await updateNotification(f.app.main, result.id, { feedback: "useful" });
+  expect((await f.app.heartbeat.stats()).adoptionRate).toBeCloseTo(silent ? 0.65 : 0.35);
+});
+
+it("remembers the first notification across retention and restart and recognizes older notifications", async () => {
+  const f = await setup();
+  const item = { at: start, kind: "message", level: "now", title: "巡检", status: "unread", source: "alter" } as const;
+  await f.app.main.commit(async tx => {
+    const { entries } = await tx.doc(Notifications, f.app.main.id);
+    entries.unshift({ ...item, id: "old", heartbeatId: "legacy" });
+    await recordRun(tx, { id: "evicted-legacy", at: start, finishedAt: start, status: "ran", skipReason: null,
+      counts: { goals: 0, memories: 0, chat: 0, agenda: 0, tasks: 0, digests: 0 },
+      actions: [], notified: true, finalReply: "巡检", tokens: 0, feedback: null });
+    await addNotification(tx, { ...item, id: "old-report", heartbeatId: "legacy" });
+    await addNotification(tx, { ...item, id: "first", heartbeatId: "inspection" });
+    expect(entries.filter(n => n.askFeedback).map(n => n.id)).toEqual(["first"]);
+    for (let i = 0; i < 500; i++) await addNotification(tx, { ...item, id: String(i) });
+    expect(entries.some(n => n.heartbeatId)).toBe(false);
+  }, context);
+  await f.app.close();
+  const { app } = await f.open();
+  await app.main.commit(async tx => {
+    await addNotification(tx, { ...item, id: "later", heartbeatId: "inspection" });
+    await addNotification(tx, { ...item, id: "later-legacy", heartbeatId: "legacy" });
+    await addNotification(tx, { ...item, id: "later-evicted-legacy", heartbeatId: "evicted-legacy" });
+    expect((await tx.doc(Notifications, app.main.id)).entries.some(n => n.askFeedback)).toBe(false);
+  }, context);
 });
 
 it("inherits the inspection when its task report wakes main to dispatch another worker", async () => {

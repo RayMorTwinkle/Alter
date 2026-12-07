@@ -10,7 +10,9 @@ import {
   openAlter, openNodeSqliteStorage, readUsage, submitMessage,
 } from "@alter/core";
 import { delta, fakeGateway, say, toolCall } from "../../core/test/fixtures/gateway.ts";
+import { addNotification } from "../../core/src/notifications.ts";
 import { createFeishuSurface, feishuConfigFromEnv, type FeishuHandlers, type FeishuMessage, type FeishuTransport } from "../src/index.ts";
+import { notificationCard } from "../src/cards.ts";
 import { dispatcher, sdkTransport } from "../src/transport.ts";
 
 const cleanup: (() => Promise<void> | void)[] = [];
@@ -18,11 +20,12 @@ afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); vi.restor
 
 function notificationCards(transport: Awaited<ReturnType<typeof setup>>["transport"]) {
   return transport.sendCard.mock.calls.flatMap(([chatId, card, uuid]) => {
-    const elements = (card as ReturnType<typeof import("../src/cards.ts").notificationCard>).body?.elements;
-    const [content, buttons] = elements ?? [];
+    const elements = (card as ReturnType<typeof notificationCard>).body?.elements;
+    if (!elements || "header" in card) return [];
+    const [content, buttons] = elements;
     const value = buttons && "columns" in buttons ? buttons.columns?.[0]?.elements[0]?.behaviors[0]?.value : undefined;
     const text = content && ("content" in content ? content.content : "text" in content ? content.text?.content : undefined);
-    return value?.notificationId ? [{ chatId, messageId: "om_" + uuid, notificationId: value.notificationId, text }] : [];
+    return [{ chatId, messageId: "om_" + uuid, notificationId: value?.notificationId, text }];
   });
 }
 
@@ -347,6 +350,7 @@ it("delivers only unread now notifications to the paired owner and remembers IDs
   expect(f.transport.sendText).not.toHaveBeenCalled();
   await f.pair();
   await expect.poll(() => notificationTexts(f.transport)).toEqual(["提醒\n会议"]);
+  expect(notificationCards(f.transport)[0]?.notificationId).toBeUndefined();
   await updateNotification(f.app.main, "first", { feedback: "useful" });
   await f.close();
   const next = await f.reopen();
@@ -362,7 +366,8 @@ it("delivers only unread now notifications to the paired owner and remembers IDs
 it("records an owner vote after restart, settles the card, and records a quoted reply separately", async () => {
   const f = await setup();
   await f.pair();
-  await f.app.notifications.alert("test", "通知内容");
+  await f.app.main.commit(tx => addNotification(tx, { id: "inspection-reply", kind: "message", level: "now",
+    source: "alter", title: "通知内容", at: f.clock.now, status: "unread", heartbeatId: "inspection" }), context);
   await expect.poll(() => f.feed.snapshot().notifications[0]?.pushedAt).toBe(f.clock.now);
   const [card] = notificationCards(f.transport);
   const { messageId, notificationId } = card!;
@@ -375,7 +380,7 @@ it("records an owner vote after restart, settles the card, and records a quoted 
   expect((await g.handlers.action({ ...click, openId: "owner", messageId: "another-card" })).toast.type).toBe("error");
   expect((await g.handlers.action({ ...click, openId: "owner" })).toast.type).toBe("success");
   expect(g.transport.updateCard).toHaveBeenCalledExactlyOnceWith(messageId, expect.objectContaining({ body: { elements: [
-    expect.objectContaining({ text: { tag: "plain_text", content: "通知内容" } }),
+    { tag: "markdown", content: "通知内容" },
     { tag: "div", text: { tag: "plain_text", content: "已选择：没用" } },
   ] } }));
   expect(g.feed.snapshot().notifications.find(n => n.id === notificationId)).toMatchObject({ feedback: "useless", feedbackAt: f.clock.now });
@@ -387,11 +392,12 @@ it("records an owner vote after restart, settles the card, and records a quoted 
 });
 
 it("preserves a full notification and sends a compact voting card when the full card fails", async () => {
-  const f = await setup((_, res) => say(res, "**长回复**"));
+  const f = await setup();
   f.transport.sendCard.mockRejectedValueOnce(new Error("Feishu rejected the full card"));
   f.transport.sendMarkdown.mockResolvedValueOnce("om_plain");
   await f.pair();
-  await f.send("long", "需要详细回复");
+  await f.app.main.commit(tx => addNotification(tx, { id: "long-reply", kind: "message", level: "now",
+    source: "alter", title: "长回复", body: "**长回复**", at: f.clock.now, status: "unread", heartbeatId: "inspection" }), context);
   await expect.poll(() => f.feed.snapshot().notifications[0]?.pushedAt).toBe(f.clock.now);
   expect(f.transport.sendMarkdown).toHaveBeenCalledExactlyOnceWith("private", "**长回复**");
   const [, compact] = notificationCards(f.transport);
@@ -399,6 +405,17 @@ it("preserves a full notification and sends a compact voting card when the full 
   expect(f.transport.updateCard.mock.calls[0]?.[0]).toBe(compact?.messageId);
   await f.send("quote-fallback", "回复长消息", { parentId: "om_plain" });
   expect(f.feed.snapshot().notifications.find(n => n.id === compact?.notificationId)?.actedAt).toBe(f.clock.now);
+});
+
+it("falls back to markdown alone when an ordinary reply card fails", async () => {
+  const f = await setup((_, res) => say(res, "**普通回复**"));
+  f.transport.sendCard.mockRejectedValueOnce(new Error("Feishu rejected the full card"));
+  await f.pair();
+  await f.send("ordinary", "普通聊天");
+  await expect.poll(() => f.feed.snapshot().notifications[0]?.pushedAt).toBe(f.clock.now);
+  expect(f.transport.sendMarkdown).toHaveBeenCalledExactlyOnceWith("private", "**普通回复**");
+  expect(f.transport.sendCard).toHaveBeenCalledTimes(1);
+  expect(notificationCards(f.transport)[0]?.notificationId).toBeUndefined();
 });
 
 it("pushes only the main session's final reply for an urgent external event", async () => {
@@ -512,6 +529,8 @@ it("steers a running task from a progress quote and continues its result after r
   await expect.poll(() => f.gateway.requests.some(request => request.model === "offline/task" && request.messages.some(m => m.role === "user" && m.content === "运行中补充"))).toBe(true);
   await expect.poll(() => f.feed.snapshot().notifications.find(n => n.body === "任务已完成")).toMatchObject({ taskId, pushedAt: f.clock.now });
   const resultCard = notificationCards(f.transport).find(card => card.text === "任务已完成")!;
+  expect(resultCard.notificationId).toBeUndefined();
+  const resultId = f.feed.snapshot().notifications.find(n => n.body === "任务已完成")!.id;
   const conversationId = f.feed.snapshot().tasks[0]!.conversationId;
   await f.close();
   const g = await f.reopen();
@@ -520,7 +539,7 @@ it("steers a running task from a progress quote and continues its result after r
   expect(g.feed.snapshot().tasks).toHaveLength(2);
   expect(g.feed.snapshot().timeline.filter(item => item.kind === "user").map(item => item.text)).toEqual(["派任务", "查任务进度"]);
   await expect.poll(() => g.feed.snapshot().ledger.length).toBe(2);
-  expect(g.feed.snapshot().notifications.find(n => n.id === resultCard.notificationId)?.actedAt).toBe(f.clock.now);
+  expect(g.feed.snapshot().notifications.find(n => n.id === resultId)?.actedAt).toBe(f.clock.now);
 });
 
 it.each(["before", "after", "normal"])("applies the originating turn’s silence to a standalone task report (%s)", async mode => {
