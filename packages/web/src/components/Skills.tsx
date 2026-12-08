@@ -11,6 +11,7 @@ const day = (at: number) => new Intl.DateTimeFormat(document.documentElement.lan
 
 export function SkillsPanel() {
   const t = useT().skills;
+  const names = useT().pluginNames;
   const [list, setList] = useState(() => peek<{ dir: string; skills: SkillSummary[] }>("/api/skills") ?? null);
   const [open, setOpen] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -50,7 +51,7 @@ export function SkillsPanel() {
                 <span className="skill-name">{skill.name}</span>
                 <span className="skill-desc">{skill.description}</span>
                 <span className="row-meta">
-                  <span className="chip">{skill.source === "builtin" ? t.builtin : skill.overrides ? t.overrides : t.mine}</span>
+                  <span className="chip">{skill.pluginId && skill.source === "builtin" ? t.fromPlugin(names[skill.pluginId] ?? skill.pluginId) : skill.source === "builtin" ? t.builtin : skill.overrides ? t.overrides : t.mine}</span>
                   {skill.error && <span className="chip warn">{t.invalid}</span>}
                   {skill.updatedAt !== null && skill.updatedBy && <span>{(skill.updatedBy === "alter" ? t.byAlter : t.byUser)(day(skill.updatedAt))}</span>}
                 </span>
@@ -69,6 +70,7 @@ export function SkillsPanel() {
 
 function SkillEditor({ name, onBack }: { name: string; onBack: () => void }) {
   const t = useT().skills;
+  const names = useT().pluginNames;
   const [skill, setSkill] = useState<SkillDetail | null>(null);
   const [file, setFile] = useState(main);
   const [saved, setSaved] = useState("");
@@ -123,7 +125,7 @@ function SkillEditor({ name, onBack }: { name: string; onBack: () => void }) {
       <div className="skills-head">
         <div>
           <h3 className="skill-title">{skill.name}
-            <span className="chip">{skill.source === "builtin" ? t.builtin : skill.overrides ? t.overrides : t.mine}</span>
+            <span className="chip">{skill.pluginId && skill.source === "builtin" ? t.fromPlugin(names[skill.pluginId] ?? skill.pluginId) : skill.source === "builtin" ? t.builtin : skill.overrides ? t.overrides : t.mine}</span>
           </h3>
           <p className="setting-hint">{skill.description}</p>
         </div>

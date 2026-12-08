@@ -43,7 +43,7 @@ async function copyPackage(source) {
     const parts = relative(source, file).split(sep);
     if (parts.some(part => part === "node_modules" || /^\.env(?:\.|$)/i.test(part))) return false;
     if (!workspace) return true;
-    return !parts[0] || parts[0] === "package.json" || (parts[0] === "src" &&
+    return !parts[0] || parts[0] === "package.json" || parts[0] === "skills" || (parts[0] === "src" &&
       !parts.some(part => /^(?:test|tests|__tests__|__fixtures__)$|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(part)));
   } });
   const required = { ...meta.dependencies, ...meta.peerDependencies };
@@ -64,6 +64,8 @@ async function copyPackage(source) {
 
 try {
   await copyPackage(join(root, "packages/server"));
+  await cp(join(root, "skills"), join(stage, "skills"), { recursive: true,
+    filter: file => !/^\.env(?:\.|$)/i.test(basename(file)) });
   await cp(web, join(stage, "packages/web/dist"), { recursive: true,
     filter: file => !/^\.env(?:\.|$)/i.test(basename(file)) });
   const archive = join(temp, "runtime.tgz");

@@ -36,6 +36,31 @@ it("loads YAML metadata for the catalog, skips malformed skills, and omits an em
   expect(warn).toHaveBeenCalledTimes(2);
 });
 
+it("registers multiple plugin skill directories and copies only visible attachments", async () => {
+  dir = await mkdtemp(join(tmpdir(), "alter-plugin-skills-"));
+  const instance = join(dir, "instance");
+  await mkdir(instance);
+  await skill("lookup", "---\nname: lookup\ndescription: Lookup\nadmin_files: [secret.md]\n---\nSteps\n");
+  await skill("setup", "---\nname: setup\ndescription: Setup\n---\nSetup steps\n");
+  await skill("undeclared", "---\nname: undeclared\ndescription: Undeclared\n---\nOther steps\n");
+  const lookup = join(dir, "lookup");
+  await writeFile(join(lookup, "guide.md"), "Guide");
+  await writeFile(join(lookup, "secret.md"), "Secret");
+  const skills = openSkills(join(dir, "builtin"), instance, false, { disabledSkills: [], patch: vi.fn() });
+  await skills.setPluginSkills("example", [lookup, join(dir, "setup")]);
+  expect((await skills.list()).skills).toMatchObject([
+    { name: "lookup", source: "builtin", pluginId: "example", files: ["guide.md"] },
+    { name: "setup", source: "builtin", pluginId: "example", files: [] },
+  ]);
+  expect(await skills.read("lookup", "guide.md")).toBe("Guide");
+  expect(await skills.read("lookup", "secret.md")).toBeUndefined();
+  expect(await skills.copy("lookup")).toMatchObject({ source: "user", overrides: true, files: ["guide.md"] });
+  await skills.setPluginSkills("example");
+  expect((await skills.list()).skills).toMatchObject([{ name: "lookup", source: "user", overrides: false }]);
+  expect(await skills.read("lookup", "guide.md")).toBe("Guide");
+  await expect(readFile(join(instance, "skills", "lookup", "secret.md"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it("advertises only metadata and lets the main session read skill steps without approval", async () => {
   dir = await mkdtemp(join(tmpdir(), "alter-skills-"));
   vi.stubEnv("ALTER_SKILLS_DIR", dir);

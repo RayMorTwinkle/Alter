@@ -31,7 +31,7 @@ it("approves the proposed bytes only via authenticated plugin management and pre
   expect(web.app.capabilities.toolActions.has("ext-demo_get")).toBe(false);
   expect((await web.post(endpoint + "/approve", { sha })).status).toBe(204);
   expect(await (await web.read("/api/plugins")).json()).toContainEqual(expect.objectContaining({
-    id: "ext-demo", provides: { channels: [], capabilities: ["ext-demo_get"], sources: [] } }));
+    id: "ext-demo", provides: { channels: [], capabilities: ["ext-demo_get"], sources: [], skills: [] } }));
   expect(web.app.capabilities.toolActions.get("ext-demo_get")?.effect).toBe("read");
   const feedback = async () => (await web.app.feedback.more()).filter(q => q.multi);
   expect(await feedback()).toEqual([]);
@@ -66,7 +66,7 @@ it("lists external plugin status without calculating source history", async () =
   const formatter = vi.spyOn(Intl, "DateTimeFormat");
   try {
     expect(await (await web.read("/api/plugins")).json()).toContainEqual(expect.objectContaining({ id: "ext-fixture",
-      provides: { channels: [], capabilities: [], sources: ["feed"] }, status: { state: "off", detail: "disabled" } }));
+      provides: { channels: [], capabilities: [], sources: ["feed"], skills: [] }, status: { state: "off", detail: "disabled" } }));
     expect(formatter).not.toHaveBeenCalled();
   } finally { formatter.mockRestore(); }
   expect(await (await web.read("/api/ext-plugins")).json()).toMatchObject([{ sources: [{ todayCount: 1 }] }]);

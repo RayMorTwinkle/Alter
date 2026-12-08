@@ -1231,3 +1231,58 @@ button.list-row:hover { background: var(--fill); }
 .text-btn.inline { padding: 0; font-size: inherit; }
 .outside-roots { display: grid; gap: 10px; }
 .outside-roots p { margin: 0; }
+
+/* Tasks: node groups fold as a whole */
+.node-head { width: 100%; display: flex; align-items: center; gap: 7px; border: 0; background: none; padding: 4px 10px; margin-bottom: 2px; border-radius: var(--radius-s); color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .02em; text-align: left; }
+.node-head:hover { background: var(--paper); color: var(--ink-2); }
+.node-head svg { font-size: 11px; color: var(--faint); }
+.node-head .list-dot { width: 6px; height: 6px; }
+.node-head em { font-style: normal; font-weight: 500; color: var(--faint); }
+.node-head small { margin-left: auto; color: var(--faint); font-weight: 500; font-variant-numeric: tabular-nums; }
+.node-group .harness-group { padding-left: 8px; }
+
+/* Cards on the page background: panels written for drawers sit on --paper there and on --surface here */
+.page .stat-tile, .page .hb-summary, .page .stats-block, .page .dbg-card, .page .dbg-row { background: var(--surface); }
+.card { background: var(--surface); border-radius: var(--radius); padding: 14px 16px; display: grid; gap: 10px; min-width: 0; }
+.sheet-body .card, .sheet-body .stat-card { background: var(--paper); }
+.stat-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.stat-card { background: var(--surface); border-radius: var(--radius); padding: 14px 16px; display: grid; gap: 2px; min-width: 0; }
+.stat-card span { font-size: 12px; color: var(--muted); }
+.stat-card b { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.stat-card small { font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.stat-card.alert b { color: var(--accent); }
+.card .share-track { height: 4px; }
+.card .daily { height: 120px; gap: 6px; justify-content: flex-end; border-bottom-color: var(--fill); }
+.card .daily button { flex: 0 1 36px; }
+.card .daily button i { background: var(--fill-strong); opacity: 1; border-radius: 3px 3px 0 0; }
+.card .daily button.on i { background: var(--ink); }
+.usage-meter { display: inline-grid; gap: 4px; justify-items: end; min-width: 96px; }
+.usage-meter-text, .usage-meter .meter-text { font-size: 12px; font-weight: 550; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.usage-meter small { color: var(--faint); font-weight: 400; }
+.usage-meter .meter-bar { width: 96px; height: 4px; border-radius: 2px; background: var(--fill); overflow: hidden; }
+.usage-meter .meter-bar i { display: block; height: 100%; background: var(--ink); border-radius: 2px; }
+.usage-meter .meter-bar i.hot { background: var(--accent); }
+.inline-form { display: inline-flex; gap: 6px; align-items: center; }
+.inline-form .setting-input { width: 140px; }
+.fold-toggle { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; color: var(--muted); font-size: 12.5px; }
+.list.dimmed { opacity: .65; }
+.list-meta .alert { color: var(--accent); }
+.dbg-filters { margin-bottom: 4px; }
+.dbg-gap { flex: 1; }
+.page .dbg-list { gap: 0; background: var(--surface); border-radius: var(--radius); overflow: hidden; }
+.page .dbg-row { border-radius: 0; }
+.page .dbg-row + .dbg-row { border-top: 1px solid var(--fill); }
+.page .dbg-row-head:hover { background: var(--fill); }
+.text-btn.more { align-self: flex-start; color: var(--muted); }
+.pairing-code-value { font-family: var(--mono); font-size: 20px; letter-spacing: .12em; }
+.page-group > .hb-summary { gap: 8px; }
+.stat-cards { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
+.card .daily { height: 96px; }
+.card .daily button { flex: 0 1 22px; }
+.card .daily button i { min-height: 2px; background: var(--fill-strong); }
+.card .daily button.on i { background: var(--ink-2); }
+.card .share-track i { background: var(--ink-2); }
+.card .stat-list dd { font-size: 17px; }
+.sheet-body .form .field input[type=text], .sheet-body .form .field input[type=password], .sheet-body .form .field select { background-color: var(--paper); border-color: transparent; }
+.inline-form .setting-input { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--fill-strong); background: var(--surface); color: var(--ink); }
+.inline-form .setting-input:focus { outline: none; border-color: var(--ink-2); }

@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +23,9 @@ export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) 
   cleanup.push(gateway.close);
   const dir = await mkdtemp(join(tmpdir(), "alter-web-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  // Keep generated workspaces with the rest of the instance fixture.
+  await mkdir(join(dir, "config"));
+  await writeFile(join(dir, "config", "user.yaml"), `workspaceRoot: ${JSON.stringify(join(dir, "workspace"))}\n`);
   const dist = join(dir, "dist");
   const config = gatewayConfig({ ALTER_LLM_BASE_URL: gateway.baseUrl, ALTER_LLM_API_KEY: "offline-key",
     ALTER_MAIN_MODEL: "offline/main", ALTER_TASK_MODEL: "offline/task", ALTER_DATA_DIR: dir });

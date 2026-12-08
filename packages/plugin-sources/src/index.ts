@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { AlterPlugin, PluginDescription, PluginHost } from "@alter/core";
+import type { AlterPlugin, NativePluginDescription, PluginHost } from "@alter/core";
 import { backoffDelay, distinctItems, localDay, rememberItems, runPollBatch, type PollerState } from "@alter/plugin-sdk/poller";
 import { config, keys, publicParams, record, resolvedHeaders, SourceError, type Config, type Item } from "./config.ts";
 import { pull, PullError, type PullOptions } from "./pull.ts";
@@ -134,7 +134,7 @@ export function openSources(store: Secrets, timeZone: string, options: PullOptio
       };
     },
   };
-  const description: PluginDescription = { id: "sources", name: "模板消息来源", settings: [],
+  const description: NativePluginDescription = { id: "sources", name: "模板消息来源", settings: [],
     get provides() { return { channels: [], capabilities: [], sources: [...states.values()].map(s => s.config.name) }; } };
   return {
     description, plugin,

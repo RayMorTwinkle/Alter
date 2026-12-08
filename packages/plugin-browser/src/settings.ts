@@ -1,9 +1,11 @@
-import type { PluginDescription, PluginStatus } from "@alter/core";
+import { fileURLToPath } from "node:url";
+import type { NativePluginDescription, PluginStatus } from "@alter/core";
 import { probeEgo, runEgo } from "./ego.ts";
 import { createBrowserPlugin, type BrowserRouting } from "./index.ts";
 
-export const browserDescription: PluginDescription = { id: "browser", name: "浏览器",
-  provides: { channels: [], capabilities: ["browser"], sources: [] }, settings: [] };
+export const browserDescription: NativePluginDescription = { id: "browser", name: "浏览器",
+  provides: { channels: [], capabilities: ["browser"], sources: [] }, settings: [],
+  skills: [fileURLToPath(new URL("../skills/browser-setup", import.meta.url))] };
 
 export function browserInstance(runner = runEgo, routing?: BrowserRouting, changed?: () => void, pollMs = 15_000) {
   const plugin = createBrowserPlugin({ runner, routing });

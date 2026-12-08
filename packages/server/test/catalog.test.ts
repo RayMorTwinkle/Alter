@@ -72,15 +72,18 @@ it("aggregates builtins, sources, Brain and node adapters, and community plugins
         detail: "Connection failed", effects: {}, tools: [] },
     ] });
   const brain = { type: "brain" }, placement = { type: "node", nodeId: node.id, nodeName: "Laptop" };
-  const tools = { mainTools: 1, taskTools: 1, sources: 0, channels: 0 };
+  const tools = { mainTools: 1, taskTools: 1, sources: 0, channels: 0, skills: 0 };
   const snapshot = await list();
   expect(snapshot).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: "calendar", kind: "builtin", placement: brain, state: "ok",
       registers: { ...tools, mainTools: expect.any(Number), taskTools: expect.any(Number) } }),
     expect.objectContaining({ id: "mail", kind: "builtin", placement: brain, state: "needs-config" }),
-    expect.objectContaining({ id: "browser-" + node.id, kind: "builtin", placement, state: "ok" }),
+    expect.objectContaining({ id: "browser-" + node.id, kind: "builtin", placement, state: "ok",
+      registers: expect.objectContaining({ skills: 0 }) }),
+    expect.objectContaining({ id: "browser", kind: "builtin", placement: brain, state: "ok",
+      registers: { mainTools: 0, taskTools: 0, sources: 0, channels: 0, skills: 1 } }),
     expect.objectContaining({ id: source.id, kind: "source", name: "News", placement: brain, state: "ok",
-      registers: { mainTools: 0, taskTools: 0, sources: 1, channels: 0 } }),
+      registers: { mainTools: 0, taskTools: 0, sources: 1, channels: 0, skills: 0 } }),
     expect.objectContaining({ id: adapter.capabilityId, kind: "cli", placement: brain, state: "ok", registers: tools }),
     expect.objectContaining({ id: nodeCapability(node.id, "echo"), kind: "mcp", placement, state: "ok", registers: tools }),
     expect.objectContaining({ id: nodeCapability(node.id, "http"), kind: "http", placement, state: "error", detail: "Connection failed" }),
@@ -97,6 +100,7 @@ it("aggregates builtins, sources, Brain and node adapters, and community plugins
   expect(entries.get("feishu")).toContainEqual(expect.objectContaining({ name: "feishu_send", effect: "write", usedBy }));
   const browserTools = entries.get("browser-" + node.id);
   expect(browserTools).toContainEqual(expect.objectContaining({ name: "browser_fill", effect: "write", usedBy }));
+  expect(entries.get("browser")).toEqual([]);
   expect(entries.get(source.id)).toEqual([]);
   expect(entries.get("sources")).toEqual([]);
   expect(entries.get(adapter.capabilityId)).toEqual(adapter.tools.map(t => ({

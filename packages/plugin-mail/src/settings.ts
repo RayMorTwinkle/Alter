@@ -1,9 +1,9 @@
-import type { PluginDescription, PluginStatus } from "@alter/core";
+import type { NativePluginDescription, PluginStatus } from "@alter/core";
 import { defaultClients, smtpTransport, withImap } from "./client.ts";
 import { mailConfigFromEnv } from "./config.ts";
 import { createMailPlugin } from "./index.ts";
 
-export const mailDescription: PluginDescription = { id: "mail", name: "邮件",
+export const mailDescription: NativePluginDescription = { id: "mail", name: "邮件",
   provides: { channels: [], capabilities: ["mail"], sources: ["mail"] }, settings: [
     { key: "ALTER_MAIL_ADDRESS", label: "邮箱地址", type: "text", required: true, help: "用于登录和发信的邮箱地址。" },
     { key: "ALTER_MAIL_AUTH_CODE", label: "授权码", type: "secret", required: true, help: "邮箱服务商签发的客户端授权码。" },

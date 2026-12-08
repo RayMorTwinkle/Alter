@@ -86,7 +86,6 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
                   )}
                   {settings.heartbeat.enabled && <Cadence heartbeat={settings.heartbeat} onSave={heartbeat => patch({ heartbeat })} />}
                 </ul>
-                {settings.config && <p className="group-hint">{t.configFile(settings.config.userPath)}</p>}
               </Section>
             )}
             <HeartbeatPanel view={heartbeat} onChange={onHeartbeatChange ?? (() => {})} />
@@ -108,6 +107,7 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
                     })}
                   </span>
                 </SettingRow>
+                {settings?.config && <SettingRow title={t.configTitle} hint={t.configFile(settings.config.userPath)} />}
               </ul>
             </Section>
           )}

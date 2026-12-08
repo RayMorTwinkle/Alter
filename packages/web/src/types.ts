@@ -299,7 +299,7 @@ export type PluginField = {
   required: boolean; help: string; options?: string[]; default?: string | boolean;
 };
 export type PluginDescription = {
-  id: string; name: string; provides: { channels: string[]; capabilities: string[]; sources: string[] }; settings: PluginField[];
+  id: string; name: string; provides: { channels: string[]; capabilities: string[]; sources: string[]; skills?: string[] }; settings: PluginField[];
 };
 export type PluginCheck = { id: string; label: string; ok: boolean; detail?: string };
 export type PluginStatus = { state: "off" | "needs-config" | "connecting" | "ok" | "error"; detail?: string; checks?: PluginCheck[] };
@@ -446,7 +446,7 @@ export type GatewayInvite = {
 };
 
 export type SkillSummary = {
-  name: string; description: string; source: "builtin" | "user"; overrides: boolean; enabled: boolean; locked: boolean;
+  name: string; description: string; source: "builtin" | "user"; pluginId?: string; overrides: boolean; enabled: boolean; locked: boolean;
   files: string[]; updatedAt: number | null; updatedBy: "user" | "alter" | null; error?: string;
 };
 export type SkillDetail = SkillSummary & { content: string };

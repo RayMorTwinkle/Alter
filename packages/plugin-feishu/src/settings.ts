@@ -2,14 +2,16 @@ import { feishuWeb } from "./web.ts";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { PluginDescription, PluginStatus } from "@alter/core";
+import { fileURLToPath } from "node:url";
+import type { NativePluginDescription, PluginStatus } from "@alter/core";
 import { scopes } from "./account.ts";
 import { feishuConfigFromEnv } from "./config.ts";
 import { createFeishuConnector } from "./connector.ts";
 import { createFeishuSurface } from "./index.ts";
 import { sdkTransport } from "./transport.ts";
 
-export const feishuDescription: PluginDescription = { id: "feishu", name: "飞书",
+export const feishuDescription: NativePluginDescription = { id: "feishu", name: "飞书",
+  skills: [fileURLToPath(new URL("../skills/feishu-setup", import.meta.url))],
   provides: { channels: ["feishu"], capabilities: ["feishu"], sources: ["feishu"] }, settings: [
     { key: "ALTER_FEISHU_APP_ID", label: "App ID", type: "text", required: true, help: "开放平台「凭证与基础信息」中的应用 ID。" },
     { key: "ALTER_FEISHU_APP_SECRET", label: "App Secret", type: "secret", required: true, help: "同一应用的 App Secret。" },

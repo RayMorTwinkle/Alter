@@ -4,7 +4,7 @@ import { declaredTools } from "./tools.ts";
 
 const brain = { type: "brain" } as const;
 const placementFor = (node: { id: string; name: string }) => ({ type: "node" as const, nodeId: node.id, nodeName: node.name });
-const registers = (tools = 0, sources = 0, channels = 0) => ({ mainTools: tools, taskTools: tools, sources, channels });
+const registers = (tools = 0, sources = 0, channels = 0, skills = 0) => ({ mainTools: tools, taskTools: tools, sources, channels, skills });
 const stateFor = (state: CatalogItem["state"] | "connecting") => state === "connecting" ? "pending" : state;
 
 async function catalogEntries(app: AlterApp, plugins?: WebPluginManager) {
@@ -17,6 +17,7 @@ async function catalogEntries(app: AlterApp, plugins?: WebPluginManager) {
   for (const { id, name, provides, enabled, status } of builtin) {
     const manifest = manifests.find(cap => cap.id === id);
     const tools = manifest?.actions.length ?? 0;
+    const skills = enabled ? provides.skills.length : 0;
     const listTools = () => plugins?.tools(id) ?? [];
     if (id === "browser" && enabled && manifest) {
       const locations = await app.capabilities.locations(manifest, nodes);
@@ -28,12 +29,15 @@ async function catalogEntries(app: AlterApp, plugins?: WebPluginManager) {
         const state = locations.server ? "ok" : status.state === "ok" ? "error" : stateFor(status.state);
         const detail = status.detail ?? (state === "error" ? "没有可用的浏览器位置" : undefined);
         add({ id, name, kind: "builtin", placement: brain, enabled, state,
-          registers: registers(locations.server ? tools : 0), ...(!locations.server && detail && { detail }) }, listTools);
+          registers: registers(locations.server ? tools : 0, 0, 0, skills), ...(!locations.server && detail && { detail }) }, listTools);
+      } else if (skills) {
+        add({ id, name, kind: "builtin", placement: brain, enabled, state: "ok", registers: registers(0, 0, 0, skills) });
       }
       continue;
     }
     add({ id, name, kind: "builtin", placement: brain, enabled, state: enabled ? stateFor(status.state) : "off",
-      registers: enabled && manifest ? registers(tools, id === "sources" ? 0 : provides.sources.length, provides.channels.length) : registers(),
+      registers: enabled && manifest ? registers(tools, id === "sources" ? 0 : provides.sources.length, provides.channels.length, skills)
+        : registers(0, 0, 0, skills),
       ...(status.detail && { detail: status.detail }) }, listTools);
   }
   const sourceHost = builtin.find(p => p.id === "sources");
