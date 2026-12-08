@@ -20,6 +20,7 @@ import { delta, fakeGateway, httpError, say, toolCall } from "./fixtures/gateway
 const primary = "shared/primary";
 const backup = "backup/main";
 const taskBackup = "backup/task";
+const offlineCatalog = { fetch: async () => new Response(null, { status: 503 }) };
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
@@ -31,7 +32,7 @@ async function setup(route: Parameters<typeof fakeGateway>[0], timeout = 2000, m
   const config = gatewayConfig({ ALTER_LLM_BASE_URL: server.baseUrl, ALTER_LLM_API_KEY: "offline-key",
     ALTER_MAIN_MODEL: main.join(", "), ALTER_TASK_MODEL: [primary, taskBackup].join(","),
     ALTER_DATA_DIR: dir, ALTER_FIRST_TOKEN_TIMEOUT_MS: String(timeout) });
-  const { models, mainModel, taskModel, thinking } = await createGatewayModels(config);
+  const { models, mainModel, taskModel, thinking } = await createGatewayModels(config, offlineCatalog);
   const model = models.getModel(mainModel.provider, mainModel.modelId)!;
   const input = { messages: [{ role: "user" as const, content: "hello", timestamp: 1 }] };
   return {
@@ -425,7 +426,7 @@ it.each([
     { model: primary, attempt: 2, retry: 1, outcome: succeeds ? "ok" : "error" },
   ]);
 
-  const restored = await createGatewayModels(app.config);
+  const restored = await createGatewayModels(app.config, offlineCatalog);
   const restoredCaps = gatewayCapabilities.get(restored.models)!;
   expect(restoredCaps.get(primary)).toMatchObject({ input: ["text"], maxTokens: 7600, sources: { input: "learned", maxTokens: "manual" } });
   const other = restored.models.getModel(provider === "main" ? "alter-task" : "alter-main", "chain")!;
@@ -495,7 +496,7 @@ it("merges chain limits, persists overrides and sends each fallback's own reason
   expect(app.requests.at(-1)).toHaveProperty("max_tokens", 7600);
   expect(JSON.stringify(app.requests.at(-1)!.messages)).toContain("image_url");
   const restored = await createGatewayModels(gatewayConfig({ ALTER_LLM_BASE_URL: "http://localhost", ALTER_LLM_API_KEY: "offline-key",
-    ALTER_MAIN_MODEL: glm, ALTER_TASK_MODEL: glm, ALTER_DATA_DIR: app.dir }));
+    ALTER_MAIN_MODEL: glm, ALTER_TASK_MODEL: glm, ALTER_DATA_DIR: app.dir }), offlineCatalog);
   expect(restored.models.getModel("alter-task", "chain")).toMatchObject({ contextWindow: 64_000 });
   const policy = (threshold = defaultCompactAtTokens) => compactionSettings(app.models, [app.mainModel], threshold);
   expect(policy().modelOverrides["alter-main/chain"]?.reserveTokens).toBe(4000);

@@ -1112,3 +1112,55 @@ li:has(> .list-row > .item-icon) > .list-detail, li:has(> .list-row > .item-icon
   .skills-head { flex-direction: column; }
   .skill-history { grid-template-columns: 1fr; }
 }
+
+/* Model pool */
+.models h4 { margin: 0; font-size: 14px; font-weight: 600; }
+.models-empty { margin: 0 0 14px; padding: 10px 12px; border-radius: var(--radius); background: var(--accent-soft); color: var(--ink); font-size: 14px; }
+.chains { display: grid; gap: 22px; margin-bottom: 28px; }
+.chain .setting-hint { display: block; margin: 3px 0 8px; }
+.chain-list { margin: 0 0 8px; padding: 0; list-style: none; }
+.chain-row { gap: 10px; }
+.chain-rank { flex: none; width: 20px; height: 20px; border-radius: 50%; background: var(--fill); color: var(--muted); font-size: 12px; display: grid; place-items: center; font-variant-numeric: tabular-nums; }
+.chain-row:first-child .chain-rank { background: var(--ink); color: var(--on-ink); }
+.chain-row .list-title small { color: var(--muted); font-weight: 450; }
+.chain-actions { display: flex; gap: 0; }
+.chain-actions .icon-btn { background: transparent; width: 28px; height: 28px; }
+.chain-actions .icon-btn:hover:not(:disabled) { background: var(--fill); }
+.chain-actions .icon-btn:disabled { opacity: .3; }
+.empty-row { color: var(--faint); font-size: 13px; }
+.chain-add { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 8px; border: 0; background: var(--paper); color: var(--ink-2); max-width: 100%; }
+.providers-head { margin-top: 4px; }
+.provider-form { background: var(--paper); border-radius: var(--radius); padding: 14px; margin-bottom: 12px; }
+.provider-form .field input[type=text], .provider-form .field input[type=password] { background: var(--surface); }
+.preset-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chip-btn { border: 0; border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 12px; background: var(--fill); color: var(--ink-2); }
+.chip-btn:hover { background: var(--fill-strong); }
+.chip-btn.active { background: var(--ink); color: var(--on-ink); }
+.providers { margin-bottom: 18px; }
+.provider-row { padding: 0 8px 0 0; }
+.provider-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; text-align: left; font: inherit; color: inherit; padding: 8px 0 8px 12px; min-height: 48px; }
+.disclose { flex: none; color: var(--faint); transition: transform .15s; }
+.disclose.open { transform: rotate(90deg); }
+.warn-text { color: var(--accent); font-weight: 450; }
+.provider-row .icon-btn { background: transparent; }
+.provider-row .icon-btn:hover:not(:disabled) { background: var(--fill); }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.provider-detail { padding-left: 34px; gap: 8px; }
+.provider-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.provider-meta code { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.text-btn.danger:hover { color: var(--accent); }
+.model-filter { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 8px; border: 0; background: var(--paper); color: var(--ink); width: min(280px, 100%); }
+.pool-models { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow-y: auto; }
+.pool-model { display: flex; align-items: center; gap: 8px; padding: 6px 0; min-width: 0; }
+.pool-check { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.pool-check code { font-size: 13px; overflow-wrap: anywhere; }
+.pool-model-actions { flex: none; display: flex; align-items: center; }
+.pool-model-actions .icon-btn { background: transparent; width: 28px; height: 28px; color: var(--muted); }
+.pool-models .list-detail { padding: 4px 0 12px 26px; }
+.add-model { display: inline-flex; align-items: center; gap: 6px; justify-self: start; }
+.models .field small { font-weight: 450; }
+.thinking-select { flex: none; font: inherit; font-size: 12px; padding: 3px 6px; border-radius: 6px; border: 0; background: var(--fill); color: var(--ink-2); max-width: 110px; }
+.test-ok { margin: 0; font-size: 13px; color: var(--muted); }
+.pool-check input, .provider-form input[type=checkbox] { accent-color: var(--ink); }
+.chain-row .list-main { min-width: 0; flex: 1; }

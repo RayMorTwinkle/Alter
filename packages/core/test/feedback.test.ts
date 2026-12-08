@@ -233,7 +233,8 @@ it.each([true, false])("reviews a batch once and validates option mappings (vali
   });
   clean.push(gateway.close);
   const { models, mainModel, taskModel } = await createGatewayModels(gatewayConfig({ ALTER_LLM_BASE_URL: gateway.baseUrl,
-    ALTER_LLM_API_KEY: "offline-key", ALTER_MAIN_MODEL: "offline/main", ALTER_TASK_MODEL: "offline/task", ALTER_DATA_DIR: dir }));
+    ALTER_LLM_API_KEY: "offline-key", ALTER_MAIN_MODEL: "offline/main", ALTER_TASK_MODEL: "offline/task", ALTER_DATA_DIR: dir }),
+  { fetch: async () => new Response(null, { status: 503 }) });
   const app = await openAlter(new MemoryStorage(), models, mainModel, taskModel, {}, { now: () => start, dataDir: dir });
   clean.push(app.close);
   app.memory.store.apply([

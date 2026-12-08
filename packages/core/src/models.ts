@@ -1,24 +1,29 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { mkdir } from "node:fs/promises";
 import { awaitWithContext, BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
-import type { Api, AssistantMessage, AssistantMessageEvent, Message, Model, ProviderStreams, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, AssistantMessageEvent, Message, Model, ModelThinkingLevel, ProviderStreams, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { withClientIdentity } from "@earendil-works/pi-ai/utils/identity";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { clampThinkingLevel, getSupportedThinkingLevels, createModels, createProvider, type Models } from "@earendil-works/pi-ai/models";
 import type { DebugTraces } from "./debug-traces.ts";
-import { gatewayCompat, openModelCapabilities } from "./model-capabilities.ts";
-import type { gatewayConfig } from "./config.ts";
+import { gatewayCompat, resolveCapabilities } from "./model-capabilities.ts";
+import { openModelPool, type ModelPool, type ModelPoolOptions } from "./model-pool.ts";
+import { noModel } from "./model-upstream.ts";
+import { thinkingLevels, type gatewayConfig } from "./config.ts";
 import { appendUsage, budgetExhausted, splitUsage, type ProactiveBudget, type UsageLine } from "./usage.ts";
 
 type Config = ReturnType<typeof gatewayConfig>;
 type Conversation = "main" | "task";
-export const gatewayCapabilities = new WeakMap<Models, ReturnType<typeof openModelCapabilities>>();
+export const gatewayPools = new WeakMap<Models, ModelPool>();
+export const gatewayCapabilities = new WeakMap<Models, ModelPool["legacy"]>();
 const completions = openAICompletionsApi();
 
 // The gateway reports each fallback attempt. Other providers expose one terminal usage record.
 const attemptContext = new AsyncLocalStorage<{ record(line: UsageLine, message?: AssistantMessage): Promise<void>; now(): number }>();
-type Attribution = Pick<UsageLine, "watchWakeId" | "wakeId" | "wakeAt" | "wakeSource" | "taskId" | "role"> & { conversation: Conversation; conversationId: string; entryId?: number; entryKind?: string; thinking?: "low" | "medium" | "high" | "max" };
+type Attribution = Pick<UsageLine, "watchWakeId" | "wakeId" | "wakeAt" | "wakeSource" | "taskId" | "role"> & {
+  conversation: Conversation; conversationId: string; entryId?: number; entryKind?: string;
+  thinking?: "low" | "medium" | "high" | "max"; defaultThinking?: ModelThinkingLevel;
+};
 const requests = new WeakMap<Message, Attribution>();
 
 // pi-durable copies the message array before streamSimple. Give this request a private identity
@@ -79,7 +84,7 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
         let recorded = false;
         const started = performance.now();
         const elapsed = () => Math.round(performance.now() - started);
-        const { conversationId, entryId, entryKind, ...owner }: Partial<Attribution> = attribution ?? {};
+        const { conversationId, entryId, entryKind, thinking: _thinking, defaultThinking: _defaultThinking, ...owner }: Partial<Attribution> = attribution ?? {};
         const trace = conversationId && traces ? traces.request({ conversation, conversationId, entryKind, entryId, taskId: owner.taskId,
           wakeId: owner.wakeId, wakeAt: owner.wakeAt, trigger: owner.wakeSource ?? proactiveRole ?? entryKind?.replace(/^alter\./, "") ?? conversation },
           context, options?.reasoning) : undefined;
@@ -95,7 +100,7 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
           recorded = true;
           trace?.complete(line, message);
           const row = { ...owner, ...line, conversation, role: proactiveRole ?? line.role ?? conversation,
-            thinking: options?.reasoning ?? "off", ...(proactive && { proactive: true as const }) };
+            thinking: line.thinking ?? options?.reasoning ?? "off", ...(proactive && { proactive: true as const }) };
           if (permit) await permit.record(row);
           else if (dir) await appendUsage(dir, row);
         }
@@ -163,8 +168,13 @@ export function auxiliaryModels(models: Models, dir: string | undefined, now: ()
 
 function errorKind(status: number | undefined, networkError: boolean, model: string, message = "") {
   if (status === 401 || status === 403) return "auth";
+  if (status === 408) return "timeout";
   if (status === 429) return "rate_limit";
   if (status && status >= 500 && status < 600) return "server";
+  if (status === 402 || status && status >= 400) {
+    const detail = message.replaceAll("_", " ");
+    if (status === 402 || /\b(?:insufficient (?:credits?|quota|balance)|(?:credits?|quota) (?:is )?(?:exceeded|exhausted)|out of (?:credits?|quota)|billing (?:hard )?limit (?:reached|exceeded))\b|额度(?:已)?(?:用完|耗尽)|余额不足/i.test(detail)) return "quota";
+  }
   if (status === 400 || status === 404) {
     const detail = message.toLowerCase().replaceAll("model " + model.toLowerCase() + " ", "model ");
     if (/\b(?:model_not_found|unsupported_model|model_not_supported|no such model)\b/.test(detail) ||
@@ -179,7 +189,7 @@ function errorKind(status: number | undefined, networkError: boolean, model: str
   return "provider";
 }
 
-const retryable = new Set(["timeout", "auth", "rate_limit", "server", "network"]);
+const retryable = new Set(["timeout", "auth", "rate_limit", "server", "network", "quota"]);
 
 export function isUnsupportedImageError(status: number | undefined, message = "") {
   if (status !== 400 && status !== 422) return false;
@@ -201,22 +211,36 @@ function withoutImages(ctx: TranscriptContext): TranscriptContext {
   }) };
 }
 
-function chainStreams(config: Config, conversation: Conversation, catalog: Map<string, Model<"openai-completions">>, uncapped: Set<string>,
-    capabilities: ReturnType<typeof openModelCapabilities>): ProviderStreams {
+type Candidate = ReturnType<ModelPool["candidates"]>[number] & { model: Model<"openai-completions"> };
+type ChainOptions = SimpleStreamOptions & { reasoningEffort?: SimpleStreamOptions["reasoning"] };
+
+function chainStreams(config: Config, conversation: Conversation, candidates: Candidate[], catalog: Map<string, Candidate>,
+    pool: ModelPool): ProviderStreams {
   async function* attempts(
-    send: ProviderStreams["stream"], route: Model<Api>, ctx: TranscriptContext, options: SimpleStreamOptions = {},
+    send: ProviderStreams["stream"], route: Model<Api>, ctx: TranscriptContext, options: ChainOptions = {},
   ) {
-    const candidates = route.id === "chain" ? config[conversation] : [route.id];
+    const direct = catalog.get(route.id);
+    const selected = route.id === "chain" ? candidates : direct ? [direct] : [];
+    if (!selected.length) throw new Error(noModel);
     const triage = options.metadata?.alterConversation === "triage";
     const role = options.metadata?.alterRole ?? options.metadata?.alterConversation;
+    const attribution = requests.get(ctx.messages.at(-1)!);
+    // pi-durable passes the agent's default as reasoning. The request tag preserves its origin.
+    const fromDefault = attribution?.defaultThinking !== undefined && attribution.thinking === undefined;
     const accounting = attemptContext.getStore();
     const singleAttempt = triage || role === "feedback" || options.sessionId === "proactive-report-digest";
-    const chain = candidates.slice(0, singleAttempt ? 1 : undefined).map(id => ({ id, imageRetry: false }));
-    for (const [index, { id, imageRetry }] of chain.entries()) {
+    const chain = selected.slice(0, singleAttempt ? 1 : undefined).map(target => ({ target, imageRetry: false }));
+    for (const [index, { target, imageRetry }] of chain.entries()) {
       options.signal?.throwIfAborted();
-      const model = catalog.get(id)!;
-      const inputSource = capabilities.get(id).sources.input;
+      const { model, ref, apiKey, capabilities: { sources } } = target;
+      const id = model.id;
+      const requested = fromDefault ? ref.thinking ?? attribution.defaultThinking :
+        options.reasoningEffort ?? options.reasoning ?? (!attribution && !role ? ref.thinking : undefined);
+      const thinking = requested === undefined ? "off" : clampThinkingLevel(model, requested);
+      const reasoning = thinking === "off" ? undefined : thinking;
+      const inputSource = sources.input;
       const input = imageRetry || inputSource === "learned" ? withoutImages(ctx) : ctx;
+      const uncapped = ref.provider === "env" && model.reasoning && ["default", "catalog"].includes(sources.maxTokens);
       const at = new Date(accounting?.now() ?? Date.now()).toISOString();
       const started = performance.now();
       const elapsed = () => Math.round(performance.now() - started);
@@ -229,16 +253,17 @@ function chainStreams(config: Config, conversation: Conversation, catalog: Map<s
       let sentImage = false;
       let start: Extract<AssistantMessageEvent, { type: "start" }> | undefined;
       try {
-        const stream = send(model, input, {
-          ...options, signal, maxRetries: 0,
+        const attemptOptions: ChainOptions = {
+          ...options, reasoning, reasoningEffort: reasoning, signal, maxRetries: 0, apiKey: apiKey || "unused",
+          headers: { ...options.headers, authorization: apiKey ? `Bearer ${apiKey}` : null },
           // streamSimple synthesizes a cap even when none was requested. Let the gateway
           // allocate the thinking + answer budget unless the caller or user set a limit.
           onPayload: async (payload, target) => {
-            if (uncapped.has(id) && options.maxTokens === undefined && payload && typeof payload === "object" && "max_tokens" in payload) {
+            if (uncapped && options.maxTokens === undefined && payload && typeof payload === "object" && "max_tokens" in payload) {
               delete payload.max_tokens;
             }
             const replaced = await options.onPayload?.(payload, target);
-            if (inputSource === "default" && !imageRetry) {
+            if (inputSource !== "manual" && !imageRetry) {
               const body = (replaced ?? payload) as { messages?: { content?: { type?: string }[] | string }[] } | undefined;
               sentImage = Array.isArray(body?.messages) && body.messages.some(message =>
                 Array.isArray(message.content) && message.content.some(part => part.type === "image_url"));
@@ -247,7 +272,9 @@ function chainStreams(config: Config, conversation: Conversation, catalog: Map<s
           },
           fetch: async (input, init) => {
             try {
-              const response = await (options.fetch ?? fetch)(input, init);
+              const response = target.fetch && !options.fetch
+                ? await target.fetch(new URL(input instanceof Request ? input.url : input), init ?? {})
+                : await (options.fetch ?? fetch)(input, init);
               status = response.status;
               return response;
             } catch (error) {
@@ -255,7 +282,8 @@ function chainStreams(config: Config, conversation: Conversation, catalog: Map<s
               throw error;
             }
           },
-        });
+        };
+        const stream = send(model, input, attemptOptions);
         for await (const event of stream) {
           if (event.type === "start") {
             start = event;
@@ -284,27 +312,31 @@ function chainStreams(config: Config, conversation: Conversation, catalog: Map<s
               kind = errorKind(status, networkError, id, message.errorMessage);
               retryWithoutImages = firstTokenMs === undefined && sentImage && isUnsupportedImageError(status, message.errorMessage);
               // Record the rejection before retrying, even if the retry fails or is cancelled.
-              if (retryWithoutImages) capabilities.learnTextOnly(id);
+              if (retryWithoutImages) pool.learnTextOnly(ref, target.baseUrl);
+            }
+            if (apiKey && message.errorMessage?.includes(apiKey)) {
+              message.errorMessage = message.errorMessage.replaceAll(apiKey, "[密钥已隐藏]");
             }
           }
           // Triage records its own terminal message.
           if (!triage) {
             const record = accounting?.record ?? ((line: UsageLine) => appendUsage(config.dataDir, line));
+            const previous = chain[index - 1]?.target.model;
             await record({
-              at, conversation: role === "judge" || role === "feedback" ? role : conversation, role: typeof role === "string" ? role : undefined, thinking: options.reasoning ?? "off",
-              model: id, attempt: index + 1, fallbackFrom: chain[index - 1]?.id,
-              fallback: index > 0 && id !== chain[index - 1]?.id, retry: index > 0 && id === chain[index - 1]?.id ? 1 : 0,
+              at, conversation: role === "judge" || role === "feedback" ? role : conversation, role: typeof role === "string" ? role : undefined, thinking,
+              model: id, attempt: index + 1, fallbackFrom: previous?.id,
+              fallback: !!previous && model !== previous, retry: model === previous ? 1 : 0,
               outcome: kind ? "error" : "ok", errorKind: kind, latencyMs: elapsed(), firstTokenMs,
               ...reported(message), tools: calledTools(message),
             }, message);
           }
           if (retryWithoutImages) {
-            chain.splice(index + 1, 0, { id, imageRetry: true });
+            chain.splice(index + 1, 0, { target, imageRetry: true });
             break;
           }
           if (firstTokenMs === undefined) {
             if (kind === "model_unavailable") {
-              chain.splice(index + 1, chain.length, ...chain.slice(index + 1).filter(candidate => candidate.id !== id));
+              chain.splice(index + 1, chain.length, ...chain.slice(index + 1).filter(candidate => candidate.target.model !== model));
               if (index + 1 < chain.length) break;
             } else if (kind && retryable.has(kind) && index + 1 < chain.length) break;
           }
@@ -323,41 +355,56 @@ function chainStreams(config: Config, conversation: Conversation, catalog: Map<s
   return { stream: wrap(completions.stream), streamSimple: wrap(completions.streamSimple) };
 }
 
-export async function createGatewayModels(config: Config) {
-  await mkdir(config.dataDir, { recursive: true });
+export async function createGatewayModels(config: Config, options?: ModelPoolOptions) {
   const models = createModels();
-  const capabilities = openModelCapabilities(config.dataDir, [...config.main, ...config.task], () => {
+  const pool = openModelPool(config.dataDir, config.environmentModels, () => {
     register("main");
     register("task");
-  });
-  gatewayCapabilities.set(models, capabilities);
+  }, options);
+  gatewayPools.set(models, pool);
+  gatewayCapabilities.set(models, pool.legacy);
   function register(conversation: Conversation) {
     const provider = `alter-${conversation}`;
-    const catalog = new Map<string, Model<"openai-completions">>();
-    const uncapped = new Set<string>();
-    for (const id of new Set(config[conversation])) {
-      const { sources, thinkingLevelMap, ...caps } = capabilities.get(id);
-      catalog.set(id, { ...caps, name: id, provider, api: "openai-completions", baseUrl: config.baseUrl,
-        thinkingLevelMap: thinkingLevelMap ?? undefined, compat: gatewayCompat(id),
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
-      if (caps.reasoning && sources.maxTokens !== "manual") uncapped.add(id);
-    }
-    const choices = [...catalog.values()];
-    const first = choices[0]!;
+    const catalog = new Map<string, Candidate>();
+    const byRef = new Map<string, Candidate["model"]>();
+    const candidates = pool.candidates(conversation).map(target => {
+      const id = target.ref.model;
+      const key = JSON.stringify([target.ref.provider, id]);
+      let model = byRef.get(key);
+      if (!model) {
+        const { sources: _sources, thinkingLevelMap, ...caps } = target.capabilities;
+        model = { ...caps, name: id, provider, api: "openai-completions", baseUrl: target.baseUrl,
+          thinkingLevelMap: thinkingLevelMap ?? undefined, compat: gatewayCompat(id),
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+        byRef.set(key, model);
+      }
+      const candidate = { ...target, model };
+      if (!catalog.has(id)) catalog.set(id, candidate);
+      return candidate;
+    });
+    const choices = [...byRef.values()];
+    const { sources: _sources, thinkingLevelMap: _thinking, ...defaults } = resolveCapabilities("");
+    const first: Model<"openai-completions"> = choices[0] ?? { ...defaults, provider, api: "openai-completions", baseUrl: "",
+      name: "chain", reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
     const commonLevels = getSupportedThinkingLevels(first).filter(level => choices.every(m => getSupportedThinkingLevels(m).includes(level)));
     const chain: Model<"openai-completions"> = { ...first, id: "chain", name: "chain",
-      input: [...new Set(choices.flatMap(m => m.input))],
-      contextWindow: Math.min(...choices.map(m => m.contextWindow)), maxTokens: Math.min(...choices.map(m => m.maxTokens)),
+      input: choices.length ? [...new Set(choices.flatMap(m => m.input))] : first.input,
+      contextWindow: Math.min(first.contextWindow, ...choices.map(m => m.contextWindow)), maxTokens: Math.min(first.maxTokens, ...choices.map(m => m.maxTokens)),
       reasoning: commonLevels.some(level => level !== "off"),
-      thinkingLevelMap: Object.fromEntries((["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const)
+      thinkingLevelMap: Object.fromEntries(thinkingLevels
         .map(level => [level, commonLevels.includes(level) ? level : null])),
     };
-    catalog.set("chain", chain);
     models.setProvider(createProvider({
-      id: provider, baseUrl: config.baseUrl, models: [chain, ...choices], api: chainStreams(config, conversation, catalog, uncapped, capabilities),
-      auth: { apiKey: { name: "Alter gateway", resolve: async () => ({ auth: { apiKey: config.apiKey } }) } },
+      id: provider, baseUrl: first.baseUrl, models: [chain, ...Array.from(catalog.values(), item => item.model).filter(model => model.id !== "chain")],
+      api: chainStreams(config, conversation, candidates, catalog, pool),
+      auth: { apiKey: { name: "Alter model pool", resolve: async () => ({ auth: { apiKey: "unused" } }) } },
     }));
     return { provider, modelId: "chain" };
   }
-  return { models, mainModel: register("main"), taskModel: register("task"), thinking: config.thinking };
+  const mainModel = register("main"), taskModel = register("task");
+  const getModel = models.getModel.bind(models), stream = models.stream.bind(models), streamSimple = models.streamSimple.bind(models);
+  models.getModel = (provider, id) => { pool.syncEnvironment(); return getModel(provider, id); };
+  models.stream = (model, context, options) => { pool.syncEnvironment(); return stream(model, context, options); };
+  models.streamSimple = (model, context, options) => { pool.syncEnvironment(); return streamSimple(model, context, options); };
+  return { models, mainModel, taskModel, thinking: config.thinking, pool };
 }

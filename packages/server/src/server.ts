@@ -10,7 +10,7 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
   AllowedCapabilities, answerUserPermission, approvalStats, parseApprovalDecision, context, funnel, interacted, observeSurface, readTranscript, stopMainTurn, submitMessage, updateNotification,
-  validModelOverrides, validHarness, alterOriginFromRedirect, PublicOrigin, FeedbackError, MemoryConflict, MemoryInputError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, subscribeHeartbeat, Tasks, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed,
+  validModelOverrides, validHarness, alterOriginFromRedirect, PublicOrigin, FeedbackError, MemoryConflict, MemoryInputError, ModelPoolError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, subscribeHeartbeat, Tasks, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed,
 } from "@alter/core";
 import { legacyPluginWeb, type LegacyPluginOptions } from "./legacy-plugin-options.ts";
 import { PluginError } from "@alter/plugin-runtime";
@@ -25,6 +25,7 @@ import { trustedGateway } from "./gateway-trust.ts";
 import { HttpError, requestPath, serveStatic } from "./static.ts";
 import { historyPage, historyWindow, webSnapshot } from "./history.ts";
 import { createSessionsApi } from "./sessions.ts";
+import { modelPoolRoute } from "./model-pool.ts";
 
 // Cookies ignore ports, so instances sharing a host (production and a smoke run) need their own name.
 const legacyCookie = "alter_session";
@@ -213,14 +214,24 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       return downloadAttachment(app, path.slice("/api/attachments/".length), req, res);
     }
     const skillEndpoint = path === "/api/skills" || path.startsWith("/api/skills/");
+    const modelPoolEndpoint = path === "/api/model-pool" || path.startsWith("/api/model-pool/");
     const bodylessSkillMutation = skillEndpoint && (method === "DELETE" || method === "POST" && /^\/api\/skills\/[^/]+\/copy$/.test(path));
+    const bodylessModelMutation = modelPoolEndpoint && (method === "DELETE" || method === "POST" &&
+      /^\/api\/model-pool\/providers\/[^/]+\/(?:refresh|test)$/.test(path) && !req.headers["transfer-encoding"] && !Number(req.headers["content-length"]));
     if (bodylessSkillMutation && req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin) {
       throw new HttpError(403, "Cross-origin skill mutation");
     }
-    if (method !== "GET" && method !== "HEAD" && !bodylessSkillMutation && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+    if (bodylessModelMutation && req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin) {
+      throw new HttpError(403, "Cross-origin model pool mutation");
+    }
+    if (method !== "GET" && method !== "HEAD" && !bodylessSkillMutation && !bodylessModelMutation && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       throw new HttpError(415, "Content-Type must be application/json");
     }
     if (skillEndpoint) return skillsRoute(app.skills, routeContext);
+    if (modelPoolEndpoint) {
+      const { status, data } = await modelPoolRoute(app.modelPool, path, req);
+      return method === "GET" ? json(res, status, data) : mutation(status, data);
+    }
     if (login) {
       const { password } = await body(req);
       if (typeof password !== "string" || !timingSafeEqual(digest(password), passwordHash)) throw new HttpError(401, "Invalid password");
@@ -507,7 +518,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     shouldUpgradeCallback: req => server.listenerCount("upgrade") > 0 && (!gatewayMode || trustedGateway(req)),
   }, (req, res) => {
     handle(req, res).catch((cause: unknown) => {
-      const error = cause instanceof AdapterError || cause instanceof FeedbackError || cause instanceof PluginHttpError || cause instanceof PluginError || cause instanceof NodeSessionsError || cause instanceof SettingsError || cause instanceof SkillError || cause instanceof TaskMessageError ? new HttpError(cause.status, cause.message)
+      const error = cause instanceof AdapterError || cause instanceof FeedbackError || cause instanceof ModelPoolError || cause instanceof PluginHttpError || cause instanceof PluginError || cause instanceof NodeSessionsError || cause instanceof SettingsError || cause instanceof SkillError || cause instanceof TaskMessageError ? new HttpError(cause.status, cause.message)
         : cause instanceof MemoryConflict ? new HttpError(409, cause.message)
         : cause instanceof MemoryInputError ? new HttpError(400, cause.message) : cause;
       if (!(error instanceof HttpError)) console.error("Alter web request failed", error);

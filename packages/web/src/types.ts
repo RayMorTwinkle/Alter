@@ -43,11 +43,17 @@ export type ModelOverrides = {
   contextWindow?: number; maxTokens?: number; input?: ("text" | "image")[]; reasoning?: boolean;
   thinkingLevelMap?: Partial<Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max", string | null>>;
 };
-type ModelCapabilitySource = "catalog" | "manual" | "default";
+type ModelCapabilitySource = "provider" | "catalog" | "modelsdev" | "manual" | "default";
 export type ModelCapabilities = Omit<Required<ModelOverrides>, "thinkingLevelMap"> & {
   id: string; thinkingLevelMap: NonNullable<ModelOverrides["thinkingLevelMap"]> | null;
   sources: Record<Exclude<keyof ModelOverrides, "input">, ModelCapabilitySource> & { input: ModelCapabilitySource | "learned" };
 };
+export type PoolModel = { id: string; enabled: boolean; capabilities: ModelCapabilities };
+export type ModelProvider = { id: string; name: string; baseUrl: string; readonly: boolean; key: { set: boolean; last4?: string };
+  models: PoolModel[]; fetchedAt?: number; error?: string };
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export type ChainEntry = { provider: string; model: string; thinking?: ThinkingLevel };
+export type ModelPool = { providers: ModelProvider[]; chains: { main: ChainEntry[]; task: ChainEntry[] } };
 export type ServiceState = { supported: boolean; autostart: boolean; keepAlive: boolean; preventSleep: boolean; managed: boolean; runtime?: "container"; restrictedCapabilities?: ("browser" | "adapters" | "ext-plugins" | "cli" | "feishu" | "service")[]; failedNode?: string };
 export type ServiceFlag = "autostart" | "keepAlive" | "preventSleep";
 export type Settings = { compactAtTokens: number; approvalModel: "on" | "off"; heartbeat: HeartbeatSettings & Partial<HeartbeatCadence>; workspaceRoot: string;

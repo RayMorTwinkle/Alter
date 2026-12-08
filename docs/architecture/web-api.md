@@ -392,6 +392,60 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 
 飞书长连接和收件箱新邮件可直接触发，宿主每 60 秒调用当前来源的 `poll(where, since, until)` 补拉，例如用户身份的飞书消息历史或 IMAP 收件箱。首次命中开启固定合并窗，`ALTER_WATCH_BATCH_MS` 默认为 30000。到期收尾包含尚未交付的批次。重启时已到期的记录直接收尾。主动预算用完时暂存待处理批次，到期仍无余额则失败并记账。统计按 `watch` 记录任务用量，每日主动预算计入实际 token 和每个唤醒批次一次。报告唤醒主会话时 `wakeSource` 为 `watch`。
 
+## 模型池
+
+模型池使用实例登录或网关会话，与 `/api/models` 使用相同的权限。自托管 Brain 可以连接本地和私网供应商。受管用户实例新增的供应商须通过公网地址校验。
+
+| 方法 | 路径 | 请求与响应 |
+|---|---|---|
+| GET | `/api/model-pool` | `200` · `{ providers: ModelPoolProvider[], chains: ModelPoolChains }` |
+| POST | `/api/model-pool/providers` | `{ name, baseUrl, apiKey }` → `201 ModelPoolProvider`。自动拉取 `/models`，连接失败时仍保存配置并在响应中给出 `error` |
+| PATCH | `/api/model-pool/providers/:id` | `{ name?, baseUrl?, apiKey? }` → `200 ModelPoolProvider`。省略密钥时保留原值，空字符串清除密钥 |
+| DELETE | `/api/model-pool/providers/:id` | `204` · 删除供应商及两条链中的对应引用 |
+| POST | `/api/model-pool/providers/:id/refresh` | `200 ModelPoolProvider` · 重新拉取列表，保留已启用模型、手动添加的模型和能力覆盖。拉取失败时保留上次结果并返回 `error` |
+| POST | `/api/model-pool/providers/:id/models` | `{ id }` → `201 ModelPoolProvider`。手动添加的模型默认启用 |
+| PATCH | `/api/model-pool/providers/:id/models/:model` | `{ enabled?, overrides? }` → `200 ModelPoolProvider`。`overrides` 整体替换，`{}` 清除覆盖 |
+| DELETE | `/api/model-pool/providers/:id/models/:model` | `200 ModelPoolProvider` · 删除模型及链中的对应引用 |
+| PUT | `/api/model-pool/chains` | `ModelPoolChains` → `200 ModelPoolChains`。只能引用已启用模型，允许空链和显式的同模型重试，每个条目可选填 `thinking` |
+| POST | `/api/model-pool/providers/:id/test` | `{ model? }` → `200 { ok: true }`。省略模型时优先选第一个已启用模型，请求最多生成一个 token |
+
+```ts
+type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+type ModelPoolRef = { provider: string; model: string; thinking?: ThinkingLevel };
+type ModelPoolChains = { main: ModelPoolRef[]; task: ModelPoolRef[] };
+type ModelOverrides = {
+  contextWindow?: number;
+  maxTokens?: number;
+  input?: ("text" | "image")[];
+  reasoning?: boolean;
+  thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null>>;
+};
+type CapabilitySource = "manual" | "provider" | "catalog" | "modelsdev" | "default";
+type ModelCapabilities = Omit<Required<ModelOverrides>, "thinkingLevelMap"> & {
+  id: string;
+  thinkingLevelMap: NonNullable<ModelOverrides["thinkingLevelMap"]> | null;
+  sources: Record<Exclude<keyof ModelOverrides, "input">, CapabilitySource> & {
+    input: CapabilitySource | "learned";
+  };
+};
+type ModelPoolProvider = {
+  id: string;
+  name: string;
+  baseUrl: string;
+  readonly: boolean;
+  key: { set: boolean; last4?: string };
+  models: { id: string; enabled: boolean; capabilities: ModelCapabilities }[];
+  fetchedAt?: number;
+  error?: string;
+};
+```
+
+`fetchedAt` 是上次成功拉取的 Unix 毫秒。供应商发现的模型默认未启用。禁用模型时会同时移除链中的引用。路径中的模型 ID 使用 URL 编码，例如 `vendor%2Fmodel`。拉取和连通性测试的超时为 15 秒。写入参数无效返回 `400`，编辑或删除 `env` 返回 `403`，未知供应商或模型返回 `404`，重复添加模型返回 `409`。
+
+每次尝试使用当前条目的 `thinking`，再按该模型支持的档位调整。省略时沿用主会话的 `ALTER_MAIN_THINKING`（默认 `medium`）或任务的 `ALTER_TASK_THINKING`（默认 `high`）。调用方显式指定的档位优先，包括定时任务和审批判断。GET 和 PUT 响应保留条目原来的 `thinking` 字段，非法档位返回 `400`。
+
+系统供应商 `env` 从当前进程环境读取，名称为「默认」。没有保存链时，从 `ALTER_MAIN_MODEL` 和 `ALTER_TASK_MODEL` 读取默认链，生成的条目省略 `thinking`。可刷新 `env` 的内存能力快照。密钥长度不超过四位时，响应只提供 `key.set`。配置原子保存到 Brain 数据目录的 `models.json`，供应商密钥单独加密保存到 `model-secrets.json`。旧的 `/api/models` 继续提供链上模型的能力和手动覆盖接口。
+
 ## 设置与插件（v1.15）
 
 以下接口沿用会话鉴权和 JSON 写入规则。字段类型见 `packages/web/src/types.ts`。

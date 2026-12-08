@@ -12,6 +12,7 @@
     "usage": "node src/usage.ts"
   },
   "dependencies": {
+    "@alter/adapters": "workspace:*",
     "@alter/node-protocol": "workspace:*",
     "@alter/task-workspace": "workspace:*",
     "@earendil-works/chord": "1.6.0",

@@ -261,6 +261,8 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
       provider.sessionId = inspection ? "heartbeat-" + session : session;
     }
     const identity = await tx.doc(TaskIdentity, childId);
+    if (!runner && args.thinking === undefined) identity.usesDefaultThinking = true;
+    else delete identity.usesDefaultThinking;
     const scope = await tx.doc(ScopeDoc, childId);
     scope.items = inputs ? [...inputs.map(purpose => ({ tool: "", target: "", purpose })),
       { tool: "", target: "任务 brief", purpose: brief }] : [];

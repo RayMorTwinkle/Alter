@@ -6,6 +6,7 @@ import { createGatewayModels, gatewayConfig, loadRepoEnv, openAlter, openNodeSql
 import { mkdir } from "node:fs/promises";
 import { initializeLoginPath } from "@alter/task-workspace/login-path";
 import { installedPlugins } from "./plugins.ts";
+import { modelProviderFetch } from "./model-pool.ts";
 import { createWebServer } from "./server.ts";
 
 export async function listen(server: Server, port: number, host: string) {
@@ -33,7 +34,9 @@ async function start() {
   const port = Number(process.env.ALTER_WEB_PORT || 4317);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid ALTER_WEB_PORT");
   const config = gatewayConfig();
-  const { models, mainModel, taskModel, thinking } = await createGatewayModels(config);
+  const { models, mainModel, taskModel, thinking } = await createGatewayModels(config, {
+    providerFetch: modelProviderFetch(process.env.ALTER_ROLE !== "user"),
+  });
   await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
   const app = await openAlter(
     await openNodeSqliteStorage(join(config.dataDir, "main.sqlite")), models, mainModel, taskModel, thinking,

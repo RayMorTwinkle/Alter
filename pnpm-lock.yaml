@@ -29,6 +29,9 @@ importers:
 
   packages/core:
     dependencies:
+      '@alter/adapters':
+        specifier: workspace:*
+        version: link:../adapters
       '@alter/node-protocol':
         specifier: workspace:*
         version: link:../node-protocol
