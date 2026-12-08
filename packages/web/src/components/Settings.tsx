@@ -12,7 +12,7 @@ import { ModelAccount } from "./ModelAccount.tsx";
 import { AlwaysAllowed } from "./AlwaysAllowed.tsx";
 import { Service } from "./Service.tsx";
 import { StatsPanel } from "./Stats.tsx";
-import type { ApprovalStats, CatalogItem, ExtPluginView, FeishuGuide, FeishuPairing, GatewayUser, HeartbeatView, PluginField, PluginView, ServiceState, Settings, SourceCreate, SourceItem, SourceTemplate, SourceView } from "../types.ts";
+import type { ApprovalStats, CatalogItem, ExtPluginView, FeishuGuide, FeishuPairing, GatewayUser, HeartbeatView, PluginField, PluginView, ServiceState, Settings, SettingsPatch, SourceCreate, SourceItem, SourceTemplate, SourceView } from "../types.ts";
 import { ItemIcon, Lead, SettingRow, Switch } from "./Ui.tsx";
 
 
@@ -506,7 +506,9 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
                       </span>
                     </SettingRow>
                   )}
+                  {settings.heartbeat.enabled && <Cadence heartbeat={settings.heartbeat} onSave={heartbeat => patch({ heartbeat })} />}
                 </ul>
+                {settings.config && <p className="setting-hint settings-foot">{t.configFile(settings.config.userPath)}</p>}
               </section>
             )}
             <HeartbeatPanel view={heartbeat} onChange={onHeartbeatChange ?? (() => {})} />
@@ -533,6 +535,41 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
       </div>
     </section>
   );
+}
+
+type CadenceMode = "auto" | "more" | "less" | "fixed";
+function Cadence({ heartbeat, onSave }: { heartbeat: Settings["heartbeat"]; onSave: (next: SettingsPatch["heartbeat"]) => Promise<void> }) {
+  const t = useT().settings;
+  const hours = heartbeat.intervalHours ?? null;
+  const mode: CadenceMode = hours !== null ? "fixed" : heartbeat.frequency === "more" || heartbeat.frequency === "less" ? heartbeat.frequency : "auto";
+  const [draft, setDraft] = useState(String(hours ?? 12));
+  useEffect(() => setDraft(String(hours ?? 12)), [hours]);
+  const choose = (next: CadenceMode) => void onSave(next === "fixed" ? { intervalHours: Number(draft) || 12, frequency: null }
+    : { intervalHours: null, frequency: next === "auto" ? null : next });
+  const commit = () => {
+    const value = Math.round(Number(draft));
+    if (value >= 1 && value <= 72 && value !== hours) void onSave({ intervalHours: value, frequency: null });
+    else setDraft(String(hours ?? 12));
+  };
+  return <>
+    <SettingRow title={t.cadence} hint={t.cadenceHint[mode] + t.cadenceRule}>
+      <span className="seg" role="radiogroup" aria-label={t.cadence}>
+        {(["auto", "more", "less", "fixed"] as const).map(id => (
+          <button key={id} role="radio" aria-checked={mode === id} className={mode === id ? "active" : ""}
+            onClick={() => { if (mode !== id) choose(id); }}>{t.cadences[id]}</button>
+        ))}
+      </span>
+    </SettingRow>
+    {mode === "fixed" && (
+      <SettingRow title={t.cadences.fixed}>
+        <span className="time-range">
+          <input type="number" className="setting-input narrow" min={1} max={72} step={1} value={draft} aria-label={t.cadences.fixed}
+            onChange={e => setDraft(e.target.value)} onBlur={commit} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+          <span>{t.everyHours}</span>
+        </span>
+      </SettingRow>
+    )}
+  </>;
 }
 
 function WorkspaceRoot({ value, onSave }: { value: string; onSave: (next: string) => Promise<void> }) {

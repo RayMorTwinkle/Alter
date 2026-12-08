@@ -655,7 +655,8 @@ it("persists an authenticated approval mode and reports approval counts", async 
   expect((await web.read("/api/approvals/stats")).status).toBe(401);
   await web.login();
   expect(await (await web.read("/api/settings")).json()).toEqual({ approvalModel: "on", compactAtTokens: 400_000,
-    workspaceRoot: join(homedir(), "AlterWorkspace"), heartbeat: { enabled: true, start: "08:00", end: "23:00" } });
+    workspaceRoot: join(homedir(), "AlterWorkspace"), heartbeat: { enabled: true, start: "08:00", end: "23:00", intervalHours: null, frequency: null },
+    config: { systemPath: "config/system.yaml", userPath: "config/user.yaml" }, configError: null });
   const patch = (value: unknown) => fetch(web.base + "/api/settings", { method: "PATCH",
     headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: JSON.stringify(value) });
   for (const invalid of [{}, { approvalModel: true }, { approvalModel: "auto" }, { approvalModel: "shadow" }, { approvalModel: "on", extra: false }, { compactAtTokens: 0 }, { compactAtTokens: 1.5 }]) {

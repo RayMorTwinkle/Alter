@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { attachmentPrompt, openAttachments, type Attachment } from "./attachments.ts";
 import { attachmentTools, recentImages } from "./attachment-tools.ts";
 import { startSurface, type AlterSurface } from "./observe.ts";
@@ -14,6 +14,7 @@ import { clampThinkingLevel } from "@earendil-works/pi-ai/models";
 import { approvalClocks, createBroker, migrateRequests } from "./broker.ts";
 import { activeLease, LeaseHistory, Leases, leaseTarget, leaseWindow } from "./leases.ts";
 import { judge } from "./approval-model.ts";
+import { createBrainShell } from "./brain-shell.ts";
 import { compactionSettings, mainCompaction } from "./compaction.ts";
 import { blockedMainTool, createMainInterruption, interruptibleMainTool, interruptingMain, mainInterruptions, waitForMainAbort } from "./main-interruption.ts";
 import { openSettings } from "./settings.ts";
@@ -33,7 +34,7 @@ import { digestSummary } from "./digest-summary.ts";
 import { registerReports } from "./reports.ts";
 import { registerHeartbeat } from "./heartbeat.ts";
 import { Heartbeat, restoreActivity } from "./heartbeat-state.ts";
-import { addNotification, claim, isClaimed, digestSource, staySilentTool, deliverReply, notificationClocks, recordDeliveries, wakeNotifications, type Notification } from "./notifications.ts";
+import { addNotification, claim, isClaimed, digestSource, staySilentTool, deliverReply, notificationClocks, recordDeliveries, WakeNotifications, wakeNotifications, type Notification } from "./notifications.ts";
 import { reportGuidance } from "./task-lifecycle.ts";
 import { createProactiveBudget } from "./usage.ts";
 import { openDebugTraces, type DebugTraces } from "./debug-traces.ts";
@@ -44,7 +45,7 @@ import { memoryPrompt } from "./memory-prompt.ts";
 import { createMemory, memoryWriteGuidance } from "./memory.ts";
 import { createScheduledTasks } from "./scheduled-tasks.ts";
 import { createScheduler } from "./scheduler.ts";
-import { loadSkills, readSkillTool, skillInstructions } from "./skills.ts";
+import { loadSkills, readSkillTool, skillInstructions, skillsDirectory } from "./skills.ts";
 import { consumeReports, hasUserInput, mainInputContext, queuedReports, submitWake } from "./timeline.ts";
 import { activeWake, observeWakes } from "./wake.ts";
 import { TaskIdentity, Tasks } from "./state.ts";
@@ -66,8 +67,8 @@ export async function openAlter(
   const timeZone = options.timeZone ?? defaultTimeZone;
   const now = options.now ?? Date.now;
   const admin = isAdminInstance();
-  const skills = await loadSkills();
-  if (!admin) skills.delete("self-dev");
+  const skillsDir = skillsDirectory();
+  const skills = await loadSkills(skillsDir, admin);
   const registry = createRegistry();
   const clock = inputClock(options.timeZone, options.now);
   const memory = createMemory(options.dataDir ?? storageDirectories.get(storage), options.now, options.timeZone);
@@ -85,12 +86,18 @@ export async function openAlter(
   const dir = gatewayCapabilities.get(currentModels())?.dataDir ?? options.dataDir ?? storageDirectories.get(storage);
   const askFeedback = feedbackCall(() => auxiliaryModels(currentModels(), dir, now, "feedback"), taskModel);
   const feedback = createFeedback(() => main, () => harness, memory, scheduler, now, timeZone, askFeedback, options.dataDir ?? storageDirectories.get(storage));
+  const settingsDir = options.dataDir ?? storageDirectories.get(storage) ?? dir;
+  if (options.isolateWorkspace && !settingsDir) throw new Error("Isolated workspace requires an instance data directory");
+  const workspaceBoundary = options.isolateWorkspace ? join(settingsDir!, "workspace") : undefined;
+  const settings = openSettings(settingsDir, proactive.heartbeat, feedback.settings, workspaceBoundary);
+  if (plugins.some(plugin => plugin.capability.id === "brain")) throw new Error("Reserved capability: brain");
+  if (admin && settingsDir) plugins.push(createBrainShell(resolve(settingsDir), skillsDir, timeZone, settings));
   const capabilities = createCapabilityRegistry([...plugins, scheduler], options.demos ?? true);
   const demo = createDemoCapabilities(capabilities.activeDemos);
   const available = (describe: (plugin: AlterPlugin) => string) => [
     ...capabilities.activeDemos.filter(cap => demo.tools.some(tool => tool.name.startsWith(cap.id + "_")))
       .map(cap => cap.summary ?? cap.id),
-    ...plugins.filter(p => p.capability.actions.length).map(describe)];
+    ...plugins.filter(p => p.capability.id !== "brain" && p.capability.actions.length).map(describe)];
   const leaseDescription = (capability: AlterPlugin["capability"]) => {
     const label = capability.summary ?? capability.id;
     return capability.id === "memory" ? label : label + " [" + capability.actions.map(a => a.name).join(", ") + "]";
@@ -166,10 +173,6 @@ export async function openAlter(
     },
   })] });
   const timeout = validateApprovalTimeout(options.approvalTimeoutMs ?? defaultApprovalTimeoutMs);
-  const settingsDir = options.dataDir ?? storageDirectories.get(storage) ?? dir;
-  if (options.isolateWorkspace && !settingsDir) throw new Error("Isolated workspace requires an instance data directory");
-  const workspaceBoundary = options.isolateWorkspace ? join(settingsDir!, "workspace") : undefined;
-  const settings = openSettings(settingsDir, proactive.heartbeat, feedback.settings, workspaceBoundary);
   const attachments = openAttachments({ root: () => settings.workspaceRoot, dataDir: settingsDir, boundary: workspaceBoundary, timeZone, now });
   const defaultMs = validateApprovalTimeout(options.approvalDefaultMs ?? Number(process.env.ALTER_APPROVAL_DEFAULT_MS ?? 60_000), "ALTER_APPROVAL_DEFAULT_MS");
   const { extension: broker, request } = createBroker(() => main, capabilities, timeout, defaultMs,
@@ -194,6 +197,19 @@ export async function openAlter(
   const interruption = createMainInterruption(() => harness, now);
   const heartbeat = registerHeartbeat(scheduler, () => main, memory, () => plugins.find(p => typeof p.agenda === "function"),
     explorationSources, budget, timeZone, () => settings.heartbeat, now, dispatch, cancellation.cancel);
+  let appliedHeartbeat = JSON.stringify(settings.heartbeat);
+  let syncingSettings = Promise.resolve();
+  function syncSettings() {
+    const sync = syncingSettings.then(async () => {
+      const config = JSON.stringify(settings.heartbeat);
+      if (config === appliedHeartbeat) return;
+      await heartbeat.start(now(), true);
+      await reports.sync();
+      appliedHeartbeat = config;
+    });
+    syncingSettings = sync.catch(() => {});
+    return sync;
+  }
 
   async function updateOffered(tx: Tx, id: ConversationId, lastUsed: Record<string, number>) {
     const offered = tools().filter(tool => {
@@ -220,7 +236,7 @@ export async function openAlter(
 
   const watches = createWatches(() => main, () => harness, () => plugins, dispatch, cancellation, budget, time, now);
   const controls: ToolRegistration[] = [
-    ...scheduler.tools, staySilentTool, digestSource, readSkillTool(skills),
+    ...scheduler.tools, staySilentTool, digestSource, readSkillTool(skills, admin),
     ...attachmentTools(attachments, () => plugins, () => main),
     withStrictToolArguments(defineTool({
       name: "feedback_answer", description: "代用户提交已明确回答的反馈题。issueId 为本次出题的 id，options 使用显示的选项原文，other 为用户补充。",
@@ -368,11 +384,13 @@ export async function openAlter(
   let stopSchedules: (() => Promise<void>) | undefined;
   let stopEvents: (() => Promise<void>) | undefined;
   let stopFeedback: (() => Promise<void>) | undefined;
+  let stopConfig: (() => Promise<void>) | undefined;
   let consolidation: Awaited<ReturnType<typeof startConsolidation>>;
   const stops: (() => Promise<void>)[] = [];
   let closing: Promise<void> | undefined;
   let traceObserver: ReturnType<DebugTraces["observe"]> | undefined;
   async function shutdown() {
+    await stopConfig?.();
     await consolidation?.stop();
     await stopEvents?.();
     await stopSchedules?.();
@@ -396,6 +414,26 @@ export async function openAlter(
     stopSchedules = await schedules.start();
     stops.push(await reports.start(harness, () => heartbeat.start(now())));
     await heartbeat.start(now());
+    if (settingsDir) {
+      let exporting = Promise.resolve();
+      function exportSystem() {
+        exporting = exporting.then(async () => settings.writeSystem(await heartbeat.recommendation()))
+          .catch(error => console.warn("Could not export config/system.yaml", error));
+        return exporting;
+      }
+      await exportSystem();
+      const observer = { advance() { void exportSystem(); }, end() {} };
+      const state = await harness.observeDoc(Heartbeat, main.id, observer, context);
+      const prefs = await harness.observeDoc(Preferences, main.id, observer, context);
+      const notices = await harness.observeDoc(WakeNotifications, main.id, observer, context);
+      const unwatchMemory = memory.subscribe(exportSystem);
+      const timer = setInterval(() => { void syncSettings().catch(error => console.warn("Could not apply config/user.yaml", error)); }, 1000).unref();
+      stopConfig = async () => {
+        clearInterval(timer);
+        state?.detach(); prefs?.detach(); notices?.detach(); unwatchMemory();
+        await Promise.all([syncingSettings, exporting]);
+      };
+    }
     stops.push(await observeHeartbeatRuns(harness, main, now));
     const classify = createTriage(currentModels, taskModel, memory.summary, budget);
     stopEvents = await startEventBus(harness, main, now, proactive.mute, classify);
@@ -405,6 +443,7 @@ export async function openAlter(
   }
   mainInputContext.set(main.id, clock);
   async function replace(id: string, plugin?: AlterPlugin, preserveLease = false) {
+    if (id === "brain" || plugin?.capability.id === "brain") throw new Error("Reserved capability: brain");
     const previous = plugins.find(p => p.capability.id === id);
     const next = plugins.filter(p => p.capability.id !== id);
     if (plugin) next.push(plugin);
@@ -432,6 +471,7 @@ export async function openAlter(
   };
   const finishPluginRegistration = () => main.commit(tx => restoreLeases(tx, () => false), context);
   async function debugSchedule() {
+    await syncSettings();
     const [inspection, report, scheduledTasks, memory, watch, timers] = await Promise.all([
       heartbeat.debug(), reports.schedule(), schedules.schedule(), consolidation.schedule(), watches.schedule(), scheduler.list(),
     ]);
@@ -440,9 +480,14 @@ export async function openAlter(
       feedback: { paused: !checkin, nextAt: checkin?.at ?? null, reason: feedbackPaused ? "每周回访功能已暂停。"
         : "通常每七天回访，连续两批全部跳过后延长到十四天。" } };
   }
-  const app = { attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, traces, debugSchedule, nodes,
+  const app = { attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, syncSettings, traces, debugSchedule, nodes,
     get modelCapabilities() { return gatewayCapabilities.get(currentModels()); },
-    feedback, replacePlugin, finishPluginRegistration, borrowSource, demo, memory, scheduler, schedules, watches, capabilities, now, timeZone, events: host, heartbeat, reports,
+    feedback, replacePlugin, finishPluginRegistration, borrowSource, demo, memory, scheduler, schedules, watches, capabilities, now, timeZone, events: host, reports,
+    heartbeat: { ...heartbeat,
+      async run() { await syncSettings(); return heartbeat.run(); },
+      async view() { await syncSettings(); return heartbeat.view(); },
+      async debug() { await syncSettings(); return heartbeat.debug(); },
+    },
     replyToTask: createTaskReplies(main, harness, nodes, dispatch, now),
     notifications: {
       alert: (source: string, title: string) => main.commit(tx => addNotification(tx, { id: crypto.randomUUID(), at: now(), kind: "notify",

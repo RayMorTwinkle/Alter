@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { contentText } from "@earendil-works/pi-ai";
@@ -7,6 +7,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage as say, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { interacted, Preferences } from "../src/feedback-settings.ts";
 import { afterEach, expect, it, vi } from "vitest";
+import { parse } from "yaml";
 import { answerUserPermission, Requests } from "../src/broker.ts";
 import type { AlterPlugin } from "../src/capabilities.ts";
 import { nextInterval } from "../src/heartbeat.ts";
@@ -90,6 +91,60 @@ it("counts only deadlines within 48 hours and reports chat volume without changi
   await submitMessage(f.app.main, "你好");
   expect((await f.app.heartbeat.view()).signals).toMatchObject({ dueGoals: 1, userMessages24h: 1 });
   expect((await f.app.heartbeat.debug()).current).toEqual({ ...current, userMessages: 1 });
+});
+
+it("applies configured frequency and fixed intervals while exporting the learned recommendation", async () => {
+  const f = await setup();
+  const user = join(f.dir, "config/user.yaml"), system = join(f.dir, "config/system.yaml");
+  await f.app.main.commit(async tx => { (await tx.doc(Preferences, f.app.main.id)).heartbeatBias = 2; }, context);
+  expect((await f.app.heartbeat.view()).decision).toMatchObject({ bias: 2, intervalMs: 16 * hour });
+  await writeFile(user, "heartbeat:\n  frequency: more\n");
+  const more = await f.app.heartbeat.view();
+  expect(more).toMatchObject({ nextAt: start + 4 * hour, decision: { bias: 0.5, frequency: "more", mode: "adaptive" } });
+  await expect.poll(async () => parse(await readFile(system, "utf8")).heartbeat.intervalHours).toBe(16);
+  f.app.settings.patch({ heartbeat: { intervalHours: 0.1 } });
+  expect(await f.app.heartbeat.view()).toMatchObject({ intervalMs: hour, decision: { clamped: "min", intervalHours: 0.1 }, reason: expect.stringContaining("1 小时下限") });
+  f.app.settings.patch({ heartbeat: { intervalHours: 80 } });
+  expect(await f.app.heartbeat.view()).toMatchObject({ intervalMs: 72 * hour, decision: { clamped: "max", intervalHours: 80 }, reason: expect.stringContaining("72 小时上限") });
+  f.app.settings.patch({ heartbeat: { intervalHours: 12 } });
+  expect(await f.app.heartbeat.view()).toMatchObject({ nextAt: start + 12 * hour, intervalMs: 12 * hour, decision: { mode: "fixed" } });
+  f.provider.setResponses([conclude(), say("")]);
+  await f.advance(start + 12 * hour);
+  await f.finished();
+  expect((await f.app.heartbeat.stats()).history.at(-1)?.intervalMs).toBe(12 * hour);
+  await expect.poll(async () => parse(await readFile(system, "utf8")).heartbeat.adoptionRate).toBeCloseTo(0.35);
+  f.app.settings.patch({ heartbeat: { intervalHours: null, frequency: null } });
+  expect((await f.app.heartbeat.view()).decision).toMatchObject({ mode: "adaptive", frequency: null, bias: 2 });
+});
+
+it("keeps the recent activity, unchanged clues and window rules for fixed cadences", async () => {
+  const f = await setup();
+  f.app.settings.patch({ heartbeat: { intervalHours: 12, end: "18:00" } });
+  expect(await f.app.heartbeat.view()).toMatchObject({ nextAt: start + 24 * hour, reason: expect.stringContaining("顺延至允许巡检时段") });
+  f.app.settings.patch({ heartbeat: { intervalHours: 1 } });
+  expect(await f.app.heartbeat.view()).toMatchObject({ nextAt: start + hour });
+  f.clock.now = start + 45 * 60_000;
+  f.provider.setResponses([say("收到"), conclude(), say("")]);
+  f.app.harness.resume();
+  await submitMessage(f.app.main, "先聊一会儿");
+  await f.app.main.waitForIdle(context);
+  await f.advance(start + hour);
+  expect((await f.app.heartbeat.view()).reason).toContain("半小时内有活动");
+  await f.advance(start + 2 * hour);
+  await f.finished();
+  await f.advance(start + 3 * hour);
+  expect((await f.app.heartbeat.view()).reason).toContain("线索没有变化");
+});
+
+it("pauses a fixed cadence after seven days without interaction", async () => {
+  const f = await setup();
+  f.app.settings.patch({ heartbeat: { intervalHours: 12 } });
+  expect((await f.app.heartbeat.view()).enabled).toBe(true);
+  f.clock.now += 7 * 24 * hour;
+  const view = await f.app.heartbeat.view();
+  expect(view).toMatchObject({ enabled: false, nextAt: null, intervalMs: 12 * hour });
+  expect(view.reason).toMatch(/设置每 12 小时.*连续七天没有互动，巡检已暂停/);
+  expect(await f.app.heartbeat.run()).toMatchObject({ status: "skipped", skipReason: "inactive" });
 });
 
 it("summarizes new digests including read items, goals, agenda and tasks, omitting a blank final answer live and on replay", async () => {

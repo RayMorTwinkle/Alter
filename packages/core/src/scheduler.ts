@@ -15,7 +15,7 @@ export type ScheduleItem = {
 // Handlers commit their durable effects through tx, together with the occurrence checkpoint.
 type NextOccurrence = { nextAt: number };
 type Handler = (item: Readonly<ScheduleItem>, tx: Tx, firedAt: number) => void | NextOccurrence | Promise<void | NextOccurrence>;
-export const Schedules = conversationDoc<{ byId: Record<string, { item: ScheduleItem; worker: TaskId; window?: string; gen?: number }>; retiring?: Record<string, TaskId[]> }>("schedules", () => ({ byId: {} }));
+export const Schedules = conversationDoc<{ byId: Record<string, { item: ScheduleItem; worker: TaskId; window?: string; gen?: number; plannedAt?: number }>; retiring?: Record<string, TaskId[]> }>("schedules", () => ({ byId: {} }));
 const Cancel = defineSignal({ name: "alter.schedule-cancel", version: 1, schema: bool() });
 // A key that woke a wait can never be slept on again, so each sleep moves to a fresh generation.
 const wakeKey = (row: { item: ScheduleItem; gen?: number }) => row.gen ? `${row.item.at}-${row.gen}` : String(row.item.at);
@@ -35,6 +35,7 @@ export function createScheduler(main: () => Conversation, registry: ReturnType<t
           if (worker !== runtime.taskId || item.status !== "scheduled") return complete;
           const firedAt = runtime.now();
           if (item.at <= firedAt) {
+            delete row.plannedAt;
             const next = await handler({ ...item }, tx, firedAt);
             if (next && typeof next === "object" && "nextAt" in next) {
               if (!Number.isSafeInteger(next.nextAt) || next.nextAt <= firedAt) throw new Error("Expected a future schedule time");
@@ -120,7 +121,7 @@ export function createScheduler(main: () => Conversation, registry: ReturnType<t
       }, context);
     }
   }
-  async function ensureAdaptive(kind: string, text: string, first: number | undefined, window = "", reset = false) {
+  async function ensureAdaptive(kind: string, text: string, first: number | undefined, window = "", reset = false, plannedAt = first) {
     const id = `adaptive-${kind}`;
     await main().commit(async tx => {
       const { byId } = await tx.doc(Schedules, ROOT_CONVERSATION_ID);
@@ -132,10 +133,13 @@ export function createScheduler(main: () => Conversation, registry: ReturnType<t
         }
       } else if (!existing || existing.item.status === "done" || (reset && existing.item.status === "cancelled")) {
         const worker = await tx.createTask(tasks.get(kind)!, id, { ownership: { kind: "conversation" }, background: true });
-        byId[id] = { worker, window, item: { id, kind, text, at: first, createdAt: now(), status: "scheduled" } };
+        byId[id] = { worker, window, ...(plannedAt !== first && { plannedAt }),
+          item: { id, kind, text, at: first, createdAt: now(), status: "scheduled" } };
       } else if (existing.item.status === "scheduled" && existing.window !== window && (reset || existing.window !== undefined)) {
         await tx.signal(existing.worker, Cancel, wakeKey(existing), true);
         existing.item.at = first;
+        if (plannedAt === first) delete existing.plannedAt;
+        else existing.plannedAt = plannedAt;
       }
       if (existing) existing.window = window;
     }, context);

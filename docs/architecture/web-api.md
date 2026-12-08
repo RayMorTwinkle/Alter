@@ -359,7 +359,7 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 
 从 v1.12 起，飞书发送成功或 Web SSE 投递的未读立即通知可随下一次唤醒进入模型上下文。同一通知跨渠道只附带一次，优先保留最近的 20 条，整个附带段最多 1500 字。明细只含通知 ID、来源和标题。
 
-`GET /api/heartbeat` 返回 `{ enabled, nextAt, intervalMs, adoption, signals, runs, report }`。时间戳使用 Unix 毫秒，`intervalMs` 以毫秒计。停用时 `nextAt` 为 `null`。`signals` 包含未来 48 小时到期的活跃目标数 `dueGoals`、上次巡检以来的摘要通知数 `backlog`、过去 24 小时主会话用户消息数 `userMessages24h`。
+`GET /api/heartbeat` 返回 `{ enabled, nextAt, intervalMs, adoption, signals, runs, report, decision, reason }`。时间戳使用 Unix 毫秒，`intervalMs` 以毫秒计。停用时 `nextAt` 为 `null`。`signals` 包含未来 48 小时到期的活跃目标数 `dueGoals`、上次巡检以来的摘要通知数 `backlog`、过去 24 小时主会话用户消息数 `userMessages24h`。`decision.mode` 为 `adaptive` 或 `fixed`，其中 `intervalHours` 和 `frequency` 表示用户覆盖值。`decision.clamped` 为 `min`、`max` 或 `null`。`reason` 解释间隔和适用的暂停、顺延或跳过规则。
 
 初始间隔为 8 小时，按采纳率、到期目标数和摘要积压数调整，范围为 4–48 小时。需求项最多将间隔减半，`userMessages24h` 仅用于展示。默认只在本地 08:00（含）到 23:00（不含）开始，落在窗外的触发时间顺延至下一次开放。自动巡检遇忙每分钟重试，超过一小时跳过。最近半小时主会话活跃也跳过。六类线索均无变化且距上次实际巡检不足 24 小时才因内容未变跳过。首次巡检和满 24 小时的复查可以在线索为空时运行。
 
@@ -403,7 +403,11 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 | PATCH | `/api/plugins/:id` | 提交 `{ enabled?, settings? }`，等待该插件重新初始化后返回完整 `PluginView` |
 | POST | `/api/plugins/:id/check` | 使用 JSON 请求头，重新检查并返回完整 `PluginView` |
 | GET | `/api/plugins/feishu/guide` | `{ permissionsJson, redirectUri, eventsMode: "long-connection", steps }`，权限 JSON 字符串可直接粘贴至开放平台 |
-| GET / PATCH | `/api/settings` | 返回 `{ approvalModel, heartbeat: { enabled, start, end }, compactAtTokens, workspaceRoot }`。PATCH 至少提交一个字段，heartbeat 支持部分修改 |
+| GET / PATCH | `/api/settings` | 返回 `{ approvalModel, heartbeat: { enabled, start, end, intervalHours, frequency }, compactAtTokens, workspaceRoot, config: { systemPath, userPath }, configError }`。PATCH 至少提交一个字段，`heartbeat` 支持部分修改 |
+
+`heartbeat.intervalHours` 接受有限数值。响应保留用户设置的原值，实际间隔限制为 1–72 小时。`heartbeat.frequency` 接受 `more`、`default`、`less`，分别将自适应间隔乘以 `0.5`、`1`、`2`。固定间隔优先。两项未设置时返回 `null`，PATCH 传 `null` 即清除相应覆盖。
+
+`config` 中的相对路径以实例数据目录为基准。PATCH 保存到 `config/user.yaml`。手动保存 YAML 后，Brain 在读取时重新加载，也会主动检查并重新排程。`configError` 正常为 `null`，文件无效时为错误字符串，其余字段继续显示最后一次有效设置。文件错误未修复时，PATCH 返回 `409` 以保留用户正在编辑的内容。无效补丁返回 `400`。系统默认值和算法推荐值由 Brain 写入 `config/system.yaml`。见 [ADR-0036](../adr/0036-instance-configuration.md)。
 
 `workspaceRoot` 默认是 `~/AlterWorkspace` 对应的绝对路径，可设置为绝对路径或以 `~/` 开头的路径。本地新任务首次使用时创建根目录和独立任务目录，本地 CLI 转接器在任务目录中启动命令。派单可指定既有目录作为 `cwd`，续接沿用原任务的目录。任务报告和账本文件引用最多添加 50 条新增或修改的文件绝对路径，报告正文标明余下数量。
 

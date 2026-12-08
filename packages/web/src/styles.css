@@ -1051,6 +1051,8 @@ button.list-main:hover .list-title b { text-decoration: underline; text-underlin
 .setting-hint { font-size: 12px; color: var(--muted); line-height: 1.55; }
 .setting-row .list-trail { margin-left: 12px; }
 .setting-input { font: inherit; font-size: 13px; width: 140px; padding: 6px 10px; border-radius: 8px; border: 0; background: var(--paper); color: var(--ink); text-align: right; font-variant-numeric: tabular-nums; }
+.setting-input.narrow { width: 64px; }
+.settings-foot { margin: 8px 4px 0; }
 .setting-input.wide { width: min(320px, 40vw); text-align: left; font-family: var(--mono); font-size: 12px; }
 .setting-input:focus { outline: 2px solid var(--fill-strong); }
 .setting-row .time-range { display: inline-flex; align-items: center; gap: 6px; color: var(--faint); }

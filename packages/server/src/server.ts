@@ -479,8 +479,8 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
         await saveSettings(patch);
         await activity();
       }
-      return json(res, 200, { approvalModel: app.settings.approvalModel, heartbeat: app.settings.heartbeat,
-        compactAtTokens: app.settings.compactAtTokens, workspaceRoot: app.settings.workspaceRoot });
+      else await app.syncSettings();
+      return json(res, 200, app.settings.view());
     } else if (method === "GET" && path === "/api/stats") {
       const values = new URL(req.url!, "http://localhost").searchParams.getAll("range");
       const range = values[0] ?? "7d";

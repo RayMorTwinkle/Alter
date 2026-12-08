@@ -9,6 +9,7 @@ import type { createMemory } from "./memory.ts";
 import { dataLine, wakeNotifications } from "./notifications.ts";
 import { context, defineTask, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, type Conversation, type Tx } from "./runtime.ts";
 import { Schedules, type createScheduler } from "./scheduler.ts";
+import { heartbeatFrequencies, type HeartbeatConfig } from "./settings.ts";
 import { Ledger, Tasks } from "./state.ts";
 import { reportGuidance } from "./task-lifecycle.ts";
 import { ExplorationEnded, type createDispatcher, type createTaskCancellation } from "./tasks.ts";
@@ -17,6 +18,7 @@ import type { ProactiveBudget } from "./usage.ts";
 
 type Signals = { adoptionRate: number; dueGoals: number; digestCount: number; userMessages: number };
 const baseMs = 8 * hour, minMs = 4 * hour, maxMs = 48 * hour;
+const fixedMinHours = 1, fixedMaxHours = 72;
 const goalHorizon = 48 * hour;
 const explorationTimeout = 10 * 60_000;
 const decision = "只告诉用户原本不知道的信息或已经做完的事。什么都不做也是正当结果。需要直接回复用户时，" + reportGuidance +
@@ -43,6 +45,25 @@ export function nextInterval(signals: Signals, bias = 1) {
   return intervalDecision(signals, bias).intervalMs;
 }
 
+export function configuredDecision(signals: Signals, learnedBias: number, { intervalHours, frequency }: HeartbeatConfig) {
+  const decision = intervalDecision(signals, frequency === null ? learnedBias : heartbeatFrequencies[frequency]);
+  if (intervalHours === null) return { ...decision, mode: "adaptive" as const, intervalHours, frequency,
+    reason: frequency === null ? decision.reason : `你设置的巡检频率为 ${frequency}。${decision.reason}` };
+  const hours = Math.max(fixedMinHours, Math.min(fixedMaxHours, intervalHours));
+  const clamped = intervalHours < hours ? "min" : intervalHours > hours ? "max" : null;
+  const reason = `你设置每 ${intervalHours} 小时巡检` + (clamped ? `，按 ${hours} 小时${clamped === "min" ? "下限" : "上限"}执行` : "") + "。";
+  return { ...decision, mode: "fixed" as const, intervalHours, frequency, minMs: fixedMinHours * hour, maxMs: fixedMaxHours * hour,
+    rawMs: Math.max(-Number.MAX_VALUE, Math.min(Number.MAX_VALUE, intervalHours * hour)),
+    clamped, intervalMs: Math.round(hours * hour), reason };
+}
+
+const skipReasons: Record<HeartbeatReason, string> = {
+  busy: "主会话忙，一分钟后在允许时段重试。", "outside-hours": "已顺延至允许巡检时段。",
+  "busy-timeout": "主会话繁忙超过一小时，跳过本次巡检。", "recent-activity": "半小时内有活动，跳过本次巡检。",
+  unchanged: "线索没有变化，跳过本次巡检。", budget: "主动预算已用尽，跳过本次巡检。",
+  inactive: "连续七天没有互动，巡检已暂停。", disabled: "设置已关闭巡检。",
+};
+
 function section(label: string, lines: string[], count = lines.length) {
   const kept = [];
   let length = 0;
@@ -57,7 +78,7 @@ function section(label: string, lines: string[], count = lines.length) {
 
 export function registerHeartbeat(scheduler: ReturnType<typeof createScheduler>, main: () => Conversation,
   memory: ReturnType<typeof createMemory>, agendaProvider: () => AlterPlugin | undefined, explorationSources: () => string[], budget: ProactiveBudget,
-  timeZone: string, settings: () => { enabled: boolean; start: string; end: string }, now: () => number,
+  timeZone: string, settings: () => HeartbeatConfig, now: () => number,
   dispatch: ReturnType<typeof createDispatcher>, cancel: ReturnType<typeof createTaskCancellation>["cancel"]) {
   const time = calendarTime(timeZone);
   const review = defineTask<{ id: string; at: number; taskId: string; clues: string }, { phase: "wait" | "wake" }, null>({
@@ -96,8 +117,7 @@ export function registerHeartbeat(scheduler: ReturnType<typeof createScheduler>,
     },
     abort: (_, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
   });
-  function allowed(at: number) {
-    const config = settings();
+  function allowed(at: number, config: HeartbeatConfig) {
     const clock = time.describe(at).label.slice(11, 16);
     const open = config.start < config.end ? clock >= config.start && clock < config.end : clock >= config.start || clock < config.end;
     return open ? at : time.nextDaily(at, config.start);
@@ -111,8 +131,19 @@ export function registerHeartbeat(scheduler: ReturnType<typeof createScheduler>,
       backlog: notices.digest.count, userMessages24h: state.userMessages.filter(t => t > at - 24 * hour && t <= at).length };
     return { state, items, goals, notices, signals };
   }
+  const takeSignals = (state: { adoptionRate: number }, signals: { dueGoals: number; backlog: number; userMessages24h: number }) =>
+    ({ adoptionRate: state.adoptionRate, dueGoals: signals.dueGoals, digestCount: signals.backlog, userMessages: signals.userMessages24h });
+  async function choose(tx: Tx, state: { adoptionRate: number }, signals: Parameters<typeof takeSignals>[1], config: HeartbeatConfig) {
+    return configuredDecision(takeSignals(state, signals), (await tx.doc(Preferences, ROOT_CONVERSATION_ID)).heartbeatBias, config);
+  }
+  const scheduleKey = ({ start, end, intervalHours, frequency }: HeartbeatConfig) =>
+    intervalHours === null && frequency === null ? `${start}-${end}` : `${start}-${end}:${intervalHours}:${frequency}`;
+  const overridden = (config: { intervalHours?: number | null; frequency?: HeartbeatConfig["frequency"] } | undefined) =>
+    config?.intervalHours != null || config?.frequency != null;
+
   async function inspect(tx: Tx, at: number, due?: number) {
     const manual = due === undefined;
+    const config = settings();
     const { state, items, goals, notices, signals } = await inputs(tx, at);
     const prefs = items.filter(item => item.kind === "profile");
     const facts = items.filter(item => item.kind === "fact").slice(0, 8);
@@ -124,8 +155,10 @@ export function registerHeartbeat(scheduler: ReturnType<typeof createScheduler>,
     const counts = { goals: goals.length, memories: memories.length, chat: chat.length, agenda: agenda.length,
       tasks: tasks.length, digests: signals.backlog };
     const id = "heartbeat-" + randomUUID();
-    const previous = clampInterval(state.history.at(-1)?.intervalMs);
-    let nextAt = allowed(at + previous);
+    const current = overridden(config) || overridden(state.lastDecision) ? await choose(tx, state, signals, config) : undefined;
+    const last = state.history.at(-1)?.intervalMs;
+    const previous = current?.intervalMs ?? clampInterval(last);
+    let nextAt = allowed(at + previous, config);
     async function result(status: HeartbeatRun["status"], skipReason: HeartbeatReason | null, explorationTaskId?: string) {
       const run: HeartbeatRun = { id, at, status, skipReason, ...(explorationTaskId && { explorationTaskId }), counts, actions: [], notified: false, finalReply: "",
         tokens: 0, feedback: null, finishedAt: status === "ran" ? null : at };
@@ -136,12 +169,12 @@ export function registerHeartbeat(scheduler: ReturnType<typeof createScheduler>,
     if (await inactive(tx, at)) return result("skipped", "inactive");
     const busy = state.exploring || (await tx.doc(LiveDoc, ROOT_CONVERSATION_ID)).run || (await tx.doc(InboxDoc, ROOT_CONVERSATION_ID)).items.length;
     if (manual && busy) return result("skipped", "busy");
-    if (!settings().enabled || (manual && (await tx.doc(Schedules, ROOT_CONVERSATION_ID)).byId["adaptive-heartbeat"]?.item.status !== "scheduled")) {
+    if (!config.enabled || (manual && (await tx.doc(Schedules, ROOT_CONVERSATION_ID)).byId["adaptive-heartbeat"]?.item.status !== "scheduled")) {
       return result("skipped", "disabled");
     }
-    if (allowed(at) !== at) {
+    if (allowed(at, config) !== at) {
       if (!manual) delete state.deferredFrom;
-      nextAt = allowed(at);
+      nextAt = allowed(at, config);
       return result(manual ? "skipped" : "deferred", "outside-hours");
     }
     if (!manual) {
@@ -150,18 +183,17 @@ export function registerHeartbeat(scheduler: ReturnType<typeof createScheduler>,
         delete state.deferredFrom;
         return result("skipped", "busy-timeout");
       }
-      if (busy) { nextAt = allowed(at + 60_000); return result("deferred", "busy"); }
+      if (busy) { nextAt = allowed(at + 60_000, config); return result("deferred", "busy"); }
       delete state.deferredFrom;
       if (state.lastActivity !== undefined && at - state.lastActivity < hour / 2) return result("skipped", "recent-activity");
     }
     const fingerprint = createHash("sha256").update(JSON.stringify([goals, memories, agenda, chat,
       tasks.map(([id, t]) => [id, t.brief])])).digest("hex");
     if (!manual) {
-      state.lastDecision = intervalDecision({ adoptionRate: state.adoptionRate, dueGoals: signals.dueGoals,
-        digestCount: signals.backlog, userMessages: signals.userMessages24h }, (await tx.doc(Preferences, ROOT_CONVERSATION_ID)).heartbeatBias);
+      state.lastDecision = current ?? await choose(tx, state, signals, config);
       const { intervalMs } = state.lastDecision;
       state.history = [...state.history.slice(-49), { at, intervalMs }];
-      nextAt = allowed(at + intervalMs);
+      nextAt = allowed(at + intervalMs, config);
       if (!signals.backlog && state.fingerprint === fingerprint && state.lastInspection !== undefined &&
         at - state.lastInspection < 24 * hour) return result("skipped", "unchanged");
     }
@@ -196,16 +228,57 @@ export function registerHeartbeat(scheduler: ReturnType<typeof createScheduler>,
     return result("ran", null, taskId);
   }
   scheduler.register("heartbeat", async (item, tx, at) => {
-    if (!await inactive(tx, at)) return { nextAt: (await inspect(tx, at, item.at)).nextAt };
+    const config = settings();
+    if (!config.enabled || await inactive(tx, at)) return;
+    const row = (await tx.doc(Schedules, ROOT_CONVERSATION_ID)).byId[item.id]!;
+    const key = scheduleKey(config);
+    if (row.window !== undefined && row.window !== key) {
+      const { state, signals } = await inputs(tx, at);
+      const current = await choose(tx, state, signals, config);
+      row.window = key;
+      const planned = at + current.intervalMs;
+      const nextAt = allowed(planned, config);
+      if (planned !== nextAt) row.plannedAt = planned;
+      return { nextAt };
+    }
+    return { nextAt: (await inspect(tx, at, item.at)).nextAt };
   });
+
+  async function snapshot(tx: Tx) {
+    const at = now();
+    const { state, signals } = await inputs(tx, at);
+    const config = settings();
+    const schedule = (await tx.doc(Schedules, ROOT_CONVERSATION_ID)).byId["adaptive-heartbeat"];
+    const paused = await inactive(tx, at);
+    const enabled = config.enabled && !paused && schedule?.item.status === "scheduled";
+    const current = await choose(tx, state, signals, config);
+    const last = state.history.at(-1);
+    const useCurrent = overridden(config) || overridden(state.lastDecision);
+    const intervalMs = useCurrent || !last ? current.intervalMs : clampInterval(last.intervalMs);
+    let reason = useCurrent || !last ? current.reason : state.lastDecision?.reason ?? "沿用上次巡检间隔，旧记录未保存计算输入。";
+    if (!config.enabled) reason += skipReasons.disabled;
+    else if (paused) reason += skipReasons.inactive;
+    else if (!enabled) reason += "巡检计划未启用。";
+    else {
+      const tick = state.lastTick;
+      if (tick && tick.nextAt === schedule.item.at && tick.skipReason) reason += skipReasons[tick.skipReason];
+      else if (schedule.plannedAt !== undefined || (tick && tick.nextAt === schedule.item.at && last && tick.nextAt > tick.at + last.intervalMs) ||
+        allowed(at, config) !== at) {
+        reason += skipReasons["outside-hours"];
+      }
+    }
+    return { state, signals, config, enabled, current, intervalMs, reason, nextAt: enabled ? schedule.item.at : null };
+  }
   return {
     review,
     async start(at: number, reset = false) {
       const config = settings();
-      const paused = await main().commit(tx => inactive(tx, at), context);
-      const state = reset ? await main().commit(async tx => (await tx.doc(Heartbeat, ROOT_CONVERSATION_ID)).history.at(-1)?.intervalMs, context) : undefined;
-      await scheduler.ensureAdaptive("heartbeat", "主会话巡检", config.enabled && !paused ? allowed(at + clampInterval(state)) : undefined,
-        config.start + "-" + config.end, reset);
+      const planned = await main().commit(async tx => {
+        if (!config.enabled || await inactive(tx, at)) return;
+        const { state, signals } = await inputs(tx, at);
+        return at + (await choose(tx, state, signals, config)).intervalMs;
+      }, context);
+      await scheduler.ensureAdaptive("heartbeat", "主会话巡检", planned === undefined ? undefined : allowed(planned, config), scheduleKey(config), reset, planned);
     },
     run: () => main().commit(async tx => (await inspect(tx, now())).run, context),
     feedback: (id: string, feedback: NonNullable<HeartbeatRun["feedback"]>) => main().commit(async tx => {
@@ -214,37 +287,21 @@ export function registerHeartbeat(scheduler: ReturnType<typeof createScheduler>,
       return result;
     }, context),
     debug: () => main().commit(async tx => {
-      const at = now();
-      const { state, signals } = await inputs(tx, at);
-      const config = settings();
-      const schedule = (await tx.doc(Schedules, ROOT_CONVERSATION_ID)).byId["adaptive-heartbeat"]?.item;
-      const paused = await inactive(tx, at);
-      const enabled = config.enabled && !paused && schedule?.status === "scheduled";
-      const current = intervalDecision({ adoptionRate: state.adoptionRate, dueGoals: signals.dueGoals,
-        digestCount: signals.backlog, userMessages: signals.userMessages24h }, (await tx.doc(Preferences, ROOT_CONVERSATION_ID)).heartbeatBias);
-      const last = state.history.at(-1);
-      let reason = !config.enabled ? "设置已关闭巡检。" : paused ? "连续七天没有用户互动，巡检暂停。" : !enabled ? "巡检计划未启用。"
-        : state.lastDecision?.reason ?? (last ? "沿用上次巡检间隔，旧记录未保存计算输入。" : `首次巡检使用 ${baseMs / hour} 小时初始间隔。`);
-      const tick = state.lastTick;
-      if (enabled && tick && tick.nextAt === schedule.at) {
-        const skipped = { busy: "主会话忙，一分钟后在允许时段重试。", "outside-hours": "已顺延至允许时段。",
-          "busy-timeout": "主会话繁忙超过一小时，跳过本次巡检。", "recent-activity": "半小时内有活动，跳过本次巡检。",
-          unchanged: "线索没有变化，跳过本次巡检。", budget: "主动预算已用尽，跳过本次巡检。",
-          inactive: "连续七天没有互动。", disabled: "巡检已关闭。" };
-        if (tick.skipReason) reason += skipped[tick.skipReason];
-        if (!tick.skipReason && last && tick.nextAt > tick.at + last.intervalMs) reason += "下次时间已顺延至允许时段。";
-      }
+      const { state, config, enabled, current, nextAt, intervalMs, reason } = await snapshot(tx);
       return { configured: config.enabled, enabled, start: config.start, end: config.end, lastAt: state.lastInspection ?? null,
-        nextAt: enabled ? schedule.at : null, intervalMs: clampInterval(last?.intervalMs), lastDecision: state.lastDecision ? { ...state.lastDecision } : null, current, reason };
+        nextAt, intervalMs, lastDecision: state.lastDecision ? { ...state.lastDecision } : null, current, reason };
     }, context),
     view: () => main().commit(async tx => {
-      const { state, signals } = await inputs(tx, now());
-      const item = (await tx.doc(Schedules, ROOT_CONVERSATION_ID)).byId["adaptive-heartbeat"]?.item;
-      const enabled = settings().enabled && item?.status === "scheduled" && !await inactive(tx, now());
+      const { state, signals, enabled, nextAt, intervalMs, current, reason } = await snapshot(tx);
       const report = (await tx.doc(Reports, ROOT_CONVERSATION_ID)).view!;
-      return { report: { ...report }, enabled, nextAt: enabled ? item.at : null,
-        intervalMs: clampInterval(state.history.at(-1)?.intervalMs),
+      return { report: { ...report }, enabled, nextAt, intervalMs, decision: current, reason,
         adoption: state.adoptionRate, signals, runs: await recentRuns(tx) };
+    }, context),
+    recommendation: () => main().commit(async tx => {
+      const { state, signals } = await inputs(tx, now());
+      const current = intervalDecision(takeSignals(state, signals), (await tx.doc(Preferences, ROOT_CONVERSATION_ID)).heartbeatBias);
+      return { baseHours: baseMs / hour, minHours: minMs / hour, maxHours: maxMs / hour, intervalHours: current.intervalMs / hour,
+        adoptionRate: current.adoptionRate, demand: `需求 ${current.demand.toFixed(2)}（48 小时内到期目标 ${signals.dueGoals} 个，摘要积压 ${signals.backlog} 条）` };
     }, context),
     stats: () => main().commit(async tx => {
       const { lastInspection, adoptionRate, history } = await tx.doc(Heartbeat, ROOT_CONVERSATION_ID);

@@ -79,7 +79,7 @@ function append(buffer: Buffer, line: string, limit: number, maxItems = Infinity
   let length = buffer.lines.reduce((n, row) => n + row.length + 1, 0);
   while (buffer.lines.length > maxItems || length > limit) length -= buffer.lines.shift()!.length + 1;
 }
-const WakeNotifications = conversationDoc<{ pushed: Buffer; digest: Buffer; cursor: number; initialized?: true }>(
+export const WakeNotifications = conversationDoc<{ pushed: Buffer; digest: Buffer; cursor: number; initialized?: true }>(
   "wake-notifications", () => ({ pushed: { count: 0, lines: [] }, digest: { count: 0, lines: [] }, cursor: 0 }));
 function pushed(buffer: Buffer, item: Notification) {
   append(buffer, dataLine([item.id, item.source.slice(0, 48), item.title.slice(0, 140)]), 1420, 20);

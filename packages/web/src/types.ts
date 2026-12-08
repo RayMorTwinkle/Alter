@@ -37,6 +37,8 @@ export type Attachment = { name: string; type: string; size: number; sha256: str
 export type AlwaysAllowedCapabilities = { capabilities: string[] };
 export type ApprovalDecision = "once" | "capability" | "always" | "deny";
 export type HeartbeatSettings = { enabled: boolean; start: string; end: string };
+// User overrides from config/user.yaml; null means the Brain's computed cadence applies.
+export type HeartbeatCadence = { intervalHours: number | null; frequency: "more" | "default" | "less" | null };
 export type ModelOverrides = {
   contextWindow?: number; maxTokens?: number; input?: ("text" | "image")[]; reasoning?: boolean;
   thinkingLevelMap?: Partial<Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max", string | null>>;
@@ -48,8 +50,9 @@ export type ModelCapabilities = Omit<Required<ModelOverrides>, "thinkingLevelMap
 };
 export type ServiceState = { supported: boolean; autostart: boolean; keepAlive: boolean; preventSleep: boolean; managed: boolean; runtime?: "container"; restrictedCapabilities?: ("browser" | "adapters" | "ext-plugins" | "cli" | "feishu" | "service")[]; failedNode?: string };
 export type ServiceFlag = "autostart" | "keepAlive" | "preventSleep";
-export type Settings = { compactAtTokens: number; approvalModel: "on" | "off"; heartbeat: HeartbeatSettings; workspaceRoot: string };
-export type SettingsPatch = { compactAtTokens?: number; approvalModel?: Settings["approvalModel"]; heartbeat?: Partial<HeartbeatSettings>; workspaceRoot?: string };
+export type Settings = { compactAtTokens: number; approvalModel: "on" | "off"; heartbeat: HeartbeatSettings & Partial<HeartbeatCadence>; workspaceRoot: string;
+  config?: { systemPath: string; userPath: string }; configError?: string };
+export type SettingsPatch = { compactAtTokens?: number; approvalModel?: Settings["approvalModel"]; heartbeat?: Partial<HeartbeatSettings & HeartbeatCadence>; workspaceRoot?: string };
 export type ApprovalStats = { modelAllowed: number; askedUser: number; userApproved: number; userDenied: number };
 export type PermissionItem = { tool: string; target: string; purpose: string; isNew: boolean };
 

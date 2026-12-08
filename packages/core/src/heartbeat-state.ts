@@ -16,7 +16,8 @@ type State = {
   chat?: { id: string; text: string }[]; lastNotice?: { heartbeatId: string; at: number };
   initialized?: true; lastActivity?: number; lastInspection?: number; exploring?: true; fingerprint?: string; deferredFrom?: number;
   lastTick?: { at: number; nextAt: number; skipReason: import("./heartbeat-runs.ts").HeartbeatReason | null };
-  lastDecision?: ReturnType<typeof import("./heartbeat.ts").intervalDecision>;
+  lastDecision?: ReturnType<typeof import("./heartbeat.ts").intervalDecision> &
+    Partial<Pick<ReturnType<typeof import("./heartbeat.ts").configuredDecision>, "mode" | "frequency" | "intervalHours">>;
   history: { at: number; intervalMs: number }[];
 };
 export const Heartbeat = conversationDoc<State>("heartbeat", () => ({
