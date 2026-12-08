@@ -1,6 +1,7 @@
-import { PluginConfigError, reply, startSurface, type PluginWebExtensions, type AlterApp, type AlterPlugin, type AlterSurface, type PluginDescription, type PluginStatus, type PluginView } from "@alter/core";
+import { PluginConfigError, reply, startSurface, type PluginWebExtensions, type AlterApp, type AlterPlugin, type AlterSurface, type CapabilityTool, type PluginDescription, type PluginStatus, type PluginView } from "@alter/core";
 import { openSecrets } from "./secrets.ts";
 import { HttpError } from "./static.ts";
+import { pluginTools } from "./tools.ts";
 
 type Instance = PluginWebExtensions & {
   plugin: AlterPlugin; surface?: AlterSurface;
@@ -9,6 +10,8 @@ type Instance = PluginWebExtensions & {
 export type PluginDefinition = { description: PluginDescription; enabled?: boolean; disabled?: boolean;
   /** Settings and setup endpoints may be used before the connection is configured. */
   setupWeb?(view: () => PluginView): PluginWebExtensions;
+  /** Construct tool declarations without starting the plugin or using account credentials. */
+  declareTools?(): Pick<AlterPlugin, "capability" | "tools">;
   open(env: NodeJS.ProcessEnv, changed: () => void): Instance };
 
 function pluginChanges({ id, settings }: PluginDescription, input: Record<string, unknown>) {
@@ -38,10 +41,11 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
   const notify = () => { for (const listener of listeners) listener(); };
   let closed = false;
 
-  function manage({ description, enabled = true, disabled = false, open, setupWeb }: PluginDefinition) {
+  function manage({ description, enabled = true, disabled = false, open, setupWeb, declareTools }: PluginDefinition) {
     const { id, settings } = description;
     let status: PluginStatus = { state: "connecting" };
     let current: Instance | undefined;
+    let toolDetails: CapabilityTool[] | undefined;
     let activeWeb: PluginWebExtensions | undefined;
     let stop: (() => Promise<void>) | undefined;
     let pending = Promise.resolve();
@@ -69,6 +73,13 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
         return [field.key, field.type === "secret" ? { set: !!v } : v ?? null];
       }));
       return { ...description, enabled: isEnabled(), values, status };
+    }
+    function tools(): CapabilityTool[] {
+      if (!toolDetails && declareTools) {
+        try { toolDetails = pluginTools(declareTools()); }
+        catch { return []; }
+      }
+      return toolDetails ?? [];
     }
     async function refresh(probe: boolean) {
       if (!current) return;
@@ -107,6 +118,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
           if (!closed && current && current === instance) void ordered(async () => { if (current === instance) await refresh(false); });
         });
         const plugin = instance.plugin;
+        toolDetails = pluginTools(plugin);
         const stops: (() => Promise<void>)[] = [];
         const running = new Set<Promise<unknown>>();
         function track<T>(work: Promise<T>) {
@@ -162,7 +174,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
       }
     }
     const setup = setupWeb?.(view);
-    return { view, web: () => [activeWeb, setup].filter(web => web !== undefined), get current() { return current; }, close: () => ordered(unload), start: () => ordered(() => reload(true)),
+    return { view, tools, web: () => [activeWeb, setup].filter(web => web !== undefined), get current() { return current; }, close: () => ordered(unload), start: () => ordered(() => reload(true)),
       check: () => ordered(async () => { if (current) await refresh(true); else await reload(); return view(); }),
       patch(input: Record<string, unknown>) {
         if (disabled && input.enabled === true) throw new HttpError(403, "插件已在服务配置中关闭");
@@ -181,6 +193,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
   return {
     web: () => [...plugins.values()].flatMap(p => p.web()),
     active: (id: string) => plugins.get(id)?.current,
+    tools: (id: string) => plugins.get(id)?.tools() ?? [],
     list: () => [...plugins.values()].map(p => p.view()),
     get(id: string) {
       if (closed) throw new HttpError(503, "Server shutting down");

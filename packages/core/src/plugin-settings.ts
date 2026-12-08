@@ -17,6 +17,11 @@ export type CatalogItem = {
   registers: { mainTools: number; taskTools: number; sources: number; channels: number };
   enabled: boolean; state: "ok" | "needs-config" | "error" | "off" | "pending"; detail?: string;
 };
+export type CapabilityTool = {
+  name: string; description: string; parameters: Record<string, unknown>;
+  effect?: string; usedBy: ("main" | "task")[];
+};
+export type CapabilityTools = { id: string; tools: CapabilityTool[] };
 
 /** A configuration error whose message is safe to display in settings. */
 export class PluginConfigError extends Error {}

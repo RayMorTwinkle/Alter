@@ -63,6 +63,8 @@ export type NodeAdapterSummary = {
   id: string; name: string; kind: "mcp" | "cli" | "http"; capabilityId: string; enabled: boolean;
   state: "off" | "connecting" | "ok" | "error"; detail?: string; tools: NodeAdapterToolSummary[]; effects: Record<string, Effect>;
 };
+export type NodeAdapterToolReport = Pick<NodeAdapterToolSummary, "name"> & Partial<Omit<NodeAdapterToolSummary, "name">>;
+export type NodeAdapterReport = Omit<NodeAdapterSummary, "tools"> & { tools: NodeAdapterToolReport[] };
 export type AdapterManagement = {
   action: "list" | "presets" | "create" | "preset.create" | "patch" | "refresh" | "remove";
   adapterId?: string; presetId?: string; payload?: Record<string, unknown>;
@@ -80,7 +82,7 @@ export type BrowserResult = { type: "browser.result"; callId: string } &
   ({ output: string; more?: true } | { error: string });
 
 export type Hello = {
-  adapters?: NodeAdapterSummary[];
+  adapters?: NodeAdapterReport[];
   adapterCliEffects?: Record<string, CliEffectRules>;
   capabilities?: string[];
   ghVersion?: string;
@@ -125,7 +127,7 @@ export type SessionsReadResult = { type: "sessions.read.result"; requestId: stri
   cwd?: string; inRoots?: boolean; error?: string };
 export type SessionsReadChunk = { type: "sessions.read.chunk"; requestId: string; harness: HarnessId; data: string };
 
-export type NodeMessage = { type: "adapters.state"; adapters: NodeAdapterSummary[]; adapterCliEffects?: Hello["adapterCliEffects"] } | AdapterManagementResult | ToolResult | BrowserResult | Hello | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk;
+export type NodeMessage = { type: "adapters.state"; adapters: NodeAdapterReport[]; adapterCliEffects?: Hello["adapterCliEffects"] } | AdapterManagementResult | ToolResult | BrowserResult | Hello | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk;
 
 // ---- hub → node ----------------------------------------------------------
 

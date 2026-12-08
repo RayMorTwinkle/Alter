@@ -1,7 +1,7 @@
 import type { GatewayAdminUser, GatewayInvite, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage } from "./types.ts";
 import type { Node, NodeAdapterSummary, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery } from "./types.ts";
 import type { Action } from "./store.ts";
-import type { CatalogItem, ModelPool, ModelProvider, HistoryKind, HistoryPage, SkillDetail, SkillHistoryEntry, SkillSummary } from "./types.ts";
+import type { CapabilityTools, CatalogItem, ModelPool, ModelProvider, HistoryKind, HistoryPage, SkillDetail, SkillHistoryEntry, SkillSummary } from "./types.ts";
 import type { AdapterCreate, AdapterPatch, AdapterPreset, AdapterPresetCreate, AdapterView, Agenda, AlwaysAllowedCapabilities, ApprovalDecision, ApprovalStats, ExtPluginView, FeedbackAnswer, FeedbackQuestion, FeedbackStats, FeedbackView, FeishuGuide, FeishuPairing, Funnel, HeartbeatView, ModelCapabilities, ModelOverrides, MemoryChange, MemoryPatch, MemoryView, PluginPatch, PluginView, ServiceFlag, ServiceState, Settings, SettingsPatch, Snapshot, SourceCreate, SourceCreateResult, SourcePatch, SourcePreview, SourcePreviewResult, SourceTemplate, SourceView, Stats, StatsRange, TranscriptItem, UsageRow, SessionsOverview, SessionTranscript } from "./types.ts";
 
 export class Unauthorized extends Error {}
@@ -116,6 +116,7 @@ export const api = {
   deleteAdapter: (id: string) => request<void>(`/api/adapters/${encodeURIComponent(id)}`, { method: "DELETE", body: {} }),
   plugins: () => request<PluginView[]>("/api/plugins"),
   catalog: () => request<CatalogItem[]>("/api/catalog"),
+  capabilityTools: () => request<CapabilityTools[]>("/api/capabilities/tools"),
   updatePlugin: (id: string, patch: PluginPatch) => request<PluginView>(`/api/plugins/${encodeURIComponent(id)}`, { method: "PATCH", body: patch }),
   checkPlugin: (id: string) => request<PluginView>(`/api/plugins/${encodeURIComponent(id)}/check`, { body: {} }),
   feishuGuide: () => request<FeishuGuide>("/api/plugins/feishu/guide"),

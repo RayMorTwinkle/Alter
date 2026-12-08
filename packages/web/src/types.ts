@@ -307,7 +307,7 @@ export type PluginView = PluginDescription & {
   enabled: boolean; values: Record<string, string | boolean | null | { set: boolean }>; status: PluginStatus;
 };
 export type PluginPatch = { enabled?: boolean; settings?: Record<string, string | boolean | null> };
-export type { CatalogItem } from "../../core/src/plugin-settings.ts";
+export type { CapabilityTool, CapabilityTools, CatalogItem } from "../../core/src/plugin-settings.ts";
 export type FeishuGuide = { permissionsJson: string; redirectUri: string; eventsMode: "long-connection"; steps: string[] };
 
 export type SourceItem = {

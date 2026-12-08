@@ -1,6 +1,9 @@
+import { GithubLogo, Globe, Plugs, Plus, TerminalWindow } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { useT } from "../i18n.tsx";
+import { Sheet } from "./Sheets.tsx";
+import { Empty, ItemIcon, Section, SettingRow, Switch } from "./Ui.tsx";
 import type { AdapterConfig, AdapterCreate, AdapterEffect, AdapterKind, AdapterPatch, AdapterPreset, AdapterPresetAuth, AdapterPresetCreate, AdapterPresetVariant, AdapterView, NodeAdapterSummary, NodeAdapterToolSummary } from "../types.ts";
 
 const effects: AdapterEffect[] = ["read", "write", "irreversible"];
@@ -23,7 +26,8 @@ function pairs(text: string, separator: string) {
 }
 const optional = <T extends object>(value: T) => Object.keys(value).length ? value : undefined;
 
-export function AdapterCard<T extends AdapterDisplay>({ adapter, onUpdate, onRefresh, onRemove }: {
+// The body of an external tool's drawer: its tools with their effects, then reconnect and delete.
+function AdapterDetail<T extends AdapterDisplay>({ adapter, onUpdate, onRefresh, onRemove }: {
   adapter: T;
   onUpdate: (patch: AdapterPatch) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -47,47 +51,48 @@ export function AdapterCard<T extends AdapterDisplay>({ adapter, onUpdate, onRef
     void run(() => onUpdate({ effects: next }));
   }
   const state = adapter.enabled ? adapter.state : "off";
-  return (
-    <article className="adapter">
-      <header>
-        <span className="effect">{t.kinds[adapter.kind]}</span>
-        <b>{adapter.name}</b> <code>{adapter.capabilityId}</code>
-        <span className={`adapter-state ${state}`}>{t.states[state]}</span>
-      </header>
+  return <>
+    <Section title={t.status}>
+      <ul className="list">
+        <SettingRow title={t.states[state]} hint={<>{t.kinds[adapter.kind]} · <span className="mono">{adapter.capabilityId}</span></>}>
+          <Switch checked={adapter.enabled} disabled={busy} label={t.enabled} onChange={on => void run(() => onUpdate({ enabled: on }))} />
+        </SettingRow>
+      </ul>
       {adapter.detail && state === "error" && <p className="form-error">{adapter.detail}</p>}
-      {adapter.tools.length > 0 && (
-        <ul className="adapter-tools">
+      <div className="form-actions start">
+        <button className="btn" disabled={busy} onClick={() => void run(onRefresh)}>{t.refresh}</button>
+        <button className="btn quiet danger" disabled={busy} onClick={() => {
+          if (confirm(t.confirmDelete(adapter.name))) void run(onRemove);
+        }}>{t.remove}</button>
+      </div>
+    </Section>
+    <Section title={t.tools} count={adapter.tools.length || undefined} hint={t.effectHint}>
+      {!adapter.tools.length ? <Empty title={t.noTools} /> : (
+        <ul className="list">
           {adapter.tools.map(tool => (
-            <li key={tool.name}>
-              <select value={tool.effect} disabled={busy} aria-label={t.effect}
-                onChange={event => setEffect(tool.name, event.target.value as AdapterEffect, tool.defaultEffect)}>
-                {effects.map(effect => (
-                  <option key={effect} value={effect}>{e[effect]}{effect === tool.defaultEffect ? t.defaultMark : ""}</option>
-                ))}
-              </select>
-              <code>{tool.name}</code>
-              <span title={tool.description}>{tool.description}</span>
+            <li key={tool.name} className="list-row">
+              <span className="list-main">
+                <span className="list-title"><b className="mono">{tool.name}</b></span>
+                {tool.description && <span className="list-meta clamp" title={tool.description}>{tool.description}</span>}
+              </span>
+              <span className="list-trail">
+                <select className="compact" value={tool.effect} disabled={busy} aria-label={t.effect}
+                  onChange={event => setEffect(tool.name, event.target.value as AdapterEffect, tool.defaultEffect)}>
+                  {effects.map(effect => (
+                    <option key={effect} value={effect}>{e[effect]}{effect === tool.defaultEffect ? t.defaultMark : ""}</option>
+                  ))}
+                </select>
+              </span>
             </li>
           ))}
         </ul>
       )}
-      {error && <p className="form-error">{error}</p>}
-      <div className="form-actions">
-        <label className="toggle-inline">
-          <input type="checkbox" checked={adapter.enabled} disabled={busy}
-            onChange={event => void run(() => onUpdate({ enabled: event.target.checked }))} />
-          {t.enabled}
-        </label>
-        <button className="btn quiet" disabled={busy} onClick={() => void run(onRefresh)}>{t.refresh}</button>
-        <button className="btn quiet" disabled={busy} onClick={() => {
-          if (confirm(t.confirmDelete(adapter.name))) void run(onRemove);
-        }}>{t.remove}</button>
-      </div>
-    </article>
-  );
+    </Section>
+    {error && <p className="form-error">{error}</p>}
+  </>;
 }
 
-export function PresetCard({ preset, onCreate }: { preset: AdapterPreset; onCreate: (input: AdapterPresetCreate) => Promise<void> }) {
+function PresetForm({ preset, onCreate }: { preset: AdapterPreset; onCreate: (input: AdapterPresetCreate) => Promise<void> }) {
   const t = useT().adapters;
   const [auth, setAuth] = useState<AdapterPresetAuth>(preset.authMethods[0] ?? "gh");
   const [variant, setVariant] = useState<AdapterPresetVariant>(preset.variants[0] ?? "readonly");
@@ -102,9 +107,8 @@ export function PresetCard({ preset, onCreate }: { preset: AdapterPreset; onCrea
     finally { setBusy(false); }
   }
   return (
-    <article className="adapter preset">
-      <header><b>{preset.name}</b></header>
-      <p className="settings-hint">{t.presets[preset.id] ?? preset.description}</p>
+    <div className="form">
+      <p className="group-hint">{t.presets[preset.id] ?? preset.description}</p>
       <div className="preset-options">
         {preset.authMethods.length > 1 && (
           <div className="seg" role="radiogroup" aria-label={t.auth}>
@@ -120,16 +124,16 @@ export function PresetCard({ preset, onCreate }: { preset: AdapterPreset; onCrea
         )}
       </div>
       {auth === "token" && <input type="password" value={token} onChange={event => setToken(event.target.value)} placeholder={t.tokenPlaceholder} autoComplete="off" />}
-      {auth === "gh" && <small className="settings-hint">{t.ghHint}</small>}
+      {auth === "gh" && <p className="group-hint">{t.ghHint}</p>}
       {error && <p className="form-error">{error}</p>}
       <div className="form-actions">
         <button className="btn primary" disabled={busy || (auth === "token" && !token.trim())} onClick={() => void add()}>{busy ? t.connecting : t.create}</button>
       </div>
-    </article>
+    </div>
   );
 }
 
-export function AddAdapter({ onCreate }: { onCreate: (input: AdapterCreate) => Promise<void> }) {
+function AddAdapter({ onCreate }: { onCreate: (input: AdapterCreate) => Promise<void> }) {
   const t = useT().adapters;
   const [kind, setKind] = useState<AdapterKind>("mcp");
   const [transport, setTransport] = useState<"stdio" | "http">("stdio");
@@ -160,9 +164,7 @@ export function AddAdapter({ onCreate }: { onCreate: (input: AdapterCreate) => P
   }
 
   return (
-    <details className="adapter-add">
-      <summary>{t.add}</summary>
-      <div className="adapter-form">
+    <div className="form adapter-form">
         <label className="field">{t.kind}
           <select value={kind} onChange={event => setKind(event.target.value as AdapterKind)}>
             {(["mcp", "cli", "http"] as const).map(k => <option key={k} value={k}>{t.kinds[k]}</option>)}
@@ -198,13 +200,88 @@ export function AddAdapter({ onCreate }: { onCreate: (input: AdapterCreate) => P
         <div className="form-actions">
           <button className="btn primary" disabled={busy || !form.id.trim()} onClick={() => void submit()}>{busy ? t.connecting : t.create}</button>
         </div>
-      </div>
-    </details>
+    </div>
   );
 }
 
-export function Adapters() {
+type Opened = { type: "adapter"; id: string } | { type: "preset"; id: string } | { type: "custom" };
+
+// External tools as rows; details, presets and the custom form open in a drawer.
+export function AdapterList({ adapters, presets, place, offline, onUpdate, onRefresh, onRemove, onCreatePreset, onCreate }: {
+  adapters: AdapterDisplay[]; presets: AdapterPreset[]; place?: string; offline?: boolean;
+  onUpdate: (id: string, patch: AdapterPatch) => Promise<void>;
+  onRefresh: (id: string) => Promise<void>;
+  onRemove: (id: string) => Promise<void>;
+  onCreatePreset: (preset: string, input: AdapterPresetCreate) => Promise<void>;
+  onCreate: (input: AdapterCreate) => Promise<void>;
+}) {
   const t = useT().adapters;
+  const [open, setOpen] = useState<Opened | null>(null);
+  const [error, setError] = useState("");
+  const adapter = open?.type === "adapter" ? adapters.find(a => a.id === open.id) : undefined;
+  const preset = open?.type === "preset" ? presets.find(p => p.id === open.id) : undefined;
+  const available = offline ? [] : presets.filter(p => !adapters.some(a => a.id === p.id));
+  const close = () => setOpen(null);
+  return <>
+    <ul className="list">
+      {adapters.map(a => {
+        const state = a.enabled ? a.state : "off";
+        return (
+          <li key={a.id} className="list-row">
+            <ItemIcon icon={a.kind === "mcp" ? Plugs : a.kind === "cli" ? TerminalWindow : Globe} state={state === "error" ? "alert" : state === "ok" ? "on" : "off"} />
+            <button className="list-main" onClick={() => setOpen({ type: "adapter", id: a.id })}>
+              <span className="list-title"><b>{a.name}</b><small>{[t.kinds[a.kind], place].filter(Boolean).join(" · ")}</small></span>
+              <span className={`list-meta${state === "error" ? " alert" : ""}`}>{state === "ok" ? t.toolCount(a.tools.length) : state === "error" && a.detail ? a.detail : t.states[state]}</span>
+            </button>
+            <span className="list-trail">
+              <Switch checked={a.enabled} disabled={offline} label={t.enabled}
+                onChange={on => { setError(""); void onUpdate(a.id, { enabled: on }).catch(err => setError(String(err?.message ?? err))); }} />
+            </span>
+          </li>
+        );
+      })}
+      {available.map(p => (
+        <li key={p.id} className="list-row">
+          <ItemIcon icon={p.id === "github" ? GithubLogo : Plugs} state="off" />
+          <span className="list-main">
+            <span className="list-title"><b>{p.name}</b><small>{t.notConnected}</small></span>
+            <span className="list-meta">{t.presets[p.id] ?? p.description}</span>
+          </span>
+          <span className="list-trail"><button className="btn" onClick={() => setOpen({ type: "preset", id: p.id })}>{t.create}</button></span>
+        </li>
+      ))}
+      {!offline && (
+        <li>
+          <button className="list-row add-row" onClick={() => setOpen({ type: "custom" })}>
+            <span className="add-icon"><Plus /></span>
+            <span className="list-main"><span className="list-title"><b>{t.add}</b></span><span className="list-meta">{t.addHint}</span></span>
+          </button>
+        </li>
+      )}
+    </ul>
+    {error && <p className="form-error">{error}</p>}
+    {adapter && (
+      <Sheet title={adapter.name} onClose={close}>
+        <AdapterDetail adapter={adapter} onUpdate={patch => onUpdate(adapter.id, patch)} onRefresh={() => onRefresh(adapter.id)}
+          onRemove={async () => { await onRemove(adapter.id); close(); }} />
+      </Sheet>
+    )}
+    {preset && (
+      <Sheet title={`${t.create} ${preset.name}`} onClose={close}>
+        <PresetForm preset={preset} onCreate={async input => { await onCreatePreset(preset.id, input); close(); }} />
+      </Sheet>
+    )}
+    {open?.type === "custom" && (
+      <Sheet title={t.add} onClose={close}>
+        <p className="group-hint">{t.hint}</p>
+        <AddAdapter onCreate={async input => { await onCreate(input); close(); }} />
+      </Sheet>
+    )}
+  </>;
+}
+
+// External tools hosted by the Brain itself.
+export function Adapters() {
   const [adapters, setAdapters] = useState<AdapterView[] | null>(null);
   const [presets, setPresets] = useState<AdapterPreset[]>([]);
   useEffect(() => {
@@ -212,23 +289,14 @@ export function Adapters() {
     api.adapterPresets().then(setPresets, () => {});
   }, []);
   if (!adapters) return null;
-  const upsert = (next: AdapterView) => setAdapters(list => [...(list ?? []), next]);
-  const replace = (id: string, next: AdapterView) =>
-    setAdapters(list => (list ?? []).map(item => item.id === id ? next : item));
-  const remove = (id: string) => setAdapters(list => (list ?? []).filter(item => item.id !== id));
+  const put = (next: AdapterView) => setAdapters(list => (list ?? []).some(a => a.id === next.id)
+    ? (list ?? []).map(a => a.id === next.id ? next : a) : [...(list ?? []), next]);
   return (
-    <div className="adapters">
-      {adapters.map(adapter => (
-        <AdapterCard key={adapter.id} adapter={hostAdapterDisplay(adapter)}
-          onUpdate={async patch => replace(adapter.id, await api.updateAdapter(adapter.id, patch))}
-          onRefresh={async () => replace(adapter.id, await api.refreshAdapter(adapter.id))}
-          onRemove={async () => { await api.deleteAdapter(adapter.id); remove(adapter.id); }} />
-      ))}
-      {presets.filter(preset => !adapters.some(adapter => adapter.id === preset.id)).map(preset => (
-        <PresetCard key={preset.id} preset={preset}
-          onCreate={async input => upsert(await api.createAdapterFromPreset(preset.id, input))} />
-      ))}
-      <AddAdapter onCreate={async input => upsert(await api.createAdapter(input))} />
-    </div>
+    <AdapterList adapters={adapters.map(hostAdapterDisplay)} presets={presets}
+      onUpdate={async (id, patch) => put(await api.updateAdapter(id, patch))}
+      onRefresh={async id => put(await api.refreshAdapter(id))}
+      onRemove={async id => { await api.deleteAdapter(id); setAdapters(list => (list ?? []).filter(a => a.id !== id)); }}
+      onCreatePreset={async (id, input) => put(await api.createAdapterFromPreset(id, input))}
+      onCreate={async input => put(await api.createAdapter(input))} />
   );
 }

@@ -1,4 +1,4 @@
-import { Bell, Binoculars, Desktop, GearSix, Brain, CalendarBlank, ChatCircle, List, ListChecks, Notebook, Plug, ShieldCheck, SidebarSimple, SignOut, UserCircle } from "@phosphor-icons/react";
+import { Bell, Binoculars, Desktop, GearSix, Brain, CalendarBlank, ChatCircle, List, ListChecks, Notebook, PuzzlePiece, ShieldCheck, SidebarSimple, SignOut, UserCircle } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import { api, connect, gatewayApi, Unauthorized } from "./api.ts";
 import { AgendaPanel } from "./components/Agenda.tsx";
@@ -16,7 +16,7 @@ import { TasksPage, type SessionFocus } from "./components/Sessions.tsx";
 import { NotificationsSheet, PageMode } from "./components/Sheets.tsx";
 import { clock } from "./format.ts";
 import { SettingsPage, type SettingsSection } from "./components/Settings.tsx";
-import { ConnectionsPage } from "./components/Connections.tsx";
+import { CapabilitiesPage } from "./components/Capabilities.tsx";
 import { I18n, useT } from "./i18n.tsx";
 import { initialState, reduce, userPending, type Action } from "./store.ts";
 import type { ApprovalDecision, GatewayUser, HeartbeatView, HistoryKind } from "./types.ts";
@@ -213,7 +213,7 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
             count={waiting || running || undefined} alert={waiting > 0} />
           <NavItem icon={Desktop} label={t.shell.computers} active={view === "computers"} onClick={() => go("computers")}
             meta={nodeInfo.total ? `${nodeInfo.online}/${nodeInfo.total}` : undefined} />
-          <NavItem icon={Plug} label={t.shell.capabilities} active={view === "capabilities"} onClick={() => go("capabilities")}
+          <NavItem icon={PuzzlePiece} label={t.shell.capabilities} active={view === "capabilities"} onClick={() => go("capabilities")}
             alert={!!awaiting} count={awaiting ? 1 : undefined} />
           <NavItem icon={GearSix} label={t.shell.settings} active={view === "settings"} onClick={() => go("settings")} />
           {user?.role === "admin" && <>
@@ -256,10 +256,11 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
           </div>
         )}
 
-        {view === "tasks" && <TasksPage tasks={state.tasks} pending={state.pending} focus={focus} onAnswer={onAnswer} />}
+        {view === "tasks" && <TasksPage tasks={state.tasks} pending={state.pending} focus={focus} onAnswer={onAnswer} onOpenComputers={() => go("computers")} />}
         {view === "computers" && <ComputersPage liveNodes={state.nodes} onNodesChanged={nodes => dispatch({ type: "nodes", nodes })} gateway={!!user}
+          onOpenTasks={() => { try { localStorage.setItem("alter.tasks.tab", "local"); } catch { /* convenience only */ } go("tasks"); }}
           running={runningByNode} />}
-        {view === "capabilities" && <ConnectionsPage extPlugins={state.extPlugins} nodes={state.nodes ?? []} onOpenComputers={() => go("computers")} />}
+        {view === "capabilities" && <CapabilitiesPage extPlugins={state.extPlugins} nodes={state.nodes ?? []} onOpenComputers={() => go("computers")} />}
         {view === "settings" && <SettingsPage section={section} onToggleLocale={onToggleLocale} user={user}
           heartbeat={heartbeat} onHeartbeatChange={() => setHeartbeatTick(n => n + 1)} />}
         {view === "admin" && user?.role === "admin" && (

@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { context, type AlterPlugin } from "@alter/core";
+import { context, type AlterPlugin, type CapabilityTools } from "@alter/core";
 import { expect, it, vi } from "vitest";
 import { installedPlugins } from "../src/plugins.ts";
 import type { AdapterView } from "../src/adapters/types.ts";
@@ -12,6 +12,12 @@ import { openSecrets } from "../src/secrets.ts";
 import { cleanup, setup } from "./web-fixture.ts";
 
 const root = "/api/adapters";
+async function toolInventory(web: Awaited<ReturnType<typeof setup>>, id: string) {
+  const response = await web.read("/api/capabilities/tools");
+  expect(response.status).toBe(200);
+  const inventory: CapabilityTools[] = await response.json();
+  return inventory.find(entry => entry.id === id)?.tools;
+}
 async function fixture() {
   const plugins = new Map<string, AlterPlugin>();
   const web = await setup(undefined, false, undefined, Date.now, (app, dir) => {
@@ -72,6 +78,10 @@ it("discovers paginated MCP tools, reconnects and reconciles authenticated CRUD 
   expect((await web.change("PATCH", "/local", { enabled: false })).status).toBe(200);
   expect(web.app.capabilities.toolActions.has(tool)).toBe(false);
   expect((await list())[0]).toMatchObject({ enabled: false, status: { state: "off" }, tools: adapter.tools.map(t => ({ name: t.name })) });
+  const exposed = await toolInventory(web, adapter.capabilityId);
+  expect(exposed).toContainEqual({ name: tool, description: adapter.tools[0]!.description, parameters: adapter.tools[0]!.inputSchema,
+    effect: "irreversible", usedBy: ["main", "task"] });
+  expect(JSON.stringify(exposed)).not.toContain(input.secrets.TOKEN);
   await web.change("PATCH", "/local", { enabled: true });
   await web.change("PATCH", "/local", { secrets: { TOKEN: "" } });
   expect((await list())[0]?.status).toMatchObject({ state: "error", detail: "Missing secret: TOKEN" });
@@ -149,8 +159,12 @@ it("adapts an OpenAPI document from HTTP or inline JSON and forwards JSON bodies
   const base = "http://127.0.0.1:" + (http.address() as AddressInfo).port;
   const web = await fixture(); await web.login();
   const config = { spec: "{{secret:BASE}}/spec", headers: { Authorization: "Bearer {{secret:API}}" } };
-  const created = await (await web.post(root, { id: "items", kind: "http", name: "Items", config, secrets: { BASE: base, API: "local-api-002" } })).json();
+  const created: AdapterView = await (await web.post(root, { id: "items", kind: "http", name: "Items", config, secrets: { BASE: base, API: "local-api-002" } })).json();
   expect(created).toMatchObject({ capabilityId: "api-items", tools: [{ name: "fetchitem", defaultEffect: "read" }, { name: "post_items", defaultEffect: "write" }] });
+  expect(await toolInventory(web, "browser")).toContainEqual(expect.objectContaining({ name: "browser_snapshot", effect: "read" }));
+  expect(await toolInventory(web, created.capabilityId)).toEqual(created.tools.map(t => ({
+    name: "api-items_" + t.name, description: t.description, parameters: t.inputSchema, effect: t.effect, usedBy: ["main", "task"],
+  })));
   const get = await web.call("api-items", "fetchitem", { id: "one/two", q: "a & b", "X-Label": "tag" });
   expect(JSON.parse(get.text)).toEqual({ status: 200, body: "/v1/items/one%2Ftwo?q=a+%26+b tag" });
   const body = { label: "item" };

@@ -3,6 +3,7 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } fro
 import { api, peek } from "../api.ts";
 import { clock, pretty } from "../format.ts";
 import { useT } from "../i18n.tsx";
+import { desktop, desktopError } from "../desktop.ts";
 import { Markdown } from "../markdown.tsx";
 import type { ApprovalDecision, PermissionRequest, SessionSummary, SessionsOverview, Task, TaskStage, TranscriptItem } from "../types.ts";
 import { Composer } from "./Chat.tsx";
@@ -44,9 +45,9 @@ function readTab(): Tab {
   try { return localStorage.getItem("alter.tasks.tab") === "local" ? "local" : "alter"; } catch { return "alter"; }
 }
 
-export function TasksPage({ tasks, pending, focus, onAnswer }: {
+export function TasksPage({ tasks, pending, focus, onAnswer, onOpenComputers }: {
   tasks: Task[]; pending: PermissionRequest[]; focus: SessionFocus | null;
-  onAnswer: (id: string, decision: ApprovalDecision, note?: string) => Promise<void>;
+  onAnswer: (id: string, decision: ApprovalDecision, note?: string) => Promise<void>; onOpenComputers?: () => void;
 }) {
   const t = useT();
   const s = t.sessions;
@@ -192,7 +193,7 @@ export function TasksPage({ tasks, pending, focus, onAnswer }: {
           ? <SessionView key={session.key} session={session} place={place(session)} unavailable={unavailable}
               task={session.taskId ? tasks.find(x => x.taskId === session.taskId) : undefined}
               pending={pending.filter(p => p.taskId === session.taskId && p.audience === "user")}
-              onAnswer={onAnswer} onBack={() => setSelected(null)} onSent={() => void load()} />
+              onAnswer={onAnswer} onBack={() => setSelected(null)} onSent={() => void load()} onOpenComputers={onOpenComputers} />
           : <div className="session-placeholder"><ChatsCircle /><p>{s.pick}</p></div>}
       </div>
     </section>
@@ -276,10 +277,42 @@ function fold(items: TranscriptItem[]): Shown[] {
   return out;
 }
 
-function SessionView({ session, place, task, pending, unavailable, onAnswer, onBack, onSent }: {
+// A session outside the allowed folders is read-only; on this Mac its folder can be allowed in place.
+function OutsideRoots({ session, onAllowed, onOpenComputers }: { session: SessionSummary; onAllowed: () => void; onOpenComputers?: () => void }) {
+  const s = useT().sessions;
+  const names = useContext(NodeNames);
+  const [local, setLocal] = useState<{ roots: string[] } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!desktop?.node.setRoots || !session.node) return;
+    desktop.node.status().then(status => { if (status.name === names[session.node!]) setLocal({ roots: status.roots }); }, () => {});
+  }, [session.node]);
+  async function allow() {
+    if (!local || !session.cwd) return;
+    setBusy(true);
+    setError("");
+    try { await desktop!.node.setRoots!([...local.roots, session.cwd]); onAllowed(); }
+    catch (err) { setError(desktopError(err)); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="session-note session-readonly outside-roots">
+      <p>{s.outsideRoots(session.cwd ?? "")}</p>
+      <div className="form-actions">
+        {local && session.cwd && <button className="btn primary" disabled={busy} onClick={() => void allow()}>{busy ? s.allowing : s.allowFolder}</button>}
+        {onOpenComputers && <button className={`btn${local ? " quiet" : ""}`} onClick={onOpenComputers}>{s.manageFolders}</button>}
+      </div>
+      {error && <p className="form-error">{error}</p>}
+    </div>
+  );
+}
+
+function SessionView({ session, place, task, pending, unavailable, onAnswer, onBack, onSent, onOpenComputers }: {
   session: SessionSummary; place: string; task?: Task; pending: PermissionRequest[]; unavailable: boolean;
-  onAnswer: (id: string, decision: ApprovalDecision, note?: string) => Promise<void>; onBack: () => void; onSent: () => void;
+  onAnswer: (id: string, decision: ApprovalDecision, note?: string) => Promise<void>; onBack: () => void; onSent: () => void; onOpenComputers?: () => void;
 }) {
+  const [allowed, setAllowed] = useState(false);
   const t = useT();
   const s = t.sessions;
   const [items, setItems] = useState<TranscriptItem[] | null>(null);
@@ -360,8 +393,8 @@ function SessionView({ session, place, task, pending, unavailable, onAnswer, onB
         </div>
       </div>
       {error && <p className="form-error session-error">{error}</p>}
-      {unavailable || session.inRoots === false
-        ? <p className="session-note session-readonly">{unavailable ? s.readOnly : s.outsideRoots(session.cwd ?? "")}</p>
+      {unavailable ? <p className="session-note session-readonly">{s.readOnly}</p>
+        : session.inRoots === false && !allowed ? <OutsideRoots session={session} onOpenComputers={onOpenComputers} onAllowed={() => { setAllowed(true); onSent(); }} />
         : <Composer busy={false} attach={false} placeholder={running ? s.steerPlaceholder : s.continuePlaceholder}
             onSend={text => send(text)} onStop={() => {}} />}
     </div>

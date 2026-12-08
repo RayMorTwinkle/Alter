@@ -1,8 +1,10 @@
-import { CaretLeft, Check, FolderSimple, Plus, X } from "@phosphor-icons/react";
+import { CaretLeft, FolderSimple, Plus, TerminalWindow, X } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { gatewayApi } from "../api.ts";
 import { desktop, desktopError, type DesktopBrainStatus, type DesktopNodeStatus, type DesktopOptions, type HarnessInfo, type UpdateState } from "../desktop.ts";
 import { useT } from "../i18n.tsx";
+import type { Node } from "../types.ts";
+import { ItemIcon, Section, SettingRow, Switch } from "./Ui.tsx";
 
 // Everything here runs only inside the Mac app, where `desktop` is defined.
 const bridge = () => desktop!;
@@ -27,8 +29,11 @@ function nodeState(status: DesktopNodeStatus | null) {
   return status.state === "在线" ? "online" as const : "connecting" as const;
 }
 
-function Agents({ compact }: { compact?: boolean }) {
+type NodeHarness = Node["harnesses"][number];
+
+function Agents({ states }: { states?: NodeHarness[] }) {
   const t = useT().local;
+  const n = useT().nodes;
   const harnesses = bridge().harnesses;
   const [items, setItems] = useState<HarnessInfo[] | null>(null);
   const [installing, setInstalling] = useState<string | null>(null);
@@ -55,33 +60,41 @@ function Agents({ compact }: { compact?: boolean }) {
 
   return (
     <>
-      {!items && !error && <p className="local-hint">{t.checking}</p>}
-      <ul className={`agent-grid${compact ? " compact" : ""}`}>
-        {/* Built-in pi is always listed; other agents only when this Mac already has them. */}
-        {items?.filter(h => h.installed || h.installable).map(h => (
-          <li key={h.id} className={h.installed ? "ready" : ""}>
-            <b>{h.name}</b>
-            <small title={h.path ?? undefined}>
-              {h.installed ? [h.version ?? t.unknownVersion, h.managed ? t.managed : t.system].join(" · ") : t.missing}
-            </small>
-            {h.installed
-              ? <span className="agent-ready"><Check weight="bold" />{t.agentReady}</span>
-              : h.installable
-              ? <button className="btn" disabled={!!installing} onClick={() => void install(h.id)}>
-                  {installing === h.id ? t.installing : t.install}
-                </button>
-              : <span className="agent-manual">{t.manual}</span>}
-          </li>
-        ))}
-      </ul>
+      {!items && !error && <p className="group-hint">{t.checking}</p>}
+      {items && (
+        <ul className="list">
+          {/* Built-in pi is always listed; other agents only when this Mac already has them. */}
+          {items.filter(h => h.installed || h.installable).map(h => {
+            // Installed is not enough: the node also reports agents that still need a login or a model.
+            const setup = states?.find(x => x.id === h.id && x.state === "needs_setup");
+            return (
+              <li key={h.id} className="list-row">
+                <ItemIcon icon={TerminalWindow} state={h.installed && !setup ? "on" : "off"} />
+                <span className="list-main">
+                  <span className="list-title"><b>{h.name}</b>{h.installed && <small>{h.version ?? t.unknownVersion}</small>}</span>
+                  <span className="list-meta" title={h.path ?? undefined}>
+                    {!h.installed ? t.missing : setup ? setup.reason ?? n.needsSetup : h.managed ? t.managed : t.system}
+                  </span>
+                </span>
+                <span className="list-trail">
+                  {h.installed
+                    ? <span className={`tag${setup ? " muted" : ""}`}>{setup ? n.needsSetup : n.ready}</span>
+                    : h.installable
+                    ? <button className="btn" disabled={!!installing} onClick={() => void install(h.id)}>{installing === h.id ? t.installing : t.install}</button>
+                    : <span className="tag muted">{t.manual}</span>}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {(installing || log.length > 0) && <pre ref={tail} className="install-log">{log.join("\n") || t.starting}</pre>}
       {error && <p className="form-error">{error}</p>}
     </>
   );
 }
 
-function Folders({ roots, onChange }: { roots: string[]; onChange: (roots: string[]) => void }) {
-  const t = useT().local;
+function useFolders(roots: string[], onChange: (roots: string[]) => void) {
   const node = bridge().node;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -96,25 +109,37 @@ function Folders({ roots, onChange }: { roots: string[]; onChange: (roots: strin
     const picked = await node.chooseFolders!().catch(err => { setError(desktopError(err)); return []; });
     if (picked.length) await save([...roots, ...picked]);
   }
+  return { busy, error, save, add: node.chooseFolders && node.setRoots ? add : undefined };
+}
+
+function Folders({ roots, onChange, withAdd = true }: { roots: string[]; onChange: (roots: string[]) => void; withAdd?: boolean }) {
+  const t = useT().local;
+  const editable = !!bridge().node.setRoots;
+  const { busy, error, save, add } = useFolders(roots, onChange);
   return (
     <>
-      <ul className="folder-list">
+      <ul className="list">
         {roots.map(root => (
-          <li key={root}>
-            <FolderSimple weight="fill" />
-            <code title={root}>{homePath(root) === "~" ? t.homeFolder : homePath(root)}</code>
-            {node.setRoots && (
-              <button className="icon-btn ghost" disabled={busy || roots.length === 1} aria-label={t.removeFolder}
-                title={roots.length === 1 ? t.lastFolder : t.removeFolder} onClick={() => void save(roots.filter(r => r !== root))}>
-                <X />
-              </button>
+          <li key={root} className="list-row">
+            <ItemIcon icon={FolderSimple} state="on" />
+            <span className="list-main"><span className="list-title"><b className="mono" title={root}>{homePath(root) === "~" ? t.homeFolder : homePath(root)}</b></span></span>
+            {editable && (
+              <span className="list-trail row-actions">
+                <button className="icon-btn" disabled={busy || roots.length === 1} aria-label={t.removeFolder}
+                  title={roots.length === 1 ? t.lastFolder : t.removeFolder} onClick={() => void save(roots.filter(r => r !== root))}><X /></button>
+              </span>
             )}
           </li>
         ))}
+        {withAdd && add && (
+          <li>
+            <button className="list-row add-row" disabled={busy} onClick={() => void add()}>
+              <span className="add-icon"><Plus /></span>
+              <span className="list-main"><span className="list-title"><b>{t.addFolder}</b></span></span>
+            </button>
+          </li>
+        )}
       </ul>
-      {node.chooseFolders && node.setRoots && (
-        <button className="btn add-folder" disabled={busy} onClick={() => void add()}><Plus />{t.addFolder}</button>
-      )}
       {error && <p className="form-error">{error}</p>}
     </>
   );
@@ -144,29 +169,29 @@ function Updates() {
     : state.checkedAt ? t.upToDate : null;
 
   return (
-    <footer className="local-foot">
-      <div className="update-row">
-        <div>
-          <b>Alter {state.current}</b>
-          {line && <small>{line}</small>}
-        </div>
+    <Section title={t.version}>
+      <ul className="list">
+        <SettingRow title={`Alter ${state.current}`} hint={line ?? undefined}>
         {status === "ready"
           ? <button className="btn primary" onClick={() => void run(() => updates.install())}>{t.restartToUpdate}</button>
           : <button className="text-btn" disabled={["checking", "available", "downloading", "installing"].includes(status)}
               onClick={() => void run(() => updates.check().then(setState))}>{status === "error" ? t.retry : t.checkUpdates}</button>}
-      </div>
+        </SettingRow>
+      </ul>
       {status === "downloading" && state.progress !== null &&
         <div className="update-progress" role="progressbar" aria-valuenow={Math.round(state.progress * 100)}><i style={{ width: `${state.progress * 100}%` }} /></div>}
-      {status === "ready" && state.notes && <p className="local-hint update-notes">{state.notes}</p>}
+      {status === "ready" && state.notes && <p className="group-hint update-notes">{state.notes}</p>}
       {(error || state.error) && <p className="form-error">{error || state.error}</p>}
-    </footer>
+    </Section>
   );
 }
 
 type BrainSetup = { busy: boolean; error: string; retry: () => Promise<void> };
 
 function LocalBrain({ setup }: { setup?: BrainSetup }) {
-  const { brain: t, retry, startingNode } = useT().local;
+  const all = useT();
+  const { brain: t, retry, startingNode } = all.local;
+  const ready = all.nodes.ready;
   const brain = bridge().brain!;
   const [status, setStatus] = useState<DesktopBrainStatus | null>(null);
   const [canMove, setCanMove] = useState(false);
@@ -190,43 +215,29 @@ function LocalBrain({ setup }: { setup?: BrainSetup }) {
       location.reload();
     } catch (err) { setError(desktopError(err)); setBusy(false); void refresh(); }
   }
+  const relayOn = status?.relay === "connected";
   return (
-    <section className="local-section">
-      <h2>{t.title}</h2>
-      {(canMove || status?.enabled) && <p className="local-hint">{t.lead}</p>}
+    <Section title={t.title} hint={canMove || status?.enabled ? t.lead : undefined}>
       {status?.enabled ? (
-        <div className="brain-status">
-          <span className={`brain-state ${status.running ? "on" : "off"}`}>{status.running ? t.running : t.stopped}</span>
-          <span className={`brain-state ${status.relay === "connected" ? "on" : status.relay === "connecting" ? "" : "off"}`}>{t.relay[status.relay]}</span>
-          {status.version && <small>{t.version(status.version)}</small>}
-        </div>
-      ) : canMove && <p className="local-hint">{t.caveat}</p>}
-      {(setup?.busy || busy) && <p className="settings-hint" role="status">{canMove || busy ? t.enabling : startingNode}</p>}
+        <ul className="list">
+          <SettingRow title={status.running ? t.running : t.stopped} hint={[t.relay[status.relay], status.version && t.version(status.version)].filter(Boolean).join(" · ")}>
+            <span className={`tag${status.running && relayOn ? "" : " muted"}`}>{status.running && relayOn ? ready : t.relay[status.relay]}</span>
+          </SettingRow>
+        </ul>
+      ) : canMove && <p className="group-hint">{t.caveat}</p>}
+      {(setup?.busy || busy) && <p className="group-hint" role="status">{canMove || busy ? t.enabling : startingNode}</p>}
       {(setup?.error || error) && <p className="form-error" role="alert">{setup?.error || error}</p>}
-      <div>
-        {setup
-          ? <button className="btn" disabled={setup.busy} onClick={() => void setup.retry()}>{retry}</button>
-          : status?.enabled ? <p className="local-hint">{t.cloudUnavailable}</p>
-          : <button className="btn" disabled={busy} onClick={() => void move()}>{t.enable}</button>}
-      </div>
-    </section>
-  );
-}
-
-function Switch({ checked, disabled, onChange, label, help }: {
-  checked: boolean; disabled?: boolean; onChange: (value: boolean) => void; label: string; help: string;
-}) {
-  return (
-    <label className="switch-row">
-      <span><b>{label}</b><small>{help}</small></span>
-      <input type="checkbox" role="switch" className="switch" checked={checked} disabled={disabled} onChange={e => onChange(e.target.checked)} />
-    </label>
+      {setup
+        ? <div className="form-actions start"><button className="btn" disabled={setup.busy} onClick={() => void setup.retry()}>{retry}</button></div>
+        : status?.enabled ? <p className="group-hint">{t.cloudUnavailable}</p>
+        : <div className="form-actions start"><button className="btn" disabled={busy} onClick={() => void move()}>{t.enable}</button></div>}
+    </Section>
   );
 }
 
 // The Mac app's "This Mac" page: what Alter can do on this computer, then the controls behind it.
-export function LocalPage({ onBack, children, brainSetup, onLogout }: {
-  onBack?: () => void; children?: ReactNode; brainSetup?: BrainSetup; onLogout?: () => void;
+export function LocalPage({ onBack, children, brainSetup, onLogout, harnesses }: {
+  onBack?: () => void; children?: ReactNode; brainSetup?: BrainSetup; onLogout?: () => void; harnesses?: NodeHarness[];
 }) {
   const all = useT();
   const t = all.local;
@@ -249,58 +260,47 @@ export function LocalPage({ onBack, children, brainSetup, onLogout }: {
   }[state];
 
   return (
-    <section className="page local-page">
+    <section className="page wide local-page">
       {onBack && <button className="text-btn back" onClick={onBack}><CaretLeft />{all.shell.back}</button>}
-      <header className={`local-hero state-${state}`}>
-        <span className="hero-dot" aria-hidden />
-        <div className="hero-text">
-          <h1>{status?.name ?? t.thisComputer}</h1>
-          <p>{state === "online" && <b>{t.online}</b>}{line}</p>
-        </div>
-        {status?.paired && (
-          state === "rejected" && node.repair
-            ? <button className="btn primary" disabled={busy} onClick={() => void act(() => node.repair!())}>{t.repair}</button>
-            : status.pid
-            ? <button className="btn" disabled={busy} onClick={() => void act(() => node.stop())}>{t.stop}</button>
-            : <button className="btn primary" disabled={busy} onClick={() => void act(() => node.start())}>{t.start}</button>
-        )}
+      <header className="page-head detail-head">
+        <h1>{status?.name ?? t.thisComputer}<span className={`status-pill${state === "online" ? " on" : state === "rejected" ? " alert" : ""}`}>
+          {state === "online" ? all.nodes.online : { connecting: t.startingNode, stopped: t.stopped, rejected: t.repair, unpaired: t.unpaired }[state]}</span>
+          {status?.paired && (
+            state === "rejected" && node.repair
+              ? <button className="btn primary head-action" disabled={busy} onClick={() => void act(() => node.repair!())}>{t.repair}</button>
+              : status.pid
+              ? <button className="btn quiet head-action" disabled={busy} onClick={() => void act(() => node.stop())}>{t.stop}</button>
+              : <button className="btn primary head-action" disabled={busy} onClick={() => void act(() => node.start())}>{t.start}</button>
+          )}
+        </h1>
+        <p className="page-lead">{state === "rejected" ? t.rejected : line}</p>
       </header>
       {error && <p className="form-error">{error}</p>}
-      <p className="local-lead">{t.lead}</p>
-
-      {brainSetup && <LocalBrain setup={brainSetup} />}
-
-      <section className="local-section">
-        <h2>{t.harnesses}</h2>
-        <p className="local-hint">{t.harnessesHint}</p>
-        <Agents />
-      </section>
-
-      {status?.paired && (
-        <section className="local-section">
-          <h2>{t.roots}</h2>
-          <p className="local-hint">{t.foldersHint}</p>
-          <Folders roots={status.roots} onChange={roots => setStatus({ ...status, roots })} />
-        </section>
-      )}
-
-      {!brainSetup && bridge().brain && <LocalBrain />}
-
-      {status && (
-        <section className="local-section">
-          <h2>{t.background}</h2>
-          <div className="switch-group">
-            <Switch label={t.autostart} help={t.autostartHelp} checked={status.options.autostart} disabled={busy}
-              onChange={value => void setOption("autostart", value)} />
-            <Switch label={t.keepAlive} help={t.keepAliveHelp} checked={status.options.keepAlive} disabled={busy}
-              onChange={value => void setOption("keepAlive", value)} />
-          </div>
-        </section>
-      )}
-
-      {children}
-      <Updates />
-      {onLogout && <div><button className="btn" disabled={brainSetup?.busy} onClick={onLogout}>{all.gw.logout}</button></div>}
+      <div className="page-body">
+        {brainSetup && <LocalBrain setup={brainSetup} />}
+        <Section title={t.harnesses} hint={t.harnessesHint}><Agents states={harnesses} /></Section>
+        {status?.paired && (
+          <Section title={t.roots} count={status.roots.length} hint={t.foldersHint}>
+            <Folders roots={status.roots} onChange={roots => setStatus({ ...status, roots })} />
+          </Section>
+        )}
+        {!brainSetup && bridge().brain && <LocalBrain />}
+        {status && (
+          <Section title={t.background}>
+            <ul className="list">
+              <SettingRow title={t.autostart} hint={t.autostartHelp}>
+                <Switch checked={status.options.autostart} disabled={busy} label={t.autostart} onChange={value => void setOption("autostart", value)} />
+              </SettingRow>
+              <SettingRow title={t.keepAlive} hint={t.keepAliveHelp}>
+                <Switch checked={status.options.keepAlive} disabled={busy} label={t.keepAlive} onChange={value => void setOption("keepAlive", value)} />
+              </SettingRow>
+            </ul>
+          </Section>
+        )}
+        {children}
+        <Updates />
+        {onLogout && <div className="form-actions start"><button className="btn" disabled={brainSetup?.busy} onClick={onLogout}>{all.gw.logout}</button></div>}
+      </div>
     </section>
   );
 }
@@ -321,7 +321,7 @@ export function Onboarding() {
   const steps = [
     { title: o.welcomeTitle, body: o.welcomeBody, content: null },
     { title: o.foldersTitle, body: o.foldersBody, content: <Folders roots={status.roots} onChange={roots => setStatus({ ...status, roots })} /> },
-    { title: o.agentsTitle, body: o.agentsBody, content: <Agents compact /> },
+    { title: o.agentsTitle, body: o.agentsBody, content: <Agents /> },
   ];
   const current = steps[step]!;
   const last = step === steps.length - 1;
