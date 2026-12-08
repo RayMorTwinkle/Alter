@@ -449,7 +449,7 @@ export async function openAlter(
         level: "now", status: "unread", source, title }), context),
       isClaimed: (ref: string) => main.commit(tx => isClaimed(tx, ref), context),
       claim: (ref: string) => main.commit(tx => claim(tx, ref), context),
-      delivered: (items: readonly Notification[]) => main.commit(tx => recordDeliveries(tx, items), context),
+      delivered: (items: readonly Notification[], at = now()) => main.commit(tx => recordDeliveries(tx, items, at), context),
     }, close: () => closing ??= shutdown() };
   try {
     for (const channel of options.userChannels ?? []) registerUserChannel(main, channel);

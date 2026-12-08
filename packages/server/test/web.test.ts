@@ -684,7 +684,7 @@ it("publishes heartbeat starts, finishes and schedule changes and serves direct 
   const view = async () => (await web.read("/api/heartbeat")).json();
   const initial = await view();
   expect(initial.report).toMatchObject({ intervalDays: 1, time: "21:00", activeDays: 1, paused: false });
-  expect(initial).toMatchObject({ enabled: true, intervalMs: 5 * 3_600_000, adoption: 0.5,
+  expect(initial).toMatchObject({ enabled: true, intervalMs: 8 * 3_600_000, adoption: 0.5,
     signals: { dueGoals: 0, backlog: 0, userMessages24h: 0 }, runs: [] });
   await web.post("/api/messages", { text: "提醒我留意活动" });
   await web.app.main.waitForIdle(context);
@@ -713,6 +713,8 @@ it("publishes heartbeat starts, finishes and schedule changes and serves direct 
     actions: [] });
   await events.seen(e => e.event === "timeline" && e.data.kind === "message" && e.data.text === finished.finalReply);
   expect((await web.state()).timeline.some(item => item.text === finished.finalReply)).toBe(true);
+  await web.post("/api/messages", { text: "帮我留意报名" });
+  expect((await view()).adoption).toBeCloseTo(0.65);
   const url = `/api/heartbeat/${run.id}/feedback`;
   expect((await web.post(url, { feedback: "invalid" })).status).toBe(400);
   expect((await web.post("/api/heartbeat/unknown/feedback", { feedback: "useful" })).status).toBe(404);

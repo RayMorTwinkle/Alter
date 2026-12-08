@@ -1,6 +1,6 @@
 import { context, defineDocFamily, type AlterApp } from "@alter/core";
 
-export type MessageReceipt = { chatId: string; taskId?: string; notificationId?: string; feedbackCard?: "full" | "compact" };
+export type MessageReceipt = { chatId: string; taskId?: string; notificationId?: string; heartbeatId?: string; feedbackCard?: "full" | "compact" };
 type ReceiptTx = Parameters<Parameters<AlterApp["main"]["commit"]>[0]>[0];
 const Messages = defineDocFamily<{ receipt?: MessageReceipt }, null>({ kind: "alter.feishu-message", version: 1, family: true,
   scope: "session", initial: () => ({}), checkpointWhen: () => false });

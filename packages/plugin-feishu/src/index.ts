@@ -77,7 +77,7 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
         const quoted = receipt && receipt.chatId === chatId ? receipt : undefined;
         const taskId = quoted?.taskId === "main" ? undefined : quoted?.taskId;
         if (!taskId) await app.watches.message(event);
-        if (quoted?.notificationId) await updateNotification(app.main, quoted.notificationId, { acted: true }, message.at);
+        if (quoted?.notificationId) await updateNotification(app.main, quoted.notificationId, { reply: { heartbeatId: quoted.heartbeatId } }, message.at);
         async function submit(text: string, files?: Attachment[]) {
           const requestId = `feishu-${id}`;
           if (taskId) {
@@ -125,13 +125,19 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
           const origin = details ? await cardOrigin() : alterOrigin;
           // Reserve before sending: a crash after Feishu accepts the message must never replay it.
           if (!store.claimNotification(item.id)) return;
-          const reference = { chatId, notificationId: item.id, ...(item.taskId && { taskId: item.taskId }) };
+          const reference = { chatId, notificationId: item.id, ...(item.taskId && { taskId: item.taskId }),
+            ...(item.heartbeatId && { heartbeatId: item.heartbeatId }) };
           let messageId: string;
+          let pushedAt: number;
           let compact = false;
-          try { messageId = await transport.sendCard(chatId, notificationCard(item, false, details, origin, app.timeZone), cardUuid(chatId, item.id)); }
+          try {
+            messageId = await transport.sendCard(chatId, notificationCard(item, false, details, origin, app.timeZone), cardUuid(chatId, item.id));
+            pushedAt = now();
+          }
           catch {
             const plainId = item.kind === "message" ? await transport.sendMarkdown(chatId, item.body ?? item.title)
               : await transport.sendText(chatId, [item.title, item.body].filter(Boolean).join("\n"));
+            pushedAt = now();
             if (plainId) await app.main.commit(tx => rememberMessage(tx, plainId, reference), context);
             messageId = "";
             if (item.askFeedback || item.feedback || details) {
@@ -142,8 +148,8 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
           }
           if (messageId) await app.main.commit(tx => rememberMessage(tx, messageId,
             { ...reference, ...(item.askFeedback && !item.feedback && { feedbackCard: compact ? "compact" : "full" }) }), context);
-          if (!await updateNotification(app.main, item.id, { pushedAt: now() })) {
-            await app.notifications.delivered([item]);
+          if (!await updateNotification(app.main, item.id, { pushedAt })) {
+            await app.notifications.delivered([item], pushedAt);
           }
         }).catch((error: unknown) => {
           console.warn("Alter Feishu notification delivery failed:", error instanceof Error ? error.message : "unknown error");

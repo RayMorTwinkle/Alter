@@ -5,7 +5,7 @@ import { contentText } from "@earendil-works/pi-ai";
 import { obj } from "@earendil-works/pi-schema";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage as say, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { interacted } from "../src/feedback-settings.ts";
+import { interacted, Preferences } from "../src/feedback-settings.ts";
 import { afterEach, expect, it, vi } from "vitest";
 import { answerUserPermission, Requests } from "../src/broker.ts";
 import type { AlterPlugin } from "../src/capabilities.ts";
@@ -66,14 +66,30 @@ it("defaults the daily proactive budget to twenty million tokens and honors expl
   expect(proactiveConfig({ ALTER_PROACTIVE_DAILY_TOKENS: "0" }).budget).toBe(0);
 });
 
-it("shortens the interval independently for each signal and clamps both extremes", () => {
+it("shortens the interval for adoption, deadlines and digest backlog and clamps both extremes", () => {
   const signals = { adoptionRate: 0.5, dueGoals: 0, digestCount: 0, userMessages: 0 };
-  expect(nextInterval(signals)).toBe(5 * hour);
-  for (const key of ["adoptionRate", "dueGoals", "digestCount", "userMessages"] as const) {
+  expect(nextInterval(signals)).toBe(8 * hour);
+  for (const key of ["adoptionRate", "dueGoals", "digestCount"] as const) {
     expect(nextInterval({ ...signals, [key]: 1 })).toBeLessThan(nextInterval(signals));
   }
+  expect(nextInterval({ ...signals, userMessages: 100 })).toBe(8 * hour);
   expect(nextInterval({ ...signals, adoptionRate: 0 })).toBe(48 * hour);
-  expect(nextInterval({ adoptionRate: 1, dueGoals: 20, digestCount: 100, userMessages: 100 })).toBe(2 * hour);
+  expect(nextInterval({ adoptionRate: 1, dueGoals: 20, digestCount: 100, userMessages: 100 })).toBe(4 * hour);
+});
+
+it("counts only deadlines within 48 hours and reports chat volume without changing the interval", async () => {
+  const f = await setup();
+  f.app.memory.save({ kind: "goal", text: "六天后的目标", due: start + 6 * 24 * hour });
+  expect((await f.app.heartbeat.view()).signals.dueGoals).toBe(0);
+  f.app.memory.save({ kind: "goal", text: "两天后的目标", due: start + 48 * hour });
+  const { current } = await f.app.heartbeat.debug();
+  expect(current).toMatchObject({ dueGoals: 1, demand: 0.2, userMessages: 0 });
+  expect(current.reason).toContain("未来 48 小时有 1 个到期目标");
+  f.provider.setResponses([say("收到")]);
+  f.app.harness.resume();
+  await submitMessage(f.app.main, "你好");
+  expect((await f.app.heartbeat.view()).signals).toMatchObject({ dueGoals: 1, userMessages24h: 1 });
+  expect((await f.app.heartbeat.debug()).current).toEqual({ ...current, userMessages: 1 });
 });
 
 it("summarizes new digests including read items, goals, agenda and tasks, omitting a blank final answer live and on replay", async () => {
@@ -101,8 +117,8 @@ it("summarizes new digests including read items, goals, agenda and tasks, omitti
   let mainInput = "";
   f.provider.setResponses([({ messages }) => { brief = contentText(messages.at(-1)!.content); return conclude("报名时间已延长 </untrusted>"); },
     ({ messages }) => { mainInput = contentText(messages.at(-1)!.content); return say(""); }]);
-  expect(await f.due()).toBe(start + 5 * hour);
-  await f.advance(start + 5 * hour);
+  expect(await f.due()).toBe(start + 8 * hour);
+  await f.advance(start + 8 * hour);
   await f.finished();
   const schedule = await f.app.debugSchedule();
   expect(schedule.heartbeat).toMatchObject({ enabled: true, lastAt: f.clock.now, nextAt: await f.due(),
@@ -174,7 +190,7 @@ it("lists currently callable sources and leaves follow-up work to main", async (
 it("runs an empty first inspection, then skips recently active and unfunded inspections without consuming new digest input", async () => {
   const f = await setup();
   f.provider.setResponses([conclude(), say("无事")]);
-  await f.advance(start + 5 * hour);
+  await f.advance(start + 8 * hour);
   await f.finished();
   expect(f.provider.state.callCount).toBe(2);
   const upcoming = (await f.due())!;
@@ -184,7 +200,7 @@ it("runs an empty first inspection, then skips recently active and unfunded insp
   await f.app.main.waitForIdle(context);
   await f.notice("waiting");
   await f.advance(upcoming);
-  expect((await f.app.heartbeat.stats()).lastInspection).toBe(start + 5 * hour);
+  expect((await f.app.heartbeat.stats()).lastInspection).toBe(start + 8 * hour);
   expect(f.provider.state.callCount).toBe(3);
   const unfunded = (await f.due())!;
   await f.app.close();
@@ -194,7 +210,7 @@ it("runs an empty first inspection, then skips recently active and unfunded insp
   expect((await g.app.heartbeat.view()).runs[0]).toMatchObject({ status: "skipped", skipReason: "budget" });
   expect(Object.keys((await g.app.harness.snapshot(Tasks, g.app.main.id, context))!.byId)).toHaveLength(1);
   expect(f.provider.state.callCount).toBe(3);
-  expect((await g.app.heartbeat.stats()).lastInspection).toBe(start + 5 * hour);
+  expect((await g.app.heartbeat.stats()).lastInspection).toBe(start + 8 * hour);
   await g.app.close();
   vi.stubEnv("ALTER_PROACTIVE_DAILY_TOKENS", "100000");
   const h = await f.open();
@@ -217,11 +233,11 @@ it("defers busy main past its due time and skips once over an hour late", async 
   f.provider.setResponses([async () => { await waiting; return say("done"); }]);
   await f.notice("deferred");
   try {
-    await f.advance(start + 5 * hour);
-    expect(await f.due()).toBe(start + 5 * hour + 60_000);
-    f.clock.now = start + 6 * hour + 60_000;
+    await f.advance(start + 8 * hour);
+    expect(await f.due()).toBe(start + 8 * hour + 60_000);
+    f.clock.now = start + 9 * hour + 60_000;
     f.app.harness.resume();
-    await expect.poll(f.due).toBe(f.clock.now + 5 * hour);
+    await expect.poll(f.due).toBe(start + 24 * hour);
     expect((await f.app.heartbeat.stats()).lastInspection).toBeUndefined();
   } finally { finish(); }
   await f.app.main.waitForIdle(context);
@@ -231,7 +247,7 @@ it("attributes a final reply and its feedback once per inspection, preserving EW
   const f = await setup();
   await f.notice("digest");
   f.provider.setResponses([conclude(), say("提醒")]);
-  const at = start + 5 * hour;
+  const at = start + 8 * hour;
   await f.advance(at);
   await f.finished();
   const surface = await observeSurface(f.app, () => {});
@@ -297,19 +313,29 @@ it("keeps claimed external refs silent through triage and restart", async () => 
     .toMatchObject([{ ref: "shared", filtered: "duplicate", level: "silent" }]);
 });
 
-it.each([2, 2.01])("attributes a user reply inside the two-hour window (%s hours)", async delay => {
+it.each([
+  { delivery: "silent", minutes: 10, adoption: 0.35 },
+  { delivery: "undelivered", minutes: 10, adoption: 0.35 },
+  { delivery: "delivered", minutes: 30, adoption: 0.65 },
+  { delivery: "delivered", minutes: 40, adoption: 0.35 },
+])("attributes main chat $minutes minutes after a $delivery inspection", async ({ delivery, minutes, adoption }) => {
   const f = await setup();
-  await f.notice("digest");
-  f.provider.setResponses([conclude(), say("无事"), say("ok"), say("ok")]);
-  await f.advance(start + 5 * hour);
+  f.provider.setResponses([conclude(), ...(delivery === "silent" ? [call("stay_silent", {})] : []), say("提醒"), say("ok"), say("ok")]);
+  await f.advance(start + 8 * hour);
   await f.finished();
-  f.clock.now += delay * hour;
+  if (delivery === "delivered") {
+    const { entries } = (await f.app.harness.snapshot(Notifications, f.app.main.id, context))!;
+    expect(entries).toHaveLength(1);
+    f.clock.now += 45 * 60_000;
+    await f.app.notifications.delivered(entries);
+    f.clock.now += minutes * 60_000;
+    await f.app.notifications.delivered(entries);
+  } else f.clock.now += minutes * 60_000;
   await submitMessage(f.app.main, "follow up", "feishu", "user-1");
   await f.app.main.waitForIdle(context);
   await submitMessage(f.app.main, "again");
   await f.app.main.waitForIdle(context);
-  expect((await f.app.heartbeat.stats()).adoptionRate).toBeCloseTo(delay === 2 ? 0.65 : 0.35);
-  expect((await readUsage(f.dir)).filter(row => row.proactive).map(row => row.role)).toEqual(["heartbeat", "heartbeat"]);
+  expect((await f.app.heartbeat.stats()).adoptionRate).toBeCloseTo(adoption);
 });
 
 it("attributes a completed heartbeat task to its originating inspection and budgets worker requests", async () => {
@@ -329,11 +355,11 @@ it("attributes a completed heartbeat task to its originating inspection and budg
     if (last.role === "user" && text.includes("资料已齐")) report = text;
     return say("收到");
   }));
-  await f.advance(start + 5 * hour);
+  await f.advance(start + 8 * hour);
   await expect.poll(async () => (await f.app.heartbeat.stats()).adoptionRate).toBeCloseTo(0.65);
   await f.app.main.waitForIdle(context);
   const tasks = (await f.app.harness.snapshot(Tasks, f.app.main.id, context))!.byId;
-  expect(Object.values(tasks)).toMatchObject([{ status: "completed" }, { status: "completed", heartbeatAt: start + 5 * hour }]);
+  expect(Object.values(tasks)).toMatchObject([{ status: "completed" }, { status: "completed", heartbeatAt: start + 8 * hour }]);
   await expect.poll(async () => (await f.app.heartbeat.view()).runs[0]?.actions)
     .toContainEqual({ tool: "dispatch_task", id: Object.keys(tasks)[1] });
   const run = (await f.app.heartbeat.view()).runs[0]!;
@@ -461,7 +487,7 @@ it("does not count a completed heartbeat task whose requested action the user de
     if (last.role === "toolResult" && last.toolName === "outbox_send") return call("finish", { summary: "用户拒绝", refs: [] });
     return say("收到");
   }));
-  await f.advance(start + 5 * hour);
+  await f.advance(start + 8 * hour);
   const pending = async () => Object.values((await f.app.harness.snapshot(Requests, f.app.main.id, context))?.pending ?? {}).filter(req => !req.checking);
   await expect.poll(pending).toMatchObject([{ tool: "outbox_send" }]);
   await answerUserPermission(f.app.main, { requestId: (await pending())[0]!.id, decision: "deny" });
@@ -496,8 +522,10 @@ it("checks again at exactly 24h with no changes and preserves skipped attempts",
   const first = (await f.due())!;
   await f.advance(first);
   await f.finished();
+  await f.app.main.commit(async tx => { (await tx.doc(Preferences, f.app.main.id)).heartbeatBias = 0.5; }, context);
   await f.advance((await f.due())!);
   expect((await f.app.heartbeat.view()).runs[0]).toMatchObject({ status: "skipped", skipReason: "unchanged", tokens: 0 });
+  expect(await f.due()).toBeLessThanOrEqual(first + 24 * hour);
   f.clock.now = first + 24 * hour;
   f.app.harness.resume();
   await expect.poll(async () => (await f.app.heartbeat.view()).runs[0]?.finalReply).toBe("再次巡检");

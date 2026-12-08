@@ -12,6 +12,7 @@ import {
 import { delta, fakeGateway, say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import { addNotification } from "../../core/src/notifications.ts";
 import { recordRun } from "../../core/src/heartbeat-runs.ts";
+import { beginInspection, Heartbeat } from "../../core/src/heartbeat-state.ts";
 import { createFeishuSurface, feishuConfigFromEnv, type FeishuHandlers, type FeishuMessage, type FeishuTransport } from "../src/index.ts";
 import { notificationCard } from "../src/cards.ts";
 import { alterOriginFromRedirect } from "../src/config.ts";
@@ -369,8 +370,11 @@ it("delivers only unread now notifications to the paired owner and remembers IDs
 it("records an owner vote after restart, settles the card, and records a quoted reply separately", async () => {
   const f = await setup();
   await f.pair();
-  await f.app.main.commit(tx => addNotification(tx, { id: "inspection-reply", kind: "message", level: "now",
-    source: "alter", title: "通知内容", at: f.clock.now, status: "unread", heartbeatId: "inspection" }), context);
+  await f.app.main.commit(async tx => {
+    await beginInspection(tx, await tx.doc(Heartbeat, f.app.main.id), f.clock.now, "inspection");
+    await addNotification(tx, { id: "inspection-reply", kind: "message", level: "now",
+      source: "alter", title: "通知内容", at: f.clock.now, status: "unread", heartbeatId: "inspection" });
+  }, context);
   await expect.poll(() => f.feed.snapshot().notifications[0]?.pushedAt).toBe(f.clock.now);
   const [card] = notificationCards(f.transport);
   const { messageId, notificationId } = card!;
@@ -388,10 +392,11 @@ it("records an owner vote after restart, settles the card, and records a quoted 
     expect.objectContaining({ tag: "collapsible_panel", expanded: false }),
   ] } }));
   expect(g.feed.snapshot().notifications.find(n => n.id === notificationId)).toMatchObject({ feedback: "useless", feedbackAt: f.clock.now });
-  f.clock.now += 1000;
+  f.clock.now += 40 * 60_000;
   await g.send("follow-up", "谈谈这条通知", { parentId: messageId });
   await g.app.main.waitForIdle(context);
   expect(g.feed.snapshot().notifications.find(n => n.id === notificationId)).toMatchObject({ feedback: "useless", actedAt: f.clock.now });
+  expect((await g.app.heartbeat.stats()).adoptionRate).toBeCloseTo(0.35);
   expect(g.feed.snapshot().timeline).toContainEqual(expect.objectContaining({ kind: "user", text: "谈谈这条通知" }));
 });
 
@@ -400,15 +405,20 @@ it("preserves a full notification and sends a compact voting card when the full 
   f.transport.sendCard.mockRejectedValueOnce(new Error("Feishu rejected the full card"));
   f.transport.sendMarkdown.mockResolvedValueOnce("om_plain");
   await f.pair();
-  await f.app.main.commit(tx => addNotification(tx, { id: "long-reply", kind: "message", level: "now",
-    source: "alter", title: "长回复", body: "**长回复**", at: f.clock.now, status: "unread", heartbeatId: "inspection" }), context);
+  await f.app.main.commit(async tx => {
+    await beginInspection(tx, await tx.doc(Heartbeat, f.app.main.id), f.clock.now, "inspection");
+    await addNotification(tx, { id: "long-reply", kind: "message", level: "now",
+      source: "alter", title: "长回复", body: "**长回复**", at: f.clock.now, status: "unread", heartbeatId: "inspection" });
+  }, context);
   await expect.poll(() => f.feed.snapshot().notifications[0]?.pushedAt).toBe(f.clock.now);
   expect(f.transport.sendMarkdown).toHaveBeenCalledExactlyOnceWith("private", "**长回复**");
   const [, compact] = notificationCards(f.transport);
+  f.clock.now += 40 * 60_000;
+  await f.send("quote-fallback", "回复长消息", { parentId: "om_plain" });
+  expect((await f.app.heartbeat.stats()).adoptionRate).toBeCloseTo(0.65);
+  expect(f.feed.snapshot().notifications.find(n => n.id === compact?.notificationId)?.actedAt).toBe(f.clock.now);
   expect((await f.handlers.action({ ...compact!, openId: "owner", feedback: "useful" })).toast.type).toBe("success");
   expect(f.transport.updateCard.mock.calls[0]?.[0]).toBe(compact?.messageId);
-  await f.send("quote-fallback", "回复长消息", { parentId: "om_plain" });
-  expect(f.feed.snapshot().notifications.find(n => n.id === compact?.notificationId)?.actedAt).toBe(f.clock.now);
 });
 
 it("falls back to markdown alone when an ordinary reply card fails", async () => {
@@ -689,7 +699,7 @@ it("forwards an actionable heartbeat reply after a Feishu turn and records its g
   await f.send("hello", "hello");
   await f.app.main.waitForIdle(context);
   f.app.memory.save({ kind: "goal", text: "会议准备" });
-  f.clock.now += 5 * 3_600_000;
+  f.clock.now += 8 * 3_600_000;
   f.app.harness.resume();
   await expect.poll(async () => (await f.app.heartbeat.view()).runs[0]?.finalReply).toBe("有一场会议需要准备");
   expect(f.feed.snapshot().timeline.some(i => i.kind === "message" && i.text === "有一场会议需要准备")).toBe(true);
@@ -698,6 +708,10 @@ it("forwards an actionable heartbeat reply after a Feishu turn and records its g
   await expect.poll(() => notificationTexts(f.transport)).toEqual(["收到", "有一场会议需要准备"]);
   expect(await readUsage(f.dir)).toMatchObject([{ conversation: "main" }, { conversation: "task", role: "heartbeat", proactive: true },
     { conversation: "main", role: "heartbeat", wakeSource: "heartbeat", proactive: true, outputTokens: 3 }]);
+  await expect.poll(() => f.feed.snapshot().notifications.find(item => item.heartbeatId)?.pushedAt).toBe(f.clock.now);
+  f.clock.now += 10 * 60_000;
+  await f.send("follow-up", "帮我准备会议");
+  expect((await f.app.heartbeat.stats()).adoptionRate).toBeCloseTo(0.65);
 });
 
 it("accepts existing owner feedback forms and syncs Web skips while issuance is paused", async () => {
