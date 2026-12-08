@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { atomicWrite, directories, loadConfig, lock, saveConfig } from "../../node/src/config.ts";
+import { startWindowsNode, stopWindowsNode, windowsNodeState } from "./windows-helper.ts";
 
 const run = promisify(execFile);
 const xml = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -12,7 +13,7 @@ const xml = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").re
 export const defaultLabel = "org.alter.node";
 
 export type Options = { autostart: boolean; keepAlive: boolean; onboarded: boolean };
-export type Helper = { label: string; program: string; script: string; nodeHome?: string; searchPath: string; pathPrefix?: string; serviceDir?: string };
+export type Helper = { label: string; program: string; script: string; nodeHome?: string; searchPath: string; pathPrefix?: string; serviceDir?: string; piEntry?: string };
 export type NodeState = { loaded: boolean; pid: number | null; state: string | null };
 
 export function loadOptions(dir: string): Options {
@@ -95,6 +96,7 @@ const domain = () => "gui/" + process.getuid!();
 
 // Rewritten on every launch, so moving or updating the app keeps the agent pointing at the current binary.
 export async function startNode(helper: Helper, options: Options, restart = false) {
+  if (process.platform === "win32") return startWindowsNode(helper, options, restart);
   const file = path.join(helper.serviceDir ?? path.join(homedir(), "Library/LaunchAgents"), helper.label + ".plist");
   mkdirSync(path.dirname(file), { recursive: true });
   mkdirSync(path.dirname(logFile(helper)), { recursive: true });
@@ -109,13 +111,15 @@ export async function startNode(helper: Helper, options: Options, restart = fals
   await run("/bin/launchctl", ["kickstart", ...(restart && loaded ? ["-k"] : []), `${domain()}/${helper.label}`]);
 }
 
-export async function stopNode(label: string) {
+export async function stopNode(label: string, dir = "") {
+  if (process.platform === "win32") return stopWindowsNode(label, dir);
   await run("/bin/launchctl", ["bootout", `${domain()}/${label}`]).catch(() => {});
   // bootout returns before the job is gone; wait so the status shown next is accurate.
   for (let i = 0; i < 30 && (await nodeState(label, "")).loaded; i++) await new Promise(r => setTimeout(r, 100));
 }
 
 export async function nodeState(label: string, dir: string): Promise<NodeState> {
+  if (process.platform === "win32") return windowsNodeState(dir);
   let printed = "", loaded = true;
   try { printed = (await run("/bin/launchctl", ["print", `${domain()}/${label}`])).stdout; }
   catch { loaded = false; }

@@ -10,6 +10,7 @@ import type { ApprovalRequest, HarnessId, Hello, HubMessage, NodeMessage, TaskEn
 import type { EgoRunner } from "@alter/plugin-browser/ego";
 import { runNode } from "../src/connection.ts";
 import { configDir, directory, loadConfig, loadRunConfig, pair, saveConfig, unpair } from "../src/config.ts";
+import { desktopRun, requestDesktopStop } from "../src/desktop-control.ts";
 import { workspace, until } from "./helpers.ts";
 import { detectGh, killTree } from "../src/spawn.ts";
 
@@ -280,7 +281,7 @@ test("CLI run advertises detected shims, reports live status and drains on shutd
       socket.send(JSON.stringify({ type: "task.start", taskId: "cli", harness: "codex", brief: "hold", permission: "auto" }));
     }
   }));
-  const child = spawn(process.execPath, [cli, "run"], { env, stdio: "pipe" });
+  const child = spawn(process.execPath, [cli, "run"], { env: { ...env, ...(win && { ALTER_DESKTOP_HELPER: "1" }) }, stdio: "pipe" });
   const exited = once(child, "exit");
   try {
     await until(() => wire.find(m => m.type === "task.event" && m.text === "等待"));
@@ -288,11 +289,10 @@ test("CLI run advertises detected shims, reports live status and drains on shutd
       { available: true, version: "1.2.3" }, { available: true, sessions: true, version: "1.2.3" }, { available: true, sessions: true, version: "1.2.3" },
       { id: "pi", available: true, sessions: true, version: "1.8.0" }] });
     expect(JSON.parse(execFileSync(process.execPath, [cli, "status"], { env, encoding: "utf8" })).state).toBe("在线");
-    // Windows child.kill is a hard termination. A hub rejection exercises the CLI shutdown path.
-    if (process.platform === "win32") {
-      for (const socket of hub.clients) socket.send(JSON.stringify({ type: "rejected", reason: "test" }));
-    } else child.kill("SIGTERM");
-    expect((await exited)[0]).toBe(process.platform === "win32" ? 1 : 0);
+    // Windows child.kill is a hard termination. Use the same stop request as the desktop app.
+    if (win) requestDesktopStop(dir, (await until(() => desktopRun(dir))).id);
+    else child.kill("SIGTERM");
+    expect((await exited)[0]).toBe(0);
     expect(readFileSync(path.join(dir, "outbox/cli.jsonl"), "utf8")).toContain('"status":"interrupted"');
   } finally {
     if (child.exitCode === null && child.signalCode === null) {

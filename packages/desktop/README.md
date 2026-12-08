@@ -1,6 +1,6 @@
 # @alter/desktop
 
-Alter 的 Mac App（Electron）。窗口使用 macOS 内嵌标题栏和半透明侧栏材质，加载网关的 `/app`。节点核心作为后台 helper 由 launchd 托管。
+Alter 的 Electron 桌面版，支持 Apple 芯片 Mac 和 Windows 11 x64。窗口加载网关的 `/app`。Mac 通过 launchd 管理后台节点，Windows 通过任务计划程序管理当前用户的节点。
 
 - **登录即配对**：在 App 里登录网关账号后，App 用 `/gateway/pairing-codes` + `/gateway/device/pair` 为这台电脑领取节点 token；登录页的「使用配对码」直接兑换网页上生成的码。两条路都会写入 `alter-node` 配置并启动 helper。
 - **helper**：App 自带的 Electron 二进制以 `ELECTRON_RUN_AS_NODE=1` 运行单文件 `alter-node.mjs run`，用户无需安装 Node。LaunchAgent 标签沿用 `org.alter.node`，所以会接替命令行安装的节点。
@@ -28,7 +28,25 @@ App 只安装内置 pi（固定版本，启动时缺失就自动装）。Claude 
 
 ## 开发
 
-### 一键启动本地网关和开发版 App
+### Windows 开发版
+
+仓库依赖就绪后，在仓库根目录运行：
+
+```powershell
+pnpm dev:desktop
+pnpm dev:desktop --test-account
+pnpm dev:desktop --server http://127.0.0.1:4390
+```
+
+命令构建并打开开发版 App。默认连接项目的现有网关，也可指定自己已经运行的网关。第一次在窗口登录即可。开发配对、会话和默认工作目录按网关保存在 `data/desktop-dev/`。关闭窗口或在终端按 `Ctrl+C` 会一起停止该 App 的节点和本机 Brain。
+
+`--test-account` 在本机启动独立的测试 Brain，生成一次性 8 位密码并自动打开已登录的窗口。测试数据保存在 `data/desktop-dev/local-test/`。默认使用模拟模型。可在该目录创建 `model.env`，设置 `ALTER_LLM_BASE_URL`、`ALTER_LLM_API_KEY`、`ALTER_MAIN_MODEL` 和 `ALTER_TASK_MODEL` 来测试自己的模型服务。关闭窗口会一并停止测试 Brain。
+
+App 通过网关处理登录、配对和中转。新账号启用本机 Brain 时，所连网关需提供 Windows 运行包。本命令加载所连网关提供的网页，适合测试 Windows App、本机节点和桌面桥接。
+
+Windows 托盘图标提供「打开 Alter」「本机设置」和退出等操作。图标如果被 Windows 折叠，可以从任务栏右下角的「显示隐藏的图标」找到。开发版可以用 `Ctrl+Shift+I` 打开开发者工具。
+
+### macOS 一键启动本地网关和开发版 App
 
 在仓库根目录切换到 Node 24 并安装依赖（已有缓存时可用 `pnpm install --offline`）。用子 shell 导出模型配置，再运行：
 
@@ -62,6 +80,10 @@ pnpm -C packages/desktop dev
 macOS 隐私保护不允许 launchd 启动的程序读取 `~/Documents`。仓库放在 `~/Documents` 时，开发版的 helper 会卡住，需要把 `Electron.app` 和 `dist/` 复制到其他目录再运行；安装到 `/Applications` 的正式 App 不受影响。
 
 ## 打包
+
+在 Windows x64 上运行 `pnpm -C packages/desktop package` 构建按用户安装的 NSIS 安装包。正式构建需要 Electron Builder 可用的 Authenticode 签名凭据。仅本机调试可设置 `$env:ALTER_DESKTOP_ALLOW_UNSIGNED='1'` 构建未签名的安装包。Windows 安装包内含固定版本的 pi，已有 CLI 节点会沿用 `%APPDATA%\alter-node` 的配对和目录。
+
+在 Windows x64 上先构建 Web，再运行 `node scripts/build-brain-runtime.mjs`。将生成的 `win32-x64` 子目录与 Mac 运行包一起部署到网关配置的 Brain 运行包目录。发布正式 Windows 安装包运行 `pnpm -C packages/desktop release --windows`，它使用独立的 `latest-win-x64.json` 清单。Windows 更新会校验安装包的哈希和 Authenticode 签名，并要求签名证书与当前安装一致。
 
 ```sh
 packages/desktop/scripts/signing-identity.sh   # 一次性：创建自签名证书

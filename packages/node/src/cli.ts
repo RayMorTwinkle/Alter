@@ -171,7 +171,13 @@ async function main([cmd, ...args]: string[]) {
   let brainWork: Promise<void> | undefined;
   let runtime: ReturnType<typeof runNode> | undefined;
   const stop = () => { controller.abort(); void runtime?.stop().catch(() => {}); };
+  const detachDesktop = process.platform === "win32" && process.env.ALTER_DESKTOP_HELPER === "1"
+    ? (await import("./desktop-control.ts")).watchDesktopStop(dir, stop) : undefined;
   process.once("SIGINT", stop); process.once("SIGTERM", stop);
+  if (detachDesktop && process.env.ALTER_DESKTOP_FOREGROUND === "1") {
+    if (process.connected) process.once("disconnect", stop);
+    else stop();
+  }
   try {
     await initializeLoginPath();
     const prefix = process.env.ALTER_NODE_PATH_PREFIX;
@@ -198,7 +204,7 @@ async function main([cmd, ...args]: string[]) {
   } finally {
     stop();
     try { await Promise.allSettled([runtime?.done, brainWork]); }
-    finally { process.off("SIGINT", stop); process.off("SIGTERM", stop); }
+    finally { process.off("SIGINT", stop); process.off("SIGTERM", stop); process.off("disconnect", stop); detachDesktop?.(); }
   }
 }
 

@@ -4,7 +4,7 @@ import { gatewayApi } from "../api.ts";
 import { desktop, desktopError, type DesktopBrainStatus, type DesktopNodeStatus, type DesktopOptions, type HarnessInfo, type UpdateState } from "../desktop.ts";
 import { useT } from "../i18n.tsx";
 
-// Everything here runs only inside the Mac app, where `desktop` is defined.
+// Everything here runs only inside the desktop app, where `desktop` is defined.
 const bridge = () => desktop!;
 const homePath = (path: string) => path.replace(/^\/Users\/[^/]+(?=\/|$)/, "~");
 
@@ -57,7 +57,7 @@ function Agents({ compact }: { compact?: boolean }) {
     <>
       {!items && !error && <p className="local-hint">{t.checking}</p>}
       <ul className={`agent-grid${compact ? " compact" : ""}`}>
-        {/* Built-in pi is always listed; other agents only when this Mac already has them. */}
+        {/* Built-in pi is always listed; other agents only when the local computer already has them. */}
         {items?.filter(h => h.installed || h.installable).map(h => (
           <li key={h.id} className={h.installed ? "ready" : ""}>
             <b>{h.name}</b>
@@ -224,7 +224,7 @@ function Switch({ checked, disabled, onChange, label, help }: {
   );
 }
 
-// The Mac app's "This Mac" page: what Alter can do on this computer, then the controls behind it.
+// The desktop app's local computer page: what Alter can do on this computer, then the controls behind it.
 export function LocalPage({ onBack, children, brainSetup, onLogout }: {
   onBack?: () => void; children?: ReactNode; brainSetup?: BrainSetup; onLogout?: () => void;
 }) {
@@ -286,7 +286,7 @@ export function LocalPage({ onBack, children, brainSetup, onLogout }: {
 
       {!brainSetup && bridge().brain && <LocalBrain />}
 
-      {status && (
+      {status && !status.foreground && (
         <section className="local-section">
           <h2>{t.background}</h2>
           <div className="switch-group">
@@ -305,7 +305,7 @@ export function LocalPage({ onBack, children, brainSetup, onLogout }: {
   );
 }
 
-// First run in the Mac app, right after this computer pairs: pick folders, check agents, done.
+// First run in the desktop app, right after this computer pairs: pick folders, check agents, done.
 export function Onboarding() {
   const t = useT().local;
   const o = t.onboarding;

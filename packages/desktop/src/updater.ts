@@ -51,11 +51,11 @@ function record(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
 }
 
-export function selectRelease(value: unknown, current: string, arch: string, origin: string): Release | null {
+export function selectRelease(value: unknown, current: string, arch: string, origin: string, extension = "zip"): Release | null {
   const manifest = record(value), version = manifest?.version;
   if (typeof version !== "string") throw new Error("更新清单缺少版本号");
   if (compareVersions(version, current) <= 0) return null;
-  const zip = record(record(record(manifest?.files)?.[arch])?.zip);
+  const zip = record(record(record(manifest?.files)?.[arch])?.[extension]);
   if (!zip) throw new Error(`更新清单缺少 ${arch} 安装包`);
   const { url, sha256, size } = zip;
   const target = typeof url === "string" && url.trim() ? URL.parse(url, origin) : null;
@@ -130,6 +130,7 @@ type UpdaterOptions = {
   current: string; packaged: boolean; arch: string; executable: string; cache: string;
   server: () => string; fetch: (url: string, init: RequestInit) => Promise<Response>; change: (state: UpdateState) => void;
   replace: (bundle: string, current: string, version: string, requirement: string) => Promise<void>;
+  windows?: { verify: (file: string, version: string) => Promise<void>; replace: (file: string) => Promise<void> };
   previousError?: string; run?: RunUpdateTool;
 };
 
@@ -142,6 +143,7 @@ export function createUpdater(options: UpdaterOptions) {
   let checking: Promise<UpdateState> | undefined;
   let downloading: Promise<void> | undefined;
   let ready: { version: string; sha256: string; size: number; bundle: string } | undefined;
+  const extension = options.windows ? "exe" : "zip";
 
   function update(patch: Partial<UpdateState>) {
     state = { ...state, ...patch };
@@ -161,37 +163,43 @@ export function createUpdater(options: UpdaterOptions) {
     }
   }
 
-  async function download({ version, zip }: Release) {
+  async function download({ version, zip: artifact }: Release) {
     const dir = join(cache, version);
-    const file = join(dir, `${zip.sha256}.zip`), partial = file + "." + randomUUID() + ".part";
+    const file = join(dir, `${artifact.sha256}.${extension}`), partial = file + "." + randomUUID() + ".part";
     let extracted: string | undefined;
     try {
-      const installed = runningBundle(options.executable);
       update({ status: "downloading", progress: 0 });
       await mkdir(dir, { recursive: true, mode: 0o700 });
-      if (!await verifyArchive(file, zip).then(() => true, () => false)) {
+      if (!await verifyArchive(file, artifact).then(() => true, () => false)) {
         await rm(file, { force: true });
-        const response = await options.fetch(zip.url, { credentials: "omit", signal: AbortSignal.timeout(30 * 60_000) });
+        const response = await options.fetch(artifact.url, { credentials: "omit", signal: AbortSignal.timeout(30 * 60_000) });
         if (!response.ok || !response.body) throw new Error(`下载更新包失败（HTTP ${response.status}）`);
         let bytes = 0, last = 0;
         await pipeline(response.body, async function* (source) {
           for await (const chunk of source) {
             bytes += chunk.length;
-            if (bytes > zip.size) throw new Error("更新包大小校验失败");
+            if (bytes > artifact.size) throw new Error("更新包大小校验失败");
             const now = Date.now();
-            if (now - last >= 100 || bytes === zip.size) {
+            if (now - last >= 100 || bytes === artifact.size) {
               last = now;
-              update({ progress: bytes / zip.size });
+              update({ progress: bytes / artifact.size });
             }
             yield chunk;
           }
         }, createWriteStream(partial, { flags: "wx", mode: 0o600 }));
-        await verifyArchive(partial, zip);
+        await verifyArchive(partial, artifact);
         await rename(partial, file);
       }
       await prune(version);
       update({ progress: 1 });
-      const unpacked = join(dir, `app-${zip.sha256}`), bundle = join(unpacked, "Alter.app");
+      if (options.windows) {
+        await options.windows.verify(file, version);
+        ready = { version, sha256: artifact.sha256, size: artifact.size, bundle: file };
+        update({ status: "ready", progress: null });
+        return;
+      }
+      const installed = runningBundle(options.executable);
+      const unpacked = join(dir, `app-${artifact.sha256}`), bundle = join(unpacked, "Alter.app");
       if (!await verifyBundle(bundle, installed, version, run).then(() => true, () => false)) {
         await rm(unpacked, { recursive: true, force: true });
         extracted = await mkdtemp(join(dir, "unpacked-"));
@@ -202,7 +210,7 @@ export function createUpdater(options: UpdaterOptions) {
           await verifyBundle(bundle, installed, version, run);
         }
       }
-      ready = { version, sha256: zip.sha256, size: zip.size, bundle };
+      ready = { version, sha256: artifact.sha256, size: artifact.size, bundle };
       update({ status: "ready", progress: null });
     } catch (error) {
       console.error("准备桌面更新失败", error);
@@ -217,12 +225,13 @@ export function createUpdater(options: UpdaterOptions) {
     update({ status: "checking", version: null, notes: null, error: null });
     try {
       const origin = new URL(options.server()).origin;
-      const response = await options.fetch(origin + "/gateway/desktop/latest.json", {
+      const manifestName = options.windows ? "latest-win-x64.json" : "latest.json";
+      const response = await options.fetch(origin + "/gateway/desktop/" + manifestName, {
         cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(30_000),
       });
       if (!response.ok && response.status !== 404) throw new Error(`检查更新失败（HTTP ${response.status}）`);
       const manifest: unknown = response.status === 404 ? null : await response.json().catch(() => { throw new Error("无法解析更新清单"); });
-      const release = response.status === 404 ? null : selectRelease(manifest, current, options.arch, origin);
+      const release = response.status === 404 ? null : selectRelease(manifest, current, options.arch, origin, extension);
       const checkedAt = Date.now();
       if (!release) {
         ready = undefined;
@@ -231,8 +240,9 @@ export function createUpdater(options: UpdaterOptions) {
       }
       const { version, notes, zip } = release;
       if (!packaged) return update({ status: "error", version, notes, checkedAt, error: developmentError });
+      const cached = ready && await lstat(ready.bundle).catch(() => null);
       if (ready?.version === version && ready.sha256 === zip.sha256 && ready.size === zip.size &&
-          (await lstat(ready.bundle).catch(() => null))?.isDirectory()) {
+          (options.windows ? cached?.isFile() : cached?.isDirectory())) {
         return update({ status: "ready", version, notes, checkedAt });
       }
       const available = update({ status: "available", version, notes, checkedAt });
@@ -258,6 +268,12 @@ export function createUpdater(options: UpdaterOptions) {
       const { bundle, version } = ready;
       update({ status: "installing", error: null });
       try {
+        if (options.windows) {
+          await verifyArchive(bundle, ready);
+          await options.windows.verify(bundle, version);
+          await options.windows.replace(bundle);
+          return null;
+        }
         const installed = runningBundle(options.executable);
         const requirement = await verifyBundle(bundle, installed, version, run).catch(error => {
           ready = undefined;

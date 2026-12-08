@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { BrowserWindowConstructorOptions, MenuItemConstructorOptions } from "electron";
 import { expect, it, vi, type TestContext } from "vitest";
 import { loadConfig, pair, unpair } from "../../node/src/config.ts";
 
@@ -14,26 +15,37 @@ async function fixture(onTestFinished: TestContext["onTestFinished"]) {
   vi.stubEnv("ALTER_DESKTOP_UPDATES", "off");
   onTestFinished(() => { vi.unstubAllEnvs(); vi.resetModules(); });
 
-  const app = Object.assign(new EventEmitter(), { whenReady: async () => {}, isPackaged: false, getVersion: () => "1" });
+  const app = Object.assign(new EventEmitter(), { whenReady: async () => {}, isPackaged: false, getVersion: () => "1", setAppUserModelId: vi.fn(),
+    requestSingleInstanceLock: () => true, getPath: () => dir });
   onTestFinished(() => { app.emit("will-quit"); });
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => any>();
   const loadURL = vi.fn(async (_url: string) => {});
+  const windowOptions = vi.fn<(options: BrowserWindowConstructorOptions) => void>();
+  const trayIcon = vi.fn<(path: string) => void>();
+  const setContextMenu = vi.fn<(menu: MenuItemConstructorOptions[]) => void>();
+  const setApplicationMenu = vi.fn();
   const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({}, { status: 401 }));
   vi.doMock("electron", () => ({
     app,
     BrowserWindow: class {
+      constructor(options: BrowserWindowConstructorOptions) { windowOptions(options); }
       webContents = { setWindowOpenHandler() {}, on() {} };
       on() {}
       isDestroyed() { return false; }
       loadURL = loadURL;
     },
     dialog: {}, ipcMain: { handle: (name: string, handler: () => void) => handlers.set(name, handler) },
-    Menu: { setApplicationMenu() {}, buildFromTemplate() {} },
+    Menu: { setApplicationMenu, buildFromTemplate: (items: MenuItemConstructorOptions[]) => items },
     net: { fetch }, session: { defaultSession: { setPermissionRequestHandler() {} } }, shell: {},
-    Tray: class { on() {} isDestroyed() { return false; } setToolTip() {} destroy() {} },
+    Tray: class {
+      constructor(icon: string) { trayIcon(icon); }
+      on() {} isDestroyed() { return false; } setToolTip() {} setContextMenu = setContextMenu;
+      destroy() {}
+    },
   }));
   vi.doMock("@alter/task-workspace/login-path", () => ({ initializeLoginPath: async () => {}, prependSearchPath: (path: string) => path }));
-  vi.doMock("../src/harnesses.ts", () => ({ installHarness() {}, installPiOnStartup() {}, listHarnesses() {}, writeNodeShim() {} }));
+  vi.doMock("../src/harnesses.ts", () => ({ installHarness() {}, installPiOnStartup() {}, listHarnesses() {},
+    toolsBin: (tools: string) => tools, writeNodeShim() {} }));
   vi.doMock("../src/updater.ts", () => ({ createUpdater: () => ({}) }));
   const startNode = vi.fn(async () => {}), stopNode = vi.fn(async () => {});
   vi.doMock("../src/helper.ts", () => ({
@@ -54,8 +66,24 @@ async function fixture(onTestFinished: TestContext["onTestFinished"]) {
   }
   const authorized = { senderFrame: { url: "https://gateway.example/app" } };
   const invoke = (name: string, ...args: unknown[]) => handlers.get("desktop:" + name)!(authorized, ...args);
-  return { dir, open, handlers, invoke, fetch, loadURL, enableBrain, disableBrain, loadBrain, startNode, stopNode, status, authorized };
+  return { dir, open, handlers, invoke, fetch, loadURL, enableBrain, disableBrain, loadBrain, startNode, stopNode, status, authorized,
+    app, windowOptions, trayIcon, setContextMenu, setApplicationMenu };
 }
+
+it.skipIf(process.platform !== "win32")("uses the Alter icon for both the Windows window and tray and removes the default menu", async ({ onTestFinished }) => {
+  const f = await fixture(onTestFinished);
+  await f.open();
+  const icon = f.windowOptions.mock.calls[0]?.[0].icon;
+  expect(icon).toEqual(expect.stringMatching(/[\\/]build[\\/]icon\.ico$/));
+  expect(f.trayIcon).toHaveBeenCalledWith(icon);
+  expect(f.app.setAppUserModelId).toHaveBeenCalledWith("top.raymor.alter");
+  expect(f.setApplicationMenu).toHaveBeenCalledWith(null);
+  expect(f.setContextMenu).toHaveBeenCalledWith(expect.arrayContaining([
+    expect.objectContaining({ label: "打开 Alter" }),
+    expect.objectContaining({ label: "本机设置…" }),
+    expect.objectContaining({ label: "退出 Alter", role: "quit" }),
+  ]));
+});
 
 it("checks IPC origin, restores failed migrations, and restarts the helper", async ({ onTestFinished }) => {
   const { dir, open, handlers, enableBrain, disableBrain, startNode, stopNode, status, authorized } = await fixture(onTestFinished);

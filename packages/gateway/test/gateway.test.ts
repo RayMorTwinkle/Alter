@@ -176,7 +176,11 @@ test("desktop releases are public, stream byte ranges and redirect installer dow
   const zip = "Alter-0.1.1-arm64.zip";
   const dmg = "/gateway/desktop/files/Alter-0.1.1-arm64.dmg", pkg = "https://downloads.example.test/release.pkg";
   const manifest = JSON.stringify({ version: "0.1.1", files: { arm64: { dmg: { url: dmg }, pkg: { url: pkg } } } }, null, 2) + "\n";
+  const exe = "/gateway/desktop/files/Alter-0.1.1-x64.exe";
+  const windows = { version: "0.1.1", files: { x64: { exe: { url: exe } } } };
   await writeFile(join(desktop, "latest.json"), manifest);
+  await writeFile(join(desktop, "latest-win-x64.json"), JSON.stringify(windows));
+  expect(await (await fetch(endpoint + "/latest-win-x64.json")).json()).toEqual(windows);
   await writeFile(join(desktop, zip), "0123456789");
   await symlink(join(dir, "index.html"), join(desktop, "linked.zip"));
   const release = await fetch(latest);
@@ -184,7 +188,7 @@ test("desktop releases are public, stream byte ranges and redirect installer dow
   expect(release.headers.get("cache-control")).toBe("no-store");
   expect(await release.text()).toBe(manifest);
 
-  for (const [kind, url] of [["dmg", dmg], ["pkg", pkg]]) {
+  for (const [kind, url] of [["dmg", dmg], ["pkg", pkg], ["exe", exe]]) {
     for (const method of ["GET", "HEAD"]) {
       const response = await fetch(endpoint + "/download/" + kind, { method, redirect: "manual" });
       expect(response.status).toBe(302);
@@ -266,8 +270,8 @@ test("new accounts get an offline page and gateway services without a managed in
   expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
   const content = await page.text();
   expect(content).toContain("还没有 Brain");
-  expect(content).toContain("下载 Mac App 并登录，这台 Mac 就是你的 Brain");
-  expect(content).not.toContain("你的 Mac 不在线");
+  expect(content).toContain("下载 Alter 桌面版并登录，让这台电脑运行 Brain");
+  expect(content).not.toContain("运行 Brain 的电脑不在线");
   expect(content).toContain('href="/gateway/desktop/download/dmg"');
   expect(content).toContain("退出登录");
   const api = await call("/api/state", "GET", undefined, cookie, html);
@@ -684,7 +688,7 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
   expect(page.status).toBe(503);
   expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
   const html = await page.text();
-  expect(html).toContain("你的 Mac 不在线");
+  expect(html).toContain("运行 Brain 的电脑不在线");
   expect(html).not.toContain("还没有 Brain");
   expect(await waitRejected(connectPath, user.id + ".fake")).toEqual({ status: 503, body: message });
   expect((await waitRejected("/gateway/brain/connect", user.id + ".fake")).status).toBe(401);

@@ -1,7 +1,7 @@
 export type DesktopOptions = { autostart: boolean; keepAlive: boolean; onboarded?: boolean };
 export type DesktopNodeStatus = {
   paired: boolean; name: string | null; server: string; roots: string[]; options: DesktopOptions;
-  loaded: boolean; pid: number | null; state: string | null; version?: string;
+  loaded: boolean; pid: number | null; state: string | null; version?: string; foreground?: boolean;
 };
 export type DesktopBrainStatus = {
   enabled: boolean; running: boolean; relay: "connected" | "connecting" | "offline"; version?: string; port?: number;

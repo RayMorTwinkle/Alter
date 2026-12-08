@@ -25,6 +25,7 @@ export async function listen(server: Server, port: number, host: string) {
 async function start() {
   const development = process.env.ALTER_RUNTIME === "development";
   const managed = (process.env.ALTER_ROLE === "user" || development) && process.env.ALTER_AUTH === "gateway" && !!process.send;
+  const parentOwned = managed || (development && !!process.send);
   await initializeLoginPath();
   if (!managed && !development && process.env.ALTER_RUNTIME !== "container") loadRepoEnv();
   const password = process.env.ALTER_WEB_PASSWORD ?? "";
@@ -32,7 +33,7 @@ async function start() {
   const host = process.env.ALTER_WEB_HOST || "127.0.0.1";
   const port = Number(process.env.ALTER_WEB_PORT || 4317);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid ALTER_WEB_PORT");
-  const config = gatewayConfig();
+  const config = gatewayConfig(process.env, { allowUnqualifiedModels: parentOwned && !managed });
   const { models, mainModel, taskModel, thinking } = await createGatewayModels(config);
   await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
   const app = await openAlter(
@@ -46,7 +47,7 @@ async function start() {
     const stopped = new Promise<void>(resolve => { shutdown = resolve; });
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);
-    if (managed) {
+    if (parentOwned) {
       process.once("disconnect", shutdown);
       if (!process.connected) shutdown();
     }
@@ -54,8 +55,9 @@ async function start() {
       await listen(web.server, port, host);
       await plugins.start();
       app.harness.resume();
-      console.log("Alter web listening on", web.server.address());
-      if (managed && process.connected) process.send?.("ready");
+      const address = web.server.address();
+      console.log("Alter web listening on", address);
+      if (parentOwned && process.connected) process.send?.(managed ? "ready" : address);
       await stopped;
     } finally {
       process.off("SIGINT", shutdown);
@@ -63,7 +65,7 @@ async function start() {
       try { await web.close(); } finally { await plugins.close(); }
     }
   } finally {
-    try { await app.close(); } finally { if (managed && process.connected) process.disconnect?.(); }
+    try { await app.close(); } finally { if (parentOwned && process.connected) process.disconnect?.(); }
   }
 }
 

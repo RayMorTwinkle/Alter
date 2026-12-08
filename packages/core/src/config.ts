@@ -51,7 +51,7 @@ export function proactiveConfig(env = process.env) {
   return { budget, reportTime, mute, heartbeat };
 }
 
-export function gatewayConfig(env = process.env) {
+export function gatewayConfig(env = process.env, { allowUnqualifiedModels = false } = {}) {
   function required(key: string) {
     const value = env[key]?.trim();
     if (!value) throw new Error(`Missing ${key}`);
@@ -59,7 +59,8 @@ export function gatewayConfig(env = process.env) {
   }
   function chain(key: string) {
     const ids = required(key).split(",").map(id => id.trim());
-    if (ids.some(id => !/^[^\s/,]+(?:\/[^\s/,]+)+$/.test(id))) {
+    const modelId = allowUnqualifiedModels ? /^[^\s/,]+(?:\/[^\s/,]+)*$/ : /^[^\s/,]+(?:\/[^\s/,]+)+$/;
+    if (ids.some(id => !modelId.test(id))) {
       throw new Error(`${key} must contain comma-separated gateway model IDs (e.g. provider/model)`);
     }
     return ids;

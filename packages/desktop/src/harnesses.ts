@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { prependSearchPath } from "@alter/task-workspace/login-path";
@@ -18,24 +18,47 @@ const names: Record<HarnessId, string> = {
 // The app installs only its built-in pi, pinned to the version the adapter is tested with.
 // Other agents are used when the user already has them.
 export const harnessPackages: Partial<Record<HarnessId, string>> = { pi: "@earendil-works/pi-coding-agent@1.8.0" };
+export const toolsBin = (tools: string) => process.platform === "win32" ? tools : path.join(tools, "bin");
 
 function nodeShim(program: string) {
   return `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec '${program.replaceAll("'", "'\\''")}' "$@"\n`;
 }
 
 export function writeNodeShim(tools: string, program: string) {
-  const bin = path.join(tools, "bin");
+  const bin = toolsBin(tools);
   mkdirSync(bin, { recursive: true });
-  const file = path.join(bin, "node"), tmp = file + "." + randomUUID();
+  const windows = process.platform === "win32";
+  const file = path.join(bin, windows ? "node.cmd" : "node"), tmp = file + "." + randomUUID();
   try {
-    writeFileSync(tmp, nodeShim(program), { flag: "wx", mode: 0o700 });
+    if (windows) process.env.ALTER_DESKTOP_ELECTRON = program;
+    writeFileSync(tmp, windows ? windowsNodeCommand() : nodeShim(program), { flag: "wx", mode: 0o700 });
     renameSync(tmp, file);
   } finally { rmSync(tmp, { force: true }); }
 }
 
+function windowsNodeCommand(pi = false) {
+  // Use Unicode environment values rather than writing install paths into the CMD file.
+  return ["@echo off", "setlocal DisableDelayedExpansion", 'set "ELECTRON_RUN_AS_NODE=1"',
+    pi ? '"%ALTER_DESKTOP_ELECTRON%" "%ALTER_DESKTOP_PI%" %*' : '"%ALTER_DESKTOP_ELECTRON%" %*', ""].join("\r\n");
+}
+
+export function writeBundledWindowsPi(tools: string, resources: string) {
+  const pkg = path.join(resources, "pi", "node_modules", "@earendil-works", "pi-coding-agent");
+  const { bin } = JSON.parse(readFileSync(path.join(pkg, "package.json"), "utf8"));
+  const entry = path.resolve(pkg, typeof bin === "string" ? bin : bin.pi);
+  if (!inside(pkg, entry) || !existsSync(entry)) throw new Error("找不到内置 pi 的程序入口");
+  const file = path.join(toolsBin(tools), "pi.cmd"), tmp = file + "." + randomUUID();
+  mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    writeFileSync(tmp, windowsNodeCommand(true), { flag: "wx" });
+    renameSync(tmp, file);
+  } finally { rmSync(tmp, { force: true }); }
+  process.env.ALTER_DESKTOP_PI = entry;
+}
+
 function harnessEnvironment(tools: string, nodeHome?: string) {
   const nodePath = nodeHome ? prependSearchPath(path.join(nodeHome, "tools", "bin")) : process.env.PATH;
-  return { ...process.env, PATH: prependSearchPath(path.join(tools, "bin"), nodePath) };
+  return { ...process.env, PATH: prependSearchPath(toolsBin(tools), nodePath) };
 }
 
 export async function listHarnesses(tools: string, paths?: Config["paths"], nodeHome?: string): Promise<HarnessInfo[]> {
@@ -52,7 +75,7 @@ type InstallOptions = { tools: string; program: string; npmCli: string; progress
 function runNpm(id: HarnessId, pkg: string, { tools, program, npmCli, progress }: InstallOptions, env: NodeJS.ProcessEnv) {
   return new Promise<void>((resolve, reject) => {
     const child = spawn(program, [npmCli, "install", "-g", "--prefix", tools, "--no-progress", "--no-color", pkg], {
-      cwd: tools, env: { ...env, ELECTRON_RUN_AS_NODE: "1" }, stdio: ["ignore", "pipe", "pipe"],
+      cwd: tools, env: { ...env, ELECTRON_RUN_AS_NODE: "1" }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
     });
     let errorCode: string | undefined;
     for (const input of [child.stdout, child.stderr]) {
@@ -86,7 +109,7 @@ export async function installHarness(input: unknown, options: InstallOptions) {
     try { writeNodeShim(tools, program); }
     catch (error) { throw new Error(`无法写入 App 工具目录（${(error as NodeJS.ErrnoException).code ?? "文件错误"}）`); }
 
-    const bin = path.join(tools, "bin");
+    const bin = toolsBin(tools);
     const env = { ...process.env, PATH: prependSearchPath(bin) };
     await runNpm(id, pkg, options, env);
     const file = resolveCommand(harnessCommands[id], { PATH: bin });

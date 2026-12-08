@@ -169,8 +169,8 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
           if (!page) throw error;
           const unset = user.brain === "none";
           const html = page
-            .replaceAll("{{brain-title}}", unset ? "还没有 Brain" : "你的 Mac 不在线")
-            .replace("{{brain-hint}}", unset ? "下载 Mac App 并登录，这台 Mac 就是你的 Brain。" : "打开那台 Mac 上的 Alter，连上网后刷新这页。");
+            .replaceAll("{{brain-title}}", unset ? "还没有 Brain" : "运行 Brain 的电脑不在线")
+            .replace("{{brain-hint}}", unset ? "下载 Alter 桌面版并登录，让这台电脑运行 Brain。" : "打开运行 Brain 的电脑上的 Alter，连上网后刷新这页。");
           return res.writeHead(503, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }).end(html);
         }
         return proxyHttp(req, res, user, instance);

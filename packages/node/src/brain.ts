@@ -8,7 +8,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { archiveBrainData, unpackBrainArchive } from "@alter/node-protocol/brain-archive";
+import { archiveBrainData, restoreWindowsBrainLinks, unpackBrainArchive } from "@alter/node-protocol/brain-archive";
 import { relayClient, relayMaxPayload } from "@alter/node-protocol/relay";
 import WebSocket from "ws";
 import { atomicWrite, loadConfig, lock, pair, serverOrigin, unpair, Unpaired } from "./config.ts";
@@ -111,7 +111,7 @@ async function installRuntime(dir: string, brain: Credentials, info: Runtime, si
   const stage = await mkdtemp(path.join(path.dirname(target), ".install-"));
   try {
     const file = path.join(stage, "bundle.tgz"), unpacked = path.join(stage, "runtime");
-    await download(brain, "runtime.tgz", file, signal);
+    await download(brain, runtimeResource("runtime.tgz"), file, signal);
     if ((await stat(file)).size !== info.size) throw new Error("Brain 运行包大小校验失败");
     const hash = createHash("sha256");
     for await (const chunk of createReadStream(file)) hash.update(chunk);
@@ -119,21 +119,28 @@ async function installRuntime(dir: string, brain: Credentials, info: Runtime, si
     await mkdir(unpacked, { mode: 0o700 });
     await unpackBrainArchive(file, unpacked, true);
     if (!(await stat(path.join(unpacked, info.entry))).isFile()) throw new Error("Brain 运行包入口无效");
-    atomicWrite(path.join(unpacked, ".brain-runtime.json"), JSON.stringify(info));
     signal.throwIfAborted();
     const previous = path.join(stage, "previous");
     const replaced = existsSync(target);
     if (replaced) await rename(target, previous);
-    try { await rename(unpacked, target); }
+    let moved = false;
+    try {
+      await rename(unpacked, target);
+      moved = true;
+      if (process.platform === "win32") await restoreWindowsBrainLinks(target);
+      atomicWrite(path.join(target, ".brain-runtime.json"), JSON.stringify(info));
+    }
     catch (error) {
+      if (moved) await rm(target, { recursive: true, force: true });
       if (replaced) await rename(previous, target);
       throw error;
     }
   } finally { await rm(stage, { recursive: true, force: true }); }
 }
 
+const runtimeResource = (name: string) => process.platform === "win32" ? `${name}?target=win32-${process.arch}` : name;
 const runtimeInfo = async (brain: Credentials, signal: AbortSignal) =>
-  manifest(await (await authorized(brain, "runtime.json", { signal })).json());
+  manifest(await (await authorized(brain, runtimeResource("runtime.json"), { signal })).json());
 
 async function freePort() {
   const server = createServer();
@@ -162,19 +169,23 @@ function startBrain(dir: string, brain: Brain, runAsElectron = false) {
   const ended = new AbortController();
   const ready = Promise.withResolvers<void>();
   void ready.promise.catch(() => {});
-  child.on("error", error => ready.reject(error));
-  const closed = new Promise<void>(resolve => child.once("close", () => {
-    const error = new Error("本地 Brain 进程已退出");
-    ready.reject(error);
-    ended.abort(error);
-    resolve();
-  }));
+  const closed = new Promise<void>(resolve => {
+    const finish = (error: Error) => {
+      ready.reject(error);
+      ended.abort(error);
+      resolve();
+    };
+    child.once("error", finish);
+    // stdio is inherited. Wait for the process itself, including when we closed IPC to stop it.
+    child.once("exit", () => finish(new Error("本地 Brain 进程已退出")));
+  });
   child.on("message", message => { if (message === "ready") ready.resolve(); });
   let stopping: Promise<void> | undefined;
   function stop() {
     if (ended.signal.aborted) return closed;
     stopping ??= (async () => {
-      child.kill("SIGTERM");
+      if (process.platform === "win32" && child.connected) child.disconnect();
+      else child.kill("SIGTERM");
       const force = setTimeout(() => child.kill("SIGKILL"), 6000).unref();
       try { await closed; } finally { clearTimeout(force); }
     })();

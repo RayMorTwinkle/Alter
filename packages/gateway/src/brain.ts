@@ -86,7 +86,9 @@ export function brainRoutes(accounts: Accounts, instances: Instances, env: NodeJ
 
     async download(req: IncomingMessage, res: ServerResponse, archive: boolean) {
       authenticate(req);
-      const file = await open(join(runtime, archive ? "runtime.tgz" : "runtime.json"), "r").catch((error: NodeJS.ErrnoException) => {
+      const target = new URL(req.url ?? "/", "http://localhost").searchParams.get("target");
+      if (target !== null && target !== "win32-x64") throw new HttpError(404, "该系统没有可用的 Brain 运行包");
+      const file = await open(join(runtime, target ?? "", archive ? "runtime.tgz" : "runtime.json"), "r").catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT" || error.code === "ENOTDIR") throw new HttpError(404, "服务器还没有准备 Brain 运行包");
         throw error;
       });

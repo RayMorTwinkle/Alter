@@ -1,3 +1,5 @@
+export const defaultDesktopServer = "https://alter.raymor.top";
+
 // A remote server is allowed only when the dev script opts in, and only over https.
 export function devLogin(server: string | undefined, login: string | undefined, remote = false) {
   const url = server && URL.parse(server);

@@ -1,13 +1,26 @@
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { lstat, open } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { HttpError } from "../../server/src/static.ts";
 
 async function releaseFile(dir: string, name: string) {
+  const path = join(dir, name);
   // Open and stat the same file so a concurrent publish cannot change the advertised size.
-  try { return await open(join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+  try {
+    const before = process.platform === "win32" ? await lstat(path, { bigint: true }) : undefined;
+    if (before && !before.isFile()) throw new HttpError(404, "Desktop release not found");
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (before) {
+      const same = await file.stat({ bigint: true }).then(after => before.dev === after.dev && before.ino === after.ino, () => false);
+      if (!same) {
+        await file.close();
+        throw new HttpError(404, "Desktop release not found");
+      }
+    }
+    return file;
+  }
   catch (error) {
     if (["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) {
       throw new HttpError(404, "Desktop release not found");
@@ -25,15 +38,16 @@ function byteRange(header: string, size: number) {
 }
 
 export async function serveDesktop(req: IncomingMessage, res: ServerResponse, path: string, dir: string) {
-  const download = /^\/download\/(dmg|pkg)$/.exec(path);
-  if (path === "/latest.json" || download) {
+  const download = /^\/download\/(dmg|pkg|exe)$/.exec(path);
+  const windows = path === "/latest-win-x64.json" || download?.[1] === "exe";
+  if (path === "/latest.json" || windows || download) {
     if (req.method !== "GET" && !(download && req.method === "HEAD")) throw new HttpError(405, "Method not allowed");
-    const file = await releaseFile(dir, "latest.json");
+    const file = await releaseFile(dir, windows ? "latest-win-x64.json" : "latest.json");
     try {
       if (!(await file.stat()).isFile()) throw new HttpError(404, "Desktop release not found");
       const manifest = await file.readFile();
       if (!download) return res.writeHead(200, { "Content-Type": "application/json" }).end(manifest);
-      const url: unknown = JSON.parse(manifest.toString())?.files?.arm64?.[download[1]!]?.url;
+      const url: unknown = JSON.parse(manifest.toString())?.files?.[windows ? "x64" : "arm64"]?.[download[1]!]?.url;
       if (typeof url !== "string" || !url.trim()) throw new HttpError(404, "Desktop download not found");
       const base = "http://localhost";
       const target = URL.parse(url, base);

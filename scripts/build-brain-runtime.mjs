@@ -10,13 +10,18 @@ const root = resolve(import.meta.dirname, "..");
 const entry = "packages/server/src/main.ts";
 const { values } = parseArgs({ options: { "web-dist": { type: "string" } } });
 const gateway = resolve(root, process.env.ALTER_GATEWAY_DATA || "data/gateway");
-const output = resolve(root, process.env.ALTER_BRAIN_RUNTIME || join(gateway, "brain-runtime"));
+const runtimeRoot = resolve(root, process.env.ALTER_BRAIN_RUNTIME || join(gateway, "brain-runtime"));
+const windows = process.platform === "win32";
+if (windows && process.arch !== "x64") throw new Error("Windows Brain packages currently target x64");
+const output = windows ? join(runtimeRoot, "win32-x64") : runtimeRoot;
 const web = resolve(root, values["web-dist"] || "packages/web/dist");
 await stat(join(web, "index.html"));
 await mkdir(output, { recursive: true });
 const temp = await mkdtemp(join(output, ".build-"));
 const stage = join(temp, "runtime");
 const packages = new Map();
+const links = {};
+const archivePath = file => relative(stage, file).split(sep).join("/");
 const readJson = async file => JSON.parse(await readFile(file, "utf8"));
 
 async function dependency(from, name) {
@@ -42,7 +47,7 @@ async function copyPackage(source) {
   await cp(source, target, { recursive: true, verbatimSymlinks: true, filter: file => {
     const parts = relative(source, file).split(sep);
     if (parts.some(part => part === "node_modules" || /^\.env(?:\.|$)/i.test(part))) return false;
-    if (!workspace) return true;
+    if (!workspace) return !windows || !/\.(?:map|d\.[cm]?ts)$/.test(parts.at(-1));
     return !parts[0] || parts[0] === "package.json" || (parts[0] === "src" &&
       !parts.some(part => /^(?:test|tests|__tests__|__fixtures__)$|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(part)));
   } });
@@ -57,13 +62,15 @@ async function copyPackage(source) {
     const dep = await copyPackage(installed);
     const link = join(target, "node_modules", name);
     await mkdir(dirname(link), { recursive: true });
-    await symlink(relative(dirname(link), dep), link, "dir");
+    if (windows) links[archivePath(link)] = archivePath(dep);
+    else await symlink(relative(dirname(link), dep), link, "dir");
   }
   return target;
 }
 
 try {
   await copyPackage(join(root, "packages/server"));
+  if (windows) await writeFile(join(stage, ".brain-links.json"), JSON.stringify(links));
   await cp(web, join(stage, "packages/web/dist"), { recursive: true,
     filter: file => !/^\.env(?:\.|$)/i.test(basename(file)) });
   const archive = join(temp, "runtime.tgz");

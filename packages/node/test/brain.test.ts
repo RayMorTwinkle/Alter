@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
-import { packBrainDirectory, unpackBrainArchive } from "@alter/node-protocol/brain-archive";
+import { packBrainDirectory, restoreWindowsBrainLinks, unpackBrainArchive } from "@alter/node-protocol/brain-archive";
 import { WebSocketServer } from "ws";
 import { expect, it } from "vitest";
 import { brainStatus, disableBrain, enableBrain } from "../src/brain.ts";
@@ -17,6 +17,21 @@ import { loadConfig, pair, unpair } from "../src/config.ts";
 
 const token = "brain.user." + "x".repeat(43), trust = "t".repeat(64);
 const env = { ALTER_ROLE: "user", ALTER_AUTH: "gateway", ALTER_USER_ID: "user" };
+
+it.skipIf(process.platform !== "win32")("restores a runtime dependency as a junction in the final directory", async ({ onTestFinished }) => {
+  const dir = await mkdtemp(join(tmpdir(), "alter-brain-link-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  const target = join(dir, "packages", "server");
+  await mkdir(target, { recursive: true });
+  await mkdir(join(dir, "node_modules", "@alter"), { recursive: true });
+  await writeFile(join(target, "hello.txt"), "working");
+  const manifest = join(dir, ".brain-links.json");
+  await writeFile(manifest, JSON.stringify({ "node_modules/@alter/server": "packages/server" }));
+  await restoreWindowsBrainLinks(dir);
+  expect(await readFile(join(dir, "node_modules", "@alter", "server", "hello.txt"), "utf8")).toBe("working");
+  await writeFile(manifest, JSON.stringify({ "node_modules/@alter/outside": "../escape" }));
+  await expect(restoreWindowsBrainLinks(dir)).rejects.toThrow("Invalid Brain dependency path");
+});
 
 async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
   const home = await mkdtemp(join(tmpdir(), "alter-node-brain-"));
@@ -64,6 +79,7 @@ async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
     process.on("SIGTERM", close);
     process.on("disconnect", close);
   `);
+  await writeFile(join(runtime, ".brain-links.json"), "{}");
   const bundle = join(home, "runtime.tgz"), exported = join(home, "export.tgz");
   await packBrainDirectory(runtime, bundle);
   await packBrainDirectory(data, exported);
@@ -82,11 +98,15 @@ async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
         return res.writeHead(201).end(JSON.stringify({ userId: "user", token: activeToken, trustSecret: trust, env }));
       }
       if (req.headers.authorization !== "Bearer " + activeToken || current !== "local") return res.writeHead(401).end();
-      if (req.url === "/gateway/brain/runtime.json") {
+      const url = new URL(req.url ?? "/", "http://localhost");
+      const runtimeTarget = process.platform === "win32" ? "win32-" + process.arch : null;
+      if (url.pathname === "/gateway/brain/runtime.json") {
+        expect(url.searchParams.get("target")).toBe(runtimeTarget);
         return res.end(JSON.stringify({ version, sha256: corrupt ? "0".repeat(64) : hash, size: (await stat(bundle)).size, entry: "main.mjs" }));
       }
-      if (req.url === "/gateway/brain/runtime.tgz" || req.url === "/gateway/brain/export") {
-        return await pipeline(createReadStream(req.url.endsWith("export") ? exported : bundle), res);
+      if (url.pathname === "/gateway/brain/runtime.tgz" || req.url === "/gateway/brain/export") {
+        if (url.pathname.endsWith("runtime.tgz")) expect(url.searchParams.get("target")).toBe(runtimeTarget);
+        return await pipeline(createReadStream(url.pathname.endsWith("export") ? exported : bundle), res);
       }
       if (req.url === "/gateway/brain/cancel-setup" && req.method === "POST") {
         current = "cloud";

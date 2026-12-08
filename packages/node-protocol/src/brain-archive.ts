@@ -1,5 +1,5 @@
-import { createReadStream, createWriteStream } from "node:fs";
-import { cp, lstat, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, posix } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
@@ -58,7 +58,7 @@ export async function packBrainDirectory(dir: string, file: string) {
 
 export async function unpackBrainArchive(file: string, dir: string, runtime = false) {
   let invalid = false;
-  await pipeline(createReadStream(file), extract({ cwd: dir, strict: true, preserveOwner: false, chmod: false,
+  await extract({ file, cwd: dir, strict: true, preserveOwner: false, chmod: false,
     filter(path, entry) {
       if (!("type" in entry)) return false;
       const name = basename(path);
@@ -66,12 +66,32 @@ export async function unpackBrainArchive(file: string, dir: string, runtime = fa
       const safe = !path.includes("\\") && !posix.isAbsolute(path) && !path.split("/").includes("..") &&
         !/^[A-Za-z]:/.test(path) && !/(?:^|\/)\.env(?:\.|\/|$)/i.test(path);
       const target = entry.linkpath && posix.normalize(posix.join(posix.dirname(normalized), entry.linkpath));
-      const link = runtime && entry.type === "SymbolicLink" && target && !posix.isAbsolute(entry.linkpath!) &&
+      const link = runtime && process.platform !== "win32" && entry.type === "SymbolicLink" && target && !posix.isAbsolute(entry.linkpath!) &&
         !entry.linkpath!.includes("\\") && target !== ".." && !target.startsWith("../") && !/^[A-Za-z]:/.test(entry.linkpath!);
       if (!safe || (!entry.type.match(/^(?:File|OldFile|Directory)$/) && !link)) { invalid = true; return false; }
       return runtime || !transient(name);
     },
-  }));
+  });
   if (invalid) throw new Error("Invalid Brain archive entry");
   if (!runtime) await validateBrainData(dir);
+}
+
+// Junctions need absolute targets. Create them only after the runtime is in its final directory.
+export async function restoreWindowsBrainLinks(dir: string) {
+  const links: unknown = JSON.parse(await readFile(join(dir, ".brain-links.json"), "utf8"));
+  if (!links || typeof links !== "object" || Array.isArray(links)) throw new Error("Invalid Brain dependency map");
+  const localPath = (name: unknown) => {
+    if (typeof name !== "string" || name.split("/").some(part => !part || part === "." || part === ".." ||
+      /[<>:"\\|?*\x00-\x1f]|[. ]$/.test(part))) throw new Error("Invalid Brain dependency path");
+    return join(dir, ...name.split("/"));
+  };
+  // All parents and targets must be actual directories supplied by the archive, before any junction exists.
+  const entries = await Promise.all(Object.entries(links).map(async ([name, target]) => {
+    const link = localPath(name), destination = localPath(target);
+    if (!(await lstat(join(link, "..")).catch(() => null))?.isDirectory() || !(await lstat(destination)).isDirectory()) {
+      throw new Error("Missing Brain dependency directory");
+    }
+    return { link, destination };
+  }));
+  for (const { link, destination } of entries) await symlink(destination, link, "junction");
 }

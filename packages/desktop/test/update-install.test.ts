@@ -9,7 +9,7 @@ import { installScript } from "../src/update-install.ts";
 
 const exec = promisify(execFile);
 
-test.each([false, true])("executes the replacement or restores the old app when the move fails (%s)", async fail => {
+test.skipIf(process.platform === "win32").each([false, true])("executes the replacement or restores the old app when the move fails (%s)", async fail => {
   const dir = await mkdtemp(join(tmpdir(), "Alter update 'test'-"));
   try {
     const current = join(dir, "Alter.app"), next = join(dir, "download", "Alter.app"), backup = join(dir, ".Alter.app.old-test");

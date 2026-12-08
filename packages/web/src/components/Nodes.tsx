@@ -225,12 +225,13 @@ function AddComputer({ gateway, onCreated }: { gateway?: boolean; onCreated: () 
     try { setCreated(await api.createNode(name.trim())); setName(""); onCreated(); }
     catch (err) { setError((err as Error).message); }
   }
-  // Behind the gateway computers join through the Mac app; a standalone Brain has no pairing codes, so it keeps the command.
+  // The gateway pairs desktop apps by account or code. Standalone Brain pairs with a node token.
   if (gateway) return <>
     <p className="settings-hint">{all.shell.addComputerHint}</p>
     <p className="download-links">
       <a className="btn primary" href="/gateway/desktop/download/dmg">{t.downloadDmg}</a>
       <a href="/gateway/desktop/download/pkg">{t.downloadPkg}</a>
+      <a className="btn" href="/gateway/desktop/download/exe">{t.downloadExe}</a>
       <small>{t.downloadNote}</small>
     </p>
     <PairingCode />

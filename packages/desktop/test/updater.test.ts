@@ -67,7 +67,7 @@ function mockTools(installed: string, settings: { requirement?: string; version?
     }
     if (command.endsWith("/plutil")) {
       stdout = args[1] === "CFBundleShortVersionString" ? settings.version ?? "0.1.1"
-        : args.at(-1)?.startsWith(installed + "/") ? "top.raymor.alter" : settings.identifier ?? "top.raymor.alter";
+        : args.at(-1) === join(installed, "Contents", "Info.plist") ? "top.raymor.alter" : settings.identifier ?? "top.raymor.alter";
     }
     return { stdout, stderr };
   });
@@ -123,6 +123,21 @@ test("removes a bad download and refuses installation", async () => {
   await vi.waitFor(() => expect(updater.status()).toMatchObject({ status: "error", error: "更新包 SHA-256 校验失败" }));
   await vi.waitFor(async () => expect(await readdir(join(options.cache, manifest.version))).toEqual([]));
   await expect(updater.install()).rejects.toThrow("更新尚未准备好");
+  expect(options.replace).not.toHaveBeenCalled();
+});
+
+test("uses the Windows release feed and revalidates the installer before launching it", async () => {
+  const { options } = await fixture();
+  const exe = { ...zip, url: "/gateway/desktop/files/Alter-0.1.1-x64.exe" };
+  const windows = { verify: vi.fn(async () => {}), replace: vi.fn(async () => {}) };
+  options.fetch.mockImplementation(async url => url.endsWith("latest-win-x64.json")
+    ? Response.json({ ...manifest, files: { x64: { exe } } }) : new Response(archive));
+  const updater = createUpdater({ ...options, arch: "x64", windows });
+  await updater.check();
+  await vi.waitFor(() => expect(updater.status().status).toBe("ready"));
+  await expect(updater.install()).resolves.toBeNull();
+  expect(windows.verify).toHaveBeenCalledTimes(2);
+  expect(windows.replace).toHaveBeenCalledWith(expect.stringMatching(/\.exe$/));
   expect(options.replace).not.toHaveBeenCalled();
 });
 

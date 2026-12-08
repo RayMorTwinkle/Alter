@@ -7,7 +7,7 @@ import { parseArgs } from "node:util";
 const here = import.meta.dirname;
 const repo = resolve(here, "../..");
 const { version } = JSON.parse(await readFile(join(here, "package.json"), "utf8"));
-const { values } = parseArgs({ options: { dir: { type: "string" }, notes: { type: "string" } } });
+const { values } = parseArgs({ options: { dir: { type: "string" }, notes: { type: "string" }, windows: { type: "boolean" } } });
 const dir = values.dir !== undefined ? resolve(values.dir) : resolve(repo, process.env.ALTER_DESKTOP_RELEASES || "data/gateway/desktop");
 
 async function checksum(file) {
@@ -16,7 +16,8 @@ async function checksum(file) {
   return hash.digest("hex");
 }
 
-const artifacts = ["zip", "dmg", "pkg"].map(ext => ({ ext, name: `Alter-${version}-arm64.${ext}` }));
+const arch = values.windows ? "x64" : "arm64";
+const artifacts = (values.windows ? ["exe"] : ["zip", "dmg", "pkg"]).map(ext => ({ ext, name: `Alter-${version}-${arch}.${ext}` }));
 for (const { name } of artifacts) {
   const file = await stat(join(here, "release", name)).catch(error => {
     if (error.code !== "ENOENT") throw error;
@@ -24,10 +25,15 @@ for (const { name } of artifacts) {
   if (!file?.isFile()) {
     throw new Error(`缺少 release/${name}，请先运行 pnpm -C packages/desktop package`);
   }
+  if (values.windows) {
+    if (process.platform !== "win32") throw new Error("请在 Windows 上验证签名并发布安装包");
+    const { verifyWindowsInstaller } = await import("./src/windows-update.ts");
+    await verifyWindowsInstaller(join(here, "release", name), join(here, "release/win-unpacked/Alter.exe"), version);
+  }
 }
 
 await mkdir(dir, { recursive: true });
-const arm64 = {};
+const files = {};
 for (const { ext, name } of artifacts) {
   const publishedName = name.replace("+", "_");
   const dest = join(dir, publishedName), temp = join(dir, `.${randomUUID()}.tmp`);
@@ -43,14 +49,14 @@ for (const { ext, name } of artifacts) {
         throw new Error(`${name} 已发布且内容不同，请提升版本号后重新打包`);
       }
     }
-    arm64[ext] = { url: `/gateway/desktop/files/${publishedName}`, sha256, size };
+    files[ext] = { url: `/gateway/desktop/files/${publishedName}`, sha256, size };
   } finally { await rm(temp, { force: true }); }
 }
 
-const manifest = { version, notes: values.notes, date: new Date().toISOString(), files: { arm64 } };
+const manifest = { version, notes: values.notes, date: new Date().toISOString(), files: { [arch]: files } };
 const temp = join(dir, `.${randomUUID()}.tmp`);
 try {
   await writeFile(temp, JSON.stringify(manifest, null, 2) + "\n", { flag: "wx", flush: true });
-  await rename(temp, join(dir, "latest.json"));
+  await rename(temp, join(dir, values.windows ? "latest-win-x64.json" : "latest.json"));
 } finally { await rm(temp, { force: true }); }
 console.log(`已发布 Alter ${version} → ${dir}`);
