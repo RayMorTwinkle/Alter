@@ -1,5 +1,5 @@
 import { ArrowClockwise, ArrowLeft, CaretDown, CaretRight, ChatsCircle, MagnifyingGlass, Wrench } from "@phosphor-icons/react";
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, peek } from "../api.ts";
 import { clock, pretty } from "../format.ts";
 import { useT } from "../i18n.tsx";
@@ -176,13 +176,13 @@ export function TasksPage({ tasks, pending, focus, onAnswer, onOpenComputers }: 
             {!shownTasks.length && <p className="session-note">{needle ? s.noMatch : s.emptyTasks}</p>}
           </> : <>
             {shownComputers.map(computer => (
-              <section key={computer.node ?? "brain"} className="session-group">
-                <h2><i className={`list-dot${computer.online ? "" : " off"}`} />{computer.name}{!computer.online && <small>{t.nodes.offline}</small>}</h2>
+              <NodeGroup key={computer.node ?? "brain"} id={computer.node ?? "brain"} name={computer.name} online={computer.online}
+                count={computer.harnesses.reduce((n, h) => n + h.sessions.length, 0)} forceOpen={!!needle}>
                 {computer.harnesses.map(h => (
                   <HarnessGroup key={h.harness} name={harnessName(h.harness)} error={h.error}
                     sessions={h.sessions} selected={selected} onSelect={setSelected} />
                 ))}
-              </section>
+              </NodeGroup>
             ))}
             {!shownComputers.length && overview && <p className="session-note">{needle ? s.noMatch : s.empty}</p>}
           </>}
@@ -212,6 +212,30 @@ function PeriodGroup({ title, sessions, meta, selected, onSelect }: {
       <h2>{title}<small>{sessions.length}</small></h2>
       <ul>{shown.map(x => <SessionRow key={x.key} session={x} meta={meta(x)} selected={x.key === selected} onSelect={onSelect} />)}</ul>
       {sessions.length > shown.length && <button className="text-btn more" onClick={() => setAll(true)}>{s.more(sessions.length - shown.length)}</button>}
+    </section>
+  );
+}
+
+// One node's sessions fold as a whole; the choice is remembered per node, and a search opens every node.
+function NodeGroup({ id, name, online, count, forceOpen, children }: {
+  id: string; name: string; online: boolean; count: number; forceOpen: boolean; children: ReactNode;
+}) {
+  const t = useT();
+  const key = `alter.tasks.folded.${id}`;
+  const [folded, setFolded] = useState(() => { try { return localStorage.getItem(key) === "1"; } catch { return false; } });
+  const toggle = () => setFolded(was => {
+    try { localStorage.setItem(key, was ? "0" : "1"); } catch { /* convenience only */ }
+    return !was;
+  });
+  const open = forceOpen || !folded;
+  return (
+    <section className="session-group node-group">
+      <button className="node-head" onClick={toggle} aria-expanded={open}>
+        {open ? <CaretDown /> : <CaretRight />}
+        <i className={`list-dot${online ? "" : " off"}`} /><span>{name}</span>
+        {!online && <em>{t.nodes.offline}</em>}<small>{count}</small>
+      </button>
+      {open && children}
     </section>
   );
 }

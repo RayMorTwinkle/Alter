@@ -1,7 +1,7 @@
-import type { PluginDescription, PluginStatus, PluginWebExtensions } from "@alter/core";
+import type { NativePluginDescription, PluginStatus, PluginWebExtensions } from "@alter/core";
 import { createCalendarPlugin } from "./index.ts";
 
-export const calendarDescription: PluginDescription = { id: "calendar", name: "日历",
+export const calendarDescription: NativePluginDescription = { id: "calendar", name: "日历",
   provides: { channels: [], capabilities: ["calendar"], sources: [] }, settings: [] };
 
 export type Agenda = { timeZone: string; agenda(): unknown[]; subscribe(listener: () => void): () => void };

@@ -468,7 +468,7 @@ type ModelPoolProvider = {
 
 `compactAtTokens` 是正整数，默认 400,000 token。小窗口模型会按实际窗口预留回复空间。在 1,000,000 token 窗口下使用默认值时，估算上下文超过 395,904 token 可启动后台压缩，超过 400,000 token 时下一次生成等待压缩。盯梢任务关闭自动压缩。
 
-插件视图含 `id, name, provides, settings, enabled, values, status`。三组 `provides.channels/capabilities/sources` 分别描述用户渠道、工具能力和消息来源，均为字符串数组。飞书、邮件、浏览器、日历、模板消息来源的标识符依次为 `feishu, mail, browser, calendar, sources`。每个表单字段含 `key, label, type, required, help`，可带 `default`，select 可附 `options`。提交示例：
+插件视图含 `id, name, provides, settings, enabled, values, status`。`provides.channels/capabilities/sources/skills` 分别列出用户渠道、工具能力、消息来源和技能名称，均为字符串数组。停用插件仍返回其 `provides.skills` 声明。飞书、邮件、浏览器、日历、模板消息来源的标识符依次为 `feishu, mail, browser, calendar, sources`。每个表单字段含 `key, label, type, required, help`，可带 `default`，select 可附 `options`。以下请求保存飞书配置并启用插件。
 
 ```json
 {"enabled":true,"settings":{"ALTER_FEISHU_APP_ID":"cli_example","ALTER_FEISHU_APP_SECRET":"example-only"}}
@@ -486,6 +486,7 @@ type ModelPoolProvider = {
 - HTTP 由插件声明 `routes` 的方法、路径和处理器，`setupWeb` 可在缺少凭证或停用时提供配置入口。宿主统一执行网关、会话、受限角色和 JSON 写入检查。管理员实例的精确路径 `GET` 回调可声明 `publicCallback` 免会话 Cookie，网关模式下仍需通过网关认证。飞书插件自行验证一次性 OAuth state。
 - SSE 由插件声明 `sse` 的事件名、快照和订阅函数。首连默认发送快照，也可关闭首连推送，由客户端先走 HTTP（如日历）。替换或卸载时解除旧订阅，并向已连接的客户端发送新快照或清空值，默认清空值为 `null`。`externalDelivery` 声明外发能力，用于确定通知漏斗是否等待外发回执。
 - `watchSource` 提供盯梢鉴权和补拉，`agenda(days)` 提供巡检日程（只读首个可用插件），`scheduleEvents.get/subscribe` 提供事件定时任务的查询和订阅。兼容旧的 `calendarEvents` 声明。
+- `NativePluginDescription.skills` 可声明插件包内各技能目录的绝对路径。插件启用即注册这些目录，缺少连接配置时仍可读取设置技能。停用插件会移除这些目录。
 
 活跃盯梢保留原任务 ID 和拉取进度。来源插件重新配置后，下次补拉使用当前实例。停用期间拉取失败会记录 `pollError`，在观察期内重新启用且授权可用时，从上次成功拉取的位置继续。
 
@@ -498,12 +499,14 @@ type CatalogItem = {
   id: string; name: string; description?: string;
   kind: "builtin" | "source" | "mcp" | "cli" | "http" | "community";
   placement: { type: "brain" } | { type: "node"; nodeId: string; nodeName: string };
-  registers: { mainTools: number; taskTools: number; sources: number; channels: number };
+  registers: { mainTools: number; taskTools: number; sources: number; channels: number; skills: number };
   enabled: boolean; state: "ok" | "needs-config" | "error" | "off" | "pending"; detail?: string;
 };
 ```
 
 Brain 内置插件、转接器和社区插件使用 `/api/plugins` 中的标识符，消息来源使用 `SourceView.id`，节点转接器使用节点摘要中的 `capabilityId`，节点浏览器使用 `browser-<nodeId>`。尚未建立连接的转接器和待首次批准的社区插件显示为 `pending`。计数对应已注册的项目。模板来源分别计入各自条目，停用来源宿主时其条目随之显示为 `off`。目录响应省略配置和密钥。
+
+`registers.skills` 统计已启用插件声明的技能名称。技能只计在 Brain 条目，即使浏览器工具全部由节点提供。停用插件时该计数为 `0`。单项技能停用或用户同名覆盖保留插件的注册计数。
 
 ### 能力工具清单
 
@@ -533,6 +536,7 @@ type SkillSummary = {
   name: string;
   description: string;
   source: "builtin" | "user";
+  pluginId?: string;
   overrides: boolean;
   enabled: boolean;
   locked: boolean;
@@ -546,6 +550,8 @@ type SkillVersion = { id: string; at: number; by: "user" | "alter" };
 
 `files` 列出 `SKILL.md` 以外的相对路径。`updatedAt` 和 `at` 使用 Unix 毫秒。内置技能和直接在磁盘上编辑的技能没有已知作者，`updatedBy` 为 `null`。`enabled` 反映停用名单，格式无效的技能会显示 `error` 并从主会话和节点导出中跳过。`alter` 为锁定技能。
 
+插件技能沿用 `source: "builtin"` 的只读和复制行为，并附带 `pluginId`，例如 `{"source":"builtin","pluginId":"browser"}`。停用插件后，其技能从列表、主会话目录和节点导出移除。用户复制后得到 `source: "user"` 的独立技能。同名用户技能优先，`overrides` 表示当前是否存在被覆盖的内置或插件技能。
+
 | 方法 | 路径 | 请求与响应 |
 | --- | --- | --- |
 | GET | `/api/skills` | `200 { dir: "skills", skills: SkillSummary[] }` |
@@ -554,8 +560,8 @@ type SkillVersion = { id: string; at: number; by: "user" | "alter" };
 | PUT | `/api/skills/:name` | `{ content }`，创建或更新用户技能，返回 `200 SkillSummary` |
 | PUT | `/api/skills/:name/files/*path` | `{ content }`，创建或更新用户技能文件，返回 `200 { path, content }` |
 | DELETE | `/api/skills/:name/files/*path` | 删除用户技能附件，返回 `204` |
-| DELETE | `/api/skills/:name` | 删除用户技能，返回 `204`。存在同名内置技能时恢复显示内置 |
-| POST | `/api/skills/:name/copy` | 无请求体，复制内置技能及可见附件，返回 `200 SkillSummary` |
+| DELETE | `/api/skills/:name` | 删除用户技能，返回 `204`。存在同名内置或已启用插件的技能时恢复显示该技能 |
+| POST | `/api/skills/:name/copy` | 无请求体，复制内置或已启用插件的技能及可见附件，返回 `200 SkillSummary` |
 | PATCH | `/api/skills/:name` | `{ enabled: boolean }`，更新 `config/user.yaml` 的 `skills.disabled`，返回 `200 SkillSummary` |
 | GET | `/api/skills/:name/history` | `200 { entries: SkillVersion[] }`，由新到旧，保留最近 20 份 |
 | GET | `/api/skills/:name/history/:id` | `200 SkillVersion & { content: string }`，读取该版本的完整 `SKILL.md` |

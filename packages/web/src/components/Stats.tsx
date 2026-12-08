@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { compactNumber, seconds } from "../format.ts";
-import { Empty } from "./Ui.tsx";
+import { Empty, Section } from "./Ui.tsx";
 import { useT } from "../i18n.tsx";
 import type { Stats, StatsRange, StatsUsage } from "../types.ts";
 import { Sheet } from "./Sheets.tsx";
@@ -19,7 +19,7 @@ function usd(value: number | null) {
 
 function Tile({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
-    <div className="stat-tile">
+    <div className="stat-card">
       <span>{label}</span>
       <b>{value}</b>
       {sub && <small>{sub}</small>}
@@ -49,8 +49,8 @@ function Daily({ days }: { days: Stats["daily"] }) {
   const shown = hover === null ? days.length - 1 : hover;
   const day = days[shown];
   return (
-    <section className="stats-block">
-      <h3>{t.daily}</h3>
+    <Section title={t.daily}>
+      <div className="card">
       <div className="daily" onMouseLeave={() => setHover(null)}>
         {days.map((d, i) => (
           <button key={d.date} className={i === shown ? "on" : ""} aria-label={`${d.date} ${d.usage.tokens}`}
@@ -66,7 +66,8 @@ function Daily({ days }: { days: Stats["daily"] }) {
           {day.usage.costUsd !== null && <> · {usd(day.usage.costUsd)}</>}
         </p>
       )}
-    </section>
+      </div>
+    </Section>
   );
 }
 
@@ -103,7 +104,7 @@ export function StatsPanel({ onOpenFeedback }: { onOpenFeedback?: () => void }) 
       {!stats && !error && <p className="empty">{all.loading}</p>}
       {empty && <Empty title={t.empty} />}
       {stats && total && !empty && <>
-        <div className="stat-tiles">
+        <div className="stat-cards">
           <Tile label={t.tokens} value={compactNumber(total.tokens)} sub={`${t.input} ${compactNumber(total.input)} · ${t.output} ${compactNumber(total.output)}`} />
           <Tile label={t.cacheHit} value={percent(total.cacheHitRate)} sub={`${t.cacheRead} ${compactNumber(total.cacheRead)}`} />
           <Tile label={t.cost} value={usd(total.costUsd) ?? "—"} sub={total.costUsd === null ? t.noPrice : undefined} />
@@ -115,50 +116,50 @@ export function StatsPanel({ onOpenFeedback }: { onOpenFeedback?: () => void }) 
 
         {stats.daily.length > 1 && <Daily days={stats.daily} />}
 
-        <section className="stats-block">
-          <h3>{t.byRole}</h3>
+        <Section title={t.byRole}>
+          <div className="card">
           <ShareRows rows={stats.byRole.map(row => ({ key: row.role, label: t.roles[row.role] ?? row.role, value: row.tokens, detail: usageDetail(row) }))} />
-        </section>
+        </div></Section>
 
-        <section className="stats-block">
-          <h3>{t.byModel}</h3>
+        <Section title={t.byModel}>
+          <div className="card">
           <ShareRows rows={stats.byModel.map(row => ({
             key: row.model, label: row.model, value: row.tokens,
             detail: `${usageDetail(row)} · ${t.cacheHit} ${percent(row.cacheHitRate)}`,
           }))} />
-        </section>
+        </div></Section>
 
         {stats.wakes.count > 0 && (
-          <section className="stats-block">
-            <h3>{t.wakeSources}</h3>
+          <Section title={t.wakeSources}>
+            <div className="card">
             <ShareRows rows={Object.entries(stats.wakes.bySource).sort((a, b) => b[1] - a[1])
               .map(([source, n]) => ({ key: source, label: t.sources[source] ?? source, value: n, detail: String(n) }))} />
-          </section>
+          </div></Section>
         )}
 
         {decisions && decisions.park + decisions.allow + decisions.deny > 0 && (
-          <section className="stats-block">
-            <h3>{t.approvals}</h3>
+          <Section title={t.approvals}>
+            <div className="card">
             <dl className="stat-list">
               {(["allow", "deny", "park"] as const).map(key => <div key={key}><dt>{t.decisions[key]}</dt><dd>{decisions[key]}</dd></div>)}
               {stats.approvals.byApprover.map(row => <div key={row.approver}><dt>{t.approvers[row.approver] ?? row.approver}</dt><dd>{row.count}</dd></div>)}
             </dl>
-          </section>
+          </div></Section>
         )}
 
-        <section className="stats-block">
-          <h3>{t.latency}</h3>
+        <Section title={t.latency}>
+          <div className="card">
           <dl className="stat-list">
             {(["firstToken", "total"] as const).map(key => {
               const l = stats.latency[key];
               return <div key={key}><dt>{t[key]} p50 / p95</dt><dd>{l.p50Ms === null ? "—" : `${seconds(l.p50Ms)} / ${seconds(l.p95Ms ?? l.p50Ms)}`}</dd></div>;
             })}
           </dl>
-        </section>
+        </div></Section>
 
         {stats.tasks.items.length > 0 && (
-          <section className="stats-block">
-            <h3>{t.tasks}</h3>
+          <Section title={t.tasks}>
+            <div className="card">
             <ul className="rows stat-tasks">
               {[...stats.tasks.items].sort((a, b) => b.createdAt - a.createdAt).slice(0, 12).map(task => (
                 <li key={task.taskId}>
@@ -177,7 +178,7 @@ export function StatsPanel({ onOpenFeedback }: { onOpenFeedback?: () => void }) 
                 </li>
               ))}
             </ul>
-          </section>
+          </div></Section>
         )}
       </>}
     </>

@@ -1,21 +1,37 @@
 import { mkdtemp, readdir, rename, rm } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { lockedSkill, parseSkill, skillInstructions, skillsDirectory, validSkillName, validSkillPath } from "./skills.ts";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { lockedSkill, parseSkill, skillInstructions, validSkillName, validSkillPath } from "./skills.ts";
 import { binarySkillText, copySkillTree, fileStat, mainSkillFile, nodeSkillExport, readSkillText, requireDirectory, scanSkill,
   SkillError, skillFileLimit, skillPath, writeSkillText, type SkillTree } from "./skill-files.ts";
 import type { openSettings } from "./settings.ts";
 
 type Author = "user" | "alter";
 type Source = "builtin" | "user";
-export type SkillSummary = { name: string; description: string; source: Source; overrides: boolean;
+export type SkillSummary = { name: string; description: string; source: Source; pluginId?: string; overrides: boolean;
   enabled: boolean; locked: boolean; files: string[]; updatedAt: number | null; updatedBy: Author | null; error?: string };
 type HistoryEntry = { id: string; at: number; by: Author };
-type Skill = { folder: string; tree: SkillTree; content?: string; meta?: ReturnType<typeof parseSkill>; error?: string };
-type Snapshot = { skills: Map<string, Skill>; disabled: Set<string>; builtin: Map<string, Skill>; user: Map<string, Skill> };
+type Skill = { folder: string; tree: SkillTree; pluginId?: string; content?: string; meta?: ReturnType<typeof parseSkill>; error?: string };
+type Snapshot = { skills: Map<string, Skill>; disabled: Set<string>; bundled: Map<string, Skill>; user: Map<string, Skill> };
 
 const historyId = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)-(user|alter)$/;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const missing = () => new SkillError(404, "Skill not found");
+
+async function scanEntry(name: string, folder: string, cached?: Skill, pluginId?: string) {
+  const tree = await scanSkill(folder);
+  if (!tree.stamp) return;
+  if (cached?.tree.stamp === tree.stamp) return cached;
+  const skill: Skill = { folder, tree, pluginId };
+  try {
+    if (!tree.files.includes(mainSkillFile)) throw new Error("Missing regular SKILL.md");
+    skill.content = await readSkillText(join(folder, mainSkillFile));
+    skill.meta = parseSkill(name, skill.content);
+  } catch (error) {
+    skill.error = message(error);
+    console.warn(`Skipping invalid skill ${JSON.stringify(name)}: ${skill.error}`);
+  }
+  return skill;
+}
 
 async function scanDirectory(root: string, previous: Map<string, Skill>, user = false) {
   const result = new Map<string, Skill>();
@@ -23,21 +39,8 @@ async function scanDirectory(root: string, previous: Map<string, Skill>, user = 
   for (const entry of (await readdir(root, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
     const { name } = entry;
     if (!entry.isDirectory() || name.startsWith(".") || (user && name === lockedSkill)) continue;
-    const folder = join(root, name);
-    const tree = await scanSkill(folder);
-    const cached = previous.get(name);
-    if (!tree.stamp) continue;
-    if (cached?.tree.stamp === tree.stamp) { result.set(name, cached); continue; }
-    const skill: Skill = { folder, tree };
-    try {
-      if (!tree.files.includes(mainSkillFile)) throw new Error("Missing regular SKILL.md");
-      skill.content = await readSkillText(join(folder, mainSkillFile));
-      skill.meta = parseSkill(name, skill.content);
-    } catch (error) {
-      skill.error = message(error);
-      console.warn(`Skipping invalid skill ${JSON.stringify(name)}: ${skill.error}`);
-    }
-    result.set(name, skill);
+    const skill = await scanEntry(name, join(root, name), previous.get(name));
+    if (skill) result.set(name, skill);
   }
   return result;
 }
@@ -57,6 +60,8 @@ export function openSkills(builtinRoot: string, dir: string | undefined, admin: 
   const userRoot = root && !includesDirectory(builtinRoot, root) && !includesDirectory(root, builtinRoot) ? root : undefined;
   const heldHistory = userRoot && join(userRoot, "..", ".skill-history-staging");
   const publish = dir && nodeSkillExport(join(dir, "node-skills"));
+  const pluginFolders = new Map<string, readonly string[]>();
+  let pluginSkills = new Map<string, Skill>();
   let builtin = new Map<string, Skill>(), user = new Map<string, Skill>();
   let queue: Promise<unknown> = Promise.resolve();
   function serial<T>(fn: () => Promise<T>) {
@@ -95,8 +100,21 @@ export function openSkills(builtinRoot: string, dir: string | undefined, admin: 
     await restoreHeldHistory();
     builtin = await scanDirectory(builtinRoot, builtin);
     user = userRoot ? await scanDirectory(userRoot, user, true) : new Map();
-    const skills = new Map([...builtin, ...user].sort(([a], [b]) => a.localeCompare(b)));
-    return { builtin, user, skills, disabled: new Set(settings.disabledSkills) };
+    const bundled = new Map(builtin);
+    const scanned = new Map<string, Skill>();
+    for (const id of [...pluginFolders.keys()].sort()) {
+      for (const folder of pluginFolders.get(id)!) {
+        const name = basename(folder);
+        if (bundled.has(name) || !(await fileStat(folder))?.isDirectory()) continue;
+        const previous = pluginSkills.get(name);
+        const cached = previous?.pluginId === id && previous.folder === folder ? previous : undefined;
+        const skill = await scanEntry(name, folder, cached, id);
+        if (skill) { bundled.set(name, skill); scanned.set(name, skill); }
+      }
+    }
+    pluginSkills = scanned;
+    const skills = new Map([...bundled, ...user].sort(([a], [b]) => a.localeCompare(b)));
+    return { bundled, user, skills, disabled: new Set(settings.disabledSkills) };
   }
   function active({ skills, disabled }: Snapshot) {
     return [...skills].filter(([name, skill]) => skill.meta && !disabled.has(name));
@@ -160,14 +178,15 @@ export function openSkills(builtinRoot: string, dir: string | undefined, admin: 
     const skill = snapshot.skills.get(name);
     if (!skill) throw missing();
     const source = snapshot.user.has(name) ? "user" : "builtin";
-    return { name, description: skill.meta?.description ?? "", source, overrides: source === "user" && snapshot.builtin.has(name),
+    return { name, description: skill.meta?.description ?? "", source, ...(skill.pluginId && { pluginId: skill.pluginId }),
+      overrides: source === "user" && snapshot.bundled.has(name),
       enabled: !snapshot.disabled.has(name), locked: name === lockedSkill,
       files: skill.tree.files.filter(path => path !== mainSkillFile && visible(skill, path, admin)),
       updatedAt: skill.tree.updatedAt, updatedBy: await updatedBy(name, skill, source), ...(skill.error && { error: skill.error }) };
   }
   function userSkill(snapshot: Snapshot, name: string) {
     const skill = snapshot.user.get(name);
-    if (!skill && snapshot.builtin.has(name)) throw new SkillError(409, "Copy the built-in skill first");
+    if (!skill && snapshot.bundled.has(name)) throw new SkillError(409, "Copy the built-in skill first");
     if (!skill) throw missing();
     return skill;
   }
@@ -251,6 +270,20 @@ export function openSkills(builtinRoot: string, dir: string | undefined, admin: 
 
   return {
     refresh: () => serial(refresh), settled: () => queue, shell, writable: !!userRoot,
+    setPluginSkills: (id: string, folders?: readonly string[]) => serial(async () => {
+      if (pluginFolders.get(id) === folders) return;
+      if (folders) {
+        for (const folder of folders) {
+          const name = basename(folder);
+          if (!isAbsolute(folder) || !validSkillName(name) || name === lockedSkill ||
+              (root && (includesDirectory(root, folder) || includesDirectory(folder, root)))) {
+            throw new Error(`Invalid skill directory for plugin ${id}: ${folder}`);
+          }
+        }
+        pluginFolders.set(id, folders);
+      } else pluginFolders.delete(id);
+      await refresh().catch(error => console.warn("Could not refresh skills for plugin", id, error));
+    }),
     instructions: () => serial(async () => skillInstructions(new Map(active(await refresh()).map(([name, skill]) => [name, skill.meta!])))),
     read: (name: string, file?: string) => serial(async () => {
       const snapshot = await scan();
@@ -284,8 +317,8 @@ export function openSkills(builtinRoot: string, dir: string | undefined, admin: 
       return { path, content: await readSkillText(file, skillFileLimit) };
     }),
     put: (name: string, content: string) => serial(async () => {
-      const snapshot = await edit(name, async (target, { builtin, user }) => {
-        if (!user.has(name) && builtin.has(name)) throw new SkillError(409, "Copy the built-in skill first");
+      const snapshot = await edit(name, async (target, { bundled, user }) => {
+        if (!user.has(name) && bundled.has(name)) throw new SkillError(409, "Copy the built-in skill first");
         inspectContent(name, content);
         await requireDirectory(target, true);
         const path = join(target, mainSkillFile);
@@ -329,8 +362,8 @@ export function openSkills(builtinRoot: string, dir: string | undefined, admin: 
       });
     }),
     copy: (name: string) => serial(async () => {
-      const snapshot = await edit(name, async (target, { builtin, user }, temp) => {
-        const skill = builtin.get(name);
+      const snapshot = await edit(name, async (target, { bundled, user }, temp) => {
+        const skill = bundled.get(name);
         if (!skill) throw missing();
         if (user.has(name)) throw new SkillError(409, "User skill already exists");
         if (!skill.meta) throw new SkillError(400, skill.error!);

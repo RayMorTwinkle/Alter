@@ -3,7 +3,12 @@ export type PluginField = {
   required: boolean; help: string; options?: string[]; default?: string | boolean;
 };
 export type PluginDescription = {
-  id: string; name: string; provides: { channels: string[]; capabilities: string[]; sources: string[] }; settings: PluginField[];
+  id: string; name: string; provides: { channels: string[]; capabilities: string[]; sources: string[]; skills: string[] }; settings: PluginField[];
+};
+export type NativePluginDescription = Omit<PluginDescription, "provides"> & {
+  provides: Omit<PluginDescription["provides"], "skills">;
+  /** Absolute directories in the plugin package, one per skill. Available during setup. */
+  skills?: readonly string[];
 };
 export type PluginCheck = { id: string; label: string; ok: boolean; detail?: string };
 export type PluginStatus = { state: "off" | "needs-config" | "connecting" | "ok" | "error"; detail?: string; checks?: PluginCheck[] };
@@ -14,7 +19,7 @@ export type CatalogItem = {
   id: string; name: string; description?: string;
   kind: "builtin" | "source" | "mcp" | "cli" | "http" | "community";
   placement: { type: "brain" } | { type: "node"; nodeId: string; nodeName: string };
-  registers: { mainTools: number; taskTools: number; sources: number; channels: number };
+  registers: { mainTools: number; taskTools: number; sources: number; channels: number; skills: number };
   enabled: boolean; state: "ok" | "needs-config" | "error" | "off" | "pending"; detail?: string;
 };
 export type CapabilityTool = {

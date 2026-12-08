@@ -15,6 +15,8 @@ Brain 从仓库 `skills/<name>/SKILL.md` 读取内置技能，可用 `ALTER_SKIL
 
 实例的 `skills/<name>/SKILL.md` 和同目录下的附件、脚本属于用户。内置目录随部署更新。用户技能会覆盖同名内置技能，删除覆盖即恢复内置。内置 `alter` 始终启用，实例目录中的同名技能会被忽略，管理接口拒绝创建、复制、编辑或停用它。配置 `config/user.yaml` 的 `skills.disabled` 保存停用名单。主会话每次渲染目录时刷新文件，`read_skill` 只提供启用且有效的技能。格式无效的目录仍可在管理接口查看，错误显示在 `error` 中。无效的用户覆盖会占用该名称，修复或删除后可重新使用。
 
+内置插件可在 `NativePluginDescription.skills` 声明包内各个 `skills/<name>` 目录的绝对路径，例如用 `fileURLToPath(new URL("../skills/browser-setup", import.meta.url))` 从插件源码定位。目录采用相同的 `SKILL.md` 格式，也可附带文件。插件启用时加载技能，即使连接尚未配置。插件技能只读，可复制到用户目录后编辑。用户技能优先于随部署提供的技能。内置目录优先于插件目录，插件之间按插件 ID 排序取第一个同名技能。`alter` 保留给内置目录。包发布时将 `skills` 纳入 `package.json` 的 `files`，Brain runtime 封包也收录各工作区包的 `skills/` 及仓库内置目录。
+
 写入前保留原目录副本，成功修改后将其存入 `skills/.history/<name>/<ISO 时间>-<by>/`。历史只保留最近 20 份，作者为 `user` 或 `alter`。首次建立目录时没有旧版本。管理实例的 `brain_bash` 在命令执行前暂存技能，结束后用文件名、mtime、大小及其他文件状态比较变化，只保存变更技能的旧版本。结果含 `changedSkills` 与按名称索引的 `skillErrors`。相对实例目录的已识别纯读命令直接执行。修改 `config/user.yaml` 的字面量写入和单条技能 heredoc、`mkdir -p`、`rm`、`rm -r` 走审批模型。技能历史和 `alter` 路径不开放写入，通用命令仍走已有用户审批流程。
 
 Brain 启动、发现文件变更或通过接口管理技能时，将启用且有效的技能与附件复制到实例的 `node-skills/`。通用实例会省略 `admin_files`。导出以整份目录生成，通过同目录下的 `current` 链接原子切换，挂载根目录保持稳定。同位置的云端节点只读挂载这个目录，pi 启动时显式加载当前导出。Mac 节点默认没有此挂载。技能管理接口见 [Web API](../architecture/web-api.md#技能)。

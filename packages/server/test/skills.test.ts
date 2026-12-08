@@ -2,7 +2,10 @@ import { request } from "node:http";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { context, type CatalogItem, type PluginView } from "@alter/core";
 import { afterEach, expect, it, vi } from "vitest";
+import { say } from "../../core/test/fixtures/gateway.ts";
+import { installedPlugins } from "../src/plugins.ts";
 import { cleanup, setup } from "./web-fixture.ts";
 
 const content = (name: string, body: string, admin = false) =>
@@ -35,6 +38,80 @@ async function error(res: Response, status: number, pattern?: RegExp) {
   expect(res.status).toBe(status);
   expect(await res.json()).toEqual({ error: pattern ? expect.stringMatching(pattern) : expect.any(String) });
 }
+
+it("updates the skill API, model prompt and node export when a native plugin is toggled", async () => {
+  const prompts: string[] = [];
+  const web = await setup(({ model, messages }, res) => {
+    if (model === "offline/main") prompts.push(messages.filter(m => m.role === "system" || m.role === "developer")
+      .map(m => m.content).join("\n"));
+    say(res, "ok");
+  }, false, undefined, Date.now, (app, dir) => installedPlugins(app, dir, { ALTER_BROWSER: "node" }));
+  await web.login();
+  const name = "browser-setup";
+  const path = "/api/skills/" + name;
+  const exported = join(web.dir, "node-skills", "current", name, "SKILL.md");
+  const request = (method: string, path: string, body?: object) => fetch(web.base + path, { method,
+    headers: { cookie: web.sessionCookie(), ...(body && { "Content-Type": "application/json" }) }, body: JSON.stringify(body) });
+  const plugin = (enabled: boolean) => request("PATCH", "/api/plugins/browser", { enabled });
+  const skills = async () => (await (await web.read("/api/skills")).json()).skills;
+  const catalog = async () => (await (await web.read("/api/catalog")).json() as CatalogItem[]);
+  const prompt = async () => {
+    const count = prompts.length;
+    const turn = await web.app.main.submit({ type: "input", content: "查看技能目录" }, context);
+    expect((await turn.wait(context)).status).toBe("done");
+    expect(prompts.length).toBeGreaterThan(count);
+    return prompts.at(-1);
+  };
+
+  const plugins: PluginView[] = await (await web.read("/api/plugins")).json();
+  expect(plugins).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: "browser", provides: { channels: [], capabilities: ["browser"], sources: [], skills: [name] } }),
+    expect.objectContaining({ id: "feishu", enabled: true, status: expect.objectContaining({ state: "needs-config" }) }),
+  ]));
+  expect(plugins.find(p => p.id === "feishu")?.provides.skills).toEqual(["feishu-setup"]);
+  expect((await catalog()).find(p => p.id === "feishu")?.registers.skills).toBe(1);
+  const bundled = { name, source: "builtin", pluginId: "browser", enabled: true, locked: false, overrides: false };
+  expect(await skills()).toEqual(expect.arrayContaining([
+    expect.objectContaining(bundled), expect.objectContaining({ name: "feishu-setup", source: "builtin", pluginId: "feishu" }),
+  ]));
+  expect(await (await web.read(path)).json()).toMatchObject({ ...bundled, content: expect.stringContaining("# 配置浏览器") });
+  expect(await prompt()).toContain("browser-setup — 让 Alter 能用浏览器。");
+  expect(await web.app.skills.read(name)).toContain("# 配置浏览器");
+  expect(await readFile(exported, "utf8")).toContain("# 配置浏览器");
+  await error(await request("PUT", path, { content: content(name, "User instructions") }), 409, /copy/i);
+  await error(await request("DELETE", path), 409);
+
+  const disabled = await plugin(false);
+  expect(disabled.status).toBe(200);
+  expect(await disabled.json()).toMatchObject({ enabled: false, provides: { skills: [name] } });
+  expect((await catalog()).find(p => p.id === "browser")?.registers.skills).toBe(0);
+  expect(await skills()).not.toContainEqual(expect.objectContaining({ name }));
+  await error(await web.read(path), 404);
+  expect(await prompt()).not.toContain(`${name} —`);
+  expect(await web.app.skills.read(name)).toBeUndefined();
+  await expect(readFile(exported)).rejects.toMatchObject({ code: "ENOENT" });
+
+  expect((await plugin(true)).status).toBe(200);
+  expect((await catalog()).find(p => p.id === "browser")?.registers.skills).toBe(1);
+  expect(await prompt()).toContain("browser-setup — 让 Alter 能用浏览器。");
+  const copied = await web.post(path + "/copy");
+  expect(copied.status).toBe(200);
+  expect(await copied.json()).toMatchObject({ name, source: "user", overrides: true });
+  const updated = await request("PUT", path, { content: content(name, "User instructions") });
+  expect(updated.status).toBe(200);
+  const override = await updated.json();
+  expect(override).toMatchObject({ name, source: "user", overrides: true });
+  expect(override).not.toHaveProperty("pluginId");
+  expect(await prompt()).toContain("browser-setup — Use browser-setup");
+  expect(await web.app.skills.read(name)).toBe("User instructions\n");
+
+  expect((await plugin(false)).status).toBe(200);
+  expect(await skills()).toContainEqual({ ...override, overrides: false });
+  expect(await prompt()).toContain("browser-setup — Use browser-setup");
+  expect((await plugin(true)).status).toBe(200);
+  expect((await request("DELETE", path)).status).toBe(204);
+  expect(await (await web.read(path)).json()).toMatchObject(bundled);
+});
 
 it("lists, reads, copies, toggles, updates, versions, restores and deletes skills through the web API", async () => {
   const { api, base, dir, sessionCookie } = await fixture();

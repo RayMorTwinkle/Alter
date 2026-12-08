@@ -1,6 +1,6 @@
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { get, type ServerResponse } from "node:http";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import {
@@ -655,7 +655,7 @@ it("persists an authenticated approval mode and reports approval counts", async 
   expect((await web.read("/api/approvals/stats")).status).toBe(401);
   await web.login();
   expect(await (await web.read("/api/settings")).json()).toEqual({ approvalModel: "on", compactAtTokens: 400_000,
-    workspaceRoot: join(homedir(), "AlterWorkspace"), heartbeat: { enabled: true, start: "08:00", end: "23:00", intervalHours: null, frequency: null },
+    workspaceRoot: join(web.dir, "workspace"), heartbeat: { enabled: true, start: "08:00", end: "23:00", intervalHours: null, frequency: null },
     config: { systemPath: "config/system.yaml", userPath: "config/user.yaml" }, configError: null });
   const patch = (value: unknown) => fetch(web.base + "/api/settings", { method: "PATCH",
     headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: JSON.stringify(value) });

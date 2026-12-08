@@ -3,7 +3,7 @@ import { defineTool, taskWorkingDirectory, type AlterApp, type PluginView } from
 
 function pluginView(v: AdapterView): PluginView {
   return { id: v.capabilityId, name: v.name, enabled: v.enabled, status: v.status, settings: [], values: {},
-    provides: { channels: [], capabilities: v.tools.map(t => v.capabilityId + "_" + t.name), sources: [] } };
+    provides: { channels: [], capabilities: v.tools.map(t => v.capabilityId + "_" + t.name), sources: [], skills: [] } };
 }
 
 export function openAdapters(app: AlterApp, dir: string, secrets: ReturnType<typeof openSecrets>) {

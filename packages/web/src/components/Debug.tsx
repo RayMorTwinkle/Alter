@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { ArrowClockwise } from "@phosphor-icons/react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../api.ts";
 import { clock, compactNumber, pretty } from "../format.ts";
 import { useT } from "../i18n.tsx";
+import { Empty } from "./Ui.tsx";
 import type { DebugInterval, DebugOutputPart, DebugSchedule, DebugTrace, DebugTraceSummary } from "../types.ts";
 import { Sheet } from "./Sheets.tsx";
 
@@ -127,7 +129,7 @@ function TraceRow({ row, open, onToggle }: { row: DebugTraceSummary; open: boole
   );
 }
 
-function Traces() {
+function Traces({ head }: { head?: ReactNode }) {
   const t = useT().debug;
   const [conversation, setConversation] = useState<"main" | "task">("main");
   const [trigger, setTrigger] = useState("");
@@ -147,6 +149,8 @@ function Traces() {
   return (
     <>
       <div className="dbg-filters">
+        {head}
+        <span className="dbg-gap" />
         <div className="seg" role="tablist">
           {(["main", "task"] as const).map(c => (
             <button key={c} role="tab" aria-selected={conversation === c} className={conversation === c ? "active" : ""} onClick={() => setConversation(c)}>{t.conversations[c]}</button>
@@ -156,14 +160,14 @@ function Traces() {
           <option value="">{t.allTriggers}</option>
           {triggers.map(id => <option key={id} value={id}>{t.triggers[id]}</option>)}
         </select>
-        <button className="btn quiet" onClick={() => void load()}>{t.refresh}</button>
+        <button className="icon-btn" title={t.refresh} aria-label={t.refresh} onClick={() => void load()}><ArrowClockwise /></button>
       </div>
       {error && <p className="form-error">{error}</p>}
-      {rows.length === 0 && !error && <p className="settings-hint">{t.empty}</p>}
+      {rows.length === 0 && !error && <Empty title={t.empty} />}
       <ul className="dbg-list">
         {rows.map(row => <TraceRow key={row.id} row={row} open={open === row.id} onToggle={() => setOpen(open === row.id ? null : row.id)} />)}
       </ul>
-      {cursor && <button className="btn quiet" onClick={() => void load(cursor)}>{t.more}</button>}
+      {cursor && <button className="text-btn more" onClick={() => void load(cursor)}>{t.more}</button>}
     </>
   );
 }
@@ -250,16 +254,14 @@ function Schedule() {
 export function DebugPanel() {
   const t = useT().debug;
   const [view, setView] = useState<"traces" | "schedule">("traces");
-  return (
-    <>
-      <div className="seg" role="tablist">
-        {(["traces", "schedule"] as const).map(v => (
-          <button key={v} role="tab" aria-selected={view === v} className={view === v ? "active" : ""} onClick={() => setView(v)}>{t.views[v]}</button>
-        ))}
-      </div>
-      {view === "traces" ? <Traces /> : <Schedule />}
-    </>
+  const tabs = (
+    <div className="seg" role="tablist">
+      {(["traces", "schedule"] as const).map(v => (
+        <button key={v} role="tab" aria-selected={view === v} className={view === v ? "active" : ""} onClick={() => setView(v)}>{t.views[v]}</button>
+      ))}
+    </div>
   );
+  return view === "traces" ? <Traces head={tabs} /> : <>{<div className="dbg-filters">{tabs}</div>}<Schedule /></>;
 }
 
 export function DebugSheet({ onClose }: { onClose: () => void }) {

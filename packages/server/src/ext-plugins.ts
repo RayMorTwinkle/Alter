@@ -75,7 +75,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     const { id } = m;
     const missing = m.secrets.some(s => !secrets.get(secretKey(id, s.name)));
     return { id: capability(id), name: m.displayName, enabled: status === "enabled",
-      provides: { channels: [], capabilities: m.tools.map(t => capability(id) + "_" + t.name), sources: m.sources.map(s => s.name) },
+      provides: { channels: [], capabilities: m.tools.map(t => capability(id) + "_" + t.name), sources: m.sources.map(s => s.name), skills: [] },
       settings: m.secrets.map(s => ({ key: s.name, label: s.name, type: "secret", required: true, help: s.purpose })),
       values: Object.fromEntries(m.secrets.map(s => [s.name, { set: !!secrets.get(secretKey(id, s.name)) }])),
       status: { state: status === "enabled" ? missing ? "needs-config" : "ok" : status === "disabled" ? "off" : "error", detail: status } };

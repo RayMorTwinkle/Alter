@@ -142,7 +142,8 @@ function PluginRow({ plugin, kind, catalog, toolCount, onChanged, onOpen, extra,
   const k = all.capabilities;
   // On the plugins tab a row lists everything the plugin provides; elsewhere only what that tab is about.
   const summary = kind ? registered(catalog, s, kind) || s.registers[kind]
-    : kinds.map(x => x === "capabilities" ? s.counts.tools(toolCount || plugin.provides.capabilities.length) : k.tabs[tabOf[x]]).join(" · ") || k.engine;
+    : [...kinds.map(x => x === "capabilities" ? s.counts.tools(toolCount || plugin.provides.capabilities.length) : k.tabs[tabOf[x]]),
+      ...(plugin.provides.skills?.length ? [k.skillCount(plugin.provides.skills.length)] : [])].join(" · ") || k.engine;
   async function toggle(on: boolean) {
     setBusy(true);
     try { onChanged(await api.updatePlugin(plugin.id, { enabled: on })); } catch { /* the switch snaps back */ }
@@ -580,6 +581,9 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers 
                   {kind === "capabilities" ? s.counts.tools(toolsOf(opened.id).length || opened.provides.capabilities.length) : k.tabs[tabOf[kind]]} →
                 </button>
               ))}
+              {!!opened.provides.skills?.length && (
+                <button className="chip-btn" onClick={() => { setOpen(null); setTab("skills"); }}>{k.skillCount(opened.provides.skills.length)} →</button>
+              )}
             </div>
           </Section>
           {(opened.settings.length > 0 || opened.id === "feishu" || (opened.status.checks?.length ?? 0) > 0) && (

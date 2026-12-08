@@ -1,4 +1,5 @@
-import { PluginConfigError, reply, startSurface, type PluginWebExtensions, type AlterApp, type AlterPlugin, type AlterSurface, type CapabilityTool, type PluginDescription, type PluginStatus, type PluginView } from "@alter/core";
+import { basename } from "node:path";
+import { PluginConfigError, reply, startSurface, type PluginWebExtensions, type AlterApp, type AlterPlugin, type AlterSurface, type CapabilityTool, type NativePluginDescription, type PluginStatus, type PluginView } from "@alter/core";
 import { openSecrets } from "./secrets.ts";
 import { HttpError } from "./static.ts";
 import { pluginTools } from "./tools.ts";
@@ -7,14 +8,14 @@ type Instance = PluginWebExtensions & {
   plugin: AlterPlugin; surface?: AlterSurface;
   status(probe: boolean): PluginStatus | Promise<PluginStatus>;
 };
-export type PluginDefinition = { description: PluginDescription; enabled?: boolean; disabled?: boolean;
+export type PluginDefinition = { description: NativePluginDescription; enabled?: boolean; disabled?: boolean;
   /** Settings and setup endpoints may be used before the connection is configured. */
   setupWeb?(view: () => PluginView): PluginWebExtensions;
   /** Construct tool declarations without starting the plugin or using account credentials. */
   declareTools?(): Pick<AlterPlugin, "capability" | "tools">;
   open(env: NodeJS.ProcessEnv, changed: () => void): Instance };
 
-function pluginChanges({ id, settings }: PluginDescription, input: Record<string, unknown>) {
+function pluginChanges({ id, settings }: NativePluginDescription, input: Record<string, unknown>) {
   if (!Object.keys(input).length || Object.keys(input).some(key => key !== "enabled" && key !== "settings") ||
       ("enabled" in input && typeof input.enabled !== "boolean")) throw new HttpError(400, "Invalid plugin patch");
   const changes: Record<string, boolean | string | null> = {};
@@ -42,7 +43,8 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
   let closed = false;
 
   function manage({ description, enabled = true, disabled = false, open, setupWeb, declareTools }: PluginDefinition) {
-    const { id, settings } = description;
+    const { id, settings, skills } = description;
+    const skillNames = [...new Set(skills?.map(folder => basename(folder)))];
     let status: PluginStatus = { state: "connecting" };
     let current: Instance | undefined;
     let toolDetails: CapabilityTool[] | undefined;
@@ -72,7 +74,8 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
         const v = value(field);
         return [field.key, field.type === "secret" ? { set: !!v } : v ?? null];
       }));
-      return { ...description, enabled: isEnabled(), values, status };
+      return { id, name: description.name, settings, provides: { ...description.provides, skills: skillNames },
+        enabled: isEnabled(), values, status };
     }
     function tools(): CapabilityTool[] {
       if (!toolDetails && declareTools) {
@@ -95,8 +98,10 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
       stop = undefined;
     }
     async function reload(backgroundCheck = false) {
-      let stage = "停止旧连接";
+      let stage = "注册技能";
       try {
+        if (skills?.length) await app.skills.setPluginSkills(id, isEnabled() ? skills : undefined);
+        stage = "停止旧连接";
         await unload();
         if (!isEnabled()) {
           if (backgroundCheck) await app.replacePlugin(id);
@@ -174,7 +179,11 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
       }
     }
     const setup = setupWeb?.(view);
-    return { view, tools, web: () => [activeWeb, setup].filter(web => web !== undefined), get current() { return current; }, close: () => ordered(unload), start: () => ordered(() => reload(true)),
+    return { view, tools, web: () => [activeWeb, setup].filter(web => web !== undefined), get current() { return current; },
+      close: () => ordered(async () => {
+        try { await unload(); }
+        finally { if (skills?.length) await app.skills.setPluginSkills(id); }
+      }), start: () => ordered(() => reload(true)),
       check: () => ordered(async () => { if (current) await refresh(true); else await reload(); return view(); }),
       patch(input: Record<string, unknown>) {
         if (disabled && input.enabled === true) throw new HttpError(403, "插件已在服务配置中关闭");

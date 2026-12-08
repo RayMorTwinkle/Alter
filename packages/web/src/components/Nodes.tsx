@@ -97,7 +97,7 @@ function HarnessList({ node }: { node: Node }) {
           <ItemIcon icon={TerminalWindow} state={h.available ? "on" : "off"} />
           <span className="list-main">
             <span className="list-title"><b>{t.harnessNames[h.id] ?? h.id}</b>{h.version && <small>{h.version}</small>}</span>
-            <span className="list-meta">{h.available ? (h.model ? `${t.model} ${modelName(h.model)}` : t.ready) : h.reason ?? t.needsSetup}</span>
+            {(!h.available || h.model) && <span className="list-meta">{h.available ? `${t.model} ${modelName(h.model!)}` : h.reason ?? t.needsSetup}</span>}
           </span>
           <span className="list-trail"><span className={`tag${h.available ? "" : " muted"}`}>{h.available ? t.ready : t.needsSetup}</span></span>
         </li>
