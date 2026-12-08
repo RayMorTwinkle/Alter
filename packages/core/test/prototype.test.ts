@@ -1010,7 +1010,7 @@ it("dispatches to explicit pi, reuses recent pi history, and falls back to pi on
   ]);
   const select = (node: string) => app.main.commit(tx => app.nodes.selectRunner(tx, { node }), context);
   expect(await select(mixed.id)).toMatchObject({ runner: { harness: "pi" } });
-  expect(await select(blocked.id)).toMatchObject({ runner: { harness: "codex" } });
+  expect(await select(blocked.id)).toMatchObject({ runner: { harness: "codex", picked: "auto" } });
   await input(app, "explicit");
   await input(app, "no harness");
   await input(app, "pi only");
@@ -1029,6 +1029,54 @@ it("dispatches to explicit pi, reuses recent pi history, and falls back to pi on
   await app.nodes.receive(mixed.id, mixed.peer, { type: "task.end", taskId, status: "failed", at: 1, seq: 1,
     report: { summary, refs: [] }, reportSource: "failure" });
   expect(await ledger(app)).toContainEqual(expect.objectContaining({ taskId, summary }));
+});
+
+it("ranks only explicit harness history and records an inherited harness as explicit", async () => {
+  let resumeId: string;
+  const app = await open((text, last) => {
+    if (last.role !== "user") return say("done");
+    if (text.startsWith("legacy ")) return call("dispatch_task", { brief: text, runner: { harness: "claude-code" } });
+    if (text.startsWith("dsh ")) return call("dispatch_task", { brief: text, runner: { harness: "dsh" } });
+    if (text === "codex") return call("dispatch_task", { brief: text, runner: { harness: "codex" } });
+    if (text.startsWith("auto ")) return call("dispatch_task", { brief: text, runner: {} });
+    if (text === "resume") return call("dispatch_task", { brief: text, continue_from: resumeId });
+    return say("done");
+  });
+  const node = (await app.nodes.create("test computer"))!;
+  const frames: HubMessage[] = [];
+  const peer = { open: () => true, send: (frame: HubMessage) => { frames.push(frame); }, close() {} };
+  await app.nodes.hello(node.id, peer, { type: "hello", protocol: protocolVersion, nodeId: node.id, nodeVersion: "24",
+    name: "test computer", platform: "darwin", roots: ["/work"], tasks: [], harnesses: [
+      { id: "claude-code", available: true }, { id: "codex", available: true },
+      { id: "pi", available: true }, { id: "dsh", available: true },
+    ] });
+  const runs = async () => Object.values((await app.harness.snapshot(Tasks, app.main.id, context))!.byId);
+  for (const n of [1, 2, 3]) await input(app, "legacy " + n);
+  expect((await runs()).map(task => task.runner)).toMatchObject(
+    Array.from({ length: 3 }, () => ({ harness: "claude-code", picked: "explicit" })));
+  await app.main.commit(async tx => {
+    for (const task of Object.values((await tx.doc(Tasks, app.main.id)).byId)) delete task.runner!.picked;
+  }, context);
+
+  for (const n of [1, 2, 3]) await input(app, "auto " + n);
+  expect((await runs()).filter(task => task.brief.startsWith("auto ")).map(task => task.runner)).toMatchObject(
+    Array.from({ length: 3 }, () => ({ harness: "pi", picked: "auto" })));
+  await input(app, "dsh 1");
+  await input(app, "dsh 2");
+  await input(app, "codex");
+  await input(app, "auto preferred");
+  expect((await runs()).find(task => task.brief === "auto preferred")?.runner).toMatchObject({ harness: "dsh", picked: "auto" });
+
+  const start = frames.find(frame => frame.type === "task.start" && frame.brief === "auto preferred");
+  expect(start).toMatchObject({ type: "task.start", harness: "dsh" });
+  if (start?.type !== "task.start") throw new Error("Expected node task to start");
+  resumeId = start.taskId;
+  await app.nodes.receive(node.id, peer, { type: "task.end", taskId: resumeId, at: app.now(), seq: 1,
+    status: "completed", report: { summary: "done", refs: [] }, reportSource: "finish", nativeSessionId: "native-session" });
+  await app.main.waitForIdle(context);
+  await input(app, "resume");
+  expect((await runs()).find(task => task.continuedFrom === resumeId)?.runner).toMatchObject({ harness: "dsh", picked: "explicit" });
+  expect(frames).toContainEqual(expect.objectContaining({ type: "task.start", harness: "dsh", resume: "native-session" }));
 });
 
 it.each(["send", "delete", "run"])("requires user approval for a restricted task's remote_%s", async action => {

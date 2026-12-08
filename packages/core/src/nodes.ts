@@ -89,7 +89,7 @@ export class NodeHub {
     const byNode = usage(tasks, runner => runner.node);
     return nodes.toSorted((a, b) => compareUse(byNode.get(a.id), byNode.get(b.id)) || a.name.localeCompare(b.name, "zh-CN"))[0];
   }
-  async selectRunner(tx: Tx, requested: Partial<NodeRunner>): Promise<{ runner: NodeRunner } | { error: string }> {
+  async selectRunner(tx: Tx, requested: Partial<Pick<NodeRunner, "node" | "harness" | "session">>): Promise<{ runner: NodeRunner } | { error: string }> {
     const nodes = await this.list(tx);
     const history = await this.recentTasks(tx);
     const eligible = (node: typeof nodes[number]) => node.harnesses.some(h => h.state === "ready" && (!requested.harness || h.id === requested.harness));
@@ -125,7 +125,7 @@ export class NodeHub {
         reason = "按最常用离线电脑选择";
       }
     }
-    const byHarness = usage(history, runner => runner.node === node.id ? runner.harness : undefined);
+    const byHarness = usage(history, runner => runner.node === node.id && runner.picked === "explicit" ? runner.harness : undefined);
     const harness = requested.harness ?? harnessOrder
       .filter(id => node.harnesses.some(h => h.id === id && h.state === "ready"))
       .sort((a, b) => compareUse(byHarness.get(a), byHarness.get(b)))[0];
@@ -133,7 +133,8 @@ export class NodeHub {
     const awaitingInventory = !node.online && node.lastSeen === null && !!requested.node && !!requested.harness;
     if (!harness || (!eligible(node) && !awaitingInventory)) return { error: needsSetup([node]) ??
       node.name + " 没有可用的" + (requested.harness ? " " + requested.harness : "编程代理") };
-    return { runner: { node: node.id, harness, reason, ...(requested.session && { session: requested.session }) } };
+    return { runner: { node: node.id, harness, reason, picked: requested.harness ? "explicit" : "auto",
+      ...(requested.session && { session: requested.session }) } };
   }
   async selectBrowser(tx: Tx, target?: string) {
     const nodes = await this.list(tx);
