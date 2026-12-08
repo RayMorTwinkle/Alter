@@ -40,7 +40,7 @@ pnpm dev:desktop --server http://127.0.0.1:4390
 
 命令构建并打开开发版 App。默认连接项目的现有网关，也可指定自己已经运行的网关。第一次在窗口登录即可。开发配对、会话和默认工作目录按网关保存在 `data/desktop-dev/`。关闭窗口或在终端按 `Ctrl+C` 会一起停止该 App 的节点和本机 Brain。
 
-`--test-account` 在本机启动独立的测试 Brain，生成一次性 8 位密码并自动打开已登录的窗口。测试数据保存在 `data/desktop-dev/local-test/`。默认使用模拟模型。可在该目录创建 `model.env`，设置 `ALTER_LLM_BASE_URL`、`ALTER_LLM_API_KEY`、`ALTER_MAIN_MODEL` 和 `ALTER_TASK_MODEL` 来测试自己的模型服务。关闭窗口会一并停止测试 Brain。
+`--test-account` 在本机启动独立的测试 Brain，生成一次性 8 位密码并自动打开已登录的窗口。测试数据保存在 `data/desktop-dev/local-test/`。默认使用模拟模型。可在该目录创建 `model.env`，设置 `ALTER_LLM_BASE_URL`、`ALTER_LLM_API_KEY`、`ALTER_MAIN_MODEL` 和 `ALTER_TASK_MODEL` 来测试自己的模型服务。内置 pi 也使用 `ALTER_TASK_MODEL` 提供的模型列表。关闭窗口会一并停止测试 Brain。
 
 App 通过网关处理登录、配对和中转。新账号启用本机 Brain 时，所连网关需提供 Windows 运行包。本命令加载所连网关提供的网页，适合测试 Windows App、本机节点和桌面桥接。
 

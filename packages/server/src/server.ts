@@ -25,6 +25,7 @@ import { trustedGateway } from "./gateway-trust.ts";
 import { HttpError, requestPath, serveStatic } from "./static.ts";
 import { historyPage, historyWindow, webSnapshot } from "./history.ts";
 import { createSessionsApi } from "./sessions.ts";
+import { piModelPath, proxyLocalPiModel, type LocalPiModel } from "./local-pi-model.ts";
 
 // Cookies ignore ports, so instances sharing a host (production and a smoke run) need their own name.
 const legacyCookie = "alter_session";
@@ -48,7 +49,7 @@ export type { Agenda } from "./legacy-plugin-options.ts";
 
 type WebOptions = LegacyPluginOptions & {
   password: string; dataDir: string; dist?: string; plugins?: WebPluginManager;
-  service?: ServiceOptions;
+  service?: ServiceOptions; localPiModel?: LocalPiModel;
 };
 
 export async function createWebServer(app: AlterApp, options: WebOptions) {
@@ -156,6 +157,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     const trusted = trustedGateway(req);
     if (gatewayMode && !trusted) throw new HttpError(401, "Gateway authentication required");
     if (gatewayMode && (path === "/api/login" || path === "/api/logout")) throw new HttpError(404, "Unknown endpoint");
+    if (options.localPiModel && path.startsWith(piModelPath + "/")) return proxyLocalPiModel(app, options.localPiModel, req, res, path);
     if (path !== "/api" && !path.startsWith("/api/")) {
       if (method !== "GET" && method !== "HEAD") throw new HttpError(405, "Method not allowed");
       return serveStatic(options.dist ?? defaultDist, path === "/app" ? "/index.html" : path, res);

@@ -33,7 +33,8 @@ async function start() {
   const host = process.env.ALTER_WEB_HOST || "127.0.0.1";
   const port = Number(process.env.ALTER_WEB_PORT || 4317);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid ALTER_WEB_PORT");
-  const config = gatewayConfig(process.env, { allowUnqualifiedModels: parentOwned && !managed });
+  const localTest = parentOwned && !managed && host === "127.0.0.1";
+  const config = gatewayConfig(process.env, { allowUnqualifiedModels: localTest });
   const { models, mainModel, taskModel, thinking } = await createGatewayModels(config);
   await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
   const app = await openAlter(
@@ -42,7 +43,7 @@ async function start() {
   );
   try {
     const plugins = installedPlugins(app, config.dataDir);
-    const web = await createWebServer(app, { password, dataDir: config.dataDir, plugins });
+    const web = await createWebServer(app, { password, dataDir: config.dataDir, plugins, localPiModel: localTest ? config : undefined });
     let shutdown!: () => void;
     const stopped = new Promise<void>(resolve => { shutdown = resolve; });
     process.on("SIGINT", shutdown);

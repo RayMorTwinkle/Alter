@@ -20,7 +20,7 @@ async function setup(onTestFinished: (fn: () => Promise<void>) => void) {
   const f = workspace();
   const root = directory(f.root);
   const win = process.platform === "win32";
-  const executable = path.join(f.bin, win ? "pi.cmd" : "pi");
+  const executable = path.join(f.bin, win ? "pi.CMD" : "pi");
   const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
   writeFileSync(executable, win ? '@echo off\r\n"' + process.execPath + '" "' + script + '" %*\r\n'
     : "#!/bin/sh\nexec " + quote(process.execPath) + " " + quote(script) + ' "$@"\n', { mode: 0o700 });

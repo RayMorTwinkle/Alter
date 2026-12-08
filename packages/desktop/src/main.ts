@@ -185,6 +185,7 @@ async function signInForLocalTest(password: string) {
     rmSync(path.join(dir, "desktop-roots.json"), { force: true });
   }
   await startNode(helper(), loadOptions(dir));
+  ensurePi();
 }
 
 // Bridge calls are honoured only from the configured server's pages.
