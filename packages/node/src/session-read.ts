@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import path from "node:path";
-import type { SessionsRead, SessionsReadResult } from "@alter/node-protocol";
+import { harnessState, type SessionsRead, type SessionsReadResult } from "@alter/node-protocol";
 import { acpArgs, initializeAcp, permissionEnv } from "./adapters/acp.ts";
 import { opencodeExport } from "./adapters/opencode-history.ts";
 import { sessionDirectory } from "./adapters/pi.ts";
@@ -113,7 +113,7 @@ export async function readSession(dir: string, harnesses: Detected[], request: S
   let rpc: ReturnType<typeof stdioRpc> | undefined;
   async function read() {
     signal.throwIfAborted();
-    const agent = harnesses.find(h => h.id === harness && h.available && h.sessions);
+    const agent = harnesses.find(h => h.id === harness && harnessState(h) !== "missing" && h.sessions);
     if (!agent?.executable) throw new Error("代理不可用或不支持读取会话");
     if (typeof sessionId !== "string" || !sessionId || sessionId.length > 256 || /[\x00-\x1f]/.test(sessionId)) throw new Error("无效的会话 ID");
     if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw new Error("limit 需要非负整数");

@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -258,17 +259,25 @@ test("silent hub triggers reconnect and rejection terminates without leaking the
 test("CLI run advertises detected shims, reports live status and drains on shutdown", async () => {
   const f = workspace(), cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
   const env = { ...process.env, HOME: f.base, USERPROFILE: f.base, APPDATA: f.base,
-    PATH: f.bin + path.delimiter + path.dirname(process.execPath), TEST_LOGIN_PATH: f.bin + ":/usr/bin:/bin" };
+    PATH: f.bin + path.delimiter + path.dirname(process.execPath), TEST_LOGIN_PATH: f.bin + ":/usr/bin:/bin",
+    ANTHROPIC_API_KEY: "fake", OPENAI_API_KEY: "fake" };
   if (process.platform === "darwin") {
     const shell = path.join(f.base, "login-shell");
     writeFileSync(shell, "#!/bin/sh\nprintf 'startup noise\\n\\0%s\\0' \"$TEST_LOGIN_PATH\"\n",
       { mode: 0o700 });
     Object.assign(env, { SHELL: shell, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" });
   }
-  const hub = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-  await once(hub, "listening");
+  const server = createServer((req, res) => {
+    if (req.url !== "/gateway/llm/v1/models" || req.method !== "GET" || req.headers.authorization !== "Bearer user.fake-secret") {
+      res.writeHead(404).end(); return;
+    }
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ id: "test/pi" }] }));
+  });
+  const hub = new WebSocketServer({ server });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
   const dir = configDir(process.platform, f.base, f.base);
-  pair(dir, "http://127.0.0.1:" + (hub.address() as AddressInfo).port, "user.fake-secret", "CLI", [f.root]);
+  pair(dir, "http://127.0.0.1:" + (server.address() as AddressInfo).port, "user.fake-secret", "CLI", [f.root]);
   const tools = path.join(dir, "tools", "bin"), win = process.platform === "win32";
   mkdirSync(tools, { recursive: true });
   writeFileSync(path.join(tools, win ? "pi.cmd" : "pi"), win ? "@echo 1.8.0\r\n" : "#!/bin/sh\necho 1.8.0\n", { mode: 0o700 });
@@ -284,9 +293,9 @@ test("CLI run advertises detected shims, reports live status and drains on shutd
   const exited = once(child, "exit");
   try {
     await until(() => wire.find(m => m.type === "task.event" && m.text === "等待"));
-    expect(wire[0]).toMatchObject({ type: "hello", harnesses: [{ available: true, version: "1.2.3" },
+    expect(wire[0]).toMatchObject({ type: "hello", harnesses: [{ state: "ready", available: true, version: "1.2.3" },
       { available: true, version: "1.2.3" }, { available: true, sessions: true, version: "1.2.3" }, { available: true, sessions: true, version: "1.2.3" },
-      { id: "pi", available: true, sessions: true, version: "1.8.0" }] });
+      { id: "pi", state: "ready", available: true, sessions: true, version: "1.8.0", models: ["test/pi"] }] });
     expect(JSON.parse(execFileSync(process.execPath, [cli, "status"], { env, encoding: "utf8" })).state).toBe("在线");
     // Windows child.kill is a hard termination. A hub rejection exercises the CLI shutdown path.
     if (process.platform === "win32") {
@@ -300,7 +309,9 @@ test("CLI run advertises detected shims, reports live status and drains on shutd
       await exited;
     }
     for (const s of hub.clients) s.terminate();
-    await new Promise<void>(resolve => hub.close(() => resolve())); rmSync(f.base, { recursive: true, force: true });
+    await new Promise<void>(resolve => hub.close(() => resolve()));
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(f.base, { recursive: true, force: true });
   }
 });
 

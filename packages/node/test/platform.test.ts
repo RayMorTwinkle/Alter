@@ -85,20 +85,24 @@ test("realpath rejects symlinks and junctions that escape the root", () => {
 test("probes only the supplied executables, including .cmd shims on Windows", async () => {
   const f = fixture();
   if (process.platform === "win32") writeFileSync(path.join(f.bin, "claude.ps1"), "exit 1");
-  const detected = await detectHarnesses({ PATH: f.bin, PATHEXT: ".PS1;.CMD;.EXE" });
+  const detected = await detectHarnesses({ HOME: f.base, PATH: f.bin, PATHEXT: ".PS1;.CMD;.EXE",
+    ANTHROPIC_API_KEY: "fake", OPENAI_API_KEY: "fake" });
   expect(detected).toMatchObject([{ id: "claude-code", available: true, version: "1.2.3" },
     { id: "codex", available: true, version: "1.2.3" }, { id: "opencode", available: true, sessions: true, version: "1.2.3" },
     { id: "dsh", available: true, sessions: true, version: "1.2.3" }, { id: "pi", available: false }]);
-  expect((await detectHarnesses({ PATH: "" }, undefined, {}, async () => [])).every(h => !h.available && h.detail)).toBe(true);
+  expect((await detectHarnesses({ HOME: f.base, PATH: "" }, undefined, {}, { desktop: async () => [] }))
+    .every(h => h.state === "missing" && !h.available && h.detail)).toBe(true);
 });
 
 test("falls back to a desktop app's bundled CLI and honours a configured path", async () => {
-  const f = fixture(), dsh = (await detectHarnesses({ PATH: f.bin, PATHEXT: ".CMD" })).find(h => h.id === "dsh")!.executable!;
+  const f = fixture();
+  const dsh = f.harnesses.find(h => h.id === "dsh")!.executable!;
   const offPath = async (id: string) => id === "dsh" ? [path.join(f.root, "missing"), dsh] : [];
-  const found = await detectHarnesses({ PATH: "" }, undefined, {}, offPath);
+  const found = await detectHarnesses({ HOME: f.base, PATH: "" }, undefined, {}, { desktop: offPath });
   expect(found.find(h => h.id === "dsh")).toMatchObject({ available: true, executable: dsh });
   expect(found.find(h => h.id === "codex")?.available).toBe(false);
-  const configured = await detectHarnesses({ PATH: "" }, undefined, { codex: dsh, opencode: path.join(f.root, "nope") }, async () => []);
+  const configured = await detectHarnesses({ HOME: f.base, PATH: "", OPENAI_API_KEY: "fake" }, undefined,
+    { codex: dsh, opencode: path.join(f.root, "nope") }, { desktop: async () => [] });
   expect(configured.find(h => h.id === "codex")).toMatchObject({ available: true, executable: dsh });
   expect(configured.find(h => h.id === "opencode")?.detail).toContain("不存在");
 });

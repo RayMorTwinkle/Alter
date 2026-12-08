@@ -48,7 +48,7 @@ it("removes only the lease tool and lease instruction when leasing is disabled",
   const dispatchTools = dispatch.tools.map(tool => tool.name);
   expect(dispatchTools).toEqual(["schedule_create", "schedule_list", "schedule_set", "stay_silent", "digest_source", "read_skill",
     "view_image", "send_file", "feedback_answer", "watch", "watch_list", "watch_cancel",
-    "dispatch_task", "node_sessions", "task_status", "task_message", "task_stop",
+    "dispatch_task", "node_sessions", "node_status", "task_status", "task_message", "task_stop",
     "memory_read", "memory_search", "memory_write", "memory_delete"]);
   expect(leaseTools).toContain("enable_tool");
   expect(leaseTools.filter(name => name !== "enable_tool")).toEqual(dispatchTools);

@@ -2,7 +2,7 @@ import { NodeAdapters, NodeRpcError } from "./node-adapters.ts";
 import { NodeBrowser } from "./node-browser.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { isTranscriptItem, parseNodeToken, protocolVersion, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, type BrowserOperation, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
+import { harnessState, isTranscriptItem, parseNodeToken, protocolVersion, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, type BrowserOperation, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { harnessOrder, harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
 import { context, conversationDoc, defineTask, defineTool, reply, type Conversation, type JsonObject, type Tx } from "./runtime.ts";
@@ -70,7 +70,11 @@ export class NodeHub {
       const online = !!this.peers.get(node.id)?.open();
       const adapters = this.adapters.list(node.id);
       const capabilities = online ? this.advertised.get(node.id) : undefined;
-      return { ...node, online, roots: [...node.roots], harnesses: node.harnesses.map(h => ({ ...h })),
+      const harnesses = node.harnesses.map(h => {
+        const state = harnessState(h);
+        return { ...h, state, available: state === "ready", ...(h.models && { models: [...h.models] }) };
+      });
+      return { ...node, online, roots: [...node.roots], harnesses,
         ...(capabilities?.length && { capabilities: [...capabilities] }),
         ...(online && adapters.length ? { adapters } : {}) };
     });
@@ -88,7 +92,13 @@ export class NodeHub {
   async selectRunner(tx: Tx, requested: Partial<NodeRunner>): Promise<{ runner: NodeRunner } | { error: string }> {
     const nodes = await this.list(tx);
     const history = await this.recentTasks(tx);
-    const eligible = (node: typeof nodes[number]) => node.harnesses.some(h => h.available && (!requested.harness || h.id === requested.harness));
+    const eligible = (node: typeof nodes[number]) => node.harnesses.some(h => h.state === "ready" && (!requested.harness || h.id === requested.harness));
+    const needsSetup = (candidates: typeof nodes) => {
+      for (const candidate of candidates) {
+        const h = candidate.harnesses.find(h => h.id === requested.harness && h.state === "needs_setup");
+        if (h) return candidate.name + " 的 " + h.id + " 需要配置：" + (h.reason ?? h.detail ?? "请先完成登录和模型配置");
+      }
+    };
     let node, reason;
     if (requested.node) {
       node = nodes.find(n => n.id === requested.node) ?? nodes.find(n => n.name === requested.node);
@@ -99,25 +109,30 @@ export class NodeHub {
       const online = computers.filter(n => n.online);
       node = this.mostUsed(online.filter(eligible), history);
       reason = "按最常用在线电脑选择";
-      if (!node && online.length) return { error: requested.harness
-        ? "没有在线的电脑提供 " + requested.harness : "没有在线的电脑提供可用的编程代理" };
+      if (!node && online.length) return { error: needsSetup(online) ?? (requested.harness
+        ? "没有在线的电脑提供 " + requested.harness : "没有在线的电脑提供可用的编程代理") };
       if (!node) {
         node = this.mostUsed(nodes.filter(n => n.cloud && n.online && eligible(n)), history);
         reason = "落到云端节点（你的电脑都不在线）";
       }
       if (!node) {
-        node = this.mostUsed(computers, history);
-        if (!node) return { error: nodes.some(n => n.cloud && n.online)
+        const cloud = nodes.filter(n => n.cloud && n.online);
+        node = this.mostUsed(computers.filter(eligible), history);
+        if (!node) return { error: needsSetup([...cloud, ...computers]) ?? (cloud.length
           ? "在线云端节点没有可用的" + (requested.harness ? " " + requested.harness : "编程代理")
-          : "还没有连接任何电脑，无法派到电脑上；可以不带 runner 在 Alter 里做" };
+          : computers.length ? "没有电脑提供可用的" + (requested.harness ? " " + requested.harness : "编程代理")
+          : "还没有连接任何电脑，无法派到电脑上；可以不带 runner 在 Alter 里做") };
         reason = "按最常用离线电脑选择";
       }
     }
     const byHarness = usage(history, runner => runner.node === node.id ? runner.harness : undefined);
     const harness = requested.harness ?? harnessOrder
-      .filter(id => node.harnesses.some(h => h.id === id && h.available))
-      .sort((a, b) => compareUse(byHarness.get(a), byHarness.get(b)))[0] ?? (!node.online ? "pi" : undefined);
-    if (!harness || (node.online && !eligible(node))) return { error: node.name + " 没有可用的" + (requested.harness ? " " + requested.harness : "编程代理") };
+      .filter(id => node.harnesses.some(h => h.id === id && h.state === "ready"))
+      .sort((a, b) => compareUse(byHarness.get(a), byHarness.get(b)))[0];
+    // An explicitly addressed node can queue a task before its first inventory arrives.
+    const awaitingInventory = !node.online && node.lastSeen === null && !!requested.node && !!requested.harness;
+    if (!harness || (!eligible(node) && !awaitingInventory)) return { error: needsSetup([node]) ??
+      node.name + " 没有可用的" + (requested.harness ? " " + requested.harness : "编程代理") };
     return { runner: { node: node.id, harness, reason, ...(requested.session && { session: requested.session }) } };
   }
   async selectBrowser(tx: Tx, target?: string) {
@@ -149,7 +164,7 @@ export class NodeHub {
     if (!node) throw new NodeRpcError(404, "Unknown node: " + target);
     const peer = this.peers.get(node.id);
     if (!peer?.open()) throw new NodeRpcError(503, "电脑不在线");
-    if (!node.harnesses.some(h => h.id === harness && h.available && h.sessions))
+    if (!node.harnesses.some(h => h.id === harness && h.state !== "missing" && h.sessions))
       throw new NodeRpcError(409, harness + " 不支持列出已有会话");
 
     const requestId = randomUUID();
@@ -173,7 +188,7 @@ export class NodeHub {
     const peer = this.peers.get(id);
     if (!peer?.open()) throw new NodeRpcError(503, "电脑不在线");
     if (!node.capabilities?.includes(sessionsReadCapability)) throw new NodeRpcError(409, "节点版本不支持读取会话，请更新节点");
-    if (!node.harnesses.some(h => h.id === harness && h.available && h.sessions))
+    if (!node.harnesses.some(h => h.id === harness && h.state !== "missing" && h.sessions))
       throw new NodeRpcError(409, harness + " 不支持读取已有会话");
 
     const requestId = randomUUID();
@@ -451,5 +466,20 @@ export const nodeSessionsTool = (nodes: NodeHub) => defineTool({
       if (error instanceof NodeRpcError) return reply(error.message, true);
       throw error;
     }
+  },
+});
+
+export const nodeStatusTool = (nodes: NodeHub) => defineTool({
+  name: "node_status", description: "查看每台电脑是否在线、是否为云端节点，以及执行器的就绪状态、原因、版本、可选模型和固定模型。",
+  parameters: obj({}), replay: "safe",
+  async execute(_, api, ctx) {
+    const listed = await api.commit(tx => nodes.list(tx), ctx);
+    const computers = listed.map(({ id, name, online, cloud, harnesses }) => ({
+      id, name, online, cloud: !!cloud,
+      harnesses: harnesses.map(({ id, state, reason, detail, version, models, model }) => ({
+        id, state, reason: reason ?? detail, version, models, model,
+      })),
+    }));
+    return reply(JSON.stringify(computers));
   },
 });

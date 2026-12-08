@@ -85,7 +85,7 @@ async function incoming(app: Alter) {
 }
 
 const memoryTools = ["memory_delete", "memory_read", "memory_search", "memory_write"];
-const controls = ["digest_source", "dispatch_task", "enable_tool", "feedback_answer", ...memoryTools, "node_sessions", "read_skill",
+const controls = ["digest_source", "dispatch_task", "enable_tool", "feedback_answer", ...memoryTools, "node_sessions", "node_status", "read_skill",
   "schedule_create", "schedule_list", "schedule_set", "send_file", "stay_silent", "task_message", "task_status", "task_stop",
   "view_image", "watch", "watch_cancel", "watch_list"];
 const taskTools = ["calendar_create", "calendar_list", "calendar_update", "finish", ...memoryTools, "notes_read", "outbox_send"];
@@ -1004,6 +1004,13 @@ it("dispatches to explicit pi, reuses recent pi history, and falls back to pi on
   const pi = { id: "pi", available: true, sessions: true } as const;
   const mixed = await attach("mixed", [pi, { id: "codex", available: true }]);
   const only = await attach("pi-only", [pi, { id: "codex", available: false }]);
+  const blocked = await attach("pi-blocked", [
+    { id: "pi", available: false, state: "needs_setup", reason: "没有可用模型" },
+    { id: "claude-code", available: false }, { id: "codex", available: true },
+  ]);
+  const select = (node: string) => app.main.commit(tx => app.nodes.selectRunner(tx, { node }), context);
+  expect(await select(mixed.id)).toMatchObject({ runner: { harness: "pi" } });
+  expect(await select(blocked.id)).toMatchObject({ runner: { harness: "codex" } });
   await input(app, "explicit");
   await input(app, "no harness");
   await input(app, "pi only");
