@@ -63,18 +63,19 @@ export function createSessionsApi(app: AlterApp) {
   async function overview(refresh: boolean): Promise<SessionsOverview> {
     const nodes = await app.nodes.all();
     const eligible = new Set(nodes.flatMap(node => node.online
-      ? node.harnesses.filter(h => h.available && h.sessions).map(h => node.id + ":" + h.id) : []));
+      ? node.harnesses.filter(h => h.state !== "missing" && h.sessions).map(h => node.id + ":" + h.id) : []));
     for (const key of cache.keys()) if (!eligible.has(key)) cache.delete(key);
 
     const computers: SessionsOverview["computers"] = await Promise.all(nodes.map(async node => ({
       node: node.id, name: node.name, online: node.online,
       harnesses: await Promise.all(node.harnesses.map(async (h): Promise<SessionGroup> => {
-        const listing = node.online && h.available && h.sessions ? await list(node.id, h.id, node.roots, refresh) : undefined;
+        const canList = h.state !== "missing" && !!h.sessions;
+        const listing = node.online && canList ? await list(node.id, h.id, node.roots, refresh) : undefined;
         const sessions = (listing?.sessions ?? []).map(({ sessionId, title, cwd, inRoots, updatedAt }) => ({
           key: nativeKey({ node: node.id, harness: h.id, sessionId }), node: node.id, harness: h.id, sessionId,
           title: title || sessionId, cwd, inRoots, updatedAt: updatedAt ?? 0,
         }));
-        return { harness: h.id, available: h.available, ...(listing?.error !== undefined && { error: listing.error }), sessions };
+        return { harness: h.id, available: h.available || canList, ...(listing?.error !== undefined && { error: listing.error }), sessions };
       })),
     })));
     computers.push({ node: null, name: "Brain", online: true, harnesses: [{ harness: "brain", available: true, sessions: [] }] });

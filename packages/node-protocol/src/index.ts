@@ -12,6 +12,7 @@ export const sessionTranscriptMaxBytes = 64 * 1024 * 1024;
 export const connectPath = "/api/node/connect";
 
 export type HarnessId = "claude-code" | "codex" | "opencode" | "dsh" | "pi";
+export type HarnessState = "ready" | "needs_setup" | "missing";
 export type Permission = "restricted" | "auto" | "full";
 export type Effect = "read" | "write" | "irreversible";
 export type TaskStatus = "completed" | "failed" | "interrupted";
@@ -19,11 +20,19 @@ export type ApprovalDecision = "once" | "capability" | "always" | "deny";
 
 export type Harness = {
   id: HarnessId; version?: string; available: boolean; detail?: string;
+  /** Omitted by older nodes. New nodes set available to true only when ready. */
+  state?: HarnessState;
+  reason?: string;
+  models?: string[];
   /** The node can list and continue this harness's existing conversations (the user's own, from its TUI or web UI). */
   sessions?: boolean;
   /** Model used for new sessions when the node owner pinned one (`alter-node harness model`). */
   model?: string;
 };
+
+export function harnessState(harness: Harness): HarnessState {
+  return harness.state ?? (harness.available ? "ready" : "missing");
+}
 
 /** One of the user's existing conversations inside a harness. */
 export type NativeSession = { sessionId: string; cwd: string; title?: string; updatedAt?: number; inRoots?: boolean };

@@ -95,6 +95,16 @@ async function gatewayModels(baseUrl: string, token: string, signal: AbortSignal
   return models;
 }
 
+function piModelSource(config: Config, brain: ReturnType<typeof loadBrain>) {
+  const { server, token } = brain && config.server === `http://127.0.0.1:${brain.port}` ? brain : config;
+  return { baseUrl: new URL("/gateway/llm/v1", serverOrigin(server)).href, token };
+}
+
+export async function piGatewayModelIds(config: Config, brain: ReturnType<typeof loadBrain>, signal: AbortSignal) {
+  const { baseUrl, token } = piModelSource(config, brain);
+  return token ? [...(await gatewayModels(baseUrl, token, signal)).keys()] : [];
+}
+
 function privateDirectory(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (!lstatSync(dir).isDirectory()) throw new Error("内置 pi 的配置或会话目录无效");
@@ -187,10 +197,8 @@ export function startPi(task: Input, sink: Sink, dir: string, config: Config): R
 
   void (async () => {
     const signal = shutdown.signal;
-    const brain = loadBrain(dir);
-    const credentials = brain && config.server === `http://127.0.0.1:${brain.port}` ? brain : config;
-    const baseUrl = new URL("/gateway/llm/v1", serverOrigin(credentials.server)).href;
-    const models = await gatewayModels(baseUrl, credentials.token, signal);
+    const { baseUrl, token } = piModelSource(config, loadBrain(dir));
+    const models = await gatewayModels(baseUrl, token, signal);
     signal.throwIfAborted();
     const modelId = task.model ?? models.keys().next().value!;
     if (!models.has(modelId)) throw new Error("节点配置的内置 pi 模型不在网关允许的列表中：" + modelId);
@@ -224,7 +232,7 @@ export function startPi(task: Input, sink: Sink, dir: string, config: Config): R
     const args = ["--mode", "rpc", "--offline", "--no-approve", "--no-extensions", "--no-mcp", ...skillArguments(config), "--no-prompt-templates",
       "--session-dir", sessions, "--tools", tools, ...(resumeFile ? ["--session", resumeFile] : ["--provider", "alter", "--model", modelId])];
     const running = child = spawnTree(task.executable, args, task.cwd,
-      { ...process.env, PI_CODING_AGENT_DIR: agent, [tokenEnv]: credentials.token });
+      { ...process.env, PI_CODING_AGENT_DIR: agent, [tokenEnv]: token });
     running.stderr.setEncoding("utf8").on("data", text => { stderr = (stderr + text).slice(-2000); });
     let remaining = "";
     // Pi frames are delimited by LF only. readline also splits at Unicode separators.

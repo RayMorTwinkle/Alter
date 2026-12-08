@@ -8,6 +8,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 const [provider, ...args] = process.argv.slice(2);
 if (args[0] === "--echo-argv") { console.log(JSON.stringify(args.slice(1))); process.exit(0); }
 if (args.includes("--version")) { console.log(provider + " 1.2.3"); process.exit(0); }
+if (provider === "opencode" && args[0] === "models") { console.log("test/model"); process.exit(0); }
 const trace = m => appendFileSync("trace.jsonl", JSON.stringify(m) + "\n");
 trace({ args });
 const send = msg => process.stdout.write(JSON.stringify(msg) + "\r\n");

@@ -3,7 +3,7 @@ import { attachmentPrompt, openAttachments, type Attachment } from "./attachment
 import { attachmentTools, recentImages } from "./attachment-tools.ts";
 import { startSurface, type AlterSurface } from "./observe.ts";
 import { registerUserChannel, type UserChannel } from "./user-channels.ts";
-import { NodeHub, nodeSessionsTool } from "./nodes.ts";
+import { NodeHub, nodeSessionsTool, nodeStatusTool } from "./nodes.ts";
 import { createFeedback } from "./feedback-service.ts";
 import { FeedbackError } from "./feedback.ts";
 import { feedbackCall } from "./feedback-model.ts";
@@ -258,7 +258,7 @@ export async function openAlter(
       },
     }), ({ options, other }) => !options.length && !other?.trim() ? 'provide a selection in "options" or non-empty text in "other"' : undefined),
     ...watches.tools,
-    dispatchTool(dispatch, nodes), nodeSessionsTool(nodes), taskStatus, taskMessage(nodes), cancellation.tool,
+    dispatchTool(dispatch, nodes), nodeSessionsTool(nodes), nodeStatusTool(nodes), taskStatus, taskMessage(nodes), cancellation.tool,
   ];
   if (leasing) controls.push(
     defineTool({

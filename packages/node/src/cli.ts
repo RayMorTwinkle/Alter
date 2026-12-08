@@ -7,7 +7,7 @@ import { configDir, directory, inside, loadConfig, loadRunConfig, lock, pair, sa
 import { loginDevice, pairDevice } from "./pairing.ts";
 import type { HarnessId } from "@alter/node-protocol";
 import { initializeLoginPath, prependSearchPath } from "@alter/task-workspace/login-path";
-import { detectGh, detectHarnesses, harnessCommands } from "./spawn.ts";
+import { detectGh, harnessCommands } from "./spawn.ts";
 
 const help = `alter-node login --server <url> --username <用户名> [--name <名称>] [--root <目录> ...]
 alter-node pair --server <url> (--token <token> | --code <配对码>) [--name <名称>] [--root <目录> ...]
@@ -177,7 +177,7 @@ async function main([cmd, ...args]: string[]) {
     const prefix = process.env.ALTER_NODE_PATH_PREFIX;
     process.env.PATH = prependSearchPath(path.join(dir, "tools", "bin"));
     if (prefix) process.env.PATH = prependSearchPath(prefix);
-    const config = loadRunConfig(dir);
+    loadRunConfig(dir);
     const brain = loadBrain(dir);
     const ready = Promise.withResolvers<void>();
     if (brain) {
@@ -185,12 +185,10 @@ async function main([cmd, ...args]: string[]) {
       void brainWork.catch(() => {});
       controller.signal.addEventListener("abort", () => { void runtime?.stop().catch(() => {}); }, { once: true });
     }
-    const [harnesses, ghVersion] = await Promise.all([
-      detectHarnesses(process.env, controller.signal, config.paths), detectGh(process.env, controller.signal),
-    ]);
+    const ghVersion = await detectGh(process.env, controller.signal);
     if (brainWork) await Promise.race([ready.promise, brainWork]);
     if (controller.signal.aborted) return;
-    runtime = runNode(dir, harnesses, { ghVersion });
+    runtime = runNode(dir, undefined, { ghVersion });
     await (brainWork ? Promise.race([runtime.done, brainWork]) : runtime.done);
   } catch (error) {
     if (!(error instanceof Unpaired)) throw error;

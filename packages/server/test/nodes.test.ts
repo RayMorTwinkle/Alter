@@ -82,12 +82,12 @@ it("automatically places computer tasks by eligible node and recent use while ke
   ] });
 
   await dispatch("名称平手", {});
-  expect(await mac.take("task.start")).toMatchObject({ brief: "名称平手", harness: "claude-code" });
+  expect(await mac.take("task.start")).toMatchObject({ brief: "名称平手", harness: "pi" });
   expect(web.modelTools.at(-1)).toEqual(before);
   await dispatch("指定电脑", { node: "laptop" });
-  expect(await laptop.take("task.start")).toMatchObject({ brief: "指定电脑", harness: "codex" });
+  expect(await laptop.take("task.start")).toMatchObject({ brief: "指定电脑", harness: "pi" });
   await dispatch("平手取最近", {});
-  expect(await laptop.take("task.start")).toMatchObject({ brief: "平手取最近", harness: "codex" });
+  expect(await laptop.take("task.start")).toMatchObject({ brief: "平手取最近", harness: "pi" });
   await dispatch("仅指定代理", { harness: "opencode" });
   expect(await mac.take("task.start")).toMatchObject({ brief: "仅指定代理", harness: "opencode" });
   await dispatch("继续增加使用次数", { node: web.created.id, harness: "dsh" });
@@ -120,6 +120,46 @@ it("returns a clear alternative when runner requests a computer and none are pai
   await web.call("dispatch_task", { brief: "修改项目", runner: {} });
   expect((await web.state()).tasks).toEqual([]);
   expect(web.modelInputs.some(input => input.includes("还没有连接任何电脑，无法派到电脑上；可以不带 runner 在 Alter 里做"))).toBe(true);
+});
+
+it("normalizes legacy readiness, skips engines needing setup and exposes node_status", async () => {
+  const web = await fixture();
+  const laptop = await socket(web, web.created.token);
+  const offline = (await web.app.nodes.create("离线云端", true))!;
+  await laptop.hello([], { harnesses: [
+    { id: "pi", state: "needs_setup", available: false, reason: "没有可用模型", version: "1.8.0" },
+    { id: "claude-code", available: false },
+    { id: "codex", available: true, model: "test-model", models: ["test-model"] },
+  ] });
+
+  const select = (requested: Parameters<typeof web.app.nodes.selectRunner>[1]) =>
+    web.app.main.commit(tx => web.app.nodes.selectRunner(tx, requested), context);
+  expect(await select({})).toMatchObject({ runner: { node: web.created.id, harness: "codex" } });
+  expect(await select({ harness: "pi" })).toEqual({ error: "laptop 的 pi 需要配置：没有可用模型" });
+  expect(await select({ node: web.created.id, harness: "pi" })).toEqual({ error: "laptop 的 pi 需要配置：没有可用模型" });
+  const response = await web.read("/api/nodes");
+  expect(await response.json()).toMatchObject([{ harnesses: [
+    { state: "needs_setup", available: false }, { state: "missing", available: false },
+    { state: "ready", available: true, models: ["test-model"], model: "test-model" },
+  ] }, { id: offline.id }]);
+  await web.call("node_status", {});
+  expect(web.modelTools.at(-1)).toContain("node_status");
+  const toolResults = web.modelInputs.flatMap(input => JSON.parse(input)).filter(m => m.role === "tool");
+  const status: string = toolResults.at(-1).content;
+  const inventory = status.match(/\[\{.*\}\]/)?.[0];
+  expect(inventory, status).toBeDefined();
+  expect(JSON.parse(inventory!)).toEqual([
+    { id: web.created.id, name: "laptop", online: true, cloud: false, harnesses: [
+      { id: "pi", state: "needs_setup", reason: "没有可用模型", version: "1.8.0" },
+      { id: "claude-code", state: "missing" },
+      { id: "codex", state: "ready", model: "test-model", models: ["test-model"] },
+    ] },
+    { id: offline.id, name: "离线云端", online: false, cloud: true, harnesses: [] },
+  ]);
+  await laptop.close();
+  await expect.poll(async () => (await web.app.nodes.all()).find(n => n.id === web.created.id)?.online).toBe(false);
+  expect(await select({})).toMatchObject({ runner: { node: web.created.id, harness: "codex" } });
+  expect(await select({ harness: "pi" })).toEqual({ error: "laptop 的 pi 需要配置：没有可用模型" });
 });
 
 it("uses an online cloud node only after every personal computer goes offline", async () => {

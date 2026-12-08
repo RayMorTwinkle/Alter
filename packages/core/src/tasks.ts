@@ -221,7 +221,9 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     const brief = inspection && !args.heartbeatId ? args.brief + "\n" + proactivePrinciple : args.brief;
     const previous = args.continuedFrom ? tasks.byId[args.continuedFrom] : undefined;
     const goal = previous?.goal; // Preserve read-only scope when resuming historical research.
-    const runner = previous?.runner ? { node: previous.runner.node, harness: previous.runner.harness, reason: "沿用原任务的电脑和代理" } : args.runner;
+    const runner: NodeRunner | undefined = previous?.runner
+      ? { node: previous.runner.node, harness: previous.runner.harness, reason: "沿用原任务的电脑和代理", picked: "explicit" }
+      : args.runner;
     let cwd = args.userReply && args.cwd ? args.cwd : previous?.cwd ?? args.cwd;
     if (!runner) {
       try {
@@ -310,7 +312,7 @@ const autoReport = "。结束后报告会自动送回并唤醒你，本轮直接
 
 export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, nodes: NodeHub) {
   return withStrictToolArguments(defineTool({
-    name: "dispatch_task", description: "写代码、改文件或使用电脑上的编程代理时，传 runner: {} 自动选择电脑和代理，也可指定 runner.node 或 runner.harness。使用日历、邮件等 Alter 能力时省略 runner，并提供 context 和 permission。节点任务默认 fresh 和 restricted。内置 pi 在 restricted 下可读取和修改文件，无需逐次审批，禁用 bash。新任务会创建工作目录，也可传绝对路径 cwd 使用现有目录。续接 node_sessions 查到的会话时指定 runner.node、runner.harness 和 runner.session。续接已结束的 Alter 任务时用 continue_from，并省略 context、permission、runner 和 cwd。",
+    name: "dispatch_task", description: "写代码、改文件或使用电脑上的编程代理时，传 runner: {}，也可用 runner.node 指定电脑。省略 runner.harness 时自动选择，优先用用户在这台电脑上习惯的执行器，默认 pi。仅在用户明确要求或任务确实需要时指定 runner.harness。不确定哪些可用时先查 node_status。使用日历、邮件等 Alter 能力时省略 runner，并提供 context 和 permission。节点任务默认 fresh 和 restricted。内置 pi 在 restricted 下可读取和修改文件，无需逐次审批，禁用 bash。新任务会创建工作目录，也可传绝对路径 cwd 使用现有目录。续接 node_sessions 查到的会话时指定 runner.node、runner.harness 和 runner.session。续接已结束的 Alter 任务时用 continue_from，并省略 context、permission、runner 和 cwd。",
     parameters: obj({
       brief: nonempty, context: opt(oneOf(["fork", "fresh"])), permission: opt(oneOf(["restricted", "auto", "full"])),
       runner: opt(obj({ node: opt(nonempty), harness: opt(harnessSchema), session: opt(nonempty) })), cwd: opt(nonempty),
