@@ -6,30 +6,100 @@ import type { AlterPlugin } from "./capabilities.ts";
 import { defineTool, reply } from "./runtime.ts";
 import { withStrictToolArguments } from "./tool-validation.ts";
 import { configPaths } from "./settings.ts";
+import { lockedSkill, validSkillName, validSkillPath } from "./skills.ts";
+import type { openSkills } from "./skill-store.ts";
 
 const outputLimit = 16_384;
 const defaultTimeout = 60;
 const maxTimeout = 300;
 const commandFrom = (args: unknown) => args && typeof args === "object" && "command" in args && typeof args.command === "string" ? args.command : "";
 
-function scopedCommand(command: string): { effect: "read" | "write"; file?: string } | undefined {
-  if (/^(?:pwd|ls(?: -(?:l|a|al|la))?)$/.test(command)) return { effect: "read" };
-  const read = /^cat (config\/(?:system|user)\.yaml)$/.exec(command);
-  if (read) return { effect: "read", file: read[1]! };
+type Scope = { effect: "read"; paths: string[]; filesOnly?: boolean } |
+  { effect: "write"; file: string; skill?: string; directory?: boolean };
+
+const safePath = (path: string) => path !== "" && !path.startsWith("/") && !path.startsWith("-") &&
+  !path.includes("..") && !/[\\:\x00-\x1f\x7f]/.test(path);
+
+function readCommand(command: string): Scope | undefined {
+  // Unquoted shell words are literal. Quoting allows spaces and glob patterns as data.
+  const words = command.match(/'[^']*'|"[^"]*"|[^ \t]+/g) ?? [];
+  if (!/^(?:[^ \t'"]+|'[^']*'|"[^"]*")(?:[ \t]+(?:[^ \t'"]+|'[^']*'|"[^"]*"))*[ \t]*$/.test(command) ||
+      /[\x00-\x08\x0a-\x1f\x7f$;&|<>`\\(){}]/.test(command)) return;
+  const [cmd, ...args] = words.map(word => /^['"]/.test(word) ? word.slice(1, -1) : word);
+  if (words.some(word => !/^['"]/.test(word) && /[?*\[\]~#!]/.test(word))) return;
+  if (cmd === "pwd" && !args.length) return { effect: "read", paths: [] };
+  const paths: string[] = [];
+  if (cmd === "find") {
+    while (args[0] && safePath(args[0])) paths.push(args.shift()!);
+    if (!paths.length) return;
+    while (args.length) {
+      const predicate = args.shift();
+      if (predicate === "-print") continue;
+      const value = args.shift();
+      if (!value || !(predicate === "-name" || predicate === "-iname" ||
+          predicate === "-type" && /^[bcdflps]$/.test(value) ||
+          (predicate === "-maxdepth" || predicate === "-mindepth") && /^\d+$/.test(value))) return;
+    }
+    return { effect: "read", paths };
+  }
+
+  const shortFlags: Record<string, RegExp> = {
+    cat: /^-[benstuv]+$/, ls: /^-[1aAdFhlortS]+$/, head: /^-(?:n\d+|c\d+|\d+)$/,
+    tail: /^-(?:n\d+|c\d+|\d+)$/, grep: /^-[EFGivnclwoqx]+$/,
+    wc: /^-[clmw]+$/, diff: /^-[uqibwB]+$/, stat: /^-[L]$/,
+  };
+  if (!cmd || !Object.hasOwn(shortFlags, cmd)) return;
+  while (args[0]?.startsWith("-")) {
+    const flag = args.shift()!;
+    if (flag === "--") break;
+    if ((cmd === "head" || cmd === "tail") && (flag === "-n" || flag === "-c")) {
+      if (!/^\d+$/.test(args.shift() ?? "")) return;
+    } else if (!shortFlags[cmd]!.test(flag)) return;
+  }
+  if (cmd === "grep" && !args.shift()) return;
+  if (!args.every(safePath) || (cmd !== "ls" && !args.length) || (cmd === "diff" && args.length !== 2)) return;
+  return { effect: "read", paths: args, filesOnly: cmd === "diff" };
+}
+
+function scopedCommand(command: string): Scope | undefined {
   if (/^printf '%s(?:\\n)?' '[^'\x00]*' > config\/user\.yaml$/.test(command)) return { effect: "write", file: configPaths.userPath };
-  const heredoc = /^cat > config\/user\.yaml <<'([A-Za-z_][A-Za-z_0-9]*)'\n([\s\S]*)$/.exec(command);
+  const heredoc = /^cat > (config\/user\.yaml|skills\/[a-z0-9-]+\/[a-zA-Z0-9_./-]+) <<'([A-Za-z_][A-Za-z_0-9]*)'\n([\s\S]*)$/.exec(command);
   if (heredoc) {
-    const lines = heredoc[2]!.split("\n");
+    const file = heredoc[1]!, delimiter = heredoc[2]!;
+    const lines = heredoc[3]!.split("\n");
     if (lines.at(-1) === "") lines.pop();
-    if (lines.pop() === heredoc[1] && !lines.includes(heredoc[1]!)) return { effect: "write", file: configPaths.userPath };
+    if (lines.pop() === delimiter && !lines.includes(delimiter)) {
+      if (file === configPaths.userPath) return { effect: "write", file };
+      return skillWrite(file, false);
+    }
+    return;
+  }
+  const directory = /^(?:mkdir -p|rm -r) (skills\/[a-z0-9-]+)$/.exec(command);
+  if (directory) return skillWrite(directory[1]!, true);
+  const remove = /^rm (skills\/[a-z0-9-]+\/[a-zA-Z0-9_./-]+)$/.exec(command);
+  if (remove) return skillWrite(remove[1]!, false);
+  return readCommand(command);
+}
+
+function skillWrite(file: string, directory: boolean): Scope | undefined {
+  const [, name] = file.split("/");
+  if (validSkillName(name) && validSkillPath(file) && !file.includes("..")) {
+    return { effect: "write", file, skill: name, directory };
   }
 }
 
-function regularConfigPath(dir: string, file: string, write: boolean) {
+function regularPath(dir: string, path: string, leaf: "file" | "directory" | "any", allowMissing: boolean) {
+  const parts = path.split("/").filter(part => part && part !== ".");
   try {
-    const folder = lstatSync(join(dir, "config"));
-    const target = lstatSync(join(dir, file), { throwIfNoEntry: false });
-    return folder.isDirectory() && (target ? target.isFile() && target.nlink === 1 : write);
+    for (const [index, part] of parts.entries()) {
+      dir = join(dir, part);
+      const stat = lstatSync(dir, { throwIfNoEntry: false });
+      if (!stat) return allowMissing;
+      if (index < parts.length - 1) {
+        if (!stat.isDirectory()) return false;
+      } else return (leaf !== "file" && stat.isDirectory()) || (leaf !== "directory" && stat.isFile() && stat.nlink === 1);
+    }
+    return leaf !== "file";
   } catch { return false; }
 }
 
@@ -74,26 +144,54 @@ function runShell(command: string, cwd: string, skillsDir: string, timeZone: str
 
 export function createBrainShell(dir: string, skillsDir: string, timeZone: string, settings: {
   fileStamp(): string | null; validateUserFile(): string | null;
-}): AlterPlugin {
+}, skills: Pick<ReturnType<typeof openSkills>, "shell" | "writable">): AlterPlugin {
   const effect = (args: unknown) => scopedCommand(commandFrom(args))?.effect ?? "write";
   return {
-    capability: { id: "brain", summary: "Brain 本机命令行（从实例目录读取配置或修改 config/user.yaml）", runsOn: "server", actions: [{
+    capability: { id: "brain", summary: "Brain 本机命令行（读实例文件，修改用户配置与技能）", runsOn: "server", actions: [{
       name: "bash", effect: "write", effectFor: effect,
-      reviewScope: args => scopedCommand(commandFrom(args))?.effect === "write"
-        ? { tool: "brain_bash", target: configPaths.userPath, purpose: "允许在实例目录以单个字面量重定向写入用户配置。仅此文件可写入。" } : undefined,
+      reviewScope(args) {
+        const scope = scopedCommand(commandFrom(args));
+        if (scope?.effect !== "write" || scope.skill === lockedSkill || (scope.skill && !skills.writable)) return;
+        return { tool: "brain_bash", target: scope.file, purpose: scope.skill
+          ? "在实例的 skills/ 下以单一命令维护我的技能文件或目录。"
+          : "在实例目录以单个字面量重定向写入 config/user.yaml。" };
+      },
     }] },
     tools: [withStrictToolArguments(defineTool({
-      name: "brain_bash", description: "在 Brain 实例目录运行 Bash。只读可用 pwd、ls、cat config/user.yaml、cat config/system.yaml。修改用户配置用单个带引号的 heredoc（cat > config/user.yaml <<'EOF'）。其他命令走用户审批。",
+      name: "brain_bash", description: "在实例目录运行 Bash。pwd、cat、ls、head、tail、grep、find、wc、diff、stat 可直接读安全相对路径。单个带引号的 heredoc 可修改 config/user.yaml 或 skills/<name>/<file>，也可用 mkdir -p、rm、rm -r 维护技能。技能 alter 与 skills/.history 受保护。其他命令走用户审批。",
       parameters: obj({ command: str({ minLength: 1, maxLength: 32_768 }), timeoutSec: opt(num({ exclusiveMinimum: 0 })) }), replay: "unsafe",
       async execute({ command, timeoutSec }, _api, ctx) {
         const scoped = scopedCommand(command);
-        if (scoped?.file && !regularConfigPath(dir, scoped.file, scoped.effect === "write")) return reply("配置文件路径不可用。", true);
-        const before = settings.fileStamp();
-        const result = await runShell(command, dir, skillsDir, timeZone, Math.min(timeoutSec ?? defaultTimeout, maxTimeout), ctx.abortSignal);
-        const configError = before !== settings.fileStamp() ? settings.validateUserFile() : null;
-        return { ...reply(JSON.stringify({ ...result, ...(configError && { configError }) }), result.exitCode !== 0 || !!configError),
-          details: { untrusted: true } };
+        if (scoped?.effect === "read" && scoped.paths.some(path => !regularPath(dir, path, scoped.filesOnly ? "file" : "any", true))) {
+          return reply("只读路径不可用。", true);
+        }
+        if (scoped?.effect === "write") {
+          if (scoped.skill === lockedSkill) return reply("技能 alter 已锁定。", true);
+          if (scoped.skill && !skills.writable) return reply("我的技能目录不可用。", true);
+          if (!regularPath(dir, scoped.file, scoped.directory ? "directory" : "file", true)) return reply("写入路径不可用。", true);
+        }
+        const execute = async () => {
+          const before = settings.fileStamp();
+          const result = await runShell(command, dir, skillsDir, timeZone, Math.min(timeoutSec ?? defaultTimeout, maxTimeout), ctx.abortSignal);
+          const configError = before !== settings.fileStamp() ? settings.validateUserFile() : null;
+          return { ...result, ...(configError && { configError }) };
+        };
+        const { result, changedSkills, skillErrors } = scoped?.effect === "read" || scoped?.effect === "write" && !scoped.skill
+          ? { result: await execute(), changedSkills: [], skillErrors: {} } : await skills.shell(execute, scoped?.skill);
+        return { ...reply(JSON.stringify({ ...result, changedSkills, skillErrors }),
+          result.exitCode !== 0 || "configError" in result || Object.keys(skillErrors).length > 0), details: { untrusted: true } };
       },
-    }), args => args.command?.includes("\0") ? "Command contains a NUL byte" : undefined)],
+    }), args => {
+      const command = args.command;
+      if (command?.includes("\0")) return "Command contains a NUL byte";
+      if (command) {
+        const scope = scopedCommand(command);
+        if (scope?.effect === "read") return;
+        const names = (scope ? scope.file : command).replace(/['"\\]/g, "");
+        if (/\bskills\/+(?:\.\/+)*(?:\.history|alter)(?=[/\s;&|<>]|$)|\.skill-history-staging/i.test(names)) {
+          return "The skill path is protected";
+        }
+      }
+    })],
   };
 }

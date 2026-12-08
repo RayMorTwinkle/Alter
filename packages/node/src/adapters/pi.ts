@@ -1,5 +1,5 @@
 import { loadBrain } from "../brain.ts";
-import { chmodSync, lstatSync, mkdirSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, statSync } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import path from "node:path";
 import type { NativeSession, Usage } from "@alter/node-protocol";
@@ -99,6 +99,24 @@ function privateDirectory(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (!lstatSync(dir).isDirectory()) throw new Error("内置 pi 的配置或会话目录无效");
   if (process.platform !== "win32") chmodSync(dir, 0o700);
+}
+
+function skillArguments(config: Config) {
+  const configured = process.env.ALTER_NODE_SKILLS_DIR?.trim() || config.skillsDir?.trim();
+  if (!configured) return ["--no-skills"];
+  const root = path.resolve(configured);
+  const current = path.join(root, "current");
+  try {
+    if (statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
+      const exported = lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink();
+      const dir = exported ? current : root;
+      if (statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+        // Explicit --skill paths still load with discovery disabled in pi 1.8.
+        return ["--no-skills", "--skill", dir];
+      }
+    }
+  } catch { /* An unavailable optional export leaves skill discovery disabled. */ }
+  return ["--no-skills"];
 }
 
 export function startPi(task: Input, sink: Sink, dir: string, config: Config): RunningTask {
@@ -203,7 +221,7 @@ export function startPi(task: Input, sink: Sink, dir: string, config: Config): R
     } } }, null, 2) + "\n");
     // Pi RPC has no built-in tool approvals. --no-approve disables project trust.
     const tools = task.permission === "restricted" ? "read,grep,find,ls,edit,write" : "read,grep,find,ls,bash,edit,write";
-    const args = ["--mode", "rpc", "--offline", "--no-approve", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates",
+    const args = ["--mode", "rpc", "--offline", "--no-approve", "--no-extensions", "--no-mcp", ...skillArguments(config), "--no-prompt-templates",
       "--session-dir", sessions, "--tools", tools, ...(resumeFile ? ["--session", resumeFile] : ["--provider", "alter", "--model", modelId])];
     const running = child = spawnTree(task.executable, args, task.cwd,
       { ...process.env, PI_CODING_AGENT_DIR: agent, [tokenEnv]: credentials.token });

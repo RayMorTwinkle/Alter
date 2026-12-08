@@ -14,6 +14,7 @@ import { Service } from "./Service.tsx";
 import { StatsPanel } from "./Stats.tsx";
 import type { ApprovalStats, CatalogItem, ExtPluginView, FeishuGuide, FeishuPairing, GatewayUser, HeartbeatView, PluginField, PluginView, ServiceState, Settings, SettingsPatch, SourceCreate, SourceItem, SourceTemplate, SourceView } from "../types.ts";
 import { ItemIcon, Lead, SettingRow, Switch } from "./Ui.tsx";
+import { SkillsPanel } from "./Skills.tsx";
 
 
 type Draft = Record<string, string | boolean>;
@@ -432,7 +433,7 @@ export function CapabilitiesPage({ extPlugins = [], onOpenComputers }: { extPlug
   );
 }
 
-export type SettingsSection = "models" | "safety" | "proactive" | "usage" | "observability" | "system" | "general";
+export type SettingsSection = "models" | "safety" | "proactive" | "usage" | "observability" | "skills" | "system" | "general";
 
 export function SettingsPage({ section: initial = "models", onToggleLocale, user = null, heartbeat = null, onHeartbeatChange }: {
   section?: SettingsSection;
@@ -460,7 +461,7 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
   }
   // A cloud-managed instance is restricted: its owner neither runs host services nor chooses models, the gateway does.
   const managed = restricted.includes("service");
-  const sections: SettingsSection[] = ["models", "safety", "proactive", "usage", "observability", ...managed ? [] : ["system" as const], "general"];
+  const sections: SettingsSection[] = ["models", "safety", "proactive", "skills", "usage", "observability", ...managed ? [] : ["system" as const], "general"];
 
   return (
     <section className="page wide">
@@ -513,6 +514,7 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
             )}
             <HeartbeatPanel view={heartbeat} onChange={onHeartbeatChange ?? (() => {})} />
           </>}
+          {section === "skills" && <SkillsPanel />}
           {section === "usage" && <StatsPanel />}
           {section === "observability" && <DebugPanel />}
           {section === "system" && <Service />}

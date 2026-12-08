@@ -44,10 +44,12 @@ services:
     environment:
       HOME: /node
       ALTER_NODE_CLOUD: "1"
+      ALTER_NODE_SKILLS_DIR: /skills
       ALTER_NODE_SERVER: ${ALTER_NODE_SERVER:-http://brain:4300}
       ALTER_NODE_TOKEN: ${ALTER_NODE_TOKEN:-}
     volumes:
       - ./node:/node
       - ./work:/work
+      - ./data/node-skills:/skills:ro
     labels:
       com.serverx.project: alter
