@@ -454,7 +454,7 @@ type ModelPoolProvider = {
 |---|---|---|
 | GET | `/api/plugins` | `PluginView[]`，按 `id` 识别 |
 | GET | `/api/catalog` | `CatalogItem[]`，统一插件目录 |
-| GET | `/api/capabilities/tools` | `CapabilityTools[]`，目录条目的工具声明 |
+| GET | `/api/capabilities/tools` | `CapabilityTools[]`，目录条目的工具声明及 `core` 内置工具 |
 | PATCH | `/api/plugins/:id` | 提交 `{ enabled?, settings? }`，等待该插件重新初始化后返回完整 `PluginView` |
 | POST | `/api/plugins/:id/check` | 使用 JSON 请求头，重新检查并返回完整 `PluginView` |
 | GET | `/api/plugins/feishu/guide` | `{ permissionsJson, redirectUri, eventsMode: "long-connection", steps }`，权限 JSON 字符串可直接粘贴至开放平台 |
@@ -510,7 +510,7 @@ Brain 内置插件、转接器和社区插件使用 `/api/plugins` 中的标识�
 
 ### 能力工具清单
 
-`GET /api/capabilities/tools` 是只读接口，鉴权和可见范围与 `/api/catalog` 相同。响应按目录顺序为每个条目返回一个相同的 `id`。类型从 `packages/core/src/plugin-settings.ts` 导出。
+`GET /api/capabilities/tools` 是只读接口，鉴权和可见范围与 `/api/catalog` 相同。响应按目录顺序为每个条目返回一个相同的 `id`，末尾追加 `{ id: "core", tools: [...] }`。类型从 `packages/core/src/plugin-settings.ts` 导出。
 
 ```ts
 type CapabilityTool = {
@@ -524,6 +524,8 @@ type CapabilityTools = { id: string; tools: CapabilityTool[] };
 ```
 
 `name` 使用 Brain 注册工具时的完整名称。节点浏览器条目的 `id` 带节点后缀，工具名称仍为 `browser_*`。同名工具在不同节点可以有不同参数和审批效果，应以对应节点条目为准。Brain 条目中的 `browser_setup` 仅供主会话使用。`parameters` 保留完整的原始 JSON Schema，Playwright 工具会附加路由用的 `node` 参数。`effect` 是动作策略或工具声明中的效果，例如 `read`、`write`、`irreversible`。工具调用时仍按参数应用实际审批策略。`usedBy` 表示工具可面向主会话和任务，主会话按现有租用规则启用工具。
+
+`core` 从当前实例为主会话、本地普通任务和盯梢任务注册的内置工具生成。其他目录条目已声明的同名工具保留在原条目。`usedBy` 标明注册在哪类会话。启用租用时才注册 `enable_tool`，管理员实例有数据目录时才注册 `brain_bash`。`sleep` 仅用于盯梢任务。清单中的 `finish` 展示普通任务的 `summary`、`refs` 和可选 `headline` 参数。盯梢任务使用同名工具的 `report` 和可选 `refs`。
 
 停用、未就绪和待批准的条目保留可取得的工具声明。节点仅上报工具名称时，响应使用空字符串作为 `description`，使用 `{}` 作为 `parameters`，并省略未知的 `effect`。消息来源和没有工具声明的条目返回 `tools: []`。当前状态和注册计数见 `/api/catalog`。
 

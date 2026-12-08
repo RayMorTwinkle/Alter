@@ -1288,33 +1288,39 @@ button.list-row:hover { background: var(--fill); }
 .inline-form .setting-input:focus { outline: none; border-color: var(--ink-2); }
 
 /* 萬物互聯 — radial map of everything wired to the Brain */
-:root { --mesh-halo: rgba(200, 64, 45, .07); --mesh-line: rgba(21, 21, 20, .24); --mesh-ring: rgba(21, 21, 20, .07); }
-@media (prefers-color-scheme: dark) { :root { --mesh-halo: rgba(224, 100, 79, .10); --mesh-line: rgba(241, 239, 234, .26); --mesh-ring: rgba(241, 239, 234, .07); } }
+:root { --mesh-line: rgba(21, 21, 20, .24); --mesh-ring: rgba(21, 21, 20, .07); }
+@media (prefers-color-scheme: dark) { :root { --mesh-line: rgba(241, 239, 234, .26); --mesh-ring: rgba(241, 239, 234, .07); } }
 .mesh-entry.active { color: var(--ink); background: var(--fill); }
 .page.mesh-page { padding: 0; display: block; position: relative; overflow: hidden; height: 100%; flex: 1; }
-.mesh-head { position: absolute; top: 28px; left: clamp(20px, 4vw, 48px); z-index: 2; pointer-events: none; max-width: 360px; }
+/* The map takes the whole pane; the top bar and every control float over it. */
+.main.main-mesh { position: relative; }
+.main.main-mesh > .topbar { position: absolute; inset: 0 0 auto 0; z-index: 3; background: transparent; pointer-events: none; }
+.main.main-mesh > .topbar > * { pointer-events: auto; }
+.mesh-head { position: absolute; top: 18px; left: clamp(20px, 4vw, 48px); z-index: 2; pointer-events: none; max-width: 360px; }
+.mesh-back { pointer-events: auto; display: inline-flex; align-items: center; gap: 4px; margin: 0 0 10px -6px; padding: 4px 8px 4px 6px; border: 0; border-radius: 8px;
+  background: none; color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; }
+.mesh-back:hover { color: var(--ink); background: var(--fill); }
 .mesh-head h1 { margin: 0; font-size: 26px; font-weight: 650; letter-spacing: .02em; }
 .mesh-head p { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
+/* .page > * caps width for reading pages; the map and its title float freely. */
+.mesh-page > .mesh-stage { max-width: none; margin: 0; width: auto; }
+.mesh-page > .mesh-head { margin: 0; width: auto; }
 .mesh-stage { position: absolute; inset: 0; cursor: grab; touch-action: none; user-select: none; }
 .mesh-stage:active { cursor: grabbing; }
 .mesh-svg { width: 100%; height: 100%; display: block; }
 .mesh-dot { fill: var(--mesh-ring); }
-.mesh-ring { fill: none; stroke: var(--mesh-ring); stroke-width: 1; }
-.mesh-ring.ring-0 { stroke-dasharray: 1 5; stroke: var(--mesh-line); }
-.mesh-ring.ring-2 { stroke-dasharray: 2 10; }
-.mesh-orbit { animation: mesh-spin 60s linear infinite; transform-origin: 0 0; }
-.mesh-orbit-line { fill: none; stroke: var(--mesh-line); stroke-dasharray: 40 8 2 8; }
-.mesh-orbit-dot { fill: var(--muted); }
-@keyframes mesh-spin { to { transform: rotate(360deg); } }
 
-.mesh-edge { fill: none; stroke: var(--mesh-line); stroke-width: 1; transition: opacity .25s, stroke .25s; }
-.mesh-edge.l1 { stroke-width: 1.4; stroke-dasharray: 3 5; animation: mesh-flow 1.6s linear infinite; }
-.mesh-edge.l1.off { animation: none; }
+.mesh-edge { fill: none; stroke: var(--mesh-line); stroke-width: 1; stroke-linecap: round; transition: opacity .25s, stroke .25s; }
+.mesh-edge.l1 { stroke-width: 1.5; }
 .mesh-edge.off { stroke-dasharray: 2 4; opacity: .7; }
+.mesh-edge.flow { stroke: var(--ink); opacity: 1; }
+.mesh-comet { stroke: var(--accent); stroke-width: 3; stroke-linecap: round; pointer-events: none; }
+.mesh-ping { fill: none; stroke: var(--accent); stroke-width: 1.2; pointer-events: none; }
+.mesh-busy { fill: none; stroke: var(--accent); stroke-width: 1.4; stroke-dasharray: 5 7; animation: mesh-spin 6s linear infinite; transform-origin: 0 0; transform-box: fill-box; }
+@keyframes mesh-spin { to { transform: rotate(360deg); } }
 .mesh-edge.alert { stroke: var(--accent); opacity: .7; }
 .mesh-edge.lit { stroke: var(--ink); stroke-width: 1.6; opacity: 1; }
 .mesh-edge.dim { opacity: .25; }
-@keyframes mesh-flow { to { stroke-dashoffset: -16; } }
 
 .mesh-node { cursor: pointer; transition: opacity .25s; }
 .mesh-node.dim { opacity: .3; }
@@ -1323,7 +1329,6 @@ button.list-row:hover { background: var(--fill); }
 .mesh-node.l0 .mesh-disc { fill: var(--ink); stroke: none; }
 .mesh-node.l0 .mesh-glyph { color: var(--paper); }
 .mesh-core-ring { fill: none; stroke: var(--ink); stroke-width: 1; opacity: .35; }
-.mesh-core-ring.outer { stroke-dasharray: 2 6; opacity: .5; animation: mesh-spin 40s linear infinite reverse; transform-origin: 0 0; }
 .mesh-node.l1 .mesh-disc { stroke-width: 1.4; }
 .mesh-node.l3 .mesh-disc, .mesh-node.l4 .mesh-disc { fill: var(--ink); stroke: none; }
 .mesh-node.off .mesh-disc { stroke: var(--faint); stroke-dasharray: 3 3; }
@@ -1355,7 +1360,7 @@ button.list-row:hover { background: var(--fill); }
 .lg.off { background: none; border: 1.2px solid var(--faint); }
 .lg.alert { background: var(--accent); }
 .mesh-controls { position: absolute; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 4px; background: var(--surface); border-radius: 12px; padding: 4px; box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 16px rgba(0,0,0,.05); }
-.mesh-inspector { position: absolute; top: 20px; right: 20px; width: 300px; max-height: calc(100% - 40px); overflow-y: auto; background: var(--surface); border-radius: 14px;
+.mesh-inspector { position: absolute; top: 60px; right: 20px; width: 300px; max-height: calc(100% - 80px); overflow-y: auto; background: var(--surface); border-radius: 14px;
   padding: 16px; display: grid; gap: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 10px 32px rgba(0,0,0,.08); cursor: default; user-select: text; }
 .mesh-inspector-head { display: flex; gap: 10px; align-items: center; }
 .mesh-inspector-head > div { flex: 1; min-width: 0; display: grid; }
@@ -1371,9 +1376,9 @@ button.list-row:hover { background: var(--fill); }
 .mesh-facts dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
 .mesh-expand { justify-self: start; color: var(--muted); font-size: 12.5px; padding: 0; }
 .mesh-go { justify-self: stretch; }
-@media (prefers-reduced-motion: reduce) { .mesh-orbit, .mesh-core-ring.outer, .mesh-edge.l1 { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .mesh-busy { animation: none; } }
 @media (max-width: 720px) {
-  .mesh-head { top: 16px; left: 16px; right: 16px; }
+  .mesh-head { top: 56px; left: 16px; right: 16px; }
   .mesh-head p { display: none; }
   .mesh-legend { display: none; }
   .mesh-inspector { top: auto; bottom: 0; left: 0; right: 0; width: auto; max-height: 55%; border-radius: 16px 16px 0 0; }

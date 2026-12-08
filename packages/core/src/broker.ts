@@ -22,6 +22,17 @@ export function parseApprovalDecision(value: unknown) {
   if (value === "task-full") return "capability";
   return isApprovalDecision(value) ? value : undefined;
 }
+
+export function builtinToolAction(name: string): ToolAction | undefined {
+  switch (name) {
+    case "finish": case "sleep": return { capability: "task", action: name, effect: "write" };
+    case "send_file": return { capability: "attachments", action: name, effect: "write" };
+    case "stay_silent": return { capability: "notifications", action: name, effect: "write" };
+    case "digest_source": return { capability: "notifications", action: name, effect: "read" };
+    default: return undefined;
+  }
+}
+
 type Request = {
   id: string; taskId: string; toolTask: TaskId; audience: "main" | "user"; capability: string; tool: string;
   reason: string; argumentsJson: string; expiresAt: number; defaultAt?: number; callEffect?: Effect;
@@ -265,13 +276,11 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
     api: Pick<ToolExecutionApi, "now" | "conversationId" | "taskId" | "readSignal" | "snapshot">, ctx: Context, remote?: Remote) {
     const main = getMain();
     const isMain = api.conversationId === main.id;
-    const control = !remote && (call.name === "finish" || call.name === "sleep");
+    const builtin = remote ? undefined : builtinToolAction(call.name);
+    const control = builtin?.capability === "task";
     const descriptor: ToolAction | undefined = remote ? { capability: remote.capability, action: call.name, effect: remote.effect }
-      : control ? { capability: "task", action: call.name, effect: "write" }
-      : isMain && call.name === "send_file" && call.arguments && typeof call.arguments === "object" && "recipient" in call.arguments
-        ? { capability: "attachments", action: "send_file", effect: "write" }
-      : isMain && call.name === "stay_silent" ? { capability: "notifications", action: "stay_silent", effect: "write" }
-      : isMain && call.name === "digest_source" ? { capability: "notifications", action: "digest_source", effect: "read" }
+      : builtin && (control || isMain) && (call.name !== "send_file" ||
+        call.arguments && typeof call.arguments === "object" && "recipient" in call.arguments) ? builtin
       : registry.toolActions.get(call.name);
     const borrowed = call.parent && /^ext:([a-z0-9-]+):([^:]+):\d+$/.exec(call.id.slice(call.parent.callId.length + 1));
     const borrower = borrowed?.[1];

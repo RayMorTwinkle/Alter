@@ -18,7 +18,8 @@ export const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
 export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) => say(res, "ok"), withCalendar = false, feishu?: { pairing(): FeishuPairing; connector?: ReturnType<typeof createFeishuConnector> }, now = Date.now,
-  makePlugins?: (app: Awaited<ReturnType<typeof openAlter>>, dir: string) => PluginManager, service?: ServiceOptions) {
+  makePlugins?: (app: Awaited<ReturnType<typeof openAlter>>, dir: string) => PluginManager, service?: ServiceOptions,
+  alterOptions: { leasing?: boolean } = {}) {
   const gateway = await fakeGateway(route);
   cleanup.push(gateway.close);
   const dir = await mkdtemp(join(tmpdir(), "alter-web-"));
@@ -35,7 +36,7 @@ export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) 
     const plugins = calendar ? [calendar] : [];
     const connector = feishu?.connector;
     const app = await openAlter(await openNodeSqliteStorage(join(dir, "main.sqlite")), models, mainModel, taskModel, {},
-      { demos: !makePlugins, deferredLeases: makePlugins ? ["calendar"] : [], plugins: connector ? [...plugins, connector.plugin] : plugins, now });
+      { demos: !makePlugins, deferredLeases: makePlugins ? ["calendar"] : [], plugins: connector ? [...plugins, connector.plugin] : plugins, now, ...alterOptions });
     cleanup.push(app.close);
     const manager = makePlugins?.(app, dir);
     if (manager) { cleanup.push(manager.close); await manager.start(); }
