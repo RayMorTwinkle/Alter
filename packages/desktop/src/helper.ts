@@ -12,7 +12,7 @@ const xml = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").re
 export const defaultLabel = "org.alter.node";
 
 export type Options = { autostart: boolean; keepAlive: boolean; onboarded: boolean };
-export type Helper = { label: string; program: string; script: string; nodeHome?: string; searchPath: string; pathPrefix?: string; serviceDir?: string };
+export type Helper = { label: string; program: string; script: string; nodeHome?: string; searchPath: string; pathPrefix?: string; npmCli?: string; serviceDir?: string };
 export type NodeState = { loaded: boolean; pid: number | null; state: string | null };
 
 export function loadOptions(dir: string): Options {
@@ -77,6 +77,7 @@ export function launchAgent(helper: Helper, options: Options) {
   const env: Record<string, string> = { ELECTRON_RUN_AS_NODE: "1", PATH: helper.searchPath };
   if (helper.nodeHome) env.ALTER_NODE_HOME = helper.nodeHome;
   if (helper.pathPrefix) env.ALTER_NODE_PATH_PREFIX = helper.pathPrefix;
+  if (helper.npmCli) env.ALTER_NODE_NPM_CLI = helper.npmCli;
   const log = logFile(helper);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>

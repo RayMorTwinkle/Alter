@@ -6,6 +6,7 @@ import { pluginTools } from "./tools.ts";
 
 type Instance = PluginWebExtensions & {
   plugin: AlterPlugin; surface?: AlterSurface;
+  refreshTools?(): Promise<AlterPlugin>;
   status(probe: boolean): PluginStatus | Promise<PluginStatus>;
 };
 export type PluginDefinition = { description: NativePluginDescription; enabled?: boolean; disabled?: boolean;
@@ -13,7 +14,7 @@ export type PluginDefinition = { description: NativePluginDescription; enabled?:
   setupWeb?(view: () => PluginView): PluginWebExtensions;
   /** Construct tool declarations without starting the plugin or using account credentials. */
   declareTools?(): Pick<AlterPlugin, "capability" | "tools">;
-  open(env: NodeJS.ProcessEnv, changed: () => void): Instance };
+  open(env: NodeJS.ProcessEnv, changed: () => void | Promise<void>): Instance };
 
 function pluginChanges({ id, settings }: NativePluginDescription, input: Record<string, unknown>) {
   if (!Object.keys(input).length || Object.keys(input).some(key => key !== "enabled" && key !== "settings") ||
@@ -120,10 +121,13 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
         stage = "初始化配置";
         let instance: Instance;
         instance = open(config, () => {
-          if (!closed && current && current === instance) void ordered(async () => { if (current === instance) await refresh(false); });
+          if (!closed && current === instance) return ordered(async () => {
+            if (current !== instance) return;
+            await registerTools();
+            await refresh(false);
+          });
         });
         const plugin = instance.plugin;
-        toolDetails = pluginTools(plugin);
         const stops: (() => Promise<void>)[] = [];
         const running = new Set<Promise<unknown>>();
         function track<T>(work: Promise<T>) {
@@ -148,23 +152,32 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
         if (instance.surface) stops.push(await startSurface(app, instance.surface));
         current = instance;
         registered = true;
-        const source = plugin.watchSource;
-        const ownMessages = plugin.ownMessages;
-        await app.replacePlugin(id, { ...plugin,
-          fileDelivery: plugin.fileDelivery && (async (...args) => {
-            if (current !== instance) throw new Error("插件已停用或配置已更新");
-            await track(plugin.fileDelivery!(...args));
-          }),
-          ownMessages: ownMessages && ((since, until) => readSource(() => ownMessages(since, until))),
-          watchSource: source && {
-            authorize: where => readSource(() => source.authorize(where)),
-            poll: (where, since, until) => readSource(() => source.poll(where, since, until)),
-          },
-          tools: plugin.tools.map(tool => ({ ...tool, async execute(...args) {
-            if (current !== instance) return reply("插件已停用或配置已更新", true);
-            return track(Promise.resolve(tool.execute(...args)));
-          } })),
-        });
+        let lastTools: AlterPlugin | undefined;
+        async function registerTools() {
+          const next = await instance.refreshTools?.() ?? plugin;
+          if (next === lastTools) return;
+          const source = next.watchSource;
+          const ownMessages = next.ownMessages;
+          await app.replacePlugin(id, { ...next,
+            fileDelivery: next.fileDelivery && (async (...args) => {
+              if (current !== instance) throw new Error("插件已停用或配置已更新");
+              await track(next.fileDelivery!(...args));
+            }),
+            ownMessages: ownMessages && ((since, until) => readSource(() => ownMessages(since, until))),
+            watchSource: source && {
+              authorize: where => readSource(() => source.authorize(where)),
+              poll: (where, since, until) => readSource(() => source.poll(where, since, until)),
+            },
+            tools: next.tools.map(tool => ({ ...tool, async execute(...args) {
+              if (current !== instance) return reply("插件已停用或配置已更新", true);
+              return track(Promise.resolve(tool.execute(...args)));
+            } })),
+          }, lastTools !== undefined);
+          lastTools = next;
+          toolDetails = pluginTools(next);
+          notify();
+        }
+        await registerTools();
         activeWeb = { externalDelivery: instance.externalDelivery, sse: instance.sse, routes: instance.routes?.map(route => ({ ...route,
           handle: ctx => track(Promise.resolve(route.handle(ctx))),
         })) };

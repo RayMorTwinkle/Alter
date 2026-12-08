@@ -281,10 +281,10 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
     const id = `permission-${api.taskId}`;
     const signal = await api.readSignal(Decision, id, ctx);
     const { capability, action } = descriptor ?? { capability: "unknown", action: call.name };
-    const effect = actionEffect(descriptor, call.arguments);
+    let effect = actionEffect(descriptor, call.arguments);
     return main.commit(async tx => {
       const task = (await tx.doc(Tasks, main.id)).byId[taskId];
-      const leasedCall = isMain && registry.toolActions.has(call.name) && capability !== "memory" && capability !== "schedule";
+      const leasedCall = isMain && !descriptor?.mainOnly && registry.toolActions.has(call.name) && capability !== "memory" && capability !== "schedule";
       const leases = leasedCall ? await tx.doc(Leases, main.id) : undefined;
       const key = leases && activeLease(leases.lastUsed, capability, action);
       if (leases && !key) return { block: "No active lease" };
@@ -312,23 +312,35 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       function block(message: string) { record("deny"); return { block: message }; }
       if (!isMain && task?.status !== "running") return block("Inactive task");
       if (remote && (await tx.doc(NodeRuns, api.conversationId)).byId[taskId]?.stopping) return block("Task is stopping");
-      if (borrowed && (!descriptor || !permitsBorrow(borrowed[2]!, effect))) return block("Borrow exceeds calling effect");
-      if (identity?.sourcePlugin && effect !== "read") return block("Message sources can only borrow read tools");
-      if (task?.proactive && !control && (effect !== "read" || capability !== "browser")) return block("Proactive research is read-only");
+      if (descriptor?.mainOnly && (!isMain || borrower)) return block("Tool is only available in the main session");
       const manifest = !remote && registry.manifests.find(cap => cap.id === capability);
       if (manifest) {
         const select = registry.selector(capability);
         if (select) {
-          const { byTask } = await tx.doc(ToolLocations, api.conversationId);
-          if (!Object.hasOwn(byTask, api.taskId)) {
-            try { byTask[api.taskId] = await select(tx, call.arguments); }
-            catch (error) { return block(error instanceof Error ? error.message : String(error)); }
-          }
+          const locations = await tx.doc(ToolLocations, api.conversationId);
+          try {
+            const pinned = Object.hasOwn(locations.byTask, api.taskId);
+            const location = pinned ? locations.byTask[api.taskId]! : await select(tx, call.arguments, call.name);
+            const policy = registry.locationPolicy(capability)?.(location, call.name, call.arguments);
+            if (policy) effect = policy.effect;
+            if (pinned && locations.revisions?.[api.taskId] !== policy?.revision)
+              return block("电脑上的浏览器后端已变更，请重新调用工具");
+            if (!pinned) {
+              locations.byTask[api.taskId] = location;
+              if (policy?.revision !== undefined) {
+                locations.revisions ??= {};
+                locations.revisions[api.taskId] = policy.revision;
+              }
+            }
+          } catch (error) { return block(error instanceof Error ? error.message : String(error)); }
         } else if (manifest.runsOn === "node" || manifest.runsOn === "both") {
           const locations = await registry.locations(manifest, await nodes(tx));
           if (!locations.server && !locations.nodes.length) return block("没有在线的电脑提供 " + capability);
         }
       }
+      if (borrowed && (!descriptor || !permitsBorrow(borrowed[2]!, effect))) return block("Borrow exceeds calling effect");
+      if (identity?.sourcePlugin && effect !== "read") return block("Message sources can only borrow read tools");
+      if (task?.proactive && !control && (effect !== "read" || capability !== "browser")) return block("Proactive research is read-only");
       const { byId } = await tx.doc(Reviews, main.id);
       const result = byId[id];
       if (result?.ended) return block(result.ended === "expired" ? expiredMessage : deferredMessage);
@@ -457,9 +469,10 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       async afterTool(call, result, api, ctx) {
         const action = registry.toolActions.get(call.name);
         const main = getMain();
-        if (action && registry.selector(action.capability)) await main.commit(async tx => {
-          const { byTask } = await tx.doc(ToolLocations, api.conversationId);
+        if (!action || registry.selector(action.capability)) await main.commit(async tx => {
+          const { byTask, revisions } = await tx.doc(ToolLocations, api.conversationId);
           delete byTask[api.taskId];
+          if (revisions) delete revisions[api.taskId];
         }, ctx);
         if (api.conversationId !== main.id || (!action && !result.isError)) return;
         await main.commit(async tx => {

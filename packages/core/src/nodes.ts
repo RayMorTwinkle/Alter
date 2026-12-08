@@ -2,7 +2,7 @@ import { NodeAdapters, NodeRpcError } from "./node-adapters.ts";
 import { NodeBrowser } from "./node-browser.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { harnessState, isTranscriptItem, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, type BrowserOperation, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
+import { harnessState, isTranscriptItem, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, browserToolName, type BrowserDetection, type BrowserRequest, type BrowserOperation, type BrowserState, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { harnessOrder, harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
 import { context, conversationDoc, defineTask, defineTool, reply, type Conversation, type JsonObject, type Tx } from "./runtime.ts";
@@ -49,6 +49,23 @@ export class NodeHub {
   private requestApproval: RequestApproval;
   readonly adapters: NodeAdapters;
   private browser = new NodeBrowser();
+  private browserTokenWriters = new WeakSet<NodePeer>();
+  private browserStates = new Map<string, BrowserState>();
+  private browserListeners = new Set<() => void | Promise<void>>();
+  browserState(id: string) { return this.browserStates.get(id); }
+  subscribeBrowser(fn: () => void | Promise<void>) {
+    this.browserListeners.add(fn);
+    return () => { this.browserListeners.delete(fn); };
+  }
+  private async reportBrowser() {
+    await Promise.allSettled([...this.browserListeners].map(async listener => listener()));
+  }
+  private setBrowserState(id: string, state: BrowserState) {
+    this.browserStates.set(id, state);
+    const caps = (this.advertised.get(id) ?? []).filter(cap => cap !== "browser");
+    if (state.available) caps.push("browser");
+    this.advertised.set(id, caps);
+  }
   private advertised = new Map<string, string[]>();
   private labels = new Map<string, string>();
   constructor(main: () => Conversation, now: () => number, requestApproval: RequestApproval, replace: ConstructorParameters<typeof NodeAdapters>[0]) {
@@ -77,6 +94,7 @@ export class NodeHub {
       });
       return { ...node, online, roots: [...node.roots], harnesses,
         ...(capabilities?.length && { capabilities: [...capabilities] }),
+        ...(online && this.browserStates.has(node.id) && { browser: this.browserStates.get(node.id)! }),
         ...(online && adapters.length ? { adapters } : {}) };
     });
   }
@@ -137,22 +155,55 @@ export class NodeHub {
     return { runner: { node: node.id, harness, reason, picked: requested.harness ? "explicit" : "auto",
       ...(requested.session && { session: requested.session }) } };
   }
-  async selectBrowser(tx: Tx, target?: string) {
+  async selectBrowser(tx: Tx, target?: string, tool?: string, egoOffersTool = true) {
     const nodes = await this.list(tx);
+    const offers = (node: typeof nodes[number]) => node.browser?.backend !== "existing"
+      ? egoOffersTool
+      : tool === undefined || node.browser.tools.some(t => browserToolName(t.name) === tool);
     if (target !== undefined) {
       const node = nodes.find(n => n.id === target) ?? nodes.find(n => n.name === target);
       if (!node) throw new Error("找不到电脑 " + target);
       if (!node.online) throw new Error(node.name + " 不在线，无法使用浏览器");
       if (!node.capabilities?.includes("browser")) throw new Error(node.name + " 没有提供浏览器");
+      if (!offers(node)) throw new Error(node.name + " 的浏览器后端没有提供 " + tool);
       return node;
     }
-    return this.mostUsed(nodes.filter(n => n.online && n.capabilities?.includes("browser")), await this.recentTasks(tx));
+    return this.mostUsed(nodes.filter(n => n.online && n.capabilities?.includes("browser") && offers(n)), await this.recentTasks(tx));
   }
   callBrowser(id: string, operation: BrowserOperation, timeoutMs: number, signal?: AbortSignal) {
     const peer = this.peers.get(id);
     if (!peer?.open()) throw new Error("电脑不在线，无法使用浏览器");
     if (!this.advertised.get(id)?.includes("browser")) throw new Error("这台电脑没有提供浏览器");
+    const state = this.browserStates.get(id);
+    if (operation.command === "manage" || (operation.command === "mcp"
+      ? state?.backend !== "existing" || state.revision !== operation.revision
+      : state?.backend === "existing")) throw new Error("电脑上的浏览器后端已变更");
     return this.browser.call(peer, operation, timeoutMs, signal);
+  }
+  async selectBrowserSetup(tx: Tx, target: string) {
+    return this.browserSetupNode(await this.list(tx), target);
+  }
+  private browserSetupNode(nodes: Awaited<ReturnType<NodeHub["list"]>>, target: string) {
+    const node = nodes.find(n => n.id === target) ?? nodes.find(n => n.name === target);
+    if (!node) throw new NodeRpcError(404, "找不到电脑 " + target);
+    if (!node.online || node.cloud || !node.browser) throw new NodeRpcError(409, "电脑不在线，或节点不支持浏览器配置");
+    return node;
+  }
+  async manageBrowser(target: string, request: BrowserRequest, signal?: AbortSignal) {
+    const node = this.browserSetupNode(await this.all(), target);
+    const peer = this.peers.get(node.id);
+    if (!peer?.open()) throw new NodeRpcError(409, "电脑不在线");
+    if (request.action === "configure" && !this.browserTokenWriters.has(peer))
+      throw new NodeRpcError(409, "节点不支持写入扩展令牌，请更新节点并使用 HTTPS 或本机回环连接。");
+    const mayInstall = request.action === "install" || request.action === "use_existing" ||
+      request.action === "configure" && request.backend === "existing";
+    try {
+      const raw = await this.browser.call(peer, { command: "manage", request }, mayInstall ? 300_000 : 60_000, signal);
+      return JSON.parse(raw) as BrowserDetection;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "浏览器配置请求失败";
+      throw new NodeRpcError(message.includes("超时") ? 504 : 502, message);
+    }
   }
   async manageAdapters(id: string, command: AdapterManagement) {
     if (!(await this.all()).some(node => node.id === id)) throw new NodeRpcError(404, "Unknown node");
@@ -290,9 +341,11 @@ export class NodeHub {
     this.browser.disconnect(peer);
     this.disconnectSessionRequests(peer);
     this.advertised.delete(id);
+    this.browserStates.delete(id);
     this.peers.delete(id);
     this.labels.delete(id);
     await this.adapters.update(id, "", peer);
+    await this.reportBrowser();
   }
   disconnect(id: string, peer: NodePeer) {
     this.browser.disconnect(peer);
@@ -346,17 +399,23 @@ export class NodeHub {
           }
         }
         return { label: node.name, cloud: node.cloud,
-          replies: [{ type: "welcome", ...(hello.adapters && { adapterRpc: true }), userId: this.userId, protocol: protocolVersion, ackSeq }, ...answers] satisfies HubMessage[] };
+          replies: [{ type: "welcome", ...(hello.adapters && { adapterRpc: true }), ...(!node.cloud && hello.browser && { browserRpc: true }), userId: this.userId, protocol: protocolVersion, ackSeq }, ...answers] satisfies HubMessage[] };
       }, context);
       if (!peer.open()) return;
       const previous = this.peers.get(id);
       if (previous) { this.adapters.disconnect(previous); this.browser.disconnect(previous); this.disconnectSessionRequests(previous); previous.close(); }
       this.peers.set(id, peer);
       this.advertised.set(id, [...new Set(hello.capabilities)].filter(cap => !cloud || cap !== "browser"));
+      this.browserStates.delete(id);
+      if (hello.browser && !cloud) {
+        this.setBrowserState(id, hello.browser);
+        if (hello.browserTokenWrite) this.browserTokenWriters.add(peer);
+      }
       this.labels.set(id, label);
       this.sentStops.set(peer, new Set());
       for (const msg of replies) peer.send(msg);
       await this.adapters.update(id, label, peer, hello.adapters, hello.adapterCliEffects);
+      await this.reportBrowser();
       await this.drain(id, ended);
     });
   }
@@ -406,6 +465,13 @@ export class NodeHub {
       if (this.peers.get(id) !== peer) throw new Error("Stale connection");
       if (msg.type === "adapters.state") return this.adapters.update(id, this.labels.get(id)!, peer, msg.adapters, msg.adapterCliEffects);
       if (msg.type === "adapters.manage.result" || msg.type === "tool.result") return this.adapters.receive(peer, msg);
+      if (msg.type === "browser.state") {
+        if (this.browserStates.has(id)) {
+          this.setBrowserState(id, msg.browser);
+          await this.reportBrowser();
+        }
+        return;
+      }
       if (msg.type === "browser.result") return this.browser.receive(peer, msg);
       if (msg.type === "sessions.result") {
         const pending = this.pendingSessions.get(msg.requestId);

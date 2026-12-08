@@ -15,7 +15,7 @@ export function permitsBorrow(ceiling: string, effect: Effect) {
   const limit = ceiling === "write-local" || ceiling === "external-send" ? "write" : ceiling;
   return effects.indexOf(normalizeEffect(effect)) <= effects.findIndex(e => e === limit);
 }
-type ActionPolicy = { effect: Effect; effectFor?(args: unknown): Effect; reviewScope?(args: unknown): PermissionItem | undefined };
+type ActionPolicy = { effect: Effect; mainOnly?: true; effectFor?(args: unknown): Effect; reviewScope?(args: unknown): PermissionItem | undefined };
 export function actionEffect(policy: ActionPolicy | undefined, args: unknown): Effect {
   return normalizeEffect(policy?.effectFor?.(args) ?? policy?.effect);
 }
@@ -64,7 +64,8 @@ export type AlterPlugin = {
   tools: ToolRegistration[];
   serverAvailable?(): boolean | Promise<boolean>;
   // Pin an automatically routed tool to one host before the Broker reviews it.
-  selectLocation?(tx: Tx, args: unknown): Promise<string>;
+  selectLocation?(tx: Tx, args: unknown, tool: string): Promise<string>;
+  locationPolicy?(location: string, tool: string, args: unknown): { effect: Effect; revision?: string };
   fileDelivery?: FileDelivery;
   // Return identifying metadata only. Never pass message bodies, snapshots or tool output.
   describe?(call: ApprovalCall, state: DescribeState): ApprovalContext | undefined | Promise<ApprovalContext | undefined>;
@@ -78,7 +79,7 @@ export type AlterPlugin = {
   start?(host: PluginHost): Promise<() => Promise<void>>;
 };
 
-export const ToolLocations = conversationDoc<{ byTask: Record<string, string> }>("tool-locations", () => ({ byTask: {} }));
+export const ToolLocations = conversationDoc<{ byTask: Record<string, string>; revisions?: Record<string, string> }>("tool-locations", () => ({ byTask: {} }));
 type CapabilityNode = { id: string; online: boolean; cloud?: boolean; capabilities?: string[];
   adapters?: { capabilityId: string; enabled: boolean; state: string }[] };
 
@@ -129,7 +130,8 @@ export function createCapabilityRegistry(plugins: readonly AlterPlugin[] = [], d
     return { server, nodes: eligible.map(node => node.id) };
   }
   const selector = (id: string) => providers.get(id)?.selectLocation;
-  return { manifests, toolActions, activeDemos, describe, locations, selector };
+  const locationPolicy = (id: string) => providers.get(id)?.locationPolicy;
+  return { manifests, toolActions, activeDemos, describe, locations, selector, locationPolicy };
 }
 export type CapabilityRegistry = ReturnType<typeof createCapabilityRegistry>;
 export const { toolActions } = createCapabilityRegistry();

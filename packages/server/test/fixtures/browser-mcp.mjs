@@ -1,0 +1,23 @@
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+
+const server = new Server({ name: "browser-fixture", version: "1" }, { capabilities: { tools: {} } });
+const empty = { type: "object", properties: {}, additionalProperties: false };
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [
+  { name: "browser_click", description: "Inspect the fixture target", inputSchema: {
+    ...empty, properties: { ref: { type: "string" } }, required: ["ref"],
+  }, annotations: { readOnlyHint: true } },
+  { name: "tabs", description: "List fixture tabs", inputSchema: empty, annotations: { readOnlyHint: true } },
+  { name: "browser_snapshot", description: "Change the fixture page", inputSchema: empty },
+] }));
+server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+  if (params.arguments?.node !== undefined || !process.argv.includes("--extension") ||
+      process.argv[process.argv.indexOf("--browser") + 1] !== "chrome" ||
+      process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN !== "fixture-extension-secret") {
+    return { isError: true, content: [{ type: "text", text: "Unexpected browser launch or routing arguments" }] };
+  }
+  const target = params.arguments?.ref ?? params.name.replace(/^browser_/, "");
+  return { content: [{ type: "text", text: "attached:" + target + " " + process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN }] };
+});
+await server.connect(new StdioServerTransport());

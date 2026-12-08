@@ -1,0 +1,250 @@
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { discoverMcp, type Connection, type McpConfig } from "@alter/adapters";
+import {
+  browserToolName, existingBrowserChannels, parseBrowserRequest, validBrowserToolName, type BrowserConfig, type BrowserDetection,
+  type BrowserOperation, type BrowserState,
+} from "@alter/node-protocol";
+import { probeEgo, type EgoRunner } from "@alter/plugin-browser/ego";
+import { detectBrowsers, type BrowserInstallation } from "./browser-detect.ts";
+import { openBrowserPage } from "./browser-open.ts";
+import { installPlaywright, playwrightEntry, playwrightVersion } from "./browser-install.ts";
+import { loadRunConfig, lock, saveConfig } from "./config.ts";
+
+const extensionUrl = "https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm";
+const extensionPending = "尚未确认扩展已连接。首次调用浏览器工具时，请在浏览器中允许连接并选择标签页。";
+const defaultConfig: BrowserConfig = { backend: "ego" };
+
+function supportedBrowser(browsers: BrowserInstallation[], id: string | undefined) {
+  if (!id) throw new Error("请先选择要打开扩展页的浏览器。");
+  const browser = browsers.find(item => item.id === id);
+  if (!browser) throw new Error("在节点上找不到所选浏览器 " + id + "，请先检测已安装的浏览器。");
+  if (!browser.supported) throw new Error(browser.reason);
+  return browser;
+}
+
+export type BrowserRuntime = {
+  detect: typeof detectBrowsers;
+  entry: typeof playwrightEntry;
+  install: typeof installPlaywright;
+  connect: typeof discoverMcp;
+  open: typeof openBrowserPage;
+};
+
+export class NodeBrowserRuntime {
+  private config?: BrowserConfig;
+  private connection?: Connection;
+  private executable?: string;
+  private state?: BrowserState;
+  private extension = { ok: false, detail: extensionPending };
+  private failure?: string;
+  private tail = Promise.resolve();
+  private readonly dir: string;
+  private readonly ego: EgoRunner;
+  private readonly signal: AbortSignal;
+  private readonly publish: (state: BrowserState) => void;
+  private readonly runtime: BrowserRuntime;
+
+  constructor(dir: string, ego: EgoRunner, signal: AbortSignal, publish: (state: BrowserState) => void, runtime?: Partial<BrowserRuntime>) {
+    this.dir = dir;
+    this.ego = ego;
+    this.signal = signal;
+    this.publish = publish;
+    this.runtime = { detect: detectBrowsers, entry: playwrightEntry, install: installPlaywright, connect: discoverMcp, open: openBrowserPage, ...runtime };
+  }
+
+  private serial<T>(fn: () => Promise<T>) {
+    const work = this.tail.then(fn);
+    this.tail = work.then(() => {}, () => {});
+    return work;
+  }
+
+  private update(next: BrowserState) {
+    if (JSON.stringify(this.state) === JSON.stringify(next)) return;
+    this.state = next;
+    this.publish(next);
+  }
+
+  private async reset() {
+    const connection = this.connection;
+    this.connection = undefined;
+    this.executable = undefined;
+    this.failure = undefined;
+    this.extension = { ok: false, detail: extensionPending };
+    await connection?.close?.().catch(() => {});
+  }
+
+  refresh() {
+    return this.serial(async () => {
+      const config = loadRunConfig(this.dir).browser ?? defaultConfig;
+      if (JSON.stringify(config) !== JSON.stringify(this.config) || config.backend === "existing" && !this.connection)
+        await this.refreshNow(config, this.signal);
+    });
+  }
+
+  private async refreshNow(config: BrowserConfig, signal: AbortSignal, browsers = this.runtime.detect(),
+    entry = this.runtime.entry(this.dir)) {
+    signal.throwIfAborted();
+    const changed = JSON.stringify(config) !== JSON.stringify(this.config);
+    if (changed) await this.reset();
+    this.config = config;
+    let revision = changed || !this.state ? randomUUID() : this.state.revision;
+    const egoAvailable = config.backend === "ego" && await probeEgo(this.ego, signal);
+    const selected = browsers.find(browser => browser.id === config.browser);
+    const browserInstalled = selected?.supported === true;
+    if (this.connection && (!entry || !selected?.supported || selected.executable !== this.executable)) await this.reset();
+    if (config.backend === "existing" && entry && selected?.supported && !this.connection) {
+      let connection: Connection | undefined;
+      const env: Record<string, string> = {};
+      for (const key of ["PATH", "Path", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SystemRoot", "PROGRAMFILES",
+        "PROGRAMFILES(X86)", "TEMP", "TMP", "TMPDIR", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS"]) {
+        const value = process.env[key];
+        if (value) env[key] = value;
+      }
+      if (process.env.ELECTRON_RUN_AS_NODE === "1") env.ELECTRON_RUN_AS_NODE = "1";
+      if (config.extensionToken) env.PLAYWRIGHT_MCP_EXTENSION_TOKEN = config.extensionToken;
+      const cwd = path.join(this.dir, "tools", "playwright-mcp");
+      // The relay launches the explicit executable with its default profile when no data directory is set.
+      const channel = existingBrowserChannels.find(channel => channel === config.browser) ?? "chromium";
+      const launch: McpConfig = { transport: "stdio", command: process.execPath,
+        args: [entry, "--extension", "--browser", channel, "--executable-path", selected.executable, "--no-webmcp", "--output-dir", cwd], env };
+      try {
+        connection = await this.runtime.connect(launch, async value => value, signal, () => {
+          void this.serial(async () => {
+            if (this.connection !== connection) return;
+            await this.reset();
+            if (this.state) this.update({ ...this.state, revision: randomUUID(), available: false, tools: [],
+              checks: this.existingChecks(true, true) });
+          }).catch(() => {});
+        }, { cwd });
+        revision = randomUUID();
+        this.connection = connection;
+        this.executable = selected.executable;
+        this.failure = undefined;
+      } catch {
+        this.failure = "无法启动 @playwright/mcp，请检查节点的运行环境或重新安装。";
+      }
+    }
+    const names = new Set<string>();
+    const tools: BrowserState["tools"] = [];
+    let bytes = 0;
+    for (const tool of this.connection?.tools ?? []) {
+      const name = browserToolName(tool.name);
+      const report = { name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
+        effect: tool.defaultEffect === "read" ? "read" as const : "write" as const };
+      bytes += Buffer.byteLength(JSON.stringify(report));
+      if (!validBrowserToolName(tool.name) || names.has(name) || tools.length >= 128 || bytes > 512 * 1024) {
+        await this.reset();
+        tools.length = 0;
+        this.failure = "Playwright MCP 返回的工具清单无效，请重新安装或检查节点版本。";
+        break;
+      }
+      names.add(name);
+      tools.push(report);
+    }
+    this.update({ backend: config.backend, ...(config.browser && { browser: config.browser }),
+      revision, available: config.backend === "ego" ? egoAvailable : !!this.connection,
+      tools, checks: config.backend === "ego" ? [{ id: "ego", label: "ego-browser 可用", ok: egoAvailable,
+        ...(!egoAvailable && { detail: "无法连接 ego-browser，请检查安装和运行状态。" }) }] : this.existingChecks(!!entry, browserInstalled, selected?.supported === false ? selected.reason : undefined) });
+    return this.state!;
+  }
+
+  private existingChecks(installed: boolean, browserInstalled: boolean, browserDetail?: string) {
+    return [
+      { id: "playwright", label: "@playwright/mcp 已安装", ok: installed,
+        ...(!installed && { detail: "请在这台电脑上安装 @playwright/mcp " + playwrightVersion + "。" }) },
+      { id: "browser", label: "浏览器已安装", ok: browserInstalled,
+        ...(!browserInstalled && { detail: browserDetail ?? "找不到所选浏览器，请安装对应版本或换用已安装的浏览器。" }) },
+      { id: "extension", label: "扩展已连接", ok: this.extension.ok,
+        ...(!this.extension.ok && { detail: this.failure ?? this.extension.detail }) },
+    ];
+  }
+
+  manage(input: unknown, signal: AbortSignal) {
+    return this.serial(async (): Promise<BrowserDetection> => {
+      const request = parseBrowserRequest(input);
+      if (!request) throw new Error("无效的浏览器配置。请使用 detect 返回的浏览器 ID。");
+      signal.throwIfAborted();
+      const selection = request.action === "configure" ? request
+        : request.action === "use_existing" ? { backend: "existing" as const, browser: request.browser }
+        : request.action === "use_ego" ? { backend: "ego" as const } : undefined;
+      const browsers = this.runtime.detect().toSorted((a, b) => Number(b.supported) - Number(a.supported));
+      if (selection?.backend === "existing") supportedBrowser(browsers, selection.browser);
+      let message: string | undefined;
+      if (request.action === "open_extension") {
+        const browser = supportedBrowser(browsers, request.browser ?? loadRunConfig(this.dir).browser?.browser);
+        try { await this.runtime.open(browser, extensionUrl, signal); }
+        catch {
+          signal.throwIfAborted();
+          throw new Error("无法在 " + browser.name + " 中打开扩展页，请检查该浏览器和节点的桌面会话。");
+        }
+        message = "已在 " + browser.name + " 中打开扩展页，请点「添加至 " + browser.name + "」或商店显示的安装按钮。";
+      }
+      if (request.action === "install" || selection?.backend === "existing" && !this.runtime.entry(this.dir)) {
+        try {
+          await this.runtime.install(this.dir, signal);
+          if (!this.runtime.entry(this.dir)) throw new Error("安装结束后找不到固定版本的 MCP。");
+        } catch (error) {
+          signal.throwIfAborted();
+          const detail = error instanceof Error ? error.message : "请检查节点上的 npm 和网络。";
+          throw new Error("无法完成 Playwright MCP 安装。" + detail);
+        }
+      }
+      if (selection) {
+        signal.throwIfAborted();
+        const release = lock(this.dir, "config");
+        try {
+          const config = loadRunConfig(this.dir);
+          const browser: BrowserConfig = selection.backend === "existing" ? { backend: "existing", browser: selection.browser }
+            : { backend: "ego" };
+          const token = request.action === "configure" ? request.extensionToken : config.browser?.extensionToken;
+          if (token) browser.extensionToken = token;
+          saveConfig(this.dir, { ...config, browser });
+        } finally { release(); }
+      }
+      const config = loadRunConfig(this.dir).browser ?? defaultConfig;
+      const recommended = browsers.some(browser => browser.supported) ? "existing" : "ego";
+      const entry = this.runtime.entry(this.dir);
+      // Detection may start stdio to list tools. It never invokes a browser action or requests a tab.
+      const state = await this.refreshNow(config, this.signal, browsers, entry);
+      const egoAvailable = config.backend === "ego" ? state.available : await probeEgo(this.ego, signal);
+      return { backend: config.backend, ...(config.browser && { browser: config.browser }), extensionTokenSet: !!config.extensionToken,
+        recommended, browsers: browsers.map(browser => ({
+          id: browser.id, name: browser.name, path: browser.path, supported: browser.supported,
+          ...(!browser.supported && { reason: browser.reason }),
+        })), egoAvailable, playwrightInstalled: !!entry, playwrightVersion, checks: state.checks, extensionUrl,
+        ...(message && { message }),
+        nextSteps: ["在所选浏览器的当前用户配置中打开商店链接，安装 Playwright Extension。",
+          "首次调用浏览器工具时，在扩展页面确认连接并选择要复用的标签页。",
+          "如需自动连接，请由用户通过节点浏览器设置接口或本机 config.json 写入扩展令牌。"] };
+    });
+  }
+
+  call(operation: Extract<BrowserOperation, { command: "mcp" }>, signal: AbortSignal) {
+    return this.serial(async () => {
+      const { connection, state, config } = this;
+      const tool = connection?.tools.find(t => t.name === operation.name);
+      if (!state?.available || state.revision !== operation.revision || !tool || tool.defaultEffect !== operation.effect)
+        throw new Error("电脑上的浏览器工具已变更，请重新选择工具。");
+      signal.throwIfAborted();
+      const redact = (text: string) => config?.extensionToken ? text.replaceAll(config.extensionToken, "[已隐藏]") : text;
+      const result = await tool.call(operation.args, signal).catch(() => {
+        signal.throwIfAborted();
+        throw new Error("Playwright MCP 调用失败，请检查节点和扩展连接。");
+      });
+      const extensionFailure = result.isError && result.output.some(item => item.type === "text" &&
+        /extension|connect\.html|连接扩展/i.test(item.text));
+      if (extensionFailure || !result.isError && browserToolName(tool.name) !== "browser_install") {
+        const detached = extensionFailure || browserToolName(tool.name) === "browser_close";
+        this.extension = { ok: !detached, detail: extensionFailure
+          ? "无法连接 Playwright 扩展，请确认扩展已启用并允许本次连接。" : extensionPending };
+        this.update({ ...state, checks: this.existingChecks(true, true) });
+      }
+      return JSON.stringify({ ...result, output: result.output.map(item => item.type === "text" ? { ...item, text: redact(item.text) } : item) });
+    });
+  }
+
+  get egoAvailable() { return this.config?.backend === "ego" && this.state?.backend === "ego" && this.state.available; }
+
+  close() { return this.serial(() => this.reset()); }
+}

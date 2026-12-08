@@ -1,6 +1,7 @@
 import { nodeAdapterActionName, type AlterApp, type CapabilityTools, type CatalogItem } from "@alter/core";
 import type { WebPluginManager } from "./plugins.ts";
-import { declaredTools } from "./tools.ts";
+import { createBrowserPlugin } from "@alter/plugin-browser";
+import { browserNodeTools, declaredTools, pluginTools } from "./tools.ts";
 
 const brain = { type: "brain" } as const;
 const placementFor = (node: { id: string; name: string }) => ({ type: "node" as const, nodeId: node.id, nodeName: node.name });
@@ -21,18 +22,25 @@ async function catalogEntries(app: AlterApp, plugins?: WebPluginManager) {
     const listTools = () => plugins?.tools(id) ?? [];
     if (id === "browser" && enabled && manifest) {
       const locations = await app.capabilities.locations(manifest, nodes);
-      for (const node of nodes.filter(n => locations.nodes.includes(n.id))) {
+      const egoTools = pluginTools(createBrowserPlugin());
+      const setup = listTools().filter(tool => tool.name === "browser_setup");
+      const browserNodes = manifest.runsOn === "server" ? [] : nodes.filter(node => node.online &&
+        (locations.nodes.includes(node.id) || node.browser?.backend === "existing"));
+      for (const node of browserNodes) {
+        const existing = node.browser?.backend === "existing";
+        const list = existing ? browserNodeTools(node.browser!.tools) : egoTools;
+        const failed = existing ? node.browser!.checks.find(check => !check.ok) : undefined;
         add({ id: "browser-" + node.id, name, kind: "builtin", placement: placementFor(node),
-          enabled, state: "ok", registers: registers(tools) }, listTools);
+          enabled, state: failed ? "needs-config" : "ok", registers: registers(list.length),
+          ...(failed?.detail && { detail: failed.detail }) }, () => list);
       }
-      if (locations.server || !locations.nodes.length) {
-        const state = locations.server ? "ok" : status.state === "ok" ? "error" : stateFor(status.state);
-        const detail = status.detail ?? (state === "error" ? "没有可用的浏览器位置" : undefined);
-        add({ id, name, kind: "builtin", placement: brain, enabled, state,
-          registers: registers(locations.server ? tools : 0, 0, 0, skills), ...(!locations.server && detail && { detail }) }, listTools);
-      } else if (skills) {
-        add({ id, name, kind: "builtin", placement: brain, enabled, state: "ok", registers: registers(0, 0, 0, skills) });
-      }
+      const state = locations.server || browserNodes.length ? "ok" : status.state === "ok" ? "error" : stateFor(status.state);
+      const detail = status.detail ?? (state === "error" ? "没有可用的浏览器位置" : undefined);
+      const list = [...(locations.server ? egoTools : []), ...setup];
+      const counts = registers(locations.server ? egoTools.length : 0, 0, 0, skills);
+      counts.mainTools += setup.length;
+      add({ id, name, kind: "builtin", placement: brain, enabled, state, registers: counts,
+        ...(!locations.server && detail && { detail }) }, () => list);
       continue;
     }
     add({ id, name, kind: "builtin", placement: brain, enabled, state: enabled ? stateFor(status.state) : "off",

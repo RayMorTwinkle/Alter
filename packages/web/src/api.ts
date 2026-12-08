@@ -1,4 +1,4 @@
-import type { GatewayAdminUser, GatewayInvite, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage } from "./types.ts";
+import type { GatewayAdminUser, GatewayInvite, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage, BrowserDetection, BrowserPatch } from "./types.ts";
 import type { Node, NodeAdapterSummary, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery } from "./types.ts";
 import type { Action } from "./store.ts";
 import type { CapabilityTools, CatalogItem, ModelPool, ModelProvider, HistoryKind, HistoryPage, SkillDetail, SkillHistoryEntry, SkillSummary } from "./types.ts";
@@ -50,6 +50,11 @@ export const gatewayApi = {
 
 export const api = {
   nodes: () => request<Node[]>("/api/nodes"),
+  nodeBrowser: (id: string) => request<BrowserDetection>(`/api/nodes/${encodeURIComponent(id)}/browser`),
+  setNodeBrowser: (id: string, patch: BrowserPatch) => request<BrowserDetection>(`/api/nodes/${encodeURIComponent(id)}/browser`, { method: "PUT", body: patch }),
+  installNodeBrowser: (id: string) => request<BrowserDetection>(`/api/nodes/${encodeURIComponent(id)}/browser/install`, { body: {} }),
+  openNodeBrowserExtension: (id: string, browser?: string) =>
+    request<BrowserDetection & { message?: string }>(`/api/nodes/${encodeURIComponent(id)}/browser/open-extension`, { body: browser ? { browser } : {} }),
   nodeAdapterPresets: () => request<AdapterPreset[]>("/api/nodes/adapter-presets"),
   nodeAdapters: (id: string) => request<{ online: boolean; adapters: NodeAdapterSummary[] }>(`/api/nodes/${encodeURIComponent(id)}/adapters`),
   createNodeAdapter: (id: string, input: AdapterCreate) =>

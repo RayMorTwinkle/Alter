@@ -81,7 +81,7 @@ it("aggregates builtins, sources, Brain and node adapters, and community plugins
     expect.objectContaining({ id: "browser-" + node.id, kind: "builtin", placement, state: "ok",
       registers: expect.objectContaining({ skills: 0 }) }),
     expect.objectContaining({ id: "browser", kind: "builtin", placement: brain, state: "ok",
-      registers: { mainTools: 0, taskTools: 0, sources: 0, channels: 0, skills: 1 } }),
+      registers: { mainTools: 1, taskTools: 0, sources: 0, channels: 0, skills: 1 } }),
     expect.objectContaining({ id: source.id, kind: "source", name: "News", placement: brain, state: "ok",
       registers: { mainTools: 0, taskTools: 0, sources: 1, channels: 0, skills: 0 } }),
     expect.objectContaining({ id: adapter.capabilityId, kind: "cli", placement: brain, state: "ok", registers: tools }),
@@ -100,7 +100,7 @@ it("aggregates builtins, sources, Brain and node adapters, and community plugins
   expect(entries.get("feishu")).toContainEqual(expect.objectContaining({ name: "feishu_send", effect: "write", usedBy }));
   const browserTools = entries.get("browser-" + node.id);
   expect(browserTools).toContainEqual(expect.objectContaining({ name: "browser_fill", effect: "write", usedBy }));
-  expect(entries.get("browser")).toEqual([]);
+  expect(entries.get("browser")).toMatchObject([{ name: "browser_setup", usedBy: ["main"] }]);
   expect(entries.get(source.id)).toEqual([]);
   expect(entries.get("sources")).toEqual([]);
   expect(entries.get(adapter.capabilityId)).toEqual(adapter.tools.map(t => ({
@@ -123,7 +123,7 @@ it("aggregates builtins, sources, Brain and node adapters, and community plugins
   expect((await list()).every(p => p.placement.type === "brain")).toBe(true);
   const inactive = await inventory();
   expect(inactive.get("calendar")).toEqual(calendar);
-  expect(inactive.get("browser")).toEqual(browserTools);
+  expect(inactive.get("browser")).toEqual(entries.get("browser"));
   expect(inactive.get(adapter.capabilityId)).toEqual(entries.get(adapter.capabilityId));
   expect(inactive.get("ext-example")).toEqual(pluginTools);
   expect((await web.post("/api/catalog", {})).status).toBe(404);

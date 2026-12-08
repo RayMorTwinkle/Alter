@@ -1,10 +1,11 @@
+import { NodeBrowserRuntime, type BrowserRuntime } from "./browser.ts";
 import { nodeAdapters } from "./node-adapters.ts";
 import { piGatewayModelIds } from "./adapters/pi.ts";
-import { probeEgo, runEgo, screenshotView, type EgoRunner } from "@alter/plugin-browser/ego";
+import { runEgo, screenshotView, type EgoRunner } from "@alter/plugin-browser/ego";
 import { serveAdapterCli } from "./adapter-cli.ts";
 import path from "node:path";
 import WebSocket from "ws";
-import { browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, type BrowserCall, type HubMessage, type NodeMessage } from "@alter/node-protocol";
+import { browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, type BrowserCall, type BrowserState, type HubMessage, type NodeMessage } from "@alter/node-protocol";
 import { loadBrain } from "./brain.ts";
 import { addRoot, atomicWrite, loadRunConfig, lock, Unpaired, type Platform } from "./config.ts";
 import { detectHarnesses, type Detected } from "./spawn.ts";
@@ -20,12 +21,12 @@ async function executeBrowser({ operation, timeoutMs }: BrowserCall, runner: Ego
     const { name, id, label, limit } = operation;
     return JSON.stringify(await screenshotView(runner, name, id, label, limit, { timeoutMs, signal }, 6 * 1024 * 1024));
   }
-  const { command, script } = operation;
-  if ((command !== "nodejs" && command !== "skill") || typeof script !== "string") throw new Error("无效的浏览器操作");
-  return runner(script, { command, timeoutMs, signal });
+  if ((operation.command !== "nodejs" && operation.command !== "skill") || typeof operation.script !== "string")
+    throw new Error("无效的浏览器操作");
+  return runner(operation.script, { command: operation.command, timeoutMs, signal });
 }
 
-export function runNode(dir: string, detected: Detected[] | undefined, options: { retryMs?: number; idleMs?: number; timeoutMs?: number; listTimeoutMs?: number; egoRunner?: EgoRunner; ghVersion?: string } = {}) {
+export function runNode(dir: string, detected: Detected[] | undefined, options: { retryMs?: number; idleMs?: number; timeoutMs?: number; listTimeoutMs?: number; egoRunner?: EgoRunner; browserRuntime?: Partial<BrowserRuntime>; ghVersion?: string } = {}) {
   const release = lock(dir, "run");
   const harnesses = detected ?? [];
   let socket: WebSocket | undefined, online = false, closing = false, retry: NodeJS.Timeout | undefined, idle: NodeJS.Timeout | undefined;
@@ -77,31 +78,45 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     const disconnected = new AbortController();
     const calls = new Map<string, AbortController>();
     const browserCalls = new Map<string, AbortController>();
-    let browserAvailable = false;
+    const socketSignal = AbortSignal.any([shutdown.signal, disconnected.signal]);
+    let browserState: BrowserState | undefined, browserRpc = false;
+    let browserPoll: NodeJS.Timeout | undefined;
+    let refreshing = false;
+    const reportBrowser = () => {
+      if (!closing && socket === ws && online && browserRpc && browserState) send({ type: "browser.state", browser: browserState });
+    };
+    const browser = cloud ? undefined : new NodeBrowserRuntime(dir, egoRunner, socketSignal, state => {
+      browserState = state;
+      reportBrowser();
+    }, options.browserRuntime);
+    const refreshBrowser = async () => {
+      if (!browser || refreshing) return;
+      refreshing = true;
+      try { await browser.refresh(); }
+      finally { refreshing = false; }
+    };
     // Remote management carries credentials. Advertise it only over TLS or local loopback.
-    const supportsAdapters = url.protocol === "wss:" || ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
+    const secureManagement = url.protocol === "wss:" || ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
     function heartbeat() {
       clearTimeout(idle);
       idle = setTimeout(() => ws.terminate(), options.idleMs ?? 60000);
     }
     ws.on("open", () => {
       heartbeat();
-      const signal = AbortSignal.any([shutdown.signal, disconnected.signal]);
-      const browser = cloud ? Promise.resolve(false) : probeEgo(egoRunner, signal);
+      const signal = socketSignal;
       const inventory = detected ?? detectHarnesses(process.env, signal, config.paths, {
         piModels: signal => piGatewayModelIds(config, brain, signal), piModel: config.models?.pi,
       });
-      void Promise.all([browser, inventory]).then(([available, agents]) => {
+      void Promise.all([refreshBrowser(), inventory]).then(([, agents]) => {
         if (signal.aborted) return;
-        browserAvailable = available;
         if (agents !== harnesses) harnesses.splice(0, harnesses.length, ...agents);
         send({ type: "hello", protocol: protocolVersion, nodeId: config.nodeId, name: config.name, platform: process.platform as Platform,
-          ...(cloud && { cloud: true }), ...(supportsAdapters && adapters.inventory()),
-          capabilities: [sessionsReadCapability, ...(!cloud ? [rootsAddCapability] : []), ...(available ? ["browser"] : [])],
+          ...(cloud && { cloud: true }), ...(secureManagement && adapters.inventory()), capabilities: [sessionsReadCapability, ...(!cloud ? [rootsAddCapability] : []), ...(browser?.egoAvailable ? ["browser"] : [])],
+          ...(browserState && { browser: browserState, ...(secureManagement && { browserTokenWrite: true }) }),
           ...(options.ghVersion && { ghVersion: options.ghVersion }),
           nodeVersion: process.version, roots: config.roots, tasks: tasks.box.tasks(),
           harnesses: harnesses.map(({ executable: _, ...h }) => ({ ...h, model: config.models?.[h.id] })) });
-      });
+      }).catch(() => ws.terminate());
     });
     ws.on("message", raw => {
       if (closing) return;
@@ -117,13 +132,16 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
           void stop(new Error("welcome 的协议、用户或确认序号无效")).catch(() => {}); return;
         }
         online = true; delay = initial; status("在线"); tasks.replay(m.ackSeq);
-        reportAdapters = supportsAdapters && m.adapterRpc === true; report(); return;
+        reportAdapters = secureManagement && m.adapterRpc === true; report();
+        browserRpc = m.browserRpc === true;
+        if (browserRpc && browser) browserPoll = setInterval(() => void refreshBrowser().catch(() => {}), 10_000).unref();
+        return;
       }
       if (!online) { ws.close(1002); return; }
       switch (m.type) {
         case "browser.cancel": browserCalls.get(m.callId)?.abort(); break;
         case "browser.call": {
-          if (!browserAvailable || typeof m.callId !== "string" || !m.callId || browserCalls.has(m.callId) ||
+          if (!browser || typeof m.callId !== "string" || !m.callId || browserCalls.has(m.callId) ||
               !Number.isSafeInteger(m.timeoutMs) || m.timeoutMs < 1 || m.timeoutMs > browserTimeoutMs || !m.operation) {
             ws.close(1002); return;
           }
@@ -134,7 +152,19 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
           const sendResult = (result: NodeMessage) => {
             if (!closing && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(result));
           };
-          const work = executeBrowser(m, egoRunner, signal).then(output => {
+          async function invoke() {
+            if (m.type !== "browser.call" || !browser) throw new Error("无效的浏览器调用");
+            const { operation } = m;
+            if (operation.command === "manage" && browserRpc) {
+              if (operation.request?.action === "configure" && !secureManagement)
+                throw new Error("扩展令牌只能通过 HTTPS 或本机回环连接写入。");
+              return JSON.stringify(await browser.manage(operation.request, signal));
+            }
+            if (operation.command === "mcp" && browserRpc) return browser.call(operation, signal);
+            if (!browser.egoAvailable) throw new Error("电脑上的浏览器后端已变更或不可用");
+            return executeBrowser(m, egoRunner, signal);
+          }
+          const work = invoke().then(output => {
             if (output.length > browserOutputLimit) throw new Error("浏览器响应过大");
             // Keep each JSON frame below the socket payload limit even after escaping.
             const size = 80_000;
@@ -155,7 +185,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
         case "tool.cancel": calls.get(m.callId)?.abort(); break;
         case "tool.call":
         case "adapters.manage": {
-          if (!supportsAdapters) { ws.close(1008); return; }
+          if (!secureManagement) { ws.close(1008); return; }
           reportAdapters = true;
           const controller = new AbortController();
           if (m.type === "tool.call") {
@@ -218,7 +248,12 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
       if (res.statusCode === 401 || res.statusCode === 403) void stop(new Error("节点身份验证失败")).catch(() => {});
     });
     ws.on("close", () => {
-      disconnected.abort(); online = false; clearTimeout(idle);
+      disconnected.abort(); online = false; clearTimeout(idle); clearInterval(browserPoll);
+      const closingBrowser = browser?.close();
+      if (closingBrowser) {
+        requests.add(closingBrowser);
+        void closingBrowser.finally(() => requests.delete(closingBrowser)).catch(() => {});
+      }
       if (closing) return;
       status("等待重连");
       retry = setTimeout(() => {

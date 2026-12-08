@@ -15,7 +15,7 @@ export { MemoryInputError, MemoryConflict, type MemoryChange, type MemoryEntry, 
 export { createGatewayModels } from "./models.ts";
 export { context, conversationDoc, defineTool, reply, openNodeSqliteStorage, type ToolRegistration } from "./runtime.ts";
 export { defineDocFamily } from "@earendil-works/pi-durable";
-export { withStrictToolArguments } from "./tool-validation.ts";
+export { toolArgumentError, withStrictToolArguments } from "./tool-validation.ts";
 export * as schema from "@earendil-works/pi-schema";
 export { Ledger, TaskIdentity, Tasks, taskSource, taskStage, type TaskSource, type TaskStage, type LedgerEntry, type Permission, type PermissionItem, type TaskRecord } from "./state.ts";
 export { historicalTaskHeadlines } from "./task-lifecycle.ts";

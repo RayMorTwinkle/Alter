@@ -51,7 +51,7 @@ const resource = (...parts: string[]) => path.join(app.isPackaged ? process.reso
 function helper(): Helper {
   const pathPrefix = path.join(tools, "bin");
   return { label, program: process.execPath, script: resource("alter-node.mjs"), nodeHome: process.env.ALTER_NODE_HOME,
-    searchPath: prependSearchPath(pathPrefix), pathPrefix, serviceDir: isolated ? dir : undefined };
+    searchPath: prependSearchPath(pathPrefix), pathPrefix, npmCli: resource("npm", "bin", "npm-cli.js"), serviceDir: isolated ? dir : undefined };
 }
 
 async function gateway(route: string, body?: unknown, signal = AbortSignal.timeout(45_000)) {

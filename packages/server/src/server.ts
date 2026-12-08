@@ -1,3 +1,4 @@
+import { isExistingBrowser, parseBrowserManagement, parseBrowserRequest } from "@alter/node-protocol";
 import { nodeAdapterRoute } from "./node-adapters.ts";
 import { capabilityTools, catalog } from "./catalog.ts";
 import { RESTRICTED_HOST_CAPABILITIES, hostPolicy } from "./role-policy.ts";
@@ -215,6 +216,9 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     }
     const skillEndpoint = path === "/api/skills" || path.startsWith("/api/skills/");
     const modelPoolEndpoint = path === "/api/model-pool" || path.startsWith("/api/model-pool/");
+    const nodeBrowser = /^\/api\/nodes\/([^/]+)\/browser(?:\/(install|open-extension))?$/.exec(path);
+    const browserPost = method === "POST" && nodeBrowser?.[2];
+    const bodylessBrowser = browserPost && !req.headers["transfer-encoding"] && !Number(req.headers["content-length"]);
     const bodylessSkillMutation = skillEndpoint && (method === "DELETE" || method === "POST" && /^\/api\/skills\/[^/]+\/copy$/.test(path));
     const bodylessModelMutation = modelPoolEndpoint && (method === "DELETE" || method === "POST" &&
       /^\/api\/model-pool\/providers\/[^/]+\/(?:refresh|test)$/.test(path) && !req.headers["transfer-encoding"] && !Number(req.headers["content-length"]));
@@ -224,7 +228,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     if (bodylessModelMutation && req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin) {
       throw new HttpError(403, "Cross-origin model pool mutation");
     }
-    if (method !== "GET" && method !== "HEAD" && !bodylessSkillMutation && !bodylessModelMutation && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+    if (method !== "GET" && method !== "HEAD" && !bodylessSkillMutation && !bodylessModelMutation && !bodylessBrowser && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       throw new HttpError(415, "Content-Type must be application/json");
     }
     if (skillEndpoint) return skillsRoute(app.skills, routeContext);
@@ -244,6 +248,38 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       res.setHeader("Set-Cookie", `${cookieName}=; Max-Age=0; ${cookieOptions}`);
     } else if (method === "GET" && path === "/api/nodes") {
       return json(res, 200, await app.nodes.all());
+    } else if (nodeBrowser && (browserPost || !nodeBrowser[2] && (method === "GET" || method === "PUT"))) {
+      const browser = app.capabilities.manifests.find(cap => cap.id === "browser");
+      if (!browser || browser.runsOn === "server") throw new HttpError(403, "节点浏览器配置已停用");
+      const node = nodeBrowser[1]!;
+      if (method === "GET") return json(res, 200, await app.nodes.manageBrowser(node, { action: "detect" }));
+      if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin)
+        throw new HttpError(403, "Cross-origin browser mutation");
+      if (browserPost === "install") return mutation(200, await app.nodes.manageBrowser(node, { action: "install" }));
+      if (browserPost === "open-extension") {
+        const input = bodylessBrowser ? {} : await body(req, true);
+        const request = parseBrowserManagement({ action: "open_extension", browser: input.browser });
+        if (!request || Object.keys(input).some(key => key !== "browser"))
+          throw new HttpError(400, "请提供 detect 返回的浏览器 ID，或使用节点当前选择的浏览器。");
+        return mutation(200, await app.nodes.manageBrowser(node, request));
+      }
+      const input = await body(req);
+      if (Object.keys(input).some(key => key !== "backend" && key !== "browser" && key !== "extensionToken"))
+        throw new HttpError(400, "无效的浏览器设置");
+      const { backend, browser: channel } = input;
+      if (!(backend === "ego" && channel === undefined || backend === "existing" && isExistingBrowser(channel)))
+        throw new HttpError(400, "请选择 ego，或为 existing 提供 detect 返回的浏览器 ID");
+      if (Object.hasOwn(input, "extensionToken")) {
+        const request = parseBrowserRequest({ ...input, action: "configure" });
+        if (!request) throw new HttpError(400, "扩展令牌必须是非空字符串或 null。");
+        const origin = new URL(requestOrigin(req));
+        if (origin.protocol !== "https:" && !["127.0.0.1", "[::1]", "localhost"].includes(origin.hostname))
+          throw new HttpError(403, "扩展令牌只能通过 HTTPS 或本机回环连接提交。");
+        return mutation(200, await app.nodes.manageBrowser(node, request));
+      }
+      if (backend === "existing" && isExistingBrowser(channel))
+        return mutation(200, await app.nodes.manageBrowser(node, { action: "use_existing", browser: channel }));
+      return mutation(200, await app.nodes.manageBrowser(node, { action: "use_ego" }));
     } else if (path === "/api/nodes/adapter-presets" || /^\/api\/nodes\/[^/]+\/adapters(\/|$)/.test(path)) {
       const { status, data } = await nodeAdapterRoute(app.nodes, path, req);
       return method === "GET" ? json(res, status, data) : mutation(status, data);

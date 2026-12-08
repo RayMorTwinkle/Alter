@@ -74,13 +74,17 @@ it("checks the ego runtime without opening a task space", async () => {
 it("reports a change when a browser computer comes online", async () => {
   const { browserInstance } = await import("../src/settings.ts");
   const list: { id: string; online: boolean; capabilities: string[] }[] = [];
-  const nodes = { all: async () => list, selectBrowser: vi.fn(), callBrowser: vi.fn() } as never;
+  let report: (() => void) | undefined;
+  const nodes = { all: async () => list, selectBrowser: vi.fn(), callBrowser: vi.fn(),
+    subscribeBrowser(fn: () => void) { report = fn; return () => { report = undefined; }; },
+  } as never;
   const changed = vi.fn();
   const instance = browserInstance(vi.fn(), { mode: "node", nodes }, changed, 10);
   expect(await instance.status()).toMatchObject({ state: "error" });
   const stop = await instance.plugin.start!({} as never);
   list.push({ id: "mac", online: true, capabilities: ["browser"] });
-  await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+  report?.();
+  expect(changed).toHaveBeenCalledTimes(1);
   expect(await instance.status()).toMatchObject({ state: "ok" });
   await stop?.();
 });
