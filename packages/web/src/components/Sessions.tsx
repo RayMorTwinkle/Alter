@@ -85,7 +85,7 @@ export function TasksPage({ tasks, pending, focus, onAnswer, onOpenComputers }: 
       // The Brain falls back to the bare id for a computer that was removed.
       name: computer.node ? names[computer.node] ?? (computer.name === computer.node ? t.nodes.removedComputer : computer.name) : computer.name,
       harnesses: computer.harnesses.map(h => ({ ...h, sessions: h.sessions.filter(session => {
-        if (!session.taskId) return true;
+        if (!session.taskId || session.managed === false) return true;
         const task = live.get(session.taskId);
         // The overview knows the native session key and cwd; the live task knows the stage and title.
         byTask.set(session.taskId, task ? { ...session, ...taskSummary(task), key: session.key, cwd: session.cwd ?? task.cwd }
@@ -302,7 +302,7 @@ function fold(items: TranscriptItem[]): Shown[] {
 }
 
 // A session outside the allowed folders is read-only; on this Mac its folder can be allowed in place.
-function OutsideRoots({ session, onAllowed, onOpenComputers }: { session: SessionSummary; onAllowed: () => void; onOpenComputers?: () => void }) {
+function OutsideRoots({ session, onAllowed, onOpenComputers, onTakeover }: { session: SessionSummary; onAllowed: () => void; onOpenComputers?: () => void; onTakeover?: () => Promise<void> }) {
   const s = useT().sessions;
   const names = useContext(NodeNames);
   const [local, setLocal] = useState<{ roots: string[] } | null>(null);
@@ -324,8 +324,10 @@ function OutsideRoots({ session, onAllowed, onOpenComputers }: { session: Sessio
     <div className="session-note session-readonly outside-roots">
       <p>{s.outsideRoots(session.cwd ?? "")}</p>
       <div className="form-actions">
-        {local && session.cwd && <button className="btn primary" disabled={busy} onClick={() => void allow()}>{busy ? s.allowing : s.allowFolder}</button>}
-        {onOpenComputers && <button className={`btn${local ? " quiet" : ""}`} onClick={onOpenComputers}>{s.manageFolders}</button>}
+        {onTakeover && <button className="btn primary" disabled={busy} title={s.takeoverHint}
+          onClick={() => { setBusy(true); setError(""); onTakeover().then(onAllowed, err => setError((err as Error).message)).finally(() => setBusy(false)); }}>{s.takeover}</button>}
+        {local && session.cwd && <button className={`btn${onTakeover ? " quiet" : " primary"}`} disabled={busy} onClick={() => void allow()}>{busy ? s.allowing : s.allowFolder}</button>}
+        {onOpenComputers && <button className="btn quiet" onClick={onOpenComputers}>{s.manageFolders}</button>}
       </div>
       {error && <p className="form-error">{error}</p>}
     </div>
@@ -337,6 +339,9 @@ function SessionView({ session, place, task, pending, unavailable, onAnswer, onB
   onAnswer: (id: string, decision: ApprovalDecision, note?: string) => Promise<void>; onBack: () => void; onSent: () => void; onOpenComputers?: () => void;
 }) {
   const [allowed, setAllowed] = useState(false);
+  const [managed, setManaged] = useState(session.managed);
+  const [switching, setSwitching] = useState(false);
+  useEffect(() => setManaged(session.managed), [session.key, session.managed]);
   const t = useT();
   const s = t.sessions;
   const [items, setItems] = useState<TranscriptItem[] | null>(null);
@@ -391,6 +396,16 @@ function SessionView({ session, place, task, pending, unavailable, onAnswer, onB
     } catch (err) { setError((err as Error).message); }
   }
 
+  // Native sessions can be handed to Alter or taken back; Alter's own tasks always report to it.
+  const native = session.harness !== "brain" && !!session.sessionId;
+  async function switchManaged(next: boolean) {
+    setSwitching(true);
+    setError("");
+    try { await api.setSessionManaged(session.key, next); setManaged(next); onSent(); }
+    catch (err) { setError((err as Error).message); throw err; }
+    finally { setSwitching(false); }
+  }
+
   const stage = session.stage;
   return (
     <div className="session-view">
@@ -398,8 +413,14 @@ function SessionView({ session, place, task, pending, unavailable, onAnswer, onB
         <button className="icon-btn ghost session-back" onClick={onBack} aria-label={t.shell.back}><ArrowLeft /></button>
         <div className="session-head-main">
           <h2>{session.title || s.untitled}</h2>
-          <p>{stage && <StageChip stage={stage} />}<span>{place}</span>{session.cwd && <code>{session.cwd}</code>}</p>
+          <p>{stage && <StageChip stage={stage} />}{native && managed && <span className="tag">{s.managedTag}</span>}<span>{place}</span>{session.cwd && <code>{session.cwd}</code>}</p>
         </div>
+        {native && !unavailable && managed !== undefined && (session.inRoots !== false || managed) && (
+          <button className={`btn${managed ? " quiet" : ""}`} disabled={switching} title={managed ? s.releaseHint : s.takeoverHint}
+            onClick={() => { if (!managed || confirm(s.releaseConfirm)) void switchManaged(!managed).catch(() => {}); }}>
+            {managed ? s.release : s.takeover}
+          </button>
+        )}
       </header>
       <div className="session-scroll" ref={scroller} onScroll={event => {
         const el = event.currentTarget;
@@ -418,7 +439,8 @@ function SessionView({ session, place, task, pending, unavailable, onAnswer, onB
       </div>
       {error && <p className="form-error session-error">{error}</p>}
       {unavailable ? <p className="session-note session-readonly">{s.readOnly}</p>
-        : session.inRoots === false && !allowed ? <OutsideRoots session={session} onOpenComputers={onOpenComputers} onAllowed={() => { setAllowed(true); onSent(); }} />
+        : session.inRoots === false && !allowed ? <OutsideRoots session={session} onOpenComputers={onOpenComputers} onAllowed={() => { setAllowed(true); onSent(); }}
+            onTakeover={native && managed === false ? () => switchManaged(true) : undefined} />
         : <Composer busy={false} attach={false} placeholder={running ? s.steerPlaceholder : s.continuePlaceholder}
             onSend={text => send(text)} onStop={() => {}} />}
     </div>

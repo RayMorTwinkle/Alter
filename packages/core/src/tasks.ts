@@ -1,4 +1,5 @@
-import { matches, resolveTaskSession, taskSessionStatus, TaskMessageError, type NativeSessionTarget } from "./task-messages.ts";
+import { matches, nativeSessionForTask, nativeSessionKey, resolveTaskSession, taskReplyPrefix, taskSessionStatus, TaskMessageError, type NativeSessionTarget } from "./task-messages.ts";
+import { nativeSessionManagement, SessionManagement } from "./session-management.ts";
 import { finishReminder, headlineFromSummary, reportContent, settleTask } from "./task-lifecycle.ts";
 import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
@@ -93,6 +94,12 @@ export async function endNodeTask(tx: Tx, main: ConversationHandle, taskId: stri
   const artifacts = run?.artifacts ? [...new Set([...run.artifacts, ...(result.artifacts ?? [])])] : result.artifacts;
   if (status === "interrupted" && run?.stopping) task.stopped = true;
   if (run) delete run.artifacts;
+  const native = nativeSessionForTask(task);
+  if (native) {
+    const { overrides } = await tx.doc(SessionManagement, main.id);
+    const { byId } = await tx.doc(Tasks, main.id);
+    if (!nativeSessionManagement(overrides, byId)(native)) return;
+  }
   const filed = await taskResult(tx, taskId, task, { ...result, summary, artifacts });
   (await tx.doc(Ledger, main.id)).entries.push({ taskId, at, ...filed });
   await report(tx, main, task, taskId, at, filed.summary, result.fullReportPath);
@@ -326,8 +333,12 @@ export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, node
         if (!task.runner) return reply(taskId);
         const { node, harness, reason } = task.runner;
         const label = (await nodes.all()).find(n => n.id === node)?.name ?? node;
+        const native = nativeSessionForTask(task);
+        const management = native && await api.snapshot(SessionManagement, api.conversationId, ctx);
+        const report = native && management && management.overrides[nativeSessionKey(native)] === false
+          ? "。这个会话已取消接管，结束后不会自动汇报。" : autoReport;
         return reply(taskId + (task.status === "queued" ? " 已排队，电脑上线后开始。" : " 已开始。") +
-          `${label} / ${harness}${reason ? "，" + reason : ""}` + autoReport);
+          `${label} / ${harness}${reason ? "，" + reason : ""}` + report);
       };
       if (tasks[taskId]) return receipt(tasks[taskId]);
       let target: NodeRunner | undefined;
@@ -424,7 +435,14 @@ export const taskStatus = defineTool({
         nativeSessionId: task.nativeSessionId, reportSource: task.reportSource }), brief: clip(task.brief, 200), thinking: task.thinking,
       ...(task.continuedFrom && { continuedFrom: task.continuedFrom }),
     });
-    if (!taskId) return reply(JSON.stringify(Object.entries(tasks).map(([id, task]) => summary(id, task))));
+    if (!taskId) {
+      const { overrides } = await tx.doc(SessionManagement, api.conversationId);
+      const managed = nativeSessionManagement(overrides, tasks);
+      return reply(JSON.stringify(Object.entries(tasks).flatMap(([id, task]) => {
+        const native = nativeSessionForTask(task);
+        return !native || managed(native) ? [summary(id, task)] : [];
+      })));
+    }
     const task = lookup(tasks, taskId);
     if (!task) return reply("Unknown task", true);
     const { pending } = await tx.doc(Requests, api.conversationId);
@@ -435,7 +453,11 @@ export const taskStatus = defineTool({
     // Models tend to poll a task they just started; the report wakes main anyway.
     if ((task.status === "running" || task.status === "queued") && !requests.length && task.wakeId !== undefined &&
       (await activeWake(tx, api.conversationId, api.now()))?.wakeId === task.wakeId) {
-      return reply(`${taskId} 是本轮刚派出的任务，仍在${task.status === "queued" ? "排队" : "运行"}${autoReport}`, true);
+      const native = nativeSessionForTask(task);
+      const { overrides } = await tx.doc(SessionManagement, api.conversationId);
+      if (!native || nativeSessionManagement(overrides, tasks)(native)) {
+        return reply(`${taskId} 是本轮刚派出的任务，仍在${task.status === "queued" ? "排队" : "运行"}${autoReport}`, true);
+      }
     }
     const activity = await taskActivity(tx, taskId, task);
     const failure = task.failure && clip(task.failure, 200);
@@ -545,7 +567,7 @@ export function createTaskReplies(main: Conversation, harness: Harness, nodes: N
             node = native.node;
           }
           const previousId = taskId;
-          taskId = `task-reply-${randomUUID()}`;
+          taskId = taskReplyPrefix + randomUUID();
           try {
             await dispatch(tx, main.id, taskId, { brief: message,
               context: options?.fresh ? "fresh" : task?.context ?? "fresh",

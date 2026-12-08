@@ -4,6 +4,7 @@ import { context, conversationDoc, InboxDoc, LiveDoc, type Conversation, type Co
 
 export type Wake = { wakeId: string; wakeSource: string; wakeAt: number; entryId?: number; entryKind?: string; thinking?: "low" | "medium" | "high" | "max" };
 export const deployReportKind = "alter.deploy-report";
+export const sessionTakeoverKind = "alter.session-takeover";
 export const deployLabels = { success: "部署成功", rolled_back: "部署失败，已回滚", rollback_failed: "部署失败，回滚也失败", rejected: "部署未开始" };
 export const Wakes = conversationDoc<{
   byId: Record<string, Wake>; current?: { wakeId: string; entry?: EntryId }; silent?: Record<string, true>;
@@ -37,6 +38,7 @@ async function recordWake(tx: Tx, id: ConversationId, run: NonNullable<LiveState
   } else if (entry?.kind === "alter.task-report") wakeSource = meta?.wakeSource === "watch" ? "watch" : "report";
   else if (entry?.kind === "alter.triage") wakeSource = "triage";
   else if (entry?.kind === "alter.report-due") wakeSource = "report-due";
+  else if (entry?.kind === sessionTakeoverKind) wakeSource = "session-takeover";
   else if (entry?.kind === "alter.heartbeat") wakeSource = "heartbeat";
   else if (entry?.kind === "alter.schedule" && !/^expired-permission-/.test(submission?.requestId ?? "")) wakeSource = "schedule";
   else if (/^(expired-)?permission-/.test(submission?.requestId ?? "")) wakeSource = "approval";
@@ -66,7 +68,8 @@ export async function observeWakes(harness: Harness, main: Conversation, now: ()
         if ((await tx.doc(LiveDoc, main.id)).run) return;
         if ((await tx.doc(MainInterruption, main.id)).active) return;
         const { items } = await tx.doc(InboxDoc, main.id);
-        if (items.some(item => item.mode !== "write" && (item.entry?.kind === "alter.task-report" || item.entry?.kind === deployReportKind))) {
+        if (items.some(item => item.mode !== "write" &&
+          (item.entry?.kind === "alter.task-report" || item.entry?.kind === deployReportKind || item.entry?.kind === sessionTakeoverKind))) {
           await main.submit(tx, { type: "continue" });
         }
       }, context).catch(error => { console.error("Failed to resume queued task report", error); });

@@ -1,4 +1,5 @@
-export { nativeSessionForTask, taskSessionStatus, TaskMessageError, type NativeSessionTarget, type TaskMessageTarget } from "./task-messages.ts";
+export { nativeSessionForTask, nativeSessionKey, taskSessionStatus, TaskMessageError, type NativeSessionTarget, type TaskMessageTarget } from "./task-messages.ts";
+export { nativeSessionManagement, SessionManagement, setNativeSessionManaged } from "./session-management.ts";
 export { NodeSessionsError, PairingError } from "./nodes.ts";
 export { validHarness } from "./node-state.ts";
 export { FeedbackError, pickQuestions, type FeedbackQuestion, type Issued as IssuedFeedback } from "./feedback.ts";

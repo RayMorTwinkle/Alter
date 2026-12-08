@@ -11,6 +11,8 @@ import {
 import { ScheduledTasks, type ScheduledTask } from "./scheduled-tasks.ts";
 import { watchList, type WatchItem } from "./watch.ts";
 import { Ledger, Tasks, taskSource, type LedgerEntry, type TaskRecord, type TaskSource } from "./state.ts";
+import { nativeSessionManagement, SessionManagement } from "./session-management.ts";
+import { nativeSessionForTask } from "./task-messages.ts";
 import { historicalTaskHeadlines } from "./task-lifecycle.ts";
 import { heartbeatKind } from "./heartbeat-state.ts";
 import { startsTurn } from "./wake.ts";
@@ -54,6 +56,7 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
   const turn: Parameters<typeof timelineEntries>[1] = {};
   let partial: Delta | undefined;
   let records: Record<string, TaskRecord> = {};
+  let management: Readonly<Record<string, boolean>> = {};
   let historical = new Map<string, string>();
   let streamedId: string | undefined;
   const shownQueued = new Set<number>();
@@ -89,11 +92,14 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
   }
 
   function updateTasks() {
-    state.tasks = Object.entries(records).map(([taskId, { worker, heartbeatReview, lastEntry, messages, wakeId, status, watch, ...task }]) => {
+    const managed = nativeSessionManagement(management, records);
+    state.tasks = Object.entries(records).flatMap(([taskId, { worker, heartbeatReview, lastEntry, messages, wakeId, status, watch, ...task }]) => {
+      const native = nativeSessionForTask(task);
+      if (native && !managed(native)) return [];
       const headline = task.headline ?? historical.get(taskId);
-      return { ...task, ...(headline && { headline }), source: taskSource(task), allow: [], taskId,
+      return [{ ...task, ...(headline && { headline }), source: taskSource(task), allow: [], taskId,
         status: status === "cancelled" ? "failed" : status, ...(status === "cancelled" && { failure: status }),
-        conversationId: String(task.conversationId), pending: state.pending.filter(req => req.taskId === taskId) };
+        conversationId: String(task.conversationId), pending: state.pending.filter(req => req.taskId === taskId) }];
     });
     emit({ event: "tasks", data: state.tasks });
   }
@@ -111,6 +117,7 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
   try {
     await main.commit(async tx => {
       await tx.doc(Tasks, main.id);
+      await tx.doc(SessionManagement, main.id);
       await tx.doc(Requests, main.id);
       await tx.doc(Audit, main.id);
       await tx.doc(Notifications, main.id);
@@ -152,6 +159,10 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
         historical = next;
         updateTasks();
       }
+    });
+    await watch(SessionManagement, value => {
+      management = value.overrides;
+      updateTasks();
     });
     await watch(Tasks, value => {
       records = value.byId;

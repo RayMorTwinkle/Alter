@@ -1,23 +1,21 @@
 import { randomUUID } from "node:crypto";
 import {
-  context, historicalTaskHeadlines, Ledger, nativeSessionForTask, readTranscript, Requests, Tasks, taskSessionStatus, taskSource, taskStage, validHarness,
-  type AlterApp, type NativeSessionTarget, type TaskMessageTarget, type TaskSource, type TaskStage,
+  context, historicalTaskHeadlines, Ledger, nativeSessionForTask, nativeSessionKey, nativeSessionManagement, NodeSessionsError,
+  readTranscript, Requests, SessionManagement, setNativeSessionManaged, Tasks, taskSessionStatus, taskSource, taskStage, validHarness,
+  type AlterApp, type TaskMessageTarget, type TaskSource, type TaskStage,
 } from "@alter/core";
 import type { HarnessId } from "@alter/node-protocol";
 import { HttpError } from "./static.ts";
 
 type SessionSummary = {
   key: string; node: string | null; harness: HarnessId | "brain"; sessionId?: string;
-  title: string; cwd?: string; inRoots: boolean; updatedAt: number; taskId?: string; stage?: TaskStage; pending?: number;
+  title: string; cwd?: string; inRoots: boolean; managed: boolean; updatedAt: number; taskId?: string; stage?: TaskStage; pending?: number;
   headline?: string; source?: TaskSource;
 };
 type SessionGroup = { harness: SessionSummary["harness"]; available: boolean; error?: string; sessions: SessionSummary[] };
 type SessionsOverview = { computers: { node: string | null; name: string; online: boolean; harnesses: SessionGroup[] }[] };
 type Listing = { sessions: Awaited<ReturnType<AlterApp["nodes"]["sessions"]>>; error?: string };
 
-function nativeKey({ node, harness, sessionId }: NativeSessionTarget) {
-  return `native:${node}:${harness}:${Buffer.from(sessionId).toString("base64url")}`;
-}
 function sessionTarget(key: string): TaskMessageTarget {
   const task = /^task:([\w-]+)$/.exec(key);
   if (task) return { taskId: task[1]! };
@@ -72,8 +70,8 @@ export function createSessionsApi(app: AlterApp) {
         const canList = h.state !== "missing" && !!h.sessions;
         const listing = node.online && canList ? await list(node.id, h.id, node.roots, refresh) : undefined;
         const sessions = (listing?.sessions ?? []).map(({ sessionId, title, cwd, inRoots, updatedAt }) => ({
-          key: nativeKey({ node: node.id, harness: h.id, sessionId }), node: node.id, harness: h.id, sessionId,
-          title: title || sessionId, cwd, inRoots, updatedAt: updatedAt ?? 0,
+          key: nativeSessionKey({ node: node.id, harness: h.id, sessionId }), node: node.id, harness: h.id, sessionId,
+          title: title || sessionId, cwd, inRoots, managed: false, updatedAt: updatedAt ?? 0,
         }));
         return { harness: h.id, available: h.available || canList, ...(listing?.error !== undefined && { error: listing.error }), sessions };
       })),
@@ -81,6 +79,8 @@ export function createSessionsApi(app: AlterApp) {
     computers.push({ node: null, name: "Brain", online: true, harnesses: [{ harness: "brain", available: true, sessions: [] }] });
     return app.main.commit(async tx => {
       const tasks = (await tx.doc(Tasks, app.main.id)).byId;
+      const { overrides } = await tx.doc(SessionManagement, app.main.id);
+      const managed = nativeSessionManagement(overrides, tasks);
       const historical = Object.values(tasks).some(task => task.status === "completed" && !task.headline)
         ? historicalTaskHeadlines(tasks, (await tx.doc(Ledger, app.main.id)).entries) : undefined;
       const requests = (await tx.doc(Requests, app.main.id)).pending;
@@ -91,13 +91,18 @@ export function createSessionsApi(app: AlterApp) {
       const byNode = new Map(computers.map(computer => [computer.node, computer]));
       const byKey = new Map<string, SessionSummary>();
       for (const computer of computers) for (const group of computer.harnesses) {
-        for (const session of group.sessions) byKey.set(session.key, session);
+        for (const session of group.sessions) {
+          if (session.node && session.harness !== "brain" && session.sessionId) {
+            session.managed = managed({ node: session.node, harness: session.harness, sessionId: session.sessionId });
+          }
+          byKey.set(session.key, session);
+        }
       }
       const seen = new Set<string>();
       const nativeConversations = new Set(Object.values(tasks).filter(nativeSessionForTask).map(task => task.conversationId));
       for (const [taskId, task] of Object.entries(tasks).reverse().sort((a, b) => b[1].createdAt - a[1].createdAt)) {
         const native = nativeSessionForTask(task);
-        const key = native ? nativeKey(native) : "task:" + taskId;
+        const key = native ? nativeSessionKey(native) : "task:" + taskId;
         const identity = native ? key : "conversation:" + task.conversationId;
         if (seen.has(identity) || !native && nativeConversations.has(task.conversationId)) continue;
         seen.add(identity);
@@ -108,6 +113,13 @@ export function createSessionsApi(app: AlterApp) {
         const headline = task.headline ?? historical?.get(taskId);
         const metadata = { taskId, stage, pending: count, source: taskSource(task), ...(headline && { headline }) };
         const row = byKey.get(key);
+        if (native && !managed(native)) {
+          if (row) {
+            row.updatedAt = Math.max(row.updatedAt, updatedAt);
+            if (stage === "queued" || stage === "running" || stage === "needs-you") Object.assign(row, { stage, pending: count });
+          }
+          continue;
+        }
         if (row) {
           Object.assign(row, metadata, { updatedAt: Math.max(row.updatedAt, updatedAt) });
           if (headline) row.title = headline;
@@ -126,7 +138,7 @@ export function createSessionsApi(app: AlterApp) {
           computer.harnesses.push(group);
         }
         group.sessions.push({ key, node, harness, ...(native && { sessionId: native.sessionId }), title: headline || task.brief.trim() || taskId,
-          ...(task.cwd && { cwd: task.cwd }), inRoots: true, updatedAt, ...metadata });
+          ...(task.cwd && { cwd: task.cwd }), inRoots: true, managed: true, updatedAt, ...metadata });
       }
       for (const computer of computers) for (const group of computer.harnesses) {
         group.sessions.sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
@@ -155,6 +167,44 @@ export function createSessionsApi(app: AlterApp) {
     return result.taskId;
   }
 
+  async function setManaged(key: string, managed: boolean) {
+    const { native, taskId } = await taskSessionStatus(app.main, sessionTarget(key));
+    if (!native) {
+      if (!managed) throw new HttpError(409, "此任务由 Alter 执行，无法取消接管");
+      return { managed };
+    }
+    const { node, harness, sessionId } = native;
+    const listed = cache.get(node + ":" + harness)?.result?.sessions.find(session => session.sessionId === sessionId);
+    async function read(limit: number) {
+      try {
+        const result = await app.nodes.readSession(node, harness, sessionId, { limit });
+        if (!result.cwd) throw new HttpError(502, "节点未返回会话工作目录");
+        return { ...result, cwd: result.cwd };
+      } catch (error) {
+        if (error instanceof NodeSessionsError && error.status === 503) throw new HttpError(409, "电脑不在线，无法确认会话");
+        throw error;
+      }
+    }
+    if (!managed) {
+      if (!taskId && !listed) {
+        const management = await app.harness.snapshot(SessionManagement, app.main.id, context);
+        if (!management || !Object.hasOwn(management.overrides, nativeSessionKey(native))) await read(0);
+      }
+      await setNativeSessionManaged(app.main, native, { managed });
+      return { managed };
+    }
+    const computer = (await app.nodes.all()).find(entry => entry.id === node);
+    if (!computer) throw new HttpError(404, "找不到这台电脑");
+    if (!computer.online) throw new HttpError(409, "电脑不在线，无法接管会话");
+    const { cwd, inRoots, items } = await read(20);
+    if (!inRoots) await app.nodes.addRoot(node, cwd);
+    const recent = items.flatMap(item => item.kind === "user" || item.kind === "assistant"
+      ? [{ kind: item.kind, text: item.text.slice(0, 500) }] : []).slice(-8);
+    const title = (listed?.title?.trim() || recent.find(item => item.kind === "user")?.text.trim() || sessionId).slice(0, 200);
+    await setNativeSessionManaged(app.main, native, { managed, at: app.now(), title, nodeName: computer.name, cwd, recent });
+    return { managed };
+  }
+
   return { overview, transcript, message: (key: string, text: string) => message(sessionTarget(key), text),
-    taskMessage: (taskId: string, text: string) => message({ taskId }, text) };
+    taskMessage: (taskId: string, text: string) => message({ taskId }, text), setManaged };
 }

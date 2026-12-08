@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import { connectPath, protocolVersion, type Hello, type HubMessage, type NodeMessage, type TaskEnd } from "@alter/node-protocol";
+import { connectPath, protocolVersion, rootsAddCapability, type Hello, type HubMessage, type NodeMessage, type TaskEnd } from "@alter/node-protocol";
 import { context, Tasks } from "@alter/core";
 import { defaultWorkspaceRoot } from "@alter/task-workspace";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
@@ -634,9 +634,9 @@ it("lists native sessions alongside live Alter tasks and caches each harness ind
     { node: web.created.id, name: device.name, online: true, harnesses: [
       { harness: "codex", available: true, sessions: [
         { key: expect.stringMatching(/^[\w:-]+$/), node: web.created.id, harness: "codex", sessionId: "native/id 中文",
-          title: "原生標題", cwd: "/work", inRoots: true, updatedAt: expect.any(Number), taskId, stage: "needs-you", pending: 1, source: "user" },
+          title: "原生標題", cwd: "/work", inRoots: true, managed: true, updatedAt: expect.any(Number), taskId, stage: "needs-you", pending: 1, source: "user" },
         { key: expect.any(String), node: web.created.id, harness: "codex", sessionId: "external",
-          title: "TUI 任務", cwd: "/elsewhere", inRoots: false, updatedAt: expect.any(Number) },
+          title: "TUI 任務", cwd: "/elsewhere", inRoots: false, managed: false, updatedAt: expect.any(Number) },
       ] },
       { harness: "dsh", available: true, sessions: [], error: "代理離線" },
       { harness: "pi", available: false, sessions: [] },
@@ -764,6 +764,25 @@ it("continues native sessions verbatim and steers the established task from both
   node.send({ type: "task.end", taskId: started.taskId, seq: 1, at: Date.now(), status: "completed",
     reportSource: "last_message", report: { summary: "完成", refs: [] }, nativeSessionId: sessionId, cwd: "/work/subdir" });
   await node.take("ack");
+  await web.app.main.waitForIdle(context);
+  expect(web.modelInputs).toHaveLength(before);
+  const finished = await web.state();
+  expect(finished.timeline.some(item => item.kind === "report" && item.taskId === started.taskId)).toBe(false);
+  expect(finished.notifications.some(item => item.taskId === started.taskId)).toBe(false);
+  expect(finished.ledger.some(item => item.taskId === started.taskId)).toBe(false);
+  expect(finished.tasks).toEqual([]);
+  const completed = web.read(path.replace(/messages$/, "transcript"));
+  const completedRead = await node.take("sessions.read");
+  const answer = { kind: "assistant", at: Date.now(), text: "這是原生代理的回覆" } as const;
+  node.send({ type: "sessions.read.result", requestId: completedRead.requestId, harness: "dsh", items: [...history.items, answer] });
+  expect(await (await completed).json()).toMatchObject({ items: expect.arrayContaining([answer]), running: false });
+  const overview = web.read("/api/sessions");
+  const listing = await node.take("sessions.list");
+  node.send({ type: "sessions.result", requestId: listing.requestId, harness: listing.harness,
+    sessions: [{ sessionId, title: "原生會話", cwd: "/work/subdir" }] });
+  const [row] = (await (await overview).json()).computers[0].harnesses.find((group: { harness: string }) => group.harness === "dsh").sessions;
+  expect(row).toMatchObject({ sessionId, title: "原生會話", managed: false });
+  expect(row).not.toHaveProperty("taskId");
   const next = web.post(`/api/tasks/${started.taskId}/messages`, { text: "接著做" });
   const meta = await node.take("sessions.read");
   node.send({ type: "sessions.read.result", requestId: meta.requestId, harness: "dsh", cwd: "/work/subdir", inRoots: true, items: [] });
@@ -775,12 +794,163 @@ it("continues native sessions verbatim and steers the established task from both
     conversationId: doc?.byId[started.taskId]?.conversationId });
 });
 
+it("takes over a native session, extends roots and reports until the user cancels an in-flight run", async () => {
+  const web = await fixture();
+  const node = await socket(web, web.created.token);
+  await node.hello([], { capabilities: ["sessions.read", rootsAddCapability] });
+  const sessionId = "takeover", title = "工作區清單", cwd = "/other/project";
+  const key = `native:${web.created.id}:dsh:${Buffer.from(sessionId).toString("base64url")}`;
+  const path = `/api/sessions/${key}`;
+  const items = [
+    { kind: "user", at: 1, text: "看看專案裡有哪些檔案" },
+    { kind: "assistant", at: 2, text: "我整理出一份檔案清單" },
+  ] as const;
+  async function overview(inRoots: boolean) {
+    const pending = web.read("/api/sessions");
+    const listing = await node.take("sessions.list");
+    node.send({ type: "sessions.result", requestId: listing.requestId, harness: "dsh",
+      sessions: [{ sessionId, title, cwd, inRoots }] });
+    return (await (await pending).json()).computers[0].harnesses.find((group: { harness: string }) => group.harness === "dsh").sessions[0];
+  }
+  async function replyRead(inRoots: boolean) {
+    const read = await node.take("sessions.read");
+    expect(read).toMatchObject({ sessionId, harness: "dsh" });
+    node.send({ type: "sessions.read.result", requestId: read.requestId, harness: "dsh", cwd, inRoots, items: [...items] });
+    return read;
+  }
+  expect(await overview(false)).toMatchObject({ key, title, managed: false, inRoots: false });
+  const takeover = web.post(path + "/managed", { managed: true });
+  expect(await replyRead(false)).toMatchObject({ limit: 20 });
+  const roots = await node.take("roots.add");
+  expect(roots.cwd).toBe(cwd);
+  expect(web.modelInputs).toEqual([]);
+  node.send({ type: "roots.add.result", requestId: roots.requestId, roots: ["/work", cwd] });
+  const accepted = await takeover;
+  expect(accepted.status).toBe(200);
+  expect(await accepted.json()).toEqual({ managed: true });
+  await web.app.main.waitForIdle(context);
+  expect(web.modelInputs).toHaveLength(1);
+  expect(web.modelInputs[0]).toContain(`用户把 dsh 会话「${title}」（${device.name}，${cwd}）交给你接管`);
+  expect(web.modelInputs[0]).toContain("再问用户需要你做什么。用户可能只是想让你知道。不要自行派任务");
+  expect(web.modelInputs[0]).toContain(items[1].text);
+  expect(node.frames.some(frame => frame.type === "task.start")).toBe(false);
+  expect((await (await web.read("/api/nodes")).json())[0].roots).toEqual(["/work", cwd]);
+  expect(await overview(true)).toMatchObject({ key, title, managed: true, inRoots: true });
+
+  const repeat = web.post(path + "/managed", { managed: true });
+  await replyRead(true);
+  expect((await repeat).status).toBe(200);
+  await web.app.main.waitForIdle(context);
+  expect(web.modelInputs).toHaveLength(1);
+  expect(node.frames.some(frame => frame.type === "roots.add")).toBe(false);
+
+  async function start(text: string) {
+    const response = web.post(path + "/messages", { text });
+    await replyRead(true);
+    const run = await node.take("task.start");
+    expect(run).toMatchObject({ resume: sessionId, cwd, brief: text, userMessage: true });
+    expect(await (await response).json()).toEqual({ taskId: run.taskId });
+    return run.taskId;
+  }
+  async function end(taskId: string, summary: string) {
+    node.send({ type: "task.end", taskId, seq: 1, at: Date.now(), status: "completed", reportSource: "last_message",
+      report: { summary, refs: [] }, nativeSessionId: sessionId, cwd });
+    await node.take("ack");
+    await web.app.main.waitForIdle(context);
+  }
+  const reported = await start("整理清單");
+  await end(reported, "整理完畢");
+  const reportedState = await web.state();
+  expect(reportedState.timeline).toContainEqual(expect.objectContaining({ kind: "report", taskId: reported }));
+  expect(reportedState.notifications).toContainEqual(expect.objectContaining({ kind: "message", taskId: reported }));
+  expect(web.modelInputs).toHaveLength(2);
+  expect(web.modelInputs[1]).toContain("整理完畢");
+
+  const muted = await start("再核對一遍");
+  const cancelled = await web.post(path + "/managed", { managed: false });
+  expect(await cancelled.json()).toEqual({ managed: false });
+  const running = web.read(path + "/transcript");
+  await replyRead(true);
+  expect(await (await running).json()).toMatchObject({ running: true, taskId: muted });
+  await end(muted, "核對完畢");
+  expect(web.modelInputs).toHaveLength(2);
+  const state = await web.state();
+  expect(state.ledger.map(entry => entry.taskId)).toEqual([reported]);
+  expect(state.notifications).toEqual(reportedState.notifications);
+  expect(state.timeline.some(entry => entry.kind === "report" && entry.taskId === muted)).toBe(false);
+  const listing = (await (await web.read("/api/sessions")).json()).computers[0].harnesses.find((group: { harness: string }) => group.harness === "dsh");
+  expect(listing.sessions[0]).toMatchObject({ key, title, managed: false });
+  expect(listing.sessions[0]).not.toHaveProperty("taskId");
+  const transcript = web.read(path + "/transcript");
+  await replyRead(true);
+  expect(await (await transcript).json()).toMatchObject({ items, running: false });
+});
+
+it("validates managed requests and preserves management across hub restarts", async () => {
+  const web = await fixture();
+  const sessionId = "persisted";
+  const key = `native:${web.created.id}:dsh:${Buffer.from(sessionId).toString("base64url")}`;
+  const path = `/api/sessions/${key}/managed`;
+  const unauthenticated = await fetch(web.base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"managed":true}' });
+  expect(unauthenticated.status).toBe(401);
+  for (const input of [{}, { managed: "false" }, { managed: null }, { managed: true, cwd: "/other" }, []]) {
+    expect((await web.post(path, input)).status).toBe(400);
+  }
+  expect((await web.post("/api/sessions/native:bad:dsh:bad!/managed", { managed: true })).status).toBe(404);
+  expect((await web.post("/api/sessions/task:missing/managed", { managed: false })).status).toBe(404);
+  const offline = await web.post(path, { managed: true });
+  expect(offline.status).toBe(409);
+  expect(await offline.json()).toEqual({ error: "电脑不在线，无法接管会话" });
+
+  const node = await socket(web, web.created.token);
+  await node.hello([], { capabilities: ["sessions.read"] });
+  const unsupported = web.post(path, { managed: true });
+  const outside = await node.take("sessions.read");
+  node.send({ type: "sessions.read.result", requestId: outside.requestId, harness: "dsh", cwd: "/elsewhere", inRoots: false, items: [] });
+  const failed = await unsupported;
+  expect(failed.status).toBe(409);
+  expect(await failed.json()).toEqual({ error: "节点版本不支持添加允许的文件夹，请更新节点" });
+  expect(web.modelInputs).toEqual([]);
+
+  const takeover = web.post(path, { managed: true });
+  const inside = await node.take("sessions.read");
+  node.send({ type: "sessions.read.result", requestId: inside.requestId, harness: "dsh", cwd: "/work", inRoots: true, items: [] });
+  expect(await (await takeover).json()).toEqual({ managed: true });
+  await web.app.main.waitForIdle(context);
+  await node.close();
+  await web.close();
+  let restarted = await web.reopen();
+  await restarted.login();
+  async function reconnectAndList(expected: boolean) {
+    const peer = await socket(restarted, web.created.token);
+    await peer.hello([], { capabilities: ["sessions.read"] });
+    const overview = restarted.read("/api/sessions");
+    const request = await peer.take("sessions.list");
+    peer.send({ type: "sessions.result", requestId: request.requestId, harness: "dsh", sessions: [{ sessionId, cwd: "/work" }] });
+    const group = (await (await overview).json()).computers[0].harnesses.find((entry: { harness: string }) => entry.harness === "dsh");
+    expect(group.sessions[0]).toMatchObject({ key, managed: expected });
+    await peer.close();
+  }
+  await reconnectAndList(true);
+  const release = await restarted.post(path, { managed: false });
+  expect(await release.json()).toEqual({ managed: false });
+  await restarted.close();
+  restarted = await web.reopen();
+  await restarted.login();
+  await reconnectAndList(false);
+  expect(web.modelInputs).toHaveLength(1);
+});
+
 it("reuses a finished Brain task conversation and returns incremental transcript items under its task key", async () => {
   const web = await fixture();
   await web.call("dispatch_task", { brief: "初始需求", context: "fresh", permission: "full" });
   await expect.poll(async () => (await web.state()).tasks[0]?.status).toBe("completed");
   const previous = (await web.state()).tasks[0]!;
   const key = "task:" + previous.taskId;
+  expect((await web.post(`/api/sessions/${key}/managed`, { managed: false })).status).toBe(409);
+  expect(await (await web.post(`/api/sessions/${key}/managed`, { managed: true })).json()).toEqual({ managed: true });
+  expect((await (await web.read("/api/sessions")).json()).computers.at(-1).harnesses[0].sessions[0])
+    .toMatchObject({ key, managed: true });
   const transcript = `/api/sessions/${key}/transcript`;
   const initial = await (await web.read(transcript)).json();
   expect(initial).toMatchObject({ taskId: previous.taskId, running: false,

@@ -166,7 +166,7 @@ export type TranscriptItem =
 export type TaskStage = "needs-you" | "failed" | "queued" | "running" | "done" | "stopped";
 export type SessionSummary = {
   key: string; node: string | null; harness: HarnessId | "brain"; sessionId?: string;
-  title: string; cwd?: string; updatedAt: number; inRoots?: boolean;
+  title: string; cwd?: string; updatedAt: number; inRoots?: boolean; managed?: boolean;
   taskId?: string; stage?: TaskStage; pending?: number;
   headline?: string; source?: "heartbeat" | "scheduled" | "user";
 };

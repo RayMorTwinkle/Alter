@@ -2,7 +2,7 @@ import { NodeAdapters, NodeRpcError } from "./node-adapters.ts";
 import { NodeBrowser } from "./node-browser.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { harnessState, isTranscriptItem, parseNodeToken, protocolVersion, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, type BrowserOperation, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
+import { harnessState, isTranscriptItem, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, type BrowserOperation, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { harnessOrder, harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
 import { context, conversationDoc, defineTask, defineTool, reply, type Conversation, type JsonObject, type Tx } from "./runtime.ts";
@@ -41,6 +41,7 @@ export class NodeHub {
   private pendingSessions = new Map<string, { peer: NodePeer; harness: HarnessId; resolve: (result: SessionsResult) => void }>();
   private pendingReads = new Map<string, { peer: NodePeer; harness: HarnessId; chunks: string[]; size: number;
     resolve: (result: SessionsReadResult) => void; reject: (error: Error) => void }>();
+  private pendingRoots = new Map<string, { peer: NodePeer; resolve: () => void; reject: (error: Error) => void }>();
   private sentStops = new WeakMap<NodePeer, Set<string>>();
   private tail = Promise.resolve();
   private main: () => Conversation;
@@ -208,9 +209,34 @@ export class NodeHub {
     }
   }
 
-  private disconnectReads(peer: NodePeer) {
+  async addRoot(id: string, cwd: string) {
+    const node = (await this.all()).find(n => n.id === id);
+    if (!node) throw new NodeRpcError(404, "找不到这台电脑");
+    const peer = this.peers.get(id);
+    if (!peer?.open()) throw new NodeRpcError(409, "电脑不在线，无法添加允许的文件夹");
+    if (node.cloud) throw new NodeRpcError(409, "云端节点的允许目录固定为 /work");
+    if (!this.advertised.get(id)?.includes(rootsAddCapability)) throw new NodeRpcError(409, "节点版本不支持添加允许的文件夹，请更新节点");
+
+    const requestId = randomUUID();
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        timer = setTimeout(() => reject(new NodeRpcError(504, "添加允许的文件夹超时")), 25_000);
+        this.pendingRoots.set(requestId, { peer, resolve, reject });
+        peer.send({ type: "roots.add", requestId, cwd });
+      });
+    } finally {
+      clearTimeout(timer);
+      this.pendingRoots.delete(requestId);
+    }
+  }
+
+  private disconnectSessionRequests(peer: NodePeer) {
     for (const read of this.pendingReads.values()) {
       if (read.peer === peer) read.reject(new NodeRpcError(503, "电脑已断线"));
+    }
+    for (const pending of this.pendingRoots.values()) {
+      if (pending.peer === peer) pending.reject(new NodeRpcError(409, "电脑已断线，无法确认允许的文件夹"));
     }
   }
   async prompt(tx: Tx) {
@@ -262,7 +288,7 @@ export class NodeHub {
   private async detach(id: string, peer: NodePeer) {
     this.adapters.disconnect(peer);
     this.browser.disconnect(peer);
-    this.disconnectReads(peer);
+    this.disconnectSessionRequests(peer);
     this.advertised.delete(id);
     this.peers.delete(id);
     this.labels.delete(id);
@@ -324,7 +350,7 @@ export class NodeHub {
       }, context);
       if (!peer.open()) return;
       const previous = this.peers.get(id);
-      if (previous) { this.adapters.disconnect(previous); this.browser.disconnect(previous); this.disconnectReads(previous); previous.close(); }
+      if (previous) { this.adapters.disconnect(previous); this.browser.disconnect(previous); this.disconnectSessionRequests(previous); previous.close(); }
       this.peers.set(id, peer);
       this.advertised.set(id, [...new Set(hello.capabilities)].filter(cap => !cloud || cap !== "browser"));
       this.labels.set(id, label);
@@ -404,6 +430,17 @@ export class NodeHub {
         return;
       }
       const main = this.main();
+      if (msg.type === "roots.add.result") {
+        const pending = this.pendingRoots.get(msg.requestId);
+        if (pending?.peer !== peer) return;
+        if (msg.error !== undefined) { pending.reject(new NodeRpcError(502, msg.error)); return; }
+        await main.commit(async tx => {
+          const node = (await tx.doc(Nodes, main.id)).records.find(n => n.id === id);
+          if (node) node.roots = msg.roots;
+        }, context);
+        pending.resolve();
+        return;
+      }
       if (msg.type === "pong") return main.commit(tx => this.touch(tx, id), context);
       const replies = await main.commit(async tx => {
         const task = (await tx.doc(Tasks, main.id)).byId[msg.taskId];

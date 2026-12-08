@@ -84,7 +84,7 @@ const hant = {
     usedTools: (n: number) => `用了 ${n} 個工具`, toolFailed: "有失敗", call: "調用", result: "結果",
     tabs: { alter: "Alter 的任務", local: "節點上的會話" }, search: "搜索標題、資料夾、內容", noMatch: "沒有符合的。", emptyTasks: "Alter 還沒做過任務。",
   sources: { heartbeat: "巡檢", scheduled: "定時", user: "你派的" }, periods: { today: "今天", yesterday: "昨天", week: "本週", earlier: "更早" },
-    dispatched: "派了任務", waitingOnYou: "等你批准", readOnly: "Brain 更新後就能在這裡直接給任務發消息。", outsideRoots: (cwd: string) => `這個會話在 ${cwd}，不在 Alter 允許的資料夾裡，只能查看；加入後就能接著聊。`, allowFolder: "加入允許的資料夾", allowing: "加入中…", manageFolders: "管理資料夾",
+    takeover: "交給 Alter", release: "不再接管", managedTag: "Alter 接管中", takeoverHint: "把資料夾加入允許範圍，並告訴 Alter 你想讓它接手這個會話；之後的結果會回報給它。", releaseHint: "之後在這裡對話不再通知 Alter，也不喚醒主會話。", releaseConfirm: "不再讓 Alter 接管這個會話？之後的結果不會再回報給它，歷史會保留。", dispatched: "派了任務", waitingOnYou: "等你批准", readOnly: "Brain 更新後就能在這裡直接給任務發消息。", outsideRoots: (cwd: string) => `這個會話在 ${cwd}，不在 Alter 允許的資料夾裡，只能查看；加入後就能接著聊。`, allowFolder: "加入允許的資料夾", allowing: "加入中…", manageFolders: "管理資料夾",
   },
   shell: {
     chat: "對話", computers: "節點", capabilities: "能力", settings: "設置", admin: "管理", account: "賬號",
@@ -730,7 +730,7 @@ const hans: Strings = {
     usedTools: (n: number) => `用了 ${n} 个工具`, toolFailed: "有失败", call: "调用", result: "结果",
     tabs: { alter: "Alter 的任务", local: "节点上的会话" }, search: "搜索标题、文件夹、内容", noMatch: "没有符合的。", emptyTasks: "Alter 还没做过任务。",
   sources: { heartbeat: "巡检", scheduled: "定时", user: "你派的" }, periods: { today: "今天", yesterday: "昨天", week: "本周", earlier: "更早" },
-    dispatched: "派了任务", waitingOnYou: "等你批准", readOnly: "Brain 更新后就能在这里直接给任务发消息。", outsideRoots: (cwd: string) => `这个会话在 ${cwd}，不在 Alter 允许的文件夹里，只能查看；加入后就能接着聊。`, allowFolder: "加入允许的文件夹", allowing: "加入中…", manageFolders: "管理文件夹",
+    takeover: "交给 Alter", release: "不再接管", managedTag: "Alter 接管中", takeoverHint: "把文件夹加入允许范围，并告诉 Alter 你想让它接手这个会话；之后的结果会回报给它。", releaseHint: "之后在这里对话不再通知 Alter，也不唤醒主会话。", releaseConfirm: "不再让 Alter 接管这个会话？之后的结果不会再回报给它，历史会保留。", dispatched: "派了任务", waitingOnYou: "等你批准", readOnly: "Brain 更新后就能在这里直接给任务发消息。", outsideRoots: (cwd: string) => `这个会话在 ${cwd}，不在 Alter 允许的文件夹里，只能查看；加入后就能接着聊。`, allowFolder: "加入允许的文件夹", allowing: "加入中…", manageFolders: "管理文件夹",
   },
   shell: {
     chat: "对话", computers: "节点", capabilities: "能力", settings: "设置", admin: "管理", account: "账号",
