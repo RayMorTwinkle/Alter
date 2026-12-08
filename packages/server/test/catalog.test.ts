@@ -3,10 +3,14 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { nodeCapability, type CatalogItem } from "@alter/core";
+import type { AdapterView } from "@alter/adapters";
+import { nodeCapability, type CapabilityTools, type CatalogItem } from "@alter/core";
 import { expect, it } from "vitest";
 import { installedPlugins } from "../src/plugins.ts";
 import { cleanup, setup } from "./web-fixture.ts";
+
+const toolsPath = "/api/capabilities/tools";
+const usedBy = ["main", "task"];
 
 it("aggregates builtins, sources, Brain and node adapters, and community plugins without exposing config", async () => {
   const upstream = createServer((req, res) => {
@@ -18,6 +22,7 @@ it("aggregates builtins, sources, Brain and node adapters, and community plugins
   const web = await setup(undefined, false, undefined, Date.now, (app, dir) =>
     installedPlugins(app, dir, { ALTER_BROWSER: "node" }, { allowLocalHttp: true }));
   expect((await web.read("/api/catalog")).status).toBe(401);
+  expect((await web.read(toolsPath)).status).toBe(401);
   await web.login();
   const list = async (): Promise<CatalogItem[]> => {
     const response = await web.read("/api/catalog");
@@ -26,28 +31,43 @@ it("aggregates builtins, sources, Brain and node adapters, and community plugins
     expect(JSON.stringify(items)).not.toContain("source-secret-value");
     return items;
   };
+  const inventory = async () => {
+    const response = await web.read(toolsPath);
+    expect(response.status).toBe(200);
+    const entries: CapabilityTools[] = await response.json();
+    expect(entries.map(p => p.id)).toEqual((await list()).map(p => p.id));
+    expect(JSON.stringify(entries)).not.toContain("source-secret-value");
+    return new Map(entries.map(p => [p.id, p.tools]));
+  };
   const { source } = await (await web.post("/api/sources", { template: "json", name: "News", params: {
     url: "http://127.0.0.1:" + (upstream.address() as AddressInfo).port, idField: "id", titleField: "title", urlField: "url",
     headers: { authorization: "Bearer ${secret:key}" }, secrets: { key: "source-secret-value" },
   } })).json();
-  const adapter = await (await web.post("/api/adapters", { id: "echo", kind: "cli", name: "Echo",
+  const adapter: AdapterView = await (await web.post("/api/adapters", { id: "echo", kind: "cli", name: "Echo",
     config: { command: process.execPath, help: "Echo" } })).json();
   const installed = join(web.dir, "catalog-plugin");
+  const pluginSchema = { type: "object", properties: { key: { type: "string", enum: ["first", "second"] } },
+    required: ["key"], additionalProperties: false };
+  const pluginTools = [{ name: "ext-example_get", description: "Get", effect: "read", parameters: pluginSchema, usedBy }];
   await mkdir(installed);
   await writeFile(join(installed, "index.mjs"), "export default {tools:{get:()=>1}}");
   await writeFile(join(installed, "alter-plugin.json"), JSON.stringify({ schemaVersion: 1, id: "example", version: "1",
-    displayName: "Example", description: "Example description", tools: [{ name: "get", description: "Get", effect: "read", inputSchema: { type: "object" } }],
+    displayName: "Example", description: "Example description", tools: [{ name: "get", description: "Get", effect: "read", inputSchema: pluginSchema }],
     sources: [], secrets: [], borrows: [], resources: { memoryMB: 128, storageKB: 10, timeoutMs: 1000 } }));
   const { sha } = await (await web.post("/api/ext-plugins/install", { path: installed })).json();
   expect((await list()).find(p => p.id === "ext-example")).toMatchObject({ kind: "community", state: "pending", enabled: false });
+  expect((await inventory()).get("ext-example")).toEqual(pluginTools);
   expect((await web.post("/api/ext-plugins/example/approve", { sha })).status).toBe(204);
 
   const node = (await web.app.nodes.create("Laptop"))!;
   const peer = { open: () => true, close: () => {}, send: () => {} };
+  const nodeSchema = { type: "object", properties: { key: { $ref: "#/$defs/key" } },
+    $defs: { key: { type: "string", minLength: 1, examples: ["north"] } }, required: ["key"], additionalProperties: false };
+  const longName = "lookup_" + "x".repeat(54);
   await web.app.nodes.hello(node.id, peer, { type: "hello", protocol: 1, nodeId: "catalog-laptop", name: "Reported name",
     platform: "linux", nodeVersion: "24", roots: [], harnesses: [], tasks: [], capabilities: ["browser"], adapters: [
       { id: "echo", kind: "mcp", name: "Remote", capabilityId: "reported", enabled: true, state: "ok", effects: {},
-        tools: [{ name: "lookup", effect: "read", defaultEffect: "read", description: "Lookup" }] },
+        tools: [{ name: longName, effect: "read", defaultEffect: "read", description: "Lookup", inputSchema: nodeSchema }] },
       { id: "http", kind: "http", name: "Offline API", capabilityId: "reported-http", enabled: true, state: "error",
         detail: "Connection failed", effects: {}, tools: [] },
     ] });
@@ -68,7 +88,40 @@ it("aggregates builtins, sources, Brain and node adapters, and community plugins
       placement: brain, state: "ok", registers: tools }),
   ]));
   expect(new Set(snapshot.map(p => p.id)).size).toBe(snapshot.length);
+  const entries = await inventory();
+  const calendar = entries.get("calendar")!;
+  expect(calendar.map(tool => tool.name)).toEqual(["calendar_list", "calendar_create", "calendar_update", "calendar_delete", "calendar_restore"]);
+  expect(calendar[1]).toMatchObject({ effect: "write", usedBy, parameters: { required: ["title", "start"],
+    properties: { title: { minLength: 1 }, start: { description: expect.any(String) } } } });
+  expect(entries.get("mail")).toContainEqual(expect.objectContaining({ name: "mail_folders", effect: "read", usedBy }));
+  expect(entries.get("feishu")).toContainEqual(expect.objectContaining({ name: "feishu_send", effect: "write", usedBy }));
+  const browserTools = entries.get("browser-" + node.id);
+  expect(browserTools).toContainEqual(expect.objectContaining({ name: "browser_fill", effect: "write", usedBy }));
+  expect(entries.get(source.id)).toEqual([]);
+  expect(entries.get("sources")).toEqual([]);
+  expect(entries.get(adapter.capabilityId)).toEqual(adapter.tools.map(t => ({
+    name: adapter.capabilityId + "_" + t.name, description: t.description, parameters: t.inputSchema, effect: t.effect, usedBy,
+  })));
+  const remoteId = nodeCapability(node.id, "echo");
+  const remoteName = [...web.app.capabilities.toolActions].find(([, action]) => action.capability === remoteId)![0];
+  expect(remoteName.length).toBeLessThanOrEqual(64);
+  expect(entries.get(remoteId)).toEqual([{ name: remoteName, description: "Lookup", effect: "read", parameters: nodeSchema, usedBy }]);
+  expect(entries.get(nodeCapability(node.id, "http"))).toEqual([]);
+  expect(entries.get("ext-example")).toEqual(pluginTools);
+
+  const disable = (path: string) => fetch(web.base + path, { method: "PATCH", headers: {
+    cookie: web.sessionCookie(), "content-type": "application/json",
+  }, body: JSON.stringify({ enabled: false }) });
+  expect((await web.post("/api/ext-plugins/example/disable")).status).toBe(204);
+  expect((await disable("/api/adapters/echo")).status).toBe(200);
+  expect((await disable("/api/plugins/calendar")).status).toBe(200);
   await web.app.nodes.disconnect(node.id, peer);
   expect((await list()).every(p => p.placement.type === "brain")).toBe(true);
+  const inactive = await inventory();
+  expect(inactive.get("calendar")).toEqual(calendar);
+  expect(inactive.get("browser")).toEqual(browserTools);
+  expect(inactive.get(adapter.capabilityId)).toEqual(entries.get(adapter.capabilityId));
+  expect(inactive.get("ext-example")).toEqual(pluginTools);
   expect((await web.post("/api/catalog", {})).status).toBe(404);
+  expect((await web.post(toolsPath, {})).status).toBe(404);
 });

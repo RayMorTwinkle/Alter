@@ -1,15 +1,15 @@
-import { CaretLeft, CaretRight, Cloud, Desktop, Laptop, Plus } from "@phosphor-icons/react";
+import { CaretLeft, CaretRight, Cloud, Desktop, FolderSimple, Laptop, Plus, TerminalWindow } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { clock } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import type { AdapterPreset, CreatedNode, HarnessId, NativeSession, Node, NodeAdapterSummary } from "../types.ts";
 import { PairingCode } from "./Account.tsx";
-import { AdapterCard, AddAdapter, nodeAdapterDisplay, PresetCard } from "./Adapters.tsx";
+import { AdapterList, nodeAdapterDisplay } from "./Adapters.tsx";
 import { Sheet } from "./Sheets.tsx";
 import { LocalPage } from "./LocalNode.tsx";
 import { desktop } from "../desktop.ts";
-import { ItemIcon, Lead } from "./Ui.tsx";
+import { Empty, ItemIcon, Lead, Section, SettingRow } from "./Ui.tsx";
 
 function Command({ text }: { text: string }) {
   const t = useT().nodes;
@@ -47,31 +47,6 @@ function Pairing({ created, onDone }: { created: CreatedNode; onDone: () => void
 }
 
 // Loaded on open: listing spawns the agent on the user's computer, so it should not run on every refresh.
-function Sessions({ node, harness }: { node: Node; harness: HarnessId }) {
-  const t = useT().nodes;
-  const [items, setItems] = useState<NativeSession[] | null>(null);
-  const [error, setError] = useState("");
-  const load = () => { if (!items && !error) api.nodeSessions(node.id, harness).then(list => setItems(list.slice(0, 8)), err => setError((err as Error).message)); };
-  return (
-    <details className="node-sessions" onToggle={event => { if ((event.target as HTMLDetailsElement).open) load(); }}>
-      <summary>{t.harnessNames[harness]} · {t.sessions}</summary>
-      {error && <p className="form-error">{error}</p>}
-      {!items && !error && <p className="settings-hint">{t.loadingSessions}</p>}
-      {items?.length === 0 && <p className="settings-hint">{t.noSessions}</p>}
-      {items && items.length > 0 && (
-        <ul>
-          {items.map(item => (
-            <li key={item.sessionId} title={item.cwd}>
-              <span>{item.title || t.untitled}</span>
-              {item.updatedAt && <time>{clock(item.updatedAt)}</time>}
-            </li>
-          ))}
-        </ul>
-      )}
-    </details>
-  );
-}
-
 const platformNames: Record<string, string> = { darwin: "macOS", win32: "Windows", linux: "Linux" };
 const platformName = (platform?: string | null) => platform ? platformNames[platform] ?? platform : "";
 
@@ -82,94 +57,100 @@ function modelName(value: string) {
 }
 
 function NodeAdapters({ node, presets, onMutated }: { node: Node; presets: AdapterPreset[]; onMutated: () => void }) {
-  const all = useT();
-  const t = all.nodes;
+  const t = useT().nodes;
   const [adapters, setAdapters] = useState<NodeAdapterSummary[]>(node.adapters ?? []);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
     if (node.adapters) setAdapters(node.adapters);
   }, [node.adapters]);
-
-  useEffect(() => load(), [node.online]);
-  function load() {
+  useEffect(() => {
     if (!node.online || loaded) return;
-    setError("");
-    void api.nodeAdapters(node.id).then(res => {
-      setAdapters(res.adapters);
-      setLoaded(true);
-    }, err => setError((err as Error).message));
-  }
-  const upsert = (next: NodeAdapterSummary) => {
+    void api.nodeAdapters(node.id).then(res => { setAdapters(res.adapters); setLoaded(true); }, err => setError((err as Error).message));
+  }, [node.online]);
+  const put = (next: NodeAdapterSummary) => {
     setAdapters(list => list.some(a => a.id === next.id) ? list.map(a => a.id === next.id ? next : a) : [...list, next]);
     onMutated();
   };
-  const remove = (id: string) => {
-    setAdapters(list => list.filter(a => a.id !== id));
-    onMutated();
-  };
-
   return (
-    <>
-      <h2>{t.adapters}</h2>
-      <div className="node-adapters-body">
-        <p className="local-hint">{t.adaptersHint}</p>
-        {!node.online && <p className="settings-hint">{t.adaptersOffline}</p>}
-        {error && <p className="form-error">{error}</p>}
-        {adapters.map(adapter => (
-          <AdapterCard key={adapter.id} adapter={nodeAdapterDisplay(adapter)}
-            onUpdate={async patch => upsert(await api.updateNodeAdapter(node.id, adapter.id, patch))}
-            onRefresh={async () => upsert(await api.refreshNodeAdapter(node.id, adapter.id))}
-            onRemove={async () => { await api.deleteNodeAdapter(node.id, adapter.id); remove(adapter.id); }} />
-        ))}
-        {node.online && presets.filter(p => !adapters.some(a => a.id === p.id)).map(preset => (
-          <PresetCard key={preset.id} preset={preset}
-            onCreate={async input => upsert(await api.createNodeAdapterFromPreset(node.id, preset.id, input))} />
-        ))}
-        {node.online && <AddAdapter onCreate={async input => upsert(await api.createNodeAdapter(node.id, input))} />}
-      </div>
-    </>
+    <Section title={t.adapters} count={adapters.length || undefined} hint={node.online ? t.adaptersHint : t.adaptersOffline}>
+      {error && <p className="form-error">{error}</p>}
+      <AdapterList adapters={adapters.map(nodeAdapterDisplay)} presets={presets} offline={!node.online}
+        onUpdate={async (id, patch) => put(await api.updateNodeAdapter(node.id, id, patch))}
+        onRefresh={async id => put(await api.refreshNodeAdapter(node.id, id))}
+        onRemove={async id => { await api.deleteNodeAdapter(node.id, id); setAdapters(list => list.filter(a => a.id !== id)); onMutated(); }}
+        onCreatePreset={async (id, input) => put(await api.createNodeAdapterFromPreset(node.id, id, input))}
+        onCreate={async input => put(await api.createNodeAdapter(node.id, input))} />
+    </Section>
+  );
+}
+
+// Each coding agent on one line: ready ones with version and model, the rest with what they still need.
+function HarnessList({ node }: { node: Node }) {
+  const t = useT().nodes;
+  const shown = node.harnesses.filter(h => h.available || h.state === "needs_setup");
+  if (!shown.length) return <Empty title={t.none} />;
+  return (
+    <ul className="list">
+      {shown.map(h => (
+        <li key={h.id} className="list-row">
+          <ItemIcon icon={TerminalWindow} state={h.available ? "on" : "off"} />
+          <span className="list-main">
+            <span className="list-title"><b>{t.harnessNames[h.id] ?? h.id}</b>{h.version && <small>{h.version}</small>}</span>
+            <span className="list-meta">{h.available ? (h.model ? `${t.model} ${modelName(h.model)}` : t.ready) : h.reason ?? t.needsSetup}</span>
+          </span>
+          <span className="list-trail"><span className={`tag${h.available ? "" : " muted"}`}>{h.available ? t.ready : t.needsSetup}</span></span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
 // Details of one computer: the parts reported by its node, editable from any device.
-function NodeDetails({ node, presets, onRemoved, onRefresh, local }: {
-  node: Node; presets: AdapterPreset[]; onRemoved: () => void; onRefresh: () => void; local?: boolean;
+function NodeDetails({ node, presets, onRemoved, onRefresh, onOpenTasks, local }: {
+  node: Node; presets: AdapterPreset[]; onRemoved: () => void; onRefresh: () => void; onOpenTasks?: () => void; local?: boolean;
 }) {
   const t = useT().nodes;
   const [error, setError] = useState("");
-  const usable = node.harnesses.filter(h => h.available);
   async function remove() {
     if (!confirm(t.removeConfirm(node.name))) return;
     try { await api.deleteNode(node.id); onRemoved(); } catch (err) { setError((err as Error).message); }
   }
-  return (
-    <div className="detail-sections">
-      {!local && <>
-        <section className="local-section">
-          <h2>{t.harnesses}</h2>
-          <AgentChips node={node} full />
-        </section>
-        <section className="local-section">
-          <h2>{t.roots}</h2>
-          {node.roots.length ? <ul className="folder-list">{node.roots.map(root => <li key={root}><code>{root}</code></li>)}</ul>
-            : <p className="local-hint">{t.noRoots}</p>}
-        </section>
-      </>}
-      {node.online && usable.some(h => h.sessions) && (
-        <section className="local-section">
-          <h2>{t.sessions}</h2>
-          {usable.filter(h => h.sessions).map(h => <Sessions key={h.id} node={node} harness={h.id} />)}
-          <p className="local-hint">{t.sessionsHint}</p>
-        </section>
-      )}
-      {(node.online || (node.adapters && node.adapters.length > 0)) && (
-        <section className="local-section"><NodeAdapters node={node} presets={presets} onMutated={onRefresh} /></section>
-      )}
+  return <>
+    {!local && <>
+      <Section title={t.harnesses} hint={t.harnessesHint}><HarnessList node={node} /></Section>
+      <Section title={t.roots} count={node.roots.length || undefined} hint={t.rootsRemote}>
+        {node.roots.length ? (
+          <ul className="list">
+            {node.roots.map(root => (
+              <li key={root} className="list-row">
+                <ItemIcon icon={FolderSimple} state="on" />
+                <span className="list-main"><span className="list-title"><b className="mono">{root}</b></span></span>
+              </li>
+            ))}
+          </ul>
+        ) : <Empty title={t.noRoots} />}
+      </Section>
+    </>}
+    {onOpenTasks && node.online && node.harnesses.some(h => h.available && h.sessions) && (
+      <Section title={t.sessions}>
+        <ul className="list">
+          <SettingRow title={t.sessionsTitle} hint={t.sessionsHint}>
+            <button className="btn" onClick={onOpenTasks}>{t.sessionsOpen}</button>
+          </SettingRow>
+        </ul>
+      </Section>
+    )}
+    {(node.online || (node.adapters && node.adapters.length > 0)) && <NodeAdapters node={node} presets={presets} onMutated={onRefresh} />}
+    <Section title={t.dangerZone}>
+      <ul className="list">
+        <SettingRow title={t.removeTitle} hint={t.removeHint}>
+          <button className="btn quiet danger" onClick={() => void remove()}>{t.remove}</button>
+        </SettingRow>
+      </ul>
       {error && <p className="form-error">{error}</p>}
-      <div className="form-actions"><button className="text-btn danger" onClick={() => void remove()}>{t.remove}</button></div>
-    </div>
-  );
+    </Section>
+  </>;
 }
 
 function AgentChips({ node, full }: { node: Node; full?: boolean }) {
@@ -254,8 +235,8 @@ function AddComputer({ gateway, onCreated }: { gateway?: boolean; onCreated: () 
   </>;
 }
 
-export function ComputersPage({ liveNodes, onNodesChanged, gateway, running = {} }: {
-  liveNodes?: Node[] | null; onNodesChanged?: (nodes: Node[]) => void; gateway?: boolean; running?: Record<string, number>;
+export function ComputersPage({ liveNodes, onNodesChanged, onOpenTasks, gateway, running = {} }: {
+  liveNodes?: Node[] | null; onNodesChanged?: (nodes: Node[]) => void; onOpenTasks?: () => void; gateway?: boolean; running?: Record<string, number>;
 }) {
   const all = useT();
   const s = all.shell;
@@ -287,14 +268,15 @@ export function ComputersPage({ liveNodes, onNodesChanged, gateway, running = {}
 
   if (selected) {
     const local = !!desktop && selected.name === localName;
-    const details = <NodeDetails node={selected} presets={presets} local={local} onRefresh={load} onRemoved={() => { setOpen(null); load(); }} />;
-    return local ? <LocalPage onBack={() => setOpen(null)}>{details}</LocalPage> : (
-      <section className="page">
+    const details = <NodeDetails node={selected} presets={presets} local={local} onRefresh={load} onOpenTasks={onOpenTasks}
+      onRemoved={() => { setOpen(null); load(); }} />;
+    return local ? <LocalPage onBack={() => setOpen(null)} harnesses={selected.harnesses}>{details}</LocalPage> : (
+      <section className="page wide">
+        <button className="text-btn back" onClick={() => setOpen(null)}><CaretLeft />{s.back}</button>
         <header className="page-head detail-head">
-          <button className="text-btn back" onClick={() => setOpen(null)}><CaretLeft />{s.back}</button>
-          <h1><span className={`node-state${selected.online ? " online" : ""}`}><i /></span>{selected.name}</h1>
-          <p className="page-lead">{platformName(selected.platform)}{selected.platform && " · "}{selected.online ? all.nodes.online
-            : `${all.nodes.lastSeen} ${selected.lastSeen ? clock(selected.lastSeen) : all.nodes.never}`}</p>
+          <h1>{selected.name}<span className={`status-pill${selected.online ? " on" : ""}`}>{selected.online ? all.nodes.online : all.nodes.offline}</span></h1>
+          <p className="page-lead">{[platformName(selected.platform), selected.cloud && all.nodes.cloud,
+            !selected.online && `${all.nodes.lastSeen} ${selected.lastSeen ? clock(selected.lastSeen) : all.nodes.never}`].filter(Boolean).join(" · ")}</p>
         </header>
         <div className="page-body">{details}</div>
       </section>

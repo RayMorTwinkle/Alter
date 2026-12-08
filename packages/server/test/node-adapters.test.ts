@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { WebSocket } from "ws";
 import { Audit, context, nodeCapability } from "@alter/core";
-import type { Hello, HubMessage, NodeAdapterSummary, NodeMessage } from "@alter/node-protocol";
+import type { Hello, HubMessage, NodeAdapterReport, NodeAdapterSummary, NodeMessage } from "@alter/node-protocol";
 import { expect, it, vi } from "vitest";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import { installedPlugins } from "../src/plugins.ts";
@@ -50,10 +50,10 @@ it("leases node tools through the Broker, parks writes until granted, and withdr
     }
   });
   await once(ws, "open");
-  const adapter: NodeAdapterSummary = { id: "local", name: "Local", kind: "mcp", enabled: true, state: "ok",
-    capabilityId: "calendar", effects: {}, tools: (["read", "write"] as const).map(effect => ({
+  const adapter: NodeAdapterReport = { id: "local", name: "Local", kind: "mcp", enabled: true, state: "ok",
+    capabilityId: "calendar", effects: {}, tools: [...(["read", "write"] as const).map(effect => ({
       name: effect, description: "test", defaultEffect: effect, effect, inputSchema: { type: "object", properties: {} },
-    })) };
+    })), { name: "metadata_only" }] };
   const git: NodeAdapterSummary = { id: "git", name: "GitHub", kind: "cli", enabled: true, state: "ok",
     capabilityId: "git", effects: {}, tools: [{ name: "run", description: "gh", defaultEffect: "write", effect: "write",
       inputSchema: { type: "object", properties: { args: { type: "array", items: { type: "string" } } }, required: ["args"] } }] };
@@ -64,6 +64,14 @@ it("leases node tools through the Broker, parks writes until granted, and withdr
   expect(await (await web.read(path)).json()).toMatchObject({ online: true, adapters: [{ capabilityId: cap }, { capabilityId: cli }] });
   expect(await (await web.read("/api/nodes")).json()).toMatchObject([{ id, ghVersion: "2.61.0" }]);
   expect(web.app.capabilities.toolActions.get(cap + "_write")).toEqual({ capability: cap, action: "write", effect: "write" });
+  expect(web.app.capabilities.toolActions.has(cap + "_metadata_only")).toBe(false);
+  const tools = await web.read("/api/capabilities/tools");
+  expect(tools.status).toBe(200);
+  expect(await tools.json()).toContainEqual({ id: cap, tools: [
+    { name: cap + "_read", description: "test", parameters: { type: "object", properties: {} }, effect: "read", usedBy: ["main", "task"] },
+    { name: cap + "_write", description: "test", parameters: { type: "object", properties: {} }, effect: "write", usedBy: ["main", "task"] },
+    { name: cap + "_metadata_only", description: "", parameters: {}, usedBy: ["main", "task"] },
+  ] });
   async function message(text: string) {
     await web.post("/api/messages", { text });
     await web.app.main.waitForIdle(context);

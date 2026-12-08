@@ -10,9 +10,8 @@ import { Service } from "./Service.tsx";
 import { StatsPanel } from "./Stats.tsx";
 import type { ApprovalStats, GatewayUser, HeartbeatView, ServiceState, Settings, SettingsPatch } from "../types.ts";
 import { Section, SettingRow, Switch } from "./Ui.tsx";
-import { SkillsPanel } from "./Skills.tsx";
 
-export type SettingsSection = "models" | "safety" | "proactive" | "usage" | "skills" | "advanced" | "general";
+export type SettingsSection = "models" | "safety" | "proactive" | "usage" | "advanced" | "general";
 
 export function SettingsPage({ section: initial = "models", onToggleLocale, user = null, heartbeat = null, onHeartbeatChange }: {
   section?: SettingsSection;
@@ -40,7 +39,7 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
   }
   // A cloud-managed instance is restricted: its owner neither runs host services nor chooses models, the gateway does.
   const managed = restricted.includes("service");
-  const sections: SettingsSection[] = ["models", "safety", "proactive", "skills", "usage", "advanced", "general"];
+  const sections: SettingsSection[] = ["models", "safety", "proactive", "usage", "advanced", "general"];
 
   return (
     <section className="page wide">
@@ -92,7 +91,6 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
             )}
             <HeartbeatPanel view={heartbeat} onChange={onHeartbeatChange ?? (() => {})} />
           </>}
-          {section === "skills" && <SkillsPanel />}
           {section === "usage" && <StatsPanel />}
           {section === "advanced" && <>
             {!managed && <Service />}

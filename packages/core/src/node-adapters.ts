@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { cliEffectFor, type AdapterManagement, type AdapterManagementResult, type CliEffectRules, type Effect, type HubMessage, type NodeAdapterSummary, type ToolResult } from "@alter/node-protocol";
+import { cliEffectFor, type AdapterManagement, type AdapterManagementResult, type CliEffectRules, type Effect, type HubMessage, type NodeAdapterReport, type NodeAdapterSummary, type NodeAdapterToolReport, type ToolResult } from "@alter/node-protocol";
 import { defineTool, reply } from "./runtime.ts";
 import type { AlterPlugin } from "./capabilities.ts";
 import type { NodePeer } from "./nodes.ts";
@@ -13,13 +13,19 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 export function nodeCapability(node: string, adapter: string) {
   return "node-" + adapter.slice(0, 10) + "-" + digest(node + "/" + adapter);
 }
+export function nodeAdapterActionName(id: string, name: string) {
+  return id.length + name.length < 64 ? name : name.slice(0, 46 - id.length) + "_" + digest(name);
+}
+function hasPolicy(tool: NodeAdapterToolReport): tool is NodeAdapterToolReport & { effect: Effect } {
+  return tool.effect !== undefined;
+}
 type Result = AdapterManagementResult | ToolResult;
 type ReplacePlugin = (id: string, plugin?: AlterPlugin, preserve?: boolean) => Promise<void>;
 type Pending = { peer: NodePeer; resolve(result: Result): void; reject(error: Error): void };
 
 export class NodeAdapters {
   private pending = new Map<string, Pending>();
-  private online = new Map<string, { peer: NodePeer; adapters: NodeAdapterSummary[]; cliEffects: Map<string, CliEffectRules> }>();
+  private online = new Map<string, { peer: NodePeer; adapters: NodeAdapterReport[]; cliEffects: Map<string, CliEffectRules> }>();
   private listeners = new Set<() => void>();
   private replace: ReplacePlugin;
   private timeoutMs: number;
@@ -29,9 +35,14 @@ export class NodeAdapters {
   }
 
   subscribe(fn: () => void) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
-  list(node: string) { return this.online.get(node)?.adapters ?? []; }
+  inventory(node: string) { return this.online.get(node)?.adapters ?? []; }
+  list(node: string): NodeAdapterSummary[] {
+    return this.inventory(node).map(adapter => ({ ...adapter, tools: adapter.tools.filter(hasPolicy).map(tool => ({
+      ...tool, description: tool.description ?? "", defaultEffect: tool.defaultEffect ?? tool.effect,
+    })) }));
+  }
 
-  async update(node: string, label: string, peer: NodePeer, summaries?: NodeAdapterSummary[], cliEffects?: Record<string, CliEffectRules>) {
+  async update(node: string, label: string, peer: NodePeer, summaries?: NodeAdapterReport[], cliEffects?: Record<string, CliEffectRules>) {
     const prior = this.online.get(node);
     const adapters = (summaries ?? []).map(a => ({ ...a, capabilityId: nodeCapability(node, a.id) }));
     const policies = new Map(Object.entries(cliEffects ?? {}));
@@ -49,15 +60,17 @@ export class NodeAdapters {
       const ruleKey = JSON.stringify(rules);
       if (prior?.peer === peer && JSON.stringify(previous) === JSON.stringify(adapter) &&
         JSON.stringify(prior.cliEffects.get(adapter.id)) === ruleKey) continue;
-      const actions = adapter.tools.map(({ name, effect }) => ({
-        name: id.length + name.length < 64 ? name : name.slice(0, 46 - id.length) + "_" + digest(name), effect,
+      // A name-only inventory entry provides metadata but no execution policy.
+      const callable = adapter.tools.filter(hasPolicy);
+      const actions = callable.map(({ name, effect }) => ({
+        name: nodeAdapterActionName(id, name), effect,
         ...(rules && adapter.kind === "cli" && name === "run" && !Object.hasOwn(adapter.effects, name) &&
           { effectFor: (args: unknown) => cliEffectFor(rules, args) }),
       }));
       await this.replace(id, {
         capability: { id, summary: id + " (" + label + " / " + adapter.name + ")", runsOn: "node", actions },
-        tools: adapter.tools.map((t, i) => defineTool({ name: id + "_" + actions[i]!.name,
-          description: t.description, parameters: t.inputSchema ?? { type: "object", properties: {} },
+        tools: callable.map((t, i) => defineTool({ name: id + "_" + actions[i]!.name,
+          description: t.description ?? "", parameters: t.inputSchema ?? { type: "object", properties: {} },
           execute: async (args, _api, ctx) => {
             try {
               const current = this.online.get(node);

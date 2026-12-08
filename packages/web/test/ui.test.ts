@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
-import { AdapterCard, hostAdapterDisplay, nodeAdapterDisplay } from "../src/components/Adapters.tsx";
+import { AdapterList, hostAdapterDisplay, nodeAdapterDisplay } from "../src/components/Adapters.tsx";
 import { ToolCall, formatArgs } from "../src/components/Chat.tsx";
 import { I18n } from "../src/i18n.tsx";
 import { strings } from "../src/strings.ts";
@@ -68,7 +68,7 @@ describe("i18n console coverage", () => {
   });
 });
 
-describe("AdapterCard shared host/node rendering", () => {
+describe("AdapterList shared host/node rendering", () => {
   const noop = async () => {};
   const tools = [{ name: "ping", description: "Check connection", effect: "read" as const, defaultEffect: "read" as const, inputSchema: {} }];
 
@@ -83,16 +83,13 @@ describe("AdapterCard shared host/node rendering", () => {
     };
     const render = (display: ReturnType<typeof hostAdapterDisplay>) => renderToStaticMarkup(
       createElement(I18n.Provider, { value: strings.hans },
-        createElement(AdapterCard, { adapter: display, onUpdate: noop, onRefresh: noop, onRemove: noop })),
+        createElement(AdapterList, { adapters: [display], presets: [], onUpdate: noop, onRefresh: noop, onRemove: noop, onCreatePreset: noop, onCreate: noop })),
     );
     const hostHtml = render(hostAdapterDisplay(host));
     const nodeHtml = render(nodeAdapterDisplay(node));
     expect(hostHtml).toContain("Host Tool");
-    expect(hostHtml).toContain("cli-h1");
-    expect(hostHtml).toContain("已连接");
+    expect(hostHtml).toContain("1 个工具");
     expect(nodeHtml).toContain("Node Tool");
-    expect(nodeHtml).toContain("node-n1-abc");
-    expect(nodeHtml).toContain("出错");
     expect(nodeHtml).toContain("Connection refused");
   });
 });

@@ -1,36 +1,40 @@
-import type { AlterApp, CatalogItem } from "@alter/core";
+import { nodeAdapterActionName, type AlterApp, type CapabilityTools, type CatalogItem } from "@alter/core";
 import type { WebPluginManager } from "./plugins.ts";
+import { declaredTools } from "./tools.ts";
 
 const brain = { type: "brain" } as const;
 const placementFor = (node: { id: string; name: string }) => ({ type: "node" as const, nodeId: node.id, nodeName: node.name });
 const registers = (tools = 0, sources = 0, channels = 0) => ({ mainTools: tools, taskTools: tools, sources, channels });
 const stateFor = (state: CatalogItem["state"] | "connecting") => state === "connecting" ? "pending" : state;
 
-export async function catalog(app: AlterApp, plugins?: WebPluginManager): Promise<CatalogItem[]> {
+async function catalogEntries(app: AlterApp, plugins?: WebPluginManager) {
   const nodes = await app.nodes.all();
-  const items: CatalogItem[] = [];
+  const nodeAdapters = new Map(nodes.filter(node => node.online).map(node => [node.id, app.nodes.adapters.inventory(node.id)]));
+  const entries: { item: CatalogItem; listTools?: () => CapabilityTools["tools"] }[] = [];
+  const add = (item: CatalogItem, listTools?: () => CapabilityTools["tools"]) => entries.push({ item, listTools });
   const builtin = plugins?.builtin?.() ?? plugins?.list() ?? [];
   const manifests = app.capabilities.manifests;
   for (const { id, name, provides, enabled, status } of builtin) {
     const manifest = manifests.find(cap => cap.id === id);
     const tools = manifest?.actions.length ?? 0;
+    const listTools = () => plugins?.tools(id) ?? [];
     if (id === "browser" && enabled && manifest) {
       const locations = await app.capabilities.locations(manifest, nodes);
       for (const node of nodes.filter(n => locations.nodes.includes(n.id))) {
-        items.push({ id: "browser-" + node.id, name, kind: "builtin", placement: placementFor(node),
-          enabled, state: "ok", registers: registers(tools) });
+        add({ id: "browser-" + node.id, name, kind: "builtin", placement: placementFor(node),
+          enabled, state: "ok", registers: registers(tools) }, listTools);
       }
       if (locations.server || !locations.nodes.length) {
         const state = locations.server ? "ok" : status.state === "ok" ? "error" : stateFor(status.state);
         const detail = status.detail ?? (state === "error" ? "没有可用的浏览器位置" : undefined);
-        items.push({ id, name, kind: "builtin", placement: brain, enabled, state,
-          registers: registers(locations.server ? tools : 0), ...(!locations.server && detail && { detail }) });
+        add({ id, name, kind: "builtin", placement: brain, enabled, state,
+          registers: registers(locations.server ? tools : 0), ...(!locations.server && detail && { detail }) }, listTools);
       }
       continue;
     }
-    items.push({ id, name, kind: "builtin", placement: brain, enabled, state: enabled ? stateFor(status.state) : "off",
+    add({ id, name, kind: "builtin", placement: brain, enabled, state: enabled ? stateFor(status.state) : "off",
       registers: enabled && manifest ? registers(tools, id === "sources" ? 0 : provides.sources.length, provides.channels.length) : registers(),
-      ...(status.detail && { detail: status.detail }) });
+      ...(status.detail && { detail: status.detail }) }, listTools);
   }
   const sourceHost = builtin.find(p => p.id === "sources");
   for (const { id, name, enabled, status } of plugins?.sources?.list() ?? []) {
@@ -38,16 +42,18 @@ export async function catalog(app: AlterApp, plugins?: WebPluginManager): Promis
     const ready = active && sourceHost.status.state === "ok";
     const state = !active ? "off" : !ready ? stateFor(sourceHost.status.state) : status.error ? "error" : "ok";
     const detail = ready ? status.error : active ? sourceHost.status.detail : undefined;
-    items.push({ id, name, kind: "source", placement: brain, enabled: active, state,
+    add({ id, name, kind: "source", placement: brain, enabled: active, state,
       registers: registers(0, ready ? 1 : 0), ...(detail && { detail }) });
   }
   for (const { capabilityId: id, name, kind, enabled, status, tools } of plugins?.adapters?.list() ?? []) {
-    items.push({ id, name, kind, placement: brain, enabled, state: stateFor(status.state),
-      registers: registers(enabled && status.state === "ok" ? tools.length : 0), ...(status.detail && { detail: status.detail }) });
+    add({ id, name, kind, placement: brain, enabled, state: stateFor(status.state),
+      registers: registers(enabled && status.state === "ok" ? tools.length : 0), ...(status.detail && { detail: status.detail }) },
+      () => declaredTools(id, tools));
   }
-  for (const node of nodes) for (const { capabilityId: id, name, kind, enabled, state, tools, detail } of node.adapters ?? []) {
-    items.push({ id, name, kind, placement: placementFor(node), enabled, state: stateFor(state),
-      registers: registers(enabled && state === "ok" ? tools.length : 0), ...(detail && { detail }) });
+  for (const node of nodes) for (const { capabilityId: id, name, kind, enabled, state, tools, detail } of nodeAdapters.get(node.id) ?? []) {
+    add({ id, name, kind, placement: placementFor(node), enabled, state: stateFor(state),
+      registers: registers(enabled && state === "ok" ? tools.filter(tool => tool.effect !== undefined).length : 0), ...(detail && { detail }) },
+      () => declaredTools(id, tools, name => nodeAdapterActionName(id, name)));
   }
   const ext = plugins?.ext;
   const community = new Map(ext?.views().map(view => [view.id, view]));
@@ -57,9 +63,17 @@ export async function catalog(app: AlterApp, plugins?: WebPluginManager): Promis
     const state = status === "pending" ? "pending" : stateFor(view?.status.state ?? "error");
     const enabled = status === "enabled";
     const tools = manifests.find(cap => cap.id === id)?.actions.length ?? 0;
-    items.push({ id, name: manifest.displayName, description: manifest.description, kind: "community", placement: brain,
+    add({ id, name: manifest.displayName, description: manifest.description, kind: "community", placement: brain,
       enabled, state, registers: state === "ok" ? registers(tools, manifest.sources.length) : registers(),
-      ...(state !== "ok" && { detail: view?.status.detail ?? status }) });
+      ...(state !== "ok" && { detail: view?.status.detail ?? status }) }, () => declaredTools(id, manifest.tools));
   }
-  return items;
+  return entries;
+}
+
+export async function catalog(app: AlterApp, plugins?: WebPluginManager): Promise<CatalogItem[]> {
+  return (await catalogEntries(app, plugins)).map(({ item }) => item);
+}
+
+export async function capabilityTools(app: AlterApp, plugins?: WebPluginManager): Promise<CapabilityTools[]> {
+  return (await catalogEntries(app, plugins)).map(({ item, listTools }) => ({ id: item.id, tools: listTools?.() ?? [] }));
 }

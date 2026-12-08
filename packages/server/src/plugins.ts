@@ -1,9 +1,12 @@
 import { hostPolicy } from "./role-policy.ts";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AlterApp } from "@alter/core";
-import { browserDescription, browserInstance } from "@alter/plugin-browser";
-import { calendarDescription, calendarInstance } from "@alter/plugin-calendar";
-import { feishuDescription, feishuInstance, feishuSetupWeb } from "@alter/plugin-feishu";
-import { mailDescription, mailInstance } from "@alter/plugin-mail";
+import { browserDescription, browserInstance, createBrowserPlugin } from "@alter/plugin-browser";
+import { calendarDescription, calendarInstance, createCalendarPlugin } from "@alter/plugin-calendar";
+import { createFeishuConnector, feishuDescription, feishuInstance, feishuSetupWeb } from "@alter/plugin-feishu";
+import { createMailPlugin, mailDescription, mailInstance } from "@alter/plugin-mail";
 import { openSources, sourcesWeb } from "@alter/plugin-sources";
 import { openAdapters } from "./adapters.ts";
 import { externalPlugins } from "./ext-plugins.ts";
@@ -21,10 +24,16 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
   const secrets = openSecrets(dataDir);
   const sources = openSources(secrets, app.timeZone, { now: app.now, ...options });
   const definitions: PluginDefinition[] = [
-    { description: calendarDescription, open: () => calendarInstance(dataDir, app.timeZone) },
-    { description: feishuDescription, setupWeb: feishuSetupWeb, open: (config, changed) => feishuInstance(config, dataDir, changed, env) },
-    { description: mailDescription, open: mailInstance },
-    { description: browserDescription, disabled: env.ALTER_BROWSER === "off", open: (_env, changed) => browserInstance(undefined, { mode, nodes: app.nodes }, changed) },
+    { description: calendarDescription, open: () => calendarInstance(dataDir, app.timeZone),
+      declareTools: () => createCalendarPlugin({ dataDir, timeZone: app.timeZone }) },
+    { description: feishuDescription, setupWeb: feishuSetupWeb, open: (config, changed) => feishuInstance(config, dataDir, changed, env),
+      // The constructor reads any saved OAuth account. Use an absent directory for declarations.
+      declareTools: () => createFeishuConnector({ dataDir: join(tmpdir(), "alter-tool-metadata-" + randomUUID()),
+        config: { appId: "tool-metadata", appSecret: "tool-metadata", domain: "feishu", redirectUri: "" } }).plugin },
+    { description: mailDescription, open: mailInstance,
+      declareTools: () => createMailPlugin({ address: "", authCode: "", imap: { host: "", port: 993 }, smtp: { host: "", port: 465 } }) },
+    { description: browserDescription, disabled: env.ALTER_BROWSER === "off", declareTools: () => createBrowserPlugin(),
+      open: (_env, changed) => browserInstance(undefined, { mode, nodes: app.nodes }, changed) },
     { description: sources.description, setupWeb: () => sourcesWeb(sources), open: () => ({ plugin: sources.plugin, status: () => ({ state: "ok" }) }) },
   ];
   const manager = createPluginManager(app, dataDir, definitions.filter(def => allowsPlugin(def.description.id)), env, secrets);

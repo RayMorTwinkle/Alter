@@ -4,9 +4,11 @@ import { api, peek } from "../api.ts";
 import { useT } from "../i18n.tsx";
 import { clock } from "../format.ts";
 import { Adapters } from "./Adapters.tsx";
+import { Sheet } from "./Sheets.tsx";
+import { SkillsPanel } from "./Skills.tsx";
 import { ExtPlugins } from "./ExtPlugins.tsx";
-import type { CatalogItem, ExtPluginView, FeishuGuide, FeishuPairing, Node, PluginField, PluginView, ServiceState, SourceCreate, SourceItem, SourceTemplate, SourceView } from "../types.ts";
-import { Empty, ItemIcon, Lead, Section, Switch, Tabs } from "./Ui.tsx";
+import type { CapabilityTool, CapabilityTools, CatalogItem, ExtPluginView, FeishuGuide, FeishuPairing, Node, PluginField, PluginView, ServiceState, SourceCreate, SourceItem, SourceTemplate, SourceView } from "../types.ts";
+import { Empty, ItemIcon, Lead, Section, SettingRow, Switch, Tabs } from "./Ui.tsx";
 
 
 type Draft = Record<string, string | boolean>;
@@ -65,96 +67,159 @@ function Field({ field, value, draft, onChange }: {
   );
 }
 
-function PluginRow({ plugin, kind, catalog, onChanged, extra, extraAlways }: {
-  plugin: PluginView; kind: "channels" | "capabilities" | "sources"; catalog: CatalogItem[]; onChanged: (view: PluginView) => void; extra?: ReactNode; extraAlways?: boolean;
-}) {
-  const all = useT();
-  const t = all.settings;
-  const s = all.shell;
-  // Rows start closed; the dot and the line under the name tell which one needs attention.
-  const [open, setOpen] = useState(false);
+// A plugin's own settings: setup guide, fields it declares, and the checks behind its status.
+function PluginSettings({ plugin, onChanged }: { plugin: PluginView; onChanged: (view: PluginView) => void }) {
+  const t = useT().settings;
   const [draft, setDraft] = useState<Draft>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [guide, setGuide] = useState<FeishuGuide | null>(null);
   useEffect(() => {
-    if (open && plugin.id === "feishu" && !guide) api.feishuGuide().then(setGuide, () => {});
-  }, [open, plugin.id, guide]);
-
+    if (plugin.id === "feishu") api.feishuGuide().then(setGuide, () => {});
+  }, [plugin.id]);
   async function act(run: () => Promise<PluginView>) {
     setBusy(true);
     setError("");
-    try {
-      onChanged(await run());
-      setDraft({});
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+    try { onChanged(await run()); setDraft({}); }
+    catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+    finally { setBusy(false); }
   }
   const dirty = Object.keys(draft).length > 0;
-  const state = plugin.status.state;
-  const nodes = catalog.flatMap(item => item.placement.type === "node" ? [item.placement.nodeName] : []);
-  const place = nodes.length ? s.onComputer(nodes.join("、")) : s.onBrain;
-  const summary = registered(catalog, s, kind) || s.registers[kind];
-  const name = all.pluginNames[plugin.id] ?? plugin.name;
+  return <>
+    {guide && (
+      <details className="guide" open={plugin.status.state !== "ok"}>
+        <summary>{t.guideTitle}</summary>
+        <ol>{guide.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
+        <Copyable label={t.permissionsJson} value={guide.permissionsJson} />
+        <Copyable label={t.redirectUri} value={guide.redirectUri} />
+      </details>
+    )}
+    {plugin.settings.length > 0 && (
+      <form className="plugin-form" onSubmit={e => { e.preventDefault(); void act(() => api.updatePlugin(plugin.id, { settings: draft })); }}>
+        {plugin.settings.map(field => (
+          <Field key={field.key} field={field} value={plugin.values[field.key] ?? null} draft={draft[field.key]}
+            onChange={v => setDraft(d => ({ ...d, [field.key]: v }))} />
+        ))}
+        <div className="form-actions">
+          <button type="submit" className="btn primary" disabled={busy || !dirty}>{busy ? t.saving : t.save}</button>
+          <button type="button" className="btn" disabled={busy} onClick={() => void act(() => api.checkPlugin(plugin.id))}>{t.recheck}</button>
+        </div>
+      </form>
+    )}
+    {error && <p className="form-error">{error}</p>}
+    {plugin.status.checks && plugin.status.checks.length > 0 && (
+      <ul className="checks">
+        {plugin.status.checks.map(check => (
+          <li key={check.id} className={check.ok ? "ok" : "bad"}>
+            {check.ok ? <Check aria-label={t.ok} /> : <Cross aria-label={t.notOk} />}
+            <span>{check.label}</span>
+            {check.detail && <small>{check.detail}</small>}
+          </li>
+        ))}
+      </ul>
+    )}
+  </>;
+}
 
+type Kind = "channels" | "capabilities" | "sources";
+const tabOf = { channels: "channels", sources: "sources", capabilities: "tools" } as const;
+
+function pluginPlace(catalog: CatalogItem[], s: ReturnType<typeof useT>["shell"]) {
+  const nodes = catalog.flatMap(item => item.placement.type === "node" ? [item.placement.nodeName] : []);
+  return nodes.length ? s.onComputer(nodes.join("、")) : s.onBrain;
+}
+
+function PluginRow({ plugin, kind, catalog, toolCount, onChanged, onOpen, extra, extraAlways }: {
+  plugin: PluginView; kind?: Kind; catalog: CatalogItem[]; toolCount: number; onChanged: (view: PluginView) => void; onOpen: () => void;
+  extra?: ReactNode; extraAlways?: boolean;
+}) {
+  const all = useT();
+  const t = all.settings;
+  const s = all.shell;
+  const [busy, setBusy] = useState(false);
+  const state = plugin.status.state;
+  const kinds = (["channels", "sources", "capabilities"] as const).filter(k => plugin.provides[k].length > 0);
+  const k = all.capabilities;
+  // On the plugins tab a row lists everything the plugin provides; elsewhere only what that tab is about.
+  const summary = kind ? registered(catalog, s, kind) || s.registers[kind]
+    : kinds.map(x => x === "capabilities" ? s.counts.tools(toolCount || plugin.provides.capabilities.length) : k.tabs[tabOf[x]]).join(" · ") || k.engine;
+  async function toggle(on: boolean) {
+    setBusy(true);
+    try { onChanged(await api.updatePlugin(plugin.id, { enabled: on })); } catch { /* the switch snaps back */ }
+    finally { setBusy(false); }
+  }
   return (
     <li>
       <div className="list-row">
         <ItemIcon icon={pluginIcon(plugin.id)} state={state === "error" ? "alert" : plugin.enabled && state === "ok" ? "on" : "off"} />
-        <button className="list-main" onClick={() => setOpen(!open)} aria-expanded={open}>
-          <span className="list-title"><b>{name}</b><small>{place}</small></span>
-          {needsYou(state)
-            ? <span className={`list-meta${state === "error" ? " alert" : ""}`}>{t.states[state]}</span>
-            : <span className="list-meta">{state === "ok" ? summary : t.states[state] ?? state}</span>}
+        <button className="list-main" onClick={onOpen}>
+          <span className="list-title"><b>{all.pluginNames[plugin.id] ?? plugin.name}</b><small>{pluginPlace(catalog, s)}</small></span>
+          <span className={`list-meta${state === "error" ? " alert" : ""}`}>{!plugin.enabled ? t.states.off ?? summary : state === "ok" ? summary : t.states[state] ?? state}</span>
         </button>
         <span className="list-trail">
-          <CaretDown className={`list-caret${open ? " flip" : ""}`} aria-hidden />
-          <Switch checked={plugin.enabled} disabled={busy} label={plugin.enabled ? t.disable : t.enable}
-            onChange={on => void act(() => api.updatePlugin(plugin.id, { enabled: on }))} />
+          <Switch checked={plugin.enabled} disabled={busy} label={plugin.enabled ? t.disable : t.enable} onChange={on => void toggle(on)} />
         </span>
       </div>
-      {(open || extraAlways) && extra}
+      {extraAlways && extra}
+    </li>
+  );
+}
+
+// One tool: name, what it does, and on demand the parameters a model fills in.
+function ToolRow({ tool }: { tool: CapabilityTool }) {
+  const k = useT().capabilities;
+  const effects = useT().ext.effects as Record<string, string>;
+  const [open, setOpen] = useState(false);
+  const params = paramsOf(tool.parameters);
+  return (
+    <li>
+      <button className="list-row tool-row" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span className="list-main">
+          <span className="list-title"><b className="mono">{tool.name}</b>{tool.effect && <small>{effects[tool.effect] ?? tool.effect}</small>}</span>
+          {tool.description && <span className={`list-meta${open ? "" : " clamp"}`}>{tool.description}</span>}
+        </span>
+        <span className="list-trail"><small className="faint">{k.paramCount(params.length)}</small><CaretDown className={`list-caret${open ? " flip" : ""}`} /></span>
+      </button>
       {open && (
-        <div className="list-detail">
-          {guide && (
-            <details className="guide" open={state !== "ok"}>
-              <summary>{t.guideTitle}</summary>
-              <ol>{guide.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
-              <Copyable label={t.permissionsJson} value={guide.permissionsJson} />
-              <Copyable label={t.redirectUri} value={guide.redirectUri} />
-            </details>
+        <div className="tool-params">
+          {!params.length ? <p className="group-hint">{k.noParams}</p> : (
+            <table>
+              <tbody>
+                {params.map(p => (
+                  <tr key={p.name}>
+                    <td><code>{p.name}</code>{p.required && <em>{k.required}</em>}</td>
+                    <td className="faint">{p.type}</td>
+                    <td>{p.description}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           )}
-          {plugin.settings.length > 0 && (
-            <form className="plugin-form" onSubmit={e => { e.preventDefault(); void act(() => api.updatePlugin(plugin.id, { settings: draft })); }}>
-              {plugin.settings.map(field => (
-                <Field key={field.key} field={field} value={plugin.values[field.key] ?? null} draft={draft[field.key]}
-                  onChange={v => setDraft(d => ({ ...d, [field.key]: v }))} />
-              ))}
-              <div className="form-actions">
-                <button type="submit" className="btn primary" disabled={busy || !dirty}>{busy ? t.saving : t.save}</button>
-                <button type="button" className="btn" disabled={busy} onClick={() => void act(() => api.checkPlugin(plugin.id))}>{t.recheck}</button>
-              </div>
-            </form>
-          )}
-          {error && <p className="form-error">{error}</p>}
-          {plugin.status.checks && plugin.status.checks.length > 0 && (
-            <ul className="checks">
-              {plugin.status.checks.map(check => (
-                <li key={check.id} className={check.ok ? "ok" : "bad"}>
-                  {check.ok ? <Check aria-label={t.ok} /> : <Cross aria-label={t.notOk} />}
-                  <span>{check.label}</span>
-                  {check.detail && <small>{check.detail}</small>}
-                </li>
-              ))}
-            </ul>
-          )}
+          {tool.usedBy.length > 0 && <p className="group-hint">{k.usedBy(tool.usedBy.map(u => k.users[u]).join("、"))}</p>}
         </div>
       )}
     </li>
   );
+}
+
+type Param = { name: string; type: string; required: boolean; description: string };
+// Flattens a JSON Schema object's top-level properties into readable rows.
+function paramsOf(schema: Record<string, unknown>): Param[] {
+  const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+  const required = new Set(Array.isArray(schema.required) ? schema.required as string[] : []);
+  const typeOf = (p: Record<string, unknown>): string => {
+    if (Array.isArray(p.enum)) return p.enum.map(String).join(" | ");
+    if (typeof p.const !== "undefined") return JSON.stringify(p.const);
+    if (Array.isArray(p.anyOf)) return (p.anyOf as Record<string, unknown>[]).map(typeOf).join(" | ");
+    if (p.type === "array" && p.items) return `${typeOf(p.items as Record<string, unknown>)}[]`;
+    return Array.isArray(p.type) ? p.type.join(" | ") : String(p.type ?? "any");
+  };
+  return Object.entries(props).map(([name, p]) => ({ name, type: typeOf(p), required: required.has(name), description: String(p.description ?? "") }));
+}
+
+export function ToolList({ tools, empty }: { tools: CapabilityTool[]; empty?: string }) {
+  if (!tools.length) return empty ? <Empty title={empty} /> : null;
+  return <ul className="list">{tools.map(tool => <ToolRow key={tool.name} tool={tool} />)}</ul>;
 }
 
 const pluginIcons: [string, typeof PuzzlePiece][] = [["feishu", ChatsCircle], ["github", GithubLogo], ["calendar", CalendarBlank],
@@ -346,53 +411,94 @@ function FeishuState({ feishu, onChanged }: { feishu: FeishuPairing; onChanged: 
   );
 }
 
-type ConnectionTab = "channels" | "sources" | "tools";
+type Tab = "plugins" | "channels" | "sources" | "tools" | "skills";
 
-// Connections: where you talk to Alter, what flows in, and what Alter can use. A plugin shows under every kind it registers.
-export function ConnectionsPage({ extPlugins = [], nodes = [], onOpenComputers }: { extPlugins?: ExtPluginView[]; nodes?: Node[]; onOpenComputers?: () => void }) {
+// Capabilities: the plugins Alter has, then each kind of capability they register — where you talk to it,
+// what flows in, the tools it can use — and the skills that tell it how.
+export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers }: { extPlugins?: ExtPluginView[]; nodes?: Node[]; onOpenComputers?: () => void }) {
   const all = useT();
   const s = all.shell;
   const c = all.console;
-  const k = all.connections;
-  const [tab, setTab] = useState<ConnectionTab>("channels");
+  const k = all.capabilities;
+  const [tab, setTabState] = useState<Tab>(() => {
+    try { const saved = localStorage.getItem("alter.capabilities.tab"); return (["plugins", "channels", "sources", "tools", "skills"].includes(saved ?? "") ? saved : "plugins") as Tab; }
+    catch { return "plugins"; }
+  });
+  const setTab = (next: Tab) => { setTabState(next); try { localStorage.setItem("alter.capabilities.tab", next); } catch { /* convenience only */ } };
   const [plugins, setPlugins] = useState<PluginView[] | null>(() => peek<PluginView[]>("/api/plugins") ?? null);
   const [catalog, setCatalog] = useState<CatalogItem[]>(() => peek<CatalogItem[]>("/api/catalog") ?? []);
+  const [tools, setTools] = useState<CapabilityTools[]>(() => peek<CapabilityTools[]>("/api/capabilities/tools") ?? []);
   const [restricted, setRestricted] = useState<string[]>(() => peek<ServiceState>("/api/service")?.restrictedCapabilities ?? []);
+  const [open, setOpen] = useState<string | null>(null);
   const [error, setError] = useState("");
   const { feishu, refresh } = useFeishu();
+  const reloadMeta = () => {
+    api.catalog().then(setCatalog, () => {});
+    api.capabilityTools().then(setTools, () => {});
+  };
   useEffect(() => {
     api.service().then(state => setRestricted(state.restrictedCapabilities ?? []), () => {});
     api.plugins().then(setPlugins, err => setError(String(err.message ?? err)));
-    api.catalog().then(setCatalog, () => {});
+    reloadMeta();
   }, []);
-  const replace = (view: PluginView) => setPlugins(list => list?.map(p => p.id === view.id ? view : p) ?? null);
-  // The template-source engine is shown through the subscriptions it runs, not as a row of its own.
-  const visible = (plugins ?? []).filter(p => p.id !== "sources");
-  const of = (kind: "channels" | "capabilities" | "sources") => visible.filter(p => p.provides[kind].length > 0);
+  const replace = (view: PluginView) => { setPlugins(list => list?.map(p => p.id === view.id ? view : p) ?? null); reloadMeta(); };
+  const list = plugins ?? [];
+  const visible = list.filter(p => p.id !== "sources");
+  const of = (kind: Kind) => visible.filter(p => p.provides[kind].length > 0);
   // Only failures earn a badge; a plugin you never configured is not waiting on you.
-  const alerts = (list: PluginView[]) => list.filter(p => p.enabled && p.status.state === "error").length;
+  const alerts = (items: PluginView[]) => items.filter(p => p.enabled && p.status.state === "error").length;
   const groups = { channels: of("channels"), sources: of("sources"), tools: of("capabilities") };
-  const row = (plugin: PluginView, kind: "channels" | "capabilities" | "sources") => (
-    <PluginRow key={plugin.id} plugin={plugin} kind={kind} onChanged={replace}
-      catalog={catalog.filter(item => item.kind === "builtin" && (item.id === plugin.id || item.id.startsWith(plugin.id + "-")))}
-      extra={plugin.id === "feishu" && feishu ? <FeishuState feishu={feishu} onChanged={refresh} /> : undefined}
-      extraAlways={plugin.id === "feishu" && !!feishu && plugin.enabled && (!feishu.paired || !feishu.account.connected)} />
+  const catalogOf = (id: string) => catalog.filter(item => item.kind === "builtin" && (item.id === id || item.id.startsWith(id + "-")));
+  const toolsOf = (id: string) => tools.filter(x => x.id === id || x.id.startsWith(id + "-")).flatMap(x => x.tools)
+    .filter((tool, i, arr) => arr.findIndex(y => y.name === tool.name) === i);
+  const feishuExtra = (plugin: PluginView) => plugin.id === "feishu" && feishu ? <FeishuState feishu={feishu} onChanged={refresh} /> : undefined;
+  const row = (plugin: PluginView, kind?: Kind) => (
+    <PluginRow key={plugin.id} plugin={plugin} kind={kind} toolCount={toolsOf(plugin.id).length} onChanged={replace} onOpen={() => setOpen(plugin.id)} catalog={catalogOf(plugin.id)}
+      extra={kind === "channels" ? feishuExtra(plugin) : undefined}
+      extraAlways={kind === "channels" && plugin.id === "feishu" && !!feishu && plugin.enabled && (!feishu.paired || !feishu.account.connected)} />
   );
-  const sourcesEngine = plugins?.find(p => p.id === "sources");
+  const opened = list.find(p => p.id === open);
+  const sourcesEngine = list.find(p => p.id === "sources");
+  const external = catalog.filter(item => item.kind === "mcp" || item.kind === "cli" || item.kind === "http");
+  const community = catalog.filter(item => item.kind === "community");
 
   return (
     <section className="page wide">
       <header className="page-head"><h1>{k.title}</h1><Lead text={k.lead} /></header>
       <div className="page-body">
         <Tabs label={k.title} value={tab} onChange={setTab} items={[
+          { id: "plugins", label: k.tabs.plugins, badge: alerts(visible) + extPlugins.filter(p => p.pending).length },
           { id: "channels", label: k.tabs.channels, badge: alerts(groups.channels) },
           { id: "sources", label: k.tabs.sources, badge: alerts(groups.sources) },
-          { id: "tools", label: k.tabs.tools, badge: alerts(groups.tools) + extPlugins.filter(p => p.pending).length },
+          { id: "tools", label: k.tabs.tools },
+          { id: "skills", label: k.tabs.skills },
         ]} />
         {error && <p className="form-error">{error}</p>}
-        {!plugins && !error && <p className="empty">{all.loading}</p>}
+        {!plugins && !error && tab !== "skills" && <p className="empty">{all.loading}</p>}
+
+        {plugins && tab === "plugins" && <>
+          <Section title={k.builtin} count={list.length} hint={k.builtinHint}>
+            <ul className="list">{list.map(p => row(p))}</ul>
+          </Section>
+          <Section title={s.groups.external} count={external.length || undefined} hint={s.groupHints.external}>
+            {restricted.includes("adapters") ? (
+              <div className="empty-card">
+                <b>{c.restrictedAdaptersTitle}</b>
+                <span>{c.restrictedAdaptersHint}</span>
+                {onOpenComputers && <button className="btn" onClick={onOpenComputers}>{c.openNodes}</button>}
+              </div>
+            ) : <>
+              <Adapters />
+              {nodes.some(n => n.adapters?.length) && onOpenComputers && <p className="group-hint">{k.nodeAdapters} <button className="text-btn inline" onClick={onOpenComputers}>{c.openNodes}</button></p>}
+            </>}
+          </Section>
+          {!restricted.includes("ext-plugins") && (extPlugins.length > 0 || community.length > 0) && (
+            <Section title={s.groups.community} hint={all.ext.hint}><ExtPlugins plugins={extPlugins} /></Section>
+          )}
+        </>}
+
         {plugins && tab === "channels" && <>
-          <Section title={k.builtIn} hint={k.channelsHint}>
+          <Section title={k.bundled} hint={k.channelsHint}>
             <ul className="list">
               <li className="list-row">
                 <ItemIcon icon={Browser} state="on" />
@@ -414,6 +520,7 @@ export function ConnectionsPage({ extPlugins = [], nodes = [], onOpenComputers }
             {groups.channels.length ? <ul className="list">{groups.channels.map(p => row(p, "channels"))}</ul> : <Empty title={k.noChannels} />}
           </Section>
         </>}
+
         {plugins && tab === "sources" && <>
           {sourcesEngine && !sourcesEngine.enabled && (
             <div className="empty-card">
@@ -426,26 +533,65 @@ export function ConnectionsPage({ extPlugins = [], nodes = [], onOpenComputers }
             {groups.sources.length ? <ul className="list">{groups.sources.map(p => row(p, "sources"))}</ul> : <Empty title={k.noAccounts} />}
           </Section>
         </>}
+
         {plugins && tab === "tools" && <>
-          <Section title={s.groups.plugins} count={groups.tools.length} hint={k.toolsHint}>
-            <ul className="list">{groups.tools.map(p => row(p, "capabilities"))}</ul>
+          <p className="group-hint">{k.toolsHint}</p>
+          {groups.tools.map(p => {
+            const own = toolsOf(p.id);
+            return (
+              <Section key={p.id} title={all.pluginNames[p.id] ?? p.name} count={own.length || undefined}
+                className={p.enabled && p.status.state === "ok" ? "" : "dim"}
+                action={<button className="text-btn" onClick={() => setOpen(p.id)}>{!p.enabled ? all.settings.states.off : p.status.state === "ok" ? s.manage : all.settings.states[p.status.state]}</button>}>
+                <ToolList tools={own} empty={k.noTools} />
+              </Section>
+            );
+          })}
+          {[...external, ...community].map(item => {
+            const own = toolsOf(item.id);
+            return (
+              <Section key={item.id} title={item.name} count={own.length || undefined}
+                className={item.enabled && item.state === "ok" ? "" : "dim"}
+                hint={item.placement.type === "node" ? s.onComputer(item.placement.nodeName) : undefined}>
+                <ToolList tools={own} empty={k.noTools} />
+              </Section>
+            );
+          })}
+        </>}
+
+        {tab === "skills" && <SkillsPanel />}
+      </div>
+
+      {opened && (
+        <Sheet title={all.pluginNames[opened.id] ?? opened.name} onClose={() => setOpen(null)}>
+          <Section title={k.status}>
+            <ul className="list">
+              <SettingRow title={opened.enabled ? all.settings.states[opened.status.state] ?? opened.status.state : all.settings.states.off}
+                hint={[pluginPlace(catalogOf(opened.id), s), opened.status.detail].filter(Boolean).join(" · ")}>
+                <Switch checked={opened.enabled} label={opened.enabled ? all.settings.disable : all.settings.enable}
+                  onChange={on => void api.updatePlugin(opened.id, { enabled: on }).then(replace, () => {})} />
+              </SettingRow>
+            </ul>
+            {feishuExtra(opened)}
           </Section>
-          <Section title={s.groups.external} hint={s.groupHints.external}>
-            {restricted.includes("adapters") ? (
-              <div className="empty-card">
-                <b>{c.restrictedAdaptersTitle}</b>
-                <span>{c.restrictedAdaptersHint}</span>
-                {onOpenComputers && <button className="btn" onClick={onOpenComputers}>{c.openNodes}</button>}
-              </div>
-            ) : <Adapters />}
+          <Section title={k.provides} hint={k.providesHint}>
+            <div className="chip-row">
+              {(["channels", "sources", "capabilities"] as const).filter(kind => opened.provides[kind].length > 0).map(kind => (
+                <button key={kind} className="chip-btn" onClick={() => { setOpen(null); setTab(tabOf[kind]); }}>
+                  {kind === "capabilities" ? s.counts.tools(toolsOf(opened.id).length || opened.provides.capabilities.length) : k.tabs[tabOf[kind]]} →
+                </button>
+              ))}
+            </div>
           </Section>
-          {!restricted.includes("ext-plugins") && extPlugins.length > 0 && (
-            <Section title={s.groups.community} hint={all.ext.hint}>
-              <ExtPlugins plugins={extPlugins} />
+          {(opened.settings.length > 0 || opened.id === "feishu" || (opened.status.checks?.length ?? 0) > 0) && (
+            <Section title={k.config}><PluginSettings plugin={opened} onChanged={replace} /></Section>
+          )}
+          {opened.provides.capabilities.length > 0 && (
+            <Section title={k.tabs.tools} count={toolsOf(opened.id).length || undefined}>
+              <ToolList tools={toolsOf(opened.id)} empty={k.noTools} />
             </Section>
           )}
-        </>}
-      </div>
+        </Sheet>
+      )}
     </section>
   );
 }
