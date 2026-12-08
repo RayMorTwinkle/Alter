@@ -1,3 +1,4 @@
+import "../../task-workspace/test/fixtures/mock-home.ts";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -101,7 +102,7 @@ it("exhausts the chain once in order and aggregates failures and incoming fallba
   const last = "third/model";
   const app = await setup((_body, res) => httpError(res, 503), 2000, [primary, backup, last]);
   const runtime = await openAlter(new MemoryStorage(), app.models, app.mainModel, app.taskModel);
-  cleanup.push(() => runtime.harness.close(context));
+  cleanup.push(runtime.close);
   const sub = await runtime.main.submit({ type: "input", content: "hello" }, context);
   expect((await sub.wait(context)).status).toBe("unanswered");
   expect(app.requests.map(r => r.model)).toEqual([primary, backup, last]);
@@ -182,7 +183,7 @@ it.each(["fresh", "fork"])("routes a %s child separately and delivers approvals 
   const open = async () => {
     const runtime = await openAlter(await storage(), app.models, app.mainModel, app.taskModel);
     runtime.settings.set("off");
-    cleanup.push(() => runtime.harness.close(context));
+    cleanup.push(runtime.close);
     return runtime;
   };
   let runtime = await open();
@@ -205,7 +206,7 @@ it.each(["fresh", "fork"])("routes a %s child separately and delivers approvals 
     const legacy = { model: { provider: "faux", modelId: "faux-1" } };
     await runtime.main.configure(legacy, context);
     await child!.configure(legacy, context);
-    await runtime.harness.close(context);
+    await runtime.close();
     lines.length = 0;
     runtime = await open();
     await attach();
@@ -249,17 +250,20 @@ it.each(["fresh", "fork"])("routes a %s child separately and delivers approvals 
 
 it.each([false, true])("prints a queued report once when the in-flight answer already relays it=%s", async relayed => {
   let reportCalls = 0;
-  let release: ServerResponse | undefined;
+  let mainResponse: ServerResponse | undefined;
+  let taskResponse: ServerResponse | undefined;
   const app = await setup(({ messages, tools }, res) => {
     const last = messages.at(-1)!;
     if (tools?.some(t => t.function.name === "finish")) {
-      return toolCall(res, "finish", { summary: "ready", refs: [] });
+      taskResponse = res;
+      return;
     }
     if (last.content?.endsWith("\ndelegate")) {
       return toolCall(res, "dispatch_task", { brief: "report", context: "fresh", permission: "restricted" });
     }
     if (last.role === "tool") {
-      release = res; return;
+      mainResponse = res;
+      return;
     }
     reportCalls++;
     const alreadyHandled = last.content.includes("只汇报用户尚未获知的结果") && messages.some(m => m.role === "assistant" && JSON.stringify(m).includes("ready"));
@@ -267,14 +271,17 @@ it.each([false, true])("prints a queued report once when the in-flight answer al
     say(res, "handled");
   });
   const runtime = await openAlter(new MemoryStorage(), app.models, app.mainModel, app.taskModel);
-  cleanup.push(() => runtime.harness.close(context));
+  cleanup.push(runtime.close);
   const lines: string[] = [];
   const print = (s: string) => lines.push(s);
   const detach = await observeChat(runtime, print);
   cleanup.push(async () => detach());
   await chatCommand(runtime, "delegate", print);
-  await expect.poll(() => release !== undefined && lines.some(s => s.startsWith("[回投]"))).toBe(true);
-  say(release!, relayed ? "ready" : "dispatched");
+  // Finish only after the main request is in flight, so the report queues behind it.
+  await expect.poll(() => [mainResponse !== undefined, taskResponse !== undefined]).toEqual([true, true]);
+  toolCall(taskResponse!, "finish", { summary: "ready", refs: [] });
+  await expect.poll(() => lines.filter(s => s.startsWith("[回投]"))).toEqual([expect.stringMatching(/finished: ready$/)]);
+  say(mainResponse!, relayed ? "ready" : "dispatched");
   await runtime.main.waitForIdle(context);
   expect(reportCalls).toBe(1);
   expect(lines.filter(s => s.startsWith("Alter>"))).toEqual(relayed ? ["Alter> ready"] : ["Alter> dispatched", "Alter> handled"]);
@@ -313,7 +320,7 @@ it.each([[undefined, "high"], ["medium", "medium"], ["max", "high"]] as const)("
   });
   expect(app.thinking).toEqual({ main: "medium", task: "high" });
   const runtime = await openAlter(new MemoryStorage(), app.models, app.mainModel, app.taskModel, app.thinking);
-  cleanup.push(() => runtime.harness.close(context));
+  cleanup.push(runtime.close);
   await (await runtime.main.submit({ type: "input", content: "delegate" }, context)).wait(context);
   await expect.poll(() => app.requests.some(r => r.tools?.some(t => t.function.name === "finish"))).toBe(true);
   const isTask = (r: { tools?: { function: { name: string } }[] }) => r.tools?.some(t => t.function.name === "finish");

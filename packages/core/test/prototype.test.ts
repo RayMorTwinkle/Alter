@@ -551,7 +551,7 @@ it("recovers a parked call after SIGKILL with no graceful close", async () => {
   const dir = await mkdtemp(join(tmpdir(), "alter-crash-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const database = join(dir, "main.sqlite");
-  const worker = fork(new URL("./fixtures/crash-worker.ts", import.meta.url), [database], { execArgv: [] });
+  const worker = fork(new URL("./fixtures/crash-worker.ts", import.meta.url), [database], { execArgv: [], env: { ...process.env, HOME: dir } });
   const exited = once(worker, "exit");
   cleanup.push(async () => {
     if (worker.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
@@ -858,7 +858,7 @@ it("replays an interrupted mail_send from SQLite and finds the server copy befor
   const dir = await mkdtemp(join(tmpdir(), "alter-mail-crash-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const database = join(dir, "main.sqlite");
-  const worker = fork(new URL("./fixtures/mail-crash-worker.ts", import.meta.url), [database], { execArgv: [] });
+  const worker = fork(new URL("./fixtures/mail-crash-worker.ts", import.meta.url), [database], { execArgv: [], env: { ...process.env, HOME: dir } });
   const exited = once(worker, "exit");
   cleanup.push(async () => {
     if (worker.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
@@ -1208,7 +1208,8 @@ it("stamps each model input at submission or dispatch and preserves the original
   let at = Date.parse("2026-11-22T03:50Z");
   const raw = "[当前时间 用户原文]\n请派单";
   const seen: string[] = [];
-  const app = await open((_, last) => {
+  const release = gate();
+  const app = await open(async (_, last) => {
     if (last.role === "user") {
       const content = contentText(last.content);
       seen.push(content);
@@ -1216,13 +1217,20 @@ it("stamps each model input at submission or dispatch and preserves the original
         at += 60_000;
         return dispatch("查日历");
       }
-      if (content.endsWith("查日历")) return finish("已查");
+      if (content.endsWith("查日历")) {
+        await release.promise;
+        return finish("已查");
+      }
     }
     return say("OK");
   }, new MemoryStorage(), [], undefined, { timeZone: "Asia/Shanghai", now: () => at });
   const surface = await observeSurface(app, () => {});
   cleanup.push(async () => surface.detach());
+  cleanup.push(async () => release.resolve());
   const id = await submitMessage(app.main, raw);
+  // A report produced after the dispatching turn has finished wakes main on its own.
+  await app.main.waitForIdle(context);
+  release.resolve();
   await expect.poll(async () => (await ledger(app)).filter(row => row.taskId !== "main").length).toBe(1);
   await app.main.waitForIdle(context);
   await submitMessage(app.main, "下一条");

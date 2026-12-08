@@ -1,3 +1,4 @@
+import "../../task-workspace/test/fixtures/mock-home.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -74,6 +75,7 @@ it("calculates local, weekly, interval and signed event times and follows live c
     faux.setResponses([say("收到安排")]);
     advance(initial + minute);
     await expect.poll(() => next(before)).toBeNull();
+    await app.main.waitForIdle(context);
     await event("delete", { id: meeting.id });
     await event("restore", { id: meeting.id });
     await expect.poll(() => next(after)).toBeUndefined();
