@@ -39,3 +39,50 @@ export function Switch({ checked, disabled, onChange, label }: { checked: boolea
 export function ItemIcon({ icon: Icon, state = "on" }: { icon: ComponentType<{ weight?: "regular" | "fill" | "duotone" }>; state?: "on" | "off" | "alert" | "live" }) {
   return <span className={`item-icon ${state}`} aria-hidden><Icon weight="duotone" /><i /></span>;
 }
+
+// One group on a page: a small heading, an optional count and one-line hint, an action on the right, then its content.
+export function Section({ title, count, hint, action, children, className = "" }: {
+  title?: ReactNode; count?: ReactNode; hint?: string; action?: ReactNode; children?: ReactNode; className?: string;
+}) {
+  return (
+    <section className={`page-group ${className}`}>
+      {(title || action) && (
+        <div className="group-head">
+          <div className="group-title">
+            {title && <h2>{title}{count !== undefined && count !== null && <small>{count}</small>}</h2>}
+            {hint && <Lead className="group-hint" text={hint} />}
+          </div>
+          {action && <div className="group-action">{action}</div>}
+        </div>
+      )}
+      {children}
+    </section>
+  );
+}
+
+// Segmented tabs; a badge marks tabs with something waiting on the user.
+export function Tabs<T extends string>({ items, value, onChange, label }: {
+  items: { id: T; label: string; badge?: number }[]; value: T; onChange: (next: T) => void; label?: string;
+}) {
+  return (
+    <div className="seg tabs" role="tablist" aria-label={label}>
+      {items.map(item => (
+        <button key={item.id} role="tab" aria-selected={value === item.id} className={value === item.id ? "active" : ""}
+          onClick={() => onChange(item.id)}>
+          {item.label}{item.badge ? <span className="badge">{item.badge}</span> : null}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// The empty state of a list: what would be here, and the one action that fills it.
+export function Empty({ title, hint, action }: { title: string; hint?: string; action?: ReactNode }) {
+  return (
+    <div className={`empty-card${hint || action ? "" : " quiet"}`}>
+      <b>{title}</b>
+      {hint && <span>{hint}</span>}
+      {action}
+    </div>
+  );
+}

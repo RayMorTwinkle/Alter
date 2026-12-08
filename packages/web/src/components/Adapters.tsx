@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { useT } from "../i18n.tsx";
 import type { AdapterConfig, AdapterCreate, AdapterEffect, AdapterKind, AdapterPatch, AdapterPreset, AdapterPresetAuth, AdapterPresetCreate, AdapterPresetVariant, AdapterView, NodeAdapterSummary, NodeAdapterToolSummary } from "../types.ts";
-import { Lead } from "./Ui.tsx";
 
 const effects: AdapterEffect[] = ["read", "write", "irreversible"];
 export type AdapterDisplay = Pick<AdapterView, "id" | "name" | "kind" | "capabilityId" | "enabled" | "effects"> & {
@@ -105,7 +104,7 @@ export function PresetCard({ preset, onCreate }: { preset: AdapterPreset; onCrea
   return (
     <article className="adapter preset">
       <header><b>{preset.name}</b></header>
-      <p className="settings-hint">{preset.description}</p>
+      <p className="settings-hint">{t.presets[preset.id] ?? preset.description}</p>
       <div className="preset-options">
         {preset.authMethods.length > 1 && (
           <div className="seg" role="radiogroup" aria-label={t.auth}>
@@ -218,10 +217,7 @@ export function Adapters() {
     setAdapters(list => (list ?? []).map(item => item.id === id ? next : item));
   const remove = (id: string) => setAdapters(list => (list ?? []).filter(item => item.id !== id));
   return (
-    <section className="settings-block">
-      <h3>{t.title}</h3>
-      <Lead className="settings-hint" text={t.hint} />
-      {adapters.length === 0 && <p className="settings-hint">{t.empty}</p>}
+    <div className="adapters">
       {adapters.map(adapter => (
         <AdapterCard key={adapter.id} adapter={hostAdapterDisplay(adapter)}
           onUpdate={async patch => replace(adapter.id, await api.updateAdapter(adapter.id, patch))}
@@ -233,6 +229,6 @@ export function Adapters() {
           onCreate={async input => upsert(await api.createAdapterFromPreset(preset.id, input))} />
       ))}
       <AddAdapter onCreate={async input => upsert(await api.createAdapter(input))} />
-    </section>
+    </div>
   );
 }

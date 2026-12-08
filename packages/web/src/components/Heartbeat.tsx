@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api } from "../api.ts";
 import { clock } from "../format.ts";
+import { Empty } from "./Ui.tsx";
 import { useT } from "../i18n.tsx";
 import type { HeartbeatRun, HeartbeatView } from "../types.ts";
 import { Sheet } from "./Sheets.tsx";
@@ -102,7 +103,7 @@ export function HeartbeatPanel({ view, onChange }: { view: HeartbeatView | null;
         </section>
       )}
       {!view && <p className="empty">{all.loading}</p>}
-      {view && runs.length === 0 && <p className="empty">{t.empty}</p>}
+      {view && runs.length === 0 && <Empty title={t.empty} />}
       <ul className="rows">
         {runs.map(item => <Run key={item.id} run={item} onFeedback={value => void feedback(item.id, value)} />)}
       </ul>
