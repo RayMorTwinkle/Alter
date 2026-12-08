@@ -1,4 +1,4 @@
-import { Bell, Binoculars, Desktop, GearSix, Brain, CalendarBlank, ChatCircle, List, ListChecks, Notebook, PuzzlePiece, ShieldCheck, SidebarSimple, SignOut, UserCircle } from "@phosphor-icons/react";
+import { Bell, Graph, Binoculars, Desktop, GearSix, Brain, CalendarBlank, ChatCircle, List, ListChecks, Notebook, PuzzlePiece, ShieldCheck, SidebarSimple, SignOut, UserCircle } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import { api, connect, gatewayApi, Unauthorized } from "./api.ts";
 import { AgendaPanel } from "./components/Agenda.tsx";
@@ -10,6 +10,7 @@ import { LocalPage, Onboarding } from "./components/LocalNode.tsx";
 import { desktop, desktopError } from "./desktop.ts";
 import { ComputersPage } from "./components/Nodes.tsx";
 import { AdminPanel } from "./components/Admin.tsx";
+import { MeshPage, type MeshJump } from "./components/Mesh.tsx";
 import { MemoryPanel } from "./components/Memory.tsx";
 import { LedgerPanel, NodeNames, stageOf, TasksPanel } from "./components/Panels.tsx";
 import { TasksPage, type SessionFocus } from "./components/Sessions.tsx";
@@ -27,7 +28,7 @@ import { Lead } from "./components/Ui.tsx";
 type Auth = "checking" | "out" | "gateway-out" | "in";
 type Tab = "chat" | "tasks" | "agenda" | "memory" | "ledger";
 // Main-column views reached from the navigation; the right side panel belongs to the chat view.
-type View = "chat" | "tasks" | "computers" | "capabilities" | "settings" | "admin" | "account";
+type View = "chat" | "tasks" | "computers" | "capabilities" | "settings" | "admin" | "account" | "mesh";
 
 export function App() {
   const [locale, setLocale] = useState<Locale>(defaultLocale);
@@ -149,7 +150,9 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
   };
   const onFeedback = (id: string, feedback: "useful" | "useless") => void guard(() => api.updateNotification(id, { feedback })).catch(() => {});
   const openTask = (taskId: string) => { setFocus({ taskId, at: Date.now() }); go("tasks"); };
+  const [jump, setJump] = useState<MeshJump | null>(null);
   const go = (next: View, settingsSection?: SettingsSection) => {
+    if (next !== "computers" && next !== "capabilities") setJump(null);
     setView(next);
     setTab("chat");
     setNavOpen(false);
@@ -235,6 +238,9 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
           <span className="wordmark">Alter</span>
           {status}
           <div className="topbar-actions">
+            <button className={`icon-btn ghost mesh-entry${view === "mesh" ? " active" : ""}`} onClick={() => go("mesh")} title={t.mesh.entry} aria-label={t.mesh.entry}>
+              <Graph />
+            </button>
             <button className="icon-btn ghost bell" onClick={openNotices} title={t.notifications} aria-label={t.notifications}>
               <Bell />{unread.length > 0 && <span className="badge">{unread.length}</span>}
             </button>
@@ -259,8 +265,14 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
         {view === "tasks" && <TasksPage tasks={state.tasks} pending={state.pending} focus={focus} onAnswer={onAnswer} onOpenComputers={() => go("computers")} />}
         {view === "computers" && <ComputersPage liveNodes={state.nodes} onNodesChanged={nodes => dispatch({ type: "nodes", nodes })} gateway={!!user}
           onOpenTasks={() => { try { localStorage.setItem("alter.tasks.tab", "local"); } catch { /* convenience only */ } go("tasks"); }}
-          running={runningByNode} />}
-        {view === "capabilities" && <CapabilitiesPage extPlugins={state.extPlugins} nodes={state.nodes ?? []} onOpenComputers={() => go("computers")} />}
+          running={runningByNode} openNode={jump?.node || undefined} />}
+        {view === "capabilities" && <CapabilitiesPage extPlugins={state.extPlugins} nodes={state.nodes ?? []} onOpenComputers={() => go("computers")} openPlugin={jump?.plugin} />}
+        {view === "mesh" && <MeshPage liveNodes={state.nodes} extPlugins={state.extPlugins} brain={user?.brain}
+          onJump={next => {
+            setJump(next);
+            if (next.node !== undefined) go("computers");
+            else { try { localStorage.setItem("alter.capabilities.tab", next.tab ?? "plugins"); } catch { /* convenience only */ } go("capabilities"); }
+          }} />}
         {view === "settings" && <SettingsPage section={section} onToggleLocale={onToggleLocale} user={user}
           heartbeat={heartbeat} onHeartbeatChange={() => setHeartbeatTick(n => n + 1)} />}
         {view === "admin" && user?.role === "admin" && (

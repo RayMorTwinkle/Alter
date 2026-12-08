@@ -1286,3 +1286,96 @@ button.list-row:hover { background: var(--fill); }
 .sheet-body .form .field input[type=text], .sheet-body .form .field input[type=password], .sheet-body .form .field select { background-color: var(--paper); border-color: transparent; }
 .inline-form .setting-input { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--fill-strong); background: var(--surface); color: var(--ink); }
 .inline-form .setting-input:focus { outline: none; border-color: var(--ink-2); }
+
+/* 萬物互聯 — radial map of everything wired to the Brain */
+:root { --mesh-halo: rgba(200, 64, 45, .07); --mesh-line: rgba(21, 21, 20, .24); --mesh-ring: rgba(21, 21, 20, .07); }
+@media (prefers-color-scheme: dark) { :root { --mesh-halo: rgba(224, 100, 79, .10); --mesh-line: rgba(241, 239, 234, .26); --mesh-ring: rgba(241, 239, 234, .07); } }
+.mesh-entry.active { color: var(--ink); background: var(--fill); }
+.page.mesh-page { padding: 0; display: block; position: relative; overflow: hidden; height: 100%; flex: 1; }
+.mesh-head { position: absolute; top: 28px; left: clamp(20px, 4vw, 48px); z-index: 2; pointer-events: none; max-width: 360px; }
+.mesh-head h1 { margin: 0; font-size: 26px; font-weight: 650; letter-spacing: .02em; }
+.mesh-head p { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
+.mesh-stage { position: absolute; inset: 0; cursor: grab; touch-action: none; user-select: none; }
+.mesh-stage:active { cursor: grabbing; }
+.mesh-svg { width: 100%; height: 100%; display: block; }
+.mesh-dot { fill: var(--mesh-ring); }
+.mesh-ring { fill: none; stroke: var(--mesh-ring); stroke-width: 1; }
+.mesh-ring.ring-0 { stroke-dasharray: 1 5; stroke: var(--mesh-line); }
+.mesh-ring.ring-2 { stroke-dasharray: 2 10; }
+.mesh-orbit { animation: mesh-spin 60s linear infinite; transform-origin: 0 0; }
+.mesh-orbit-line { fill: none; stroke: var(--mesh-line); stroke-dasharray: 40 8 2 8; }
+.mesh-orbit-dot { fill: var(--muted); }
+@keyframes mesh-spin { to { transform: rotate(360deg); } }
+
+.mesh-edge { fill: none; stroke: var(--mesh-line); stroke-width: 1; transition: opacity .25s, stroke .25s; }
+.mesh-edge.l1 { stroke-width: 1.4; stroke-dasharray: 3 5; animation: mesh-flow 1.6s linear infinite; }
+.mesh-edge.l1.off { animation: none; }
+.mesh-edge.off { stroke-dasharray: 2 4; opacity: .7; }
+.mesh-edge.alert { stroke: var(--accent); opacity: .7; }
+.mesh-edge.lit { stroke: var(--ink); stroke-width: 1.6; opacity: 1; }
+.mesh-edge.dim { opacity: .25; }
+@keyframes mesh-flow { to { stroke-dashoffset: -16; } }
+
+.mesh-node { cursor: pointer; transition: opacity .25s; }
+.mesh-node.dim { opacity: .3; }
+.mesh-hit { fill: transparent; }
+.mesh-disc { fill: var(--surface); stroke: var(--ink); stroke-width: 1.2; transition: stroke-width .2s; }
+.mesh-node.l0 .mesh-disc { fill: var(--ink); stroke: none; }
+.mesh-node.l0 .mesh-glyph { color: var(--paper); }
+.mesh-core-ring { fill: none; stroke: var(--ink); stroke-width: 1; opacity: .35; }
+.mesh-core-ring.outer { stroke-dasharray: 2 6; opacity: .5; animation: mesh-spin 40s linear infinite reverse; transform-origin: 0 0; }
+.mesh-node.l1 .mesh-disc { stroke-width: 1.4; }
+.mesh-node.l3 .mesh-disc, .mesh-node.l4 .mesh-disc { fill: var(--ink); stroke: none; }
+.mesh-node.off .mesh-disc { stroke: var(--faint); stroke-dasharray: 3 3; }
+.mesh-node.l3.off .mesh-disc, .mesh-node.l4.off .mesh-disc { fill: none; stroke: var(--faint); stroke-dasharray: none; stroke-width: 1.2; }
+.mesh-node.alert .mesh-disc { stroke: var(--accent); }
+.mesh-node.l3.alert .mesh-disc { fill: var(--accent); }
+.mesh-node.off .mesh-glyph { color: var(--faint); }
+.mesh-glyph { color: var(--ink); pointer-events: none; }
+.mesh-alert { fill: var(--accent); stroke: var(--paper); stroke-width: 2; }
+.mesh-node:hover .mesh-disc, .mesh-node.selected .mesh-disc { stroke-width: 2.4; }
+.mesh-node.selected.l1 .mesh-disc, .mesh-node.selected.l2 .mesh-disc { fill: var(--fill); }
+.mesh-node.l3.selected .mesh-disc { fill: var(--accent); }
+.mesh-title { font-size: 12.5px; font-weight: 600; fill: var(--ink); paint-order: stroke; stroke: var(--paper); stroke-width: 4px; stroke-linejoin: round; }
+.mesh-node.l0 .mesh-title { font-size: 15px; letter-spacing: .08em; }
+.mesh-node.l1 .mesh-title { font-size: 13.5px; }
+.mesh-sub { font-size: 10.5px; fill: var(--muted); font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--paper); stroke-width: 4px; stroke-linejoin: round; }
+.mesh-node.off .mesh-title { fill: var(--muted); }
+.mesh-leaf-label { font-size: 11px; fill: var(--ink-2); paint-order: stroke; stroke: var(--paper); stroke-width: 3px; stroke-linejoin: round; }
+.mesh-node.off .mesh-leaf-label { fill: var(--faint); }
+.mesh-node.selected .mesh-leaf-label, .mesh-node:hover .mesh-leaf-label { fill: var(--ink); font-weight: 600; }
+.mesh-toggle circle:not(.mesh-hit) { fill: var(--paper); stroke: var(--ink); stroke-width: 1; }
+.mesh-toggle path { stroke: var(--ink); stroke-width: 1.3; stroke-linecap: round; }
+.mesh-toggle:hover circle:not(.mesh-hit) { fill: var(--ink); }
+.mesh-toggle:hover path { stroke: var(--paper); }
+
+.mesh-legend { position: absolute; left: clamp(20px, 4vw, 48px); bottom: 22px; display: flex; gap: 14px; font-size: 11.5px; color: var(--muted); }
+.mesh-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.lg { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--ink); }
+.lg.off { background: none; border: 1.2px solid var(--faint); }
+.lg.alert { background: var(--accent); }
+.mesh-controls { position: absolute; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 4px; background: var(--surface); border-radius: 12px; padding: 4px; box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 16px rgba(0,0,0,.05); }
+.mesh-inspector { position: absolute; top: 20px; right: 20px; width: 300px; max-height: calc(100% - 40px); overflow-y: auto; background: var(--surface); border-radius: 14px;
+  padding: 16px; display: grid; gap: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 10px 32px rgba(0,0,0,.08); cursor: default; user-select: text; }
+.mesh-inspector-head { display: flex; gap: 10px; align-items: center; }
+.mesh-inspector-head > div { flex: 1; min-width: 0; display: grid; }
+.mesh-inspector-head small { font-size: 11px; color: var(--muted); letter-spacing: .04em; }
+.mesh-inspector-head b { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.mesh-badge { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; border: 1.2px solid var(--ink); flex: none; font-size: 17px; }
+.mesh-badge.off { border-color: var(--faint); border-style: dashed; color: var(--faint); }
+.mesh-badge.alert { border-color: var(--accent); color: var(--accent); }
+.mesh-text { margin: 0; font-size: 12.5px; color: var(--ink-2); line-height: 1.6; }
+.mesh-facts { margin: 0; display: grid; gap: 8px; }
+.mesh-facts div { display: grid; grid-template-columns: 84px 1fr; gap: 8px; font-size: 12.5px; }
+.mesh-facts dt { color: var(--muted); }
+.mesh-facts dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.mesh-expand { justify-self: start; color: var(--muted); font-size: 12.5px; padding: 0; }
+.mesh-go { justify-self: stretch; }
+@media (prefers-reduced-motion: reduce) { .mesh-orbit, .mesh-core-ring.outer, .mesh-edge.l1 { animation: none; } }
+@media (max-width: 720px) {
+  .mesh-head { top: 16px; left: 16px; right: 16px; }
+  .mesh-head p { display: none; }
+  .mesh-legend { display: none; }
+  .mesh-inspector { top: auto; bottom: 0; left: 0; right: 0; width: auto; max-height: 55%; border-radius: 16px 16px 0 0; }
+  .mesh-controls { bottom: 16px; right: 16px; }
+}

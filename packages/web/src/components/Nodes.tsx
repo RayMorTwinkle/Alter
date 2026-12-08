@@ -235,14 +235,14 @@ function AddComputer({ gateway, onCreated }: { gateway?: boolean; onCreated: () 
   </>;
 }
 
-export function ComputersPage({ liveNodes, onNodesChanged, onOpenTasks, gateway, running = {} }: {
-  liveNodes?: Node[] | null; onNodesChanged?: (nodes: Node[]) => void; onOpenTasks?: () => void; gateway?: boolean; running?: Record<string, number>;
+export function ComputersPage({ liveNodes, onNodesChanged, onOpenTasks, gateway, running = {}, openNode }: {
+  liveNodes?: Node[] | null; onNodesChanged?: (nodes: Node[]) => void; onOpenTasks?: () => void; gateway?: boolean; running?: Record<string, number>; openNode?: string;
 }) {
   const all = useT();
   const s = all.shell;
   const [nodes, setNodes] = useState<Node[] | null>(liveNodes ?? null);
   const [presets, setPresets] = useState<AdapterPreset[]>([]);
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(openNode ?? null);
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState("");
   // Inside the Mac app the node named like this app's helper is this computer.
