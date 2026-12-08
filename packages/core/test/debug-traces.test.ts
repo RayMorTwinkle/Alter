@@ -65,8 +65,8 @@ it("explains the signals, bias and both interval bounds used by the scheduler", 
   expect(low).toMatchObject({ bias: 4, demand: 0.4, clamped: "max", intervalMs: 48 * 3600_000 });
   expect(low.reason).toMatch(/采纳率 20%.*拉长.*2 个到期目标.*缩短.*48 小时上限/);
   const high = intervalDecision({ adoptionRate: 1, dueGoals: 30, digestCount: 50, userMessages: 80 });
-  expect(high.demand).toBeCloseTo(2.32);
-  expect(high.factor).toBeCloseTo(2 ** (-3.3 - high.demand));
-  expect(high).toMatchObject({ clamped: "min", intervalMs: 2 * 3600_000 });
-  expect(high.reason).toContain("2 小时下限");
+  expect(high.demand).toBe(1);
+  expect(high.factor).toBeCloseTo(2 ** (-3.3 - 1));
+  expect(high).toMatchObject({ clamped: "min", intervalMs: 4 * 3600_000 });
+  expect(high.reason).toContain("4 小时下限");
 });

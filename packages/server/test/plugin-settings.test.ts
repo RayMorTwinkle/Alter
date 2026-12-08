@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -123,8 +123,29 @@ it("applies a partial heartbeat patch immediately and restores the window and de
   const reopened = await web.reopen();
   await reopened.login();
   expect(await (await reopened.read("/api/settings")).json()).toEqual({ approvalModel: "on", compactAtTokens: 400_000,
-    workspaceRoot: join(homedir(), "AlterWorkspace"), heartbeat: { enabled: true, start: "21:00", end: "02:00" } });
+    workspaceRoot: join(homedir(), "AlterWorkspace"), heartbeat: { enabled: true, start: "21:00", end: "02:00", intervalHours: null, frequency: null },
+    config: { systemPath: "config/system.yaml", userPath: "config/user.yaml" }, configError: null });
   expect(await (await reopened.read("/api/heartbeat")).json()).toMatchObject({ nextAt: nextAt - 3_600_000 });
+});
+
+it("accepts and clears cadence overrides and exposes YAML errors without restarting", async () => {
+  const hour = 3_600_000;
+  const at = Date.parse("2026-01-05T08:00:00+08:00");
+  const web = await setup(undefined, false, undefined, () => at);
+  await web.login();
+  const patch = (heartbeat: object) => fetch(web.base + "/api/settings", { method: "PATCH",
+    headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: JSON.stringify({ heartbeat }) });
+  expect((await patch({ frequency: "sometimes" })).status).toBe(400);
+  expect((await patch({ intervalHours: "12" })).status).toBe(400);
+  expect(await (await patch({ intervalHours: 12, frequency: "less" })).json()).toMatchObject({ heartbeat: { intervalHours: 12, frequency: "less" } });
+  expect(await (await web.read("/api/heartbeat")).json()).toMatchObject({ nextAt: at + 12 * hour, intervalMs: 12 * hour, decision: { mode: "fixed" } });
+  expect(await (await patch({ intervalHours: null, frequency: null })).json()).toMatchObject({ heartbeat: { intervalHours: null, frequency: null } });
+  const user = join(web.dir, "config/user.yaml");
+  await writeFile(user, "heartbeat: {enabled: false}\n");
+  expect(await (await web.read("/api/heartbeat")).json()).toMatchObject({ enabled: false, nextAt: null });
+  await writeFile(user, "heartbeat: [\n");
+  expect(await (await web.read("/api/settings")).json()).toMatchObject({ heartbeat: { enabled: false }, configError: expect.stringContaining("Invalid YAML") });
+  expect((await patch({ enabled: true })).status).toBe(409);
 });
 
 it.each(["mail", "feishu"] as const)("keeps an active %s watch polling with the saved settings after reload", async channel => {

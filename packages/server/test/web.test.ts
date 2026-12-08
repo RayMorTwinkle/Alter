@@ -655,7 +655,8 @@ it("persists an authenticated approval mode and reports approval counts", async 
   expect((await web.read("/api/approvals/stats")).status).toBe(401);
   await web.login();
   expect(await (await web.read("/api/settings")).json()).toEqual({ approvalModel: "on", compactAtTokens: 400_000,
-    workspaceRoot: join(homedir(), "AlterWorkspace"), heartbeat: { enabled: true, start: "08:00", end: "23:00" } });
+    workspaceRoot: join(homedir(), "AlterWorkspace"), heartbeat: { enabled: true, start: "08:00", end: "23:00", intervalHours: null, frequency: null },
+    config: { systemPath: "config/system.yaml", userPath: "config/user.yaml" }, configError: null });
   const patch = (value: unknown) => fetch(web.base + "/api/settings", { method: "PATCH",
     headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: JSON.stringify(value) });
   for (const invalid of [{}, { approvalModel: true }, { approvalModel: "auto" }, { approvalModel: "shadow" }, { approvalModel: "on", extra: false }, { compactAtTokens: 0 }, { compactAtTokens: 1.5 }]) {
@@ -684,7 +685,7 @@ it("publishes heartbeat starts, finishes and schedule changes and serves direct 
   const view = async () => (await web.read("/api/heartbeat")).json();
   const initial = await view();
   expect(initial.report).toMatchObject({ intervalDays: 1, time: "21:00", activeDays: 1, paused: false });
-  expect(initial).toMatchObject({ enabled: true, intervalMs: 5 * 3_600_000, adoption: 0.5,
+  expect(initial).toMatchObject({ enabled: true, intervalMs: 8 * 3_600_000, adoption: 0.5,
     signals: { dueGoals: 0, backlog: 0, userMessages24h: 0 }, runs: [] });
   await web.post("/api/messages", { text: "提醒我留意活动" });
   await web.app.main.waitForIdle(context);
@@ -713,6 +714,8 @@ it("publishes heartbeat starts, finishes and schedule changes and serves direct 
     actions: [] });
   await events.seen(e => e.event === "timeline" && e.data.kind === "message" && e.data.text === finished.finalReply);
   expect((await web.state()).timeline.some(item => item.text === finished.finalReply)).toBe(true);
+  await web.post("/api/messages", { text: "帮我留意报名" });
+  expect((await view()).adoption).toBeCloseTo(0.65);
   const url = `/api/heartbeat/${run.id}/feedback`;
   expect((await web.post(url, { feedback: "invalid" })).status).toBe(400);
   expect((await web.post("/api/heartbeat/unknown/feedback", { feedback: "useful" })).status).toBe(404);

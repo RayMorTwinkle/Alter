@@ -367,7 +367,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
         return block(`The user already declined ${call.name} in this task. Do not retry it; finish and report that the user declined.`);
       }
       if (route === "allow" || granted || audit.last[id] === "allow" ||
-          scope.late.some(item => item.tool === call.name && item.expiresAt > at &&
+          !descriptor?.reviewScope && scope.late.some(item => item.tool === call.name && item.expiresAt > at &&
             (item.effect ? permitsBorrow(item.effect, effect) : !descriptor?.effectFor))) {
         delete pending[id];
         record("allow");
@@ -377,7 +377,9 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
         const argumentsJson = canonicalArguments(call.arguments);
         if (Object.values(pending).some(r => r.taskId === taskId && r.deferred && r.tool === call.name &&
           r.argumentsJson === argumentsJson && r.expiresAt > at)) return block(deferredMessage);
-        const items = isMain ? (await recentUserText(tx, main.id, at) ?? []).map(purpose => ({ tool: "", target: "", purpose })) : scope.items;
+        const reviewedScope = descriptor?.reviewScope?.(call.arguments);
+        const items = descriptor?.reviewScope ? (reviewedScope ? [reviewedScope] : []) :
+          isMain ? (await recentUserText(tx, main.id, at) ?? []).map(purpose => ({ tool: "", target: "", purpose })) : scope.items;
         const checking = route === "review" && items.length > 0;
         const reason = remote?.summary || task?.brief || "Main session tool call";
         pending[id] = { id, toolTask: api.taskId, taskId, audience: "user", capability, tool: call.name, callEffect: effect,

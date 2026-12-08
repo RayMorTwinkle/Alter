@@ -93,16 +93,18 @@ it("watches the configured SM log and deduplicates the result across restart", a
   expect(await reports(restarted)).toHaveLength(1);
 });
 
-it("ignores deployment results and hides self-dev in ordinary user instances", async () => {
+it("ignores deployment results and omits the Brain shell in ordinary user instances", async () => {
   vi.stubEnv("ALTER_USER_ID", "roommate");
   vi.stubEnv("ALTER_ROLE", "user");
   const skills = join(dir, "skills");
   vi.stubEnv("ALTER_SKILLS_DIR", skills);
-  await mkdir(join(skills, "self-dev"), { recursive: true });
-  await writeFile(join(skills, "self-dev", "SKILL.md"), "---\nname: self-dev\ndescription: 自我修改\n---\n部署说明\n");
+  await mkdir(join(skills, "alter"), { recursive: true });
+  await writeFile(join(skills, "alter", "SKILL.md"), "---\nname: alter\ndescription: 使用 Alter\nadmin_files: [self-dev.md]\n---\n使用说明\n");
+  await writeFile(join(skills, "alter", "self-dev.md"), "部署说明\n");
   await writeResult("rollback_failed", before);
   const started = await open();
   await started.main.waitForIdle(context);
   expect(await reports(started)).toEqual([]);
-  expect((await started.harness.snapshot(AgentDoc, started.main.id, context))?.instructions).not.toContain("self-dev");
+  expect(started.capabilities.toolActions.has("brain_bash")).toBe(false);
+  expect((await started.harness.snapshot(AgentDoc, started.main.id, context))?.instructions).toContain("alter — 使用 Alter");
 });

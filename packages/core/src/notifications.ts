@@ -7,7 +7,7 @@ import { Tasks, taskSource, type TaskRecord } from "./state.ts";
 import { rateRun, recordHeartbeatReply, Runs } from "./heartbeat-runs.ts";
 import { activeWake, Wakes } from "./wake.ts";
 import { acknowledgeReport } from "./report-state.ts";
-import { recordAdoption } from "./heartbeat-state.ts";
+import { recordAdoption, recordInspectionDelivery } from "./heartbeat-state.ts";
 import { context, InboxDoc, type Cursor, type EntryId, defineTool, reply, conversationDoc, ROOT_CONVERSATION_ID, type Conversation, type Tx } from "./runtime.ts";
 
 export type Notification = {
@@ -79,7 +79,7 @@ function append(buffer: Buffer, line: string, limit: number, maxItems = Infinity
   let length = buffer.lines.reduce((n, row) => n + row.length + 1, 0);
   while (buffer.lines.length > maxItems || length > limit) length -= buffer.lines.shift()!.length + 1;
 }
-const WakeNotifications = conversationDoc<{ pushed: Buffer; digest: Buffer; cursor: number; initialized?: true }>(
+export const WakeNotifications = conversationDoc<{ pushed: Buffer; digest: Buffer; cursor: number; initialized?: true }>(
   "wake-notifications", () => ({ pushed: { count: 0, lines: [] }, digest: { count: 0, lines: [] }, cursor: 0 }));
 function pushed(buffer: Buffer, item: Notification) {
   append(buffer, dataLine([item.id, item.source.slice(0, 48), item.title.slice(0, 140)]), 1420, 20);
@@ -104,11 +104,14 @@ const Delivered = defineDocFamily<{ seen: boolean }, null>({ kind: "alter.notifi
 const FirstInspectionNotice = defineDocFamily<{ id?: string | null }, null>({ kind: "alter.first-inspection-notice", version: 1,
   family: true, scope: "session", initial: () => ({}), checkpointWhen: () => false });
 
-export async function recordDeliveries(tx: Tx, items: readonly Notification[]) {
+export async function recordDeliveries(tx: Tx, items: readonly Notification[], at: number) {
   const state = await wakeNotifications(tx);
   for (const item of items) {
     const receipt = await tx.doc(Delivered, item.id, null);
-    if (!receipt.seen && item.pushedAt === undefined) pushed(state.pushed, item);
+    if (!receipt.seen && item.pushedAt === undefined) {
+      pushed(state.pushed, item);
+      if (item.heartbeatId && item.level === "now") await recordInspectionDelivery(tx, item.heartbeatId, at);
+    }
     receipt.seen = true;
   }
 }
@@ -254,15 +257,21 @@ export async function addNotification(tx: Tx, item: Omit<Notification, "askFeedb
 }
 
 export const notificationClocks = new WeakMap<Conversation, () => number>();
-export function updateNotification(main: Conversation, id: string, patch: { status?: "read"; feedback?: Notification["feedback"]; pushedAt?: number; acted?: true }, at = (notificationClocks.get(main) ?? Date.now)()) {
+export function updateNotification(main: Conversation, id: string, patch: {
+  status?: "read"; feedback?: Notification["feedback"]; pushedAt?: number; acted?: true; reply?: { heartbeatId?: string };
+}, at = (notificationClocks.get(main) ?? Date.now)()) {
   return main.commit(async tx => {
     const item = (await tx.doc(Notifications, main.id)).entries.find(item => item.id === id)
       ?? (await tx.doc(DigestDay, main.id)).overflow.find(item => item.id === id);
+    if (patch.reply) {
+      const heartbeatId = item?.heartbeatId ?? patch.reply.heartbeatId;
+      if (heartbeatId) await recordAdoption(tx, heartbeatId);
+    }
     if (!item) return false;
-    if (patch.feedback || patch.status || patch.acted) await interacted(tx, at);
+    if (patch.feedback || patch.status || patch.acted || patch.reply) await interacted(tx, at);
     if (patch.status) item.status = patch.status;
     if (patch.pushedAt !== undefined && item.pushedAt === undefined) {
-      await recordDeliveries(tx, [item]);
+      await recordDeliveries(tx, [item], patch.pushedAt);
       item.pushedAt = patch.pushedAt;
     }
     if (patch.feedback) {
@@ -284,7 +293,7 @@ export function updateNotification(main: Conversation, id: string, patch: { stat
         at: item.at, source: triageScope(item.source, item.category), value: Number(patch.feedback === "useful"),
       };
     }
-    if (patch.acted) item.actedAt = Math.min(item.actedAt ?? at, at);
+    if (patch.acted || patch.reply) item.actedAt = Math.min(item.actedAt ?? at, at);
     return true;
   }, context);
 }

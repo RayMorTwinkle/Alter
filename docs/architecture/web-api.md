@@ -359,11 +359,11 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 
 从 v1.12 起，飞书发送成功或 Web SSE 投递的未读立即通知可随下一次唤醒进入模型上下文。同一通知跨渠道只附带一次，优先保留最近的 20 条，整个附带段最多 1500 字。明细只含通知 ID、来源和标题。
 
-`GET /api/heartbeat` 返回 `{ enabled, nextAt, intervalMs, adoption, signals, runs }`。时间均为 Unix 毫秒。停用时 `nextAt` 为 `null`。`signals` 包含未来 7 天到期的活跃目标数 `dueGoals`、上次巡检以来的摘要通知数 `backlog`、过去 24 小时主会话用户消息数 `userMessages24h`。
+`GET /api/heartbeat` 返回 `{ enabled, nextAt, intervalMs, adoption, signals, runs, report, decision, reason }`。时间戳使用 Unix 毫秒，`intervalMs` 以毫秒计。停用时 `nextAt` 为 `null`。`signals` 包含未来 48 小时到期的活跃目标数 `dueGoals`、上次巡检以来的摘要通知数 `backlog`、过去 24 小时主会话用户消息数 `userMessages24h`。`decision.mode` 为 `adaptive` 或 `fixed`，其中 `intervalHours` 和 `frequency` 表示用户覆盖值。`decision.clamped` 为 `min`、`max` 或 `null`。`reason` 解释间隔和适用的暂停、顺延或跳过规则。
 
-初始间隔为 5 小时，按采纳率和三个需求信号调整，范围为 2–48 小时。默认只在本地 08:00（含）到 23:00（不含）开始，落在窗外的触发时间顺延至下一次开放。自动巡检遇忙每分钟重试，超过一小时跳过；最近半小时主会话活跃也跳过。六类线索均无变化且距上次实际巡检不足 24 小时才因内容未变跳过。首次巡检和满 24 小时的复查可以在线索为空时运行。
+初始间隔为 8 小时，按采纳率、到期目标数和摘要积压数调整，范围为 4–48 小时。需求项最多将间隔减半，`userMessages24h` 仅用于展示。默认只在本地 08:00（含）到 23:00（不含）开始，落在窗外的触发时间顺延至下一次开放。自动巡检遇忙每分钟重试，超过一小时跳过。最近半小时主会话活跃也跳过。六类线索均无变化且距上次实际巡检不足 24 小时才因内容未变跳过。首次巡检和满 24 小时的复查可以在线索为空时运行。
 
-手动触发忽略近期活跃和内容未变，沿用开关、时间窗与每日主动预算，保留自动巡检的下次时间。遇忙返回 409，记录为 `skipped / busy`，由调用方决定是否重试。飞书和 Web 用户消息在巡检后的两小时内、由巡检派出的任务完成且未被拒绝、巡检或关联通知获得“有用”评价，均可形成采纳信号。每次实际巡检产生一个 EWMA 样本（初始 0.5，α 为 0.3）。修改反馈按原回合权重修正；显式“没用”优先。
+手动触发忽略近期活跃和内容未变，沿用开关、时间窗与每日主动预算，保留自动巡检的下次时间。遇忙返回 409，记录为 `skipped / busy`，由调用方决定是否重试。飞书引用回复计入原巡检的采纳。通知投递后 30 分钟内的主会话用户消息，以及巡检派出的任务完成且没有被拒绝的审批，也可形成采纳信号。每次实际巡检产生一个 EWMA 样本（初始 0.5，α 为 0.3）。修改反馈按原回合权重修正。显式“有用”或“没用”反馈优先。
 
 `runs` 按最近发生的顺序返回，每次尝试均有独立 ID。
 
@@ -403,7 +403,11 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 | PATCH | `/api/plugins/:id` | 提交 `{ enabled?, settings? }`，等待该插件重新初始化后返回完整 `PluginView` |
 | POST | `/api/plugins/:id/check` | 使用 JSON 请求头，重新检查并返回完整 `PluginView` |
 | GET | `/api/plugins/feishu/guide` | `{ permissionsJson, redirectUri, eventsMode: "long-connection", steps }`，权限 JSON 字符串可直接粘贴至开放平台 |
-| GET / PATCH | `/api/settings` | 返回 `{ approvalModel, heartbeat: { enabled, start, end }, compactAtTokens, workspaceRoot }`。PATCH 至少提交一个字段，heartbeat 支持部分修改 |
+| GET / PATCH | `/api/settings` | 返回 `{ approvalModel, heartbeat: { enabled, start, end, intervalHours, frequency }, compactAtTokens, workspaceRoot, config: { systemPath, userPath }, configError }`。PATCH 至少提交一个字段，`heartbeat` 支持部分修改 |
+
+`heartbeat.intervalHours` 接受有限数值。响应保留用户设置的原值，实际间隔限制为 1–72 小时。`heartbeat.frequency` 接受 `more`、`default`、`less`，分别将自适应间隔乘以 `0.5`、`1`、`2`。固定间隔优先。两项未设置时返回 `null`，PATCH 传 `null` 即清除相应覆盖。
+
+`config` 中的相对路径以实例数据目录为基准。PATCH 保存到 `config/user.yaml`。手动保存 YAML 后，Brain 在读取时重新加载，也会主动检查并重新排程。`configError` 正常为 `null`，文件无效时为错误字符串，其余字段继续显示最后一次有效设置。文件错误未修复时，PATCH 返回 `409` 以保留用户正在编辑的内容。无效补丁返回 `400`。系统默认值和算法推荐值由 Brain 写入 `config/system.yaml`。见 [ADR-0036](../adr/0036-instance-configuration.md)。
 
 `workspaceRoot` 默认是 `~/AlterWorkspace` 对应的绝对路径，可设置为绝对路径或以 `~/` 开头的路径。本地新任务首次使用时创建根目录和独立任务目录，本地 CLI 转接器在任务目录中启动命令。派单可指定既有目录作为 `cwd`，续接沿用原任务的目录。任务报告和账本文件引用最多添加 50 条新增或修改的文件绝对路径，报告正文标明余下数量。
 
@@ -660,7 +664,7 @@ type AdapterView = Definition & {
 
 **结果与用量。** outcome 为 pending、ok 或 error。pending 表示尚未记录终态，进程中断也可留下此状态。output 的 content 保留 SDK 返回的 thinking、text、toolCall 块。工具执行提交后，toolResults 以 toolCallId 关联输出，text 限 20,000 个 UTF-16 码元，超过时 truncated 为 true。模型失败或任一工具执行失败均使 isError 为 true。tokens.input 是未缓存输入，cacheRead 与 cacheWrite 分列，reasoning 是 output 的子集。缺失用量表示模型未报告。latencyMs、firstTokenMs 单位均为毫秒，后者取首次输出流事件。attempt 从 1 开始，切换模型时 fallback 为 true，同模型重试可通过 attempt 和 fallbackFrom 识别。
 
-**调度。** heartbeat.configured 对应设置开关，enabled 表示实际已排程。start、end 使用 timeZone 的本地时间。lastAt 是上次实际巡检时间，nextAt 是调度器选定的下次时间。intervalMs 是当前采用的间隔。lastDecision 保存选定间隔时的输入、demand、factor、rawMs、上下限与 clamped，首次或旧版记录可为 null。current 用最新信号试算，摘要被消费、收到新消息或更新反馈后，两者可能不同。report 返回间隔天数、检查时间、最近七天活跃天数、暂停状态、上次检查和下次时间。scheduledTasks 包含各项的触发规则，memory 给出累计轮数、阈值和空闲等待，watch 给出补拉与合批周期及活动盯梢的截止时间，feedback 给出回访状态。nextAt 为 null 表示当前没有下一次排程。
+**调度。** heartbeat.configured 对应设置开关，enabled 表示实际已排程。start、end 使用 timeZone 的本地时间。lastAt 是上次实际巡检时间，nextAt 是调度器选定的下次时间。intervalMs 是当前采用的间隔。lastDecision 保存选定间隔时的输入、demand、factor、rawMs、上下限与 clamped，首次或旧版记录可为 null。current 用最新信号试算，摘要被消费、目标期限临近或更新反馈后，两者可能不同。两者的 userMessages 字段继续展示 24 小时内的用户消息数。report 返回间隔天数、检查时间、最近七天活跃天数、暂停状态、上次检查和下次时间。scheduledTasks 包含各项的触发规则，memory 给出累计轮数、阈值和空闲等待，watch 给出补拉与合批周期及活动盯梢的截止时间，feedback 给出回访状态。nextAt 为 null 表示当前没有下一次排程。
 
 前端调用 `api.debugTraces(query?)`、`api.debugTrace(id)`、`api.debugPrompt(hash)` 和 `api.debugSchedule()`。调试数据随本机保留策略清理，默认保留 14 天。见 [ADR-0024](../adr/0024-debug-traces.md)。
 

@@ -1,6 +1,7 @@
 import type { Attachment, AttachmentStore, FileDelivery } from "./attachments.ts";
 import { obj, str } from "@earendil-works/pi-schema";
 import type { ApprovalCall, ApprovalContext } from "./approval-model.ts";
+import type { PermissionItem } from "./state.ts";
 import { conversationDoc, defineExtension, defineTool, reply, type Conversation, type ConversationDocToken, type ConversationId, type JsonObject, type ToolRegistration, type Tx } from "./runtime.ts";
 
 export type Effect = "read" | "write" | "irreversible";
@@ -14,7 +15,7 @@ export function permitsBorrow(ceiling: string, effect: Effect) {
   const limit = ceiling === "write-local" || ceiling === "external-send" ? "write" : ceiling;
   return effects.indexOf(normalizeEffect(effect)) <= effects.findIndex(e => e === limit);
 }
-type ActionPolicy = { effect: Effect; effectFor?(args: unknown): Effect };
+type ActionPolicy = { effect: Effect; effectFor?(args: unknown): Effect; reviewScope?(args: unknown): PermissionItem | undefined };
 export function actionEffect(policy: ActionPolicy | undefined, args: unknown): Effect {
   return normalizeEffect(policy?.effectFor?.(args) ?? policy?.effect);
 }

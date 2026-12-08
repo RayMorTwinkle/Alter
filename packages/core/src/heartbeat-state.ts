@@ -10,12 +10,14 @@ export const proactivePrinciple = "优先通过查找资料、调研、整理或
   "需要以用户名义对外发言、发送或提交的内容，只准备草稿，交给用户发出。";
 export const heartbeatKind = "alter.heartbeat";
 const alpha = 0.3;
+const responseWindow = hour / 2;
 type State = {
   adoptionRate: number; inspections: number; userMessages: number[];
-  chat?: { id: string; text: string }[]; lastRunId?: string;
+  chat?: { id: string; text: string }[]; lastNotice?: { heartbeatId: string; at: number };
   initialized?: true; lastActivity?: number; lastInspection?: number; exploring?: true; fingerprint?: string; deferredFrom?: number;
   lastTick?: { at: number; nextAt: number; skipReason: import("./heartbeat-runs.ts").HeartbeatReason | null };
-  lastDecision?: ReturnType<typeof import("./heartbeat.ts").intervalDecision>;
+  lastDecision?: ReturnType<typeof import("./heartbeat.ts").intervalDecision> &
+    Partial<Pick<ReturnType<typeof import("./heartbeat.ts").configuredDecision>, "mode" | "frequency" | "intervalHours">>;
   history: { at: number; intervalMs: number }[];
 };
 export const Heartbeat = conversationDoc<State>("heartbeat", () => ({
@@ -63,7 +65,6 @@ export async function restoreActivity(tx: Tx, at: number) {
 
 export async function beginInspection(tx: Tx, state: State, at: number, id: string) {
   (await tx.doc(FeedbackOutcomes, ROOT_CONVERSATION_ID)).inspections[id] = { at, value: 0 };
-  state.lastRunId = id;
   state.lastInspection = at;
   state.inspections++;
   state.adoptionRate *= 1 - alpha;
@@ -87,11 +88,15 @@ export async function recordAdoption(tx: Tx, inspection: string | number, vote?:
   const outcome = (await tx.doc(FeedbackOutcomes, ROOT_CONVERSATION_ID)).inspections[String(inspection)];
   if (outcome) outcome.value = value;
 }
+export async function recordInspectionDelivery(tx: Tx, heartbeatId: string, at: number) {
+  const state = await tx.doc(Heartbeat, ROOT_CONVERSATION_ID);
+  if (!state.lastNotice || at >= state.lastNotice.at) state.lastNotice = { heartbeatId, at };
+}
 export async function userActivity(tx: Tx, state: State, at: number) {
   state.userMessages = state.userMessages.filter(t => t > at - 24 * hour);
   state.userMessages.push(at);
-  const last = state.lastInspection;
-  if (last !== undefined && at >= last && at <= last + 2 * hour) await recordAdoption(tx, state.lastRunId ?? last);
+  const notice = state.lastNotice;
+  if (notice && at >= notice.at && at <= notice.at + responseWindow) await recordAdoption(tx, notice.heartbeatId);
 }
 export async function heartbeatResponse(tx: Tx, id: string) {
   const sample = await tx.doc(Samples, id, null);

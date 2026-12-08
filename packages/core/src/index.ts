@@ -32,7 +32,7 @@ export type { ScheduleItem } from "./scheduler.ts";
 export { calendarTime } from "./calendar-time.ts";
 export { judge, type ApprovalCall, type ApprovalContext, type Judgment } from "./approval-model.ts";
 export { validModelOverrides } from "./model-capabilities.ts";
-export { AllowedCapabilities, isCompactAtTokens, isApprovalMode, type ApprovalMode } from "./settings.ts";
+export { AllowedCapabilities, isCompactAtTokens, isApprovalMode, SettingsError, type ApprovalMode } from "./settings.ts";
 export { stats, type StatsRange } from "./stats.ts";
 export { subscribeHeartbeat, type HeartbeatEvent, type HeartbeatRun } from "./heartbeat-runs.ts";
 export { PluginConfigError, type CatalogItem, type PluginCheck, type PluginDescription, type PluginField, type PluginStatus, type PluginView } from "./plugin-settings.ts";

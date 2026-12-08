@@ -244,7 +244,8 @@ it("migrates stored approval modes, audit effects and statement decisions on reo
   await writeFile(path, JSON.stringify({ approvalModel: "shadow" }));
   const g = await f.reopen();
   expect(g.app.settings.approvalModel).toBe("on");
-  expect(JSON.parse(await readFile(path, "utf8")).approvalModel).toBe("on");
+  await expect(readFile(path, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(join(f.dir!, "config/user.yaml"), "utf8")).not.toMatch(/^approvalModel:/m);
   const audit = await g.app.harness.snapshot(Audit, g.app.main.id, context);
   expect(audit?.entries.map(e => e.effect)).toEqual(["write", "write", "irreversible"]);
   for (const entry of audit!.entries) expect(entry).not.toHaveProperty("tainted");
