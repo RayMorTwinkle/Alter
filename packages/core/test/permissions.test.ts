@@ -1,3 +1,4 @@
+import "../../task-workspace/test/fixtures/mock-home.ts";
 import { expect, it, vi } from "vitest";
 import { createCapabilityRegistry, defineTool, reply, schema, type AlterPlugin, type ToolRegistration } from "../src/index.ts";
 import { cases } from "../evals/permissions/cases.ts";

@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { contentText } from "@earendil-works/pi-ai";
+import { contentText, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage as say, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openAlter } from "../src/main.ts";
 import { timelineEntries } from "../src/timeline.ts";
-import { AgentDoc, context, openNodeSqliteStorage } from "../src/runtime.ts";
+import { context, openNodeSqliteStorage } from "../src/runtime.ts";
 
 type App = Awaited<ReturnType<typeof openAlter>>;
 let dir: string;
@@ -96,7 +96,7 @@ it("watches the configured SM log and deduplicates the result across restart", a
 it("ignores deployment results and omits the Brain shell in ordinary user instances", async () => {
   vi.stubEnv("ALTER_USER_ID", "roommate");
   vi.stubEnv("ALTER_ROLE", "user");
-  const skills = join(dir, "skills");
+  const skills = join(dir, "builtin-skills");
   vi.stubEnv("ALTER_SKILLS_DIR", skills);
   await mkdir(join(skills, "alter"), { recursive: true });
   await writeFile(join(skills, "alter", "SKILL.md"), "---\nname: alter\ndescription: 使用 Alter\nadmin_files: [self-dev.md]\n---\n使用说明\n");
@@ -106,5 +106,8 @@ it("ignores deployment results and omits the Brain shell in ordinary user instan
   await started.main.waitForIdle(context);
   expect(await reports(started)).toEqual([]);
   expect(started.capabilities.toolActions.has("brain_bash")).toBe(false);
-  expect((await started.harness.snapshot(AgentDoc, started.main.id, context))?.instructions).toContain("alter — 使用 Alter");
+  const turn = await started.main.submit({ type: "input", content: "查看可用技能" }, context);
+  expect((await turn.wait(context)).status).toBe("done");
+  const { messages } = await started.main.context(context);
+  expect(getCurrentSystemPrompt(messages)).toContain("alter — 使用 Alter");
 });
