@@ -1,5 +1,5 @@
 import { Bell, Graph, Binoculars, Desktop, GearSix, Brain, CalendarBlank, ChatCircle, List, ListChecks, Notebook, PuzzlePiece, ShieldCheck, SidebarSimple, SignOut, UserCircle } from "@phosphor-icons/react";
-import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { api, connect, gatewayApi, Unauthorized } from "./api.ts";
 import { AgendaPanel } from "./components/Agenda.tsx";
 import { Chat } from "./components/Chat.tsx";
@@ -151,7 +151,11 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
   const onFeedback = (id: string, feedback: "useful" | "useless") => void guard(() => api.updateNotification(id, { feedback })).catch(() => {});
   const openTask = (taskId: string) => { setFocus({ taskId, at: Date.now() }); go("tasks"); };
   const [jump, setJump] = useState<MeshJump | null>(null);
+  // The map is a detour: its entry button and back button both return to wherever the user came from.
+  const beforeMesh = useRef<View>("chat");
   const go = (next: View, settingsSection?: SettingsSection) => {
+    if (next === "mesh" && view === "mesh") next = beforeMesh.current;
+    else if (next === "mesh") beforeMesh.current = view;
     if (next !== "computers" && next !== "capabilities") setJump(null);
     setView(next);
     setTab("chat");
@@ -232,7 +236,7 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
       </nav>
       <div className="nav-scrim" onClick={() => setNavOpen(false)} />
 
-      <div className="main">
+      <div className={`main${view === "mesh" ? " main-mesh" : ""}`}>
         <header className="topbar">
           <button className="icon-btn ghost menu" onClick={() => setNavOpen(true)} aria-label={t.shell.menu}><List /></button>
           <span className="wordmark">Alter</span>
@@ -267,10 +271,13 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
           onOpenTasks={() => { try { localStorage.setItem("alter.tasks.tab", "local"); } catch { /* convenience only */ } go("tasks"); }}
           running={runningByNode} openNode={jump?.node || undefined} />}
         {view === "capabilities" && <CapabilitiesPage extPlugins={state.extPlugins} nodes={state.nodes ?? []} onOpenComputers={() => go("computers")} openPlugin={jump?.plugin} />}
-        {view === "mesh" && <MeshPage liveNodes={state.nodes} extPlugins={state.extPlugins} brain={user?.brain}
+        {view === "mesh" && <MeshPage liveNodes={state.nodes} extPlugins={state.extPlugins} brain={user?.brain} hub={!!user}
+          tasks={state.tasks} timeline={state.timeline} schedules={state.schedules ?? []} watches={state.watches ?? []}
+          notifications={notices} onBack={() => go(beforeMesh.current)}
           onJump={next => {
             setJump(next);
-            if (next.node !== undefined) go("computers");
+            if (next.settings) go("settings", next.settings);
+            else if (next.node !== undefined) go("computers");
             else { try { localStorage.setItem("alter.capabilities.tab", next.tab ?? "plugins"); } catch { /* convenience only */ } go("capabilities"); }
           }} />}
         {view === "settings" && <SettingsPage section={section} onToggleLocale={onToggleLocale} user={user}

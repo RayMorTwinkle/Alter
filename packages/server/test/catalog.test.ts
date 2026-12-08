@@ -5,14 +5,38 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type { AdapterView } from "@alter/adapters";
 import { nodeCapability, type CapabilityTools, type CatalogItem } from "@alter/core";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { installedPlugins } from "../src/plugins.ts";
 import { cleanup, setup } from "./web-fixture.ts";
 
 const toolsPath = "/api/capabilities/tools";
 const usedBy = ["main", "task"];
+const mainTools = ["digest_source", "dispatch_task", "enable_tool", "feedback_answer", "node_sessions", "node_status", "read_skill",
+  "schedule_create", "schedule_list", "schedule_set", "send_file", "stay_silent", "task_message", "task_status", "task_stop", "view_image",
+  "watch", "watch_cancel", "watch_list"];
+const sharedTools = ["memory_delete", "memory_read", "memory_search", "memory_write"];
+const taskTools = ["finish", "sleep"];
+
+it("lists only the core tools registered for the current instance", async () => {
+  vi.stubEnv("ALTER_ROLE", "user");
+  cleanup.push(() => { vi.unstubAllEnvs(); });
+  const web = await setup(undefined, true, undefined, undefined, undefined, undefined, { leasing: false });
+  await web.login();
+  expect(web.app.capabilities.toolActions.has("calendar_list")).toBe(true);
+  expect(web.app.capabilities.toolActions.has("notes_read")).toBe(true);
+  const response = await web.read(toolsPath);
+  expect(response.status).toBe(200);
+  const entries: CapabilityTools[] = await response.json();
+  expect(entries.map(({ id }) => id)).toEqual(["core"]);
+  const tools = entries[0]!.tools;
+  expect(tools.map(({ name }) => name).sort()).toEqual([
+    ...mainTools.filter(name => name !== "enable_tool"), ...sharedTools, ...taskTools,
+  ].sort());
+});
 
 it("aggregates builtins, sources, Brain and node adapters, and community plugins without exposing config", async () => {
+  vi.stubEnv("ALTER_ROLE", "admin");
+  cleanup.push(() => { vi.unstubAllEnvs(); });
   const upstream = createServer((req, res) => {
     res.writeHead(req.headers.authorization === "Bearer source-secret-value" ? 200 : 401);
     res.end(JSON.stringify([{ id: "first", title: "Item", url: "/item" }]));
@@ -35,7 +59,7 @@ it("aggregates builtins, sources, Brain and node adapters, and community plugins
     const response = await web.read(toolsPath);
     expect(response.status).toBe(200);
     const entries: CapabilityTools[] = await response.json();
-    expect(entries.map(p => p.id)).toEqual((await list()).map(p => p.id));
+    expect(entries.map(p => p.id)).toEqual([...(await list()).map(p => p.id), "core"]);
     expect(JSON.stringify(entries)).not.toContain("source-secret-value");
     return new Map(entries.map(p => [p.id, p.tools]));
   };
@@ -112,6 +136,21 @@ it("aggregates builtins, sources, Brain and node adapters, and community plugins
   expect(entries.get(remoteId)).toEqual([{ name: remoteName, description: "Lookup", effect: "read", parameters: nodeSchema, usedBy }]);
   expect(entries.get(nodeCapability(node.id, "http"))).toEqual([]);
   expect(entries.get("ext-example")).toEqual(pluginTools);
+  const core = entries.get("core")!;
+  const namesFor = (sessions: string[]) => core.filter(tool => tool.usedBy.join() === sessions.join()).map(tool => tool.name).sort();
+  expect(namesFor(["main"])).toEqual(mainTools);
+  expect(namesFor(["task"])).toEqual(taskTools);
+  expect(namesFor(usedBy)).toEqual(["brain_bash", ...sharedTools]);
+  expect(core).toHaveLength(mainTools.length + taskTools.length + sharedTools.length + 1);
+  expect(core).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: "enable_tool", description: expect.any(String), parameters: { type: "object", required: ["capability"],
+      additionalProperties: false, properties: { capability: { type: "string" }, action: { type: "string" } } } }),
+    expect.objectContaining({ name: "schedule_list", effect: "read" }),
+    expect.objectContaining({ name: "memory_write", effect: "write" }),
+    expect.objectContaining({ name: "brain_bash", effect: "write" }),
+    expect.objectContaining({ name: "digest_source", effect: "read" }),
+    expect.objectContaining({ name: "finish", effect: "write", parameters: expect.objectContaining({ required: ["summary", "refs"] }) }),
+  ]));
 
   const disable = (path: string) => fetch(web.base + path, { method: "PATCH", headers: {
     cookie: web.sessionCookie(), "content-type": "application/json",
@@ -126,6 +165,7 @@ it("aggregates builtins, sources, Brain and node adapters, and community plugins
   expect(inactive.get("browser")).toEqual(entries.get("browser"));
   expect(inactive.get(adapter.capabilityId)).toEqual(entries.get(adapter.capabilityId));
   expect(inactive.get("ext-example")).toEqual(pluginTools);
+  expect(inactive.get("core")).toEqual(core);
   expect((await web.post("/api/catalog", {})).status).toBe(404);
   expect((await web.post(toolsPath, {})).status).toBe(404);
 });

@@ -11,7 +11,7 @@ import { feedbackPaused, Preferences } from "./feedback-settings.ts";
 import { borrowForSource, SourceBorrow } from "./source-borrow.ts";
 import { arr, obj, opt, str } from "@earendil-works/pi-schema";
 import { clampThinkingLevel } from "@earendil-works/pi-ai/models";
-import { approvalClocks, createBroker, migrateRequests } from "./broker.ts";
+import { approvalClocks, builtinToolAction, createBroker, migrateRequests } from "./broker.ts";
 import { activeLease, LeaseHistory, Leases, leaseTarget, leaseWindow } from "./leases.ts";
 import { judge } from "./approval-model.ts";
 import { createBrainShell } from "./brain-shell.ts";
@@ -19,6 +19,7 @@ import { compactionSettings, mainCompaction } from "./compaction.ts";
 import { blockedMainTool, createMainInterruption, interruptibleMainTool, interruptingMain, mainInterruptions, waitForMainAbort } from "./main-interruption.ts";
 import { openSettings } from "./settings.ts";
 import { createCapabilityRegistry, createDemoCapabilities, type AlterPlugin, type PluginHost } from "./capabilities.ts";
+import type { CapabilityTool } from "./plugin-settings.ts";
 import {
   AgentDoc, configure, context, createRegistry, defineExtension, defineTask, defineTool,
   GenerationTask, Harness, hook, hookTask, LiveDoc, ProviderDoc, reply, storageDirectories, ToolTask, type Conversation,
@@ -93,7 +94,8 @@ export async function openAlter(
   const skills = openSkills(skillsDir, settingsDir, admin, settings, now);
   await skills.refresh();
   if (plugins.some(plugin => plugin.capability.id === "brain")) throw new Error("Reserved capability: brain");
-  if (admin && settingsDir) plugins.push(createBrainShell(resolve(settingsDir), skillsDir, timeZone, settings, skills));
+  const brain = admin && settingsDir ? createBrainShell(resolve(settingsDir), skillsDir, timeZone, settings, skills) : undefined;
+  if (brain) plugins.push(brain);
   const capabilities = createCapabilityRegistry([...plugins, scheduler], options.demos ?? true);
   const demo = createDemoCapabilities(capabilities.activeDemos);
   const available = (describe: (plugin: AlterPlugin) => string) => [
@@ -335,6 +337,7 @@ export async function openAlter(
         afterRun: ({ first, answer }) => ({ tasks: [hookTask(FinishMainTurn, { first, answer })] }) }),
     ],
   });
+  const mainExtensions = [controlPlane, extension, broker];
   // Apply the same pre-coercion gate to every registration, including raw adapter
   // schemas and tools installed after startup. Agent configuration stores names only.
   const installTools = (ext: typeof extension) => registry.install({
@@ -347,7 +350,7 @@ export async function openAlter(
       compaction: compactionSettings(currentModels(), [mainModel, taskModel], settings.compactAtTokens) }),
   }, context);
   const main: Conversation = await harness.root(context, { agent: {
-    extensions: [controlPlane, extension, broker, mainPluginTools], modelTools: [...controls, ...mainPluginTools.tools ?? []],
+    extensions: [...mainExtensions, mainPluginTools], modelTools: [...controls, ...mainPluginTools.tools ?? []],
   } });
   mainInterruptions.set(main, interruption.prepare);
   notificationClocks.set(main, now);
@@ -355,7 +358,7 @@ export async function openAlter(
   // root's agent options only apply on creation. Upgrade M0's model refs before resume,
   // preserving persisted leases and conversational history.
   await main.commit(async tx => {
-    await configure(tx, main.id, { extensions: [controlPlane, extension, broker, mainPluginTools], model: mainModel, thinkingLevel: thinking.main, instructions: mainInstructions });
+    await configure(tx, main.id, { extensions: [...mainExtensions, mainPluginTools], model: mainModel, thinkingLevel: thinking.main, instructions: mainInstructions });
     await restoreLeases(tx, id => options.deferredLeases === true || !!options.deferredLeases?.includes(id));
     await tx.doc(ProviderDoc, main.id);
     const lastWake = await restoreActivity(tx, now());
@@ -500,7 +503,29 @@ export async function openAlter(
       feedback: { paused: !checkin, nextAt: checkin?.at ?? null, reason: feedbackPaused ? "每周回访功能已暂停。"
         : "通常每七天回访，连续两批全部跳过后延长到十四天。" } };
   }
-  const app = { attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, skills, syncSettings, traces, debugSchedule, nodes,
+  function coreTools(): CapabilityTool[] {
+    const snapshot = registry.snapshot();
+    const sharedCore = new Set(plugins.filter(plugin => plugin === memory || plugin === brain).flatMap(plugin => plugin.tools.map(tool => tool.name)));
+    const byName = new Map<string, CapabilityTool>();
+    // Prefer the regular task's finish schema when the watch extension registers its own finish.
+    for (const [usedBy, extensions] of [["main", mainExtensions], ["task", [...taskExtensions, WatchTools]]] as const) {
+      for (const { name: extensionName } of extensions) {
+        for (const { name, description, parameters } of snapshot.extension(extensionName)?.tools ?? []) {
+          if (extensionName === extension.name && !sharedCore.has(name)) continue;
+          const existing = byName.get(name);
+          if (existing) {
+            if (!existing.usedBy.includes(usedBy)) existing.usedBy.push(usedBy);
+            continue;
+          }
+          const effect = (capabilities.toolActions.get(name) ?? builtinToolAction(name))?.effect;
+          byName.set(name, { name, description, parameters: parameters as Record<string, unknown>,
+            ...(effect !== undefined && { effect }), usedBy: [usedBy] });
+        }
+      }
+    }
+    return [...byName.values()];
+  }
+  const app = { attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, skills, syncSettings, traces, debugSchedule, nodes, coreTools,
     get modelCapabilities() { return gatewayCapabilities.get(currentModels()); },
     get modelPool() { return gatewayPools.get(currentModels()); },
     feedback, replacePlugin, finishPluginRegistration, borrowSource, demo, memory, scheduler, schedules, watches, capabilities, now, timeZone, events: host, reports,

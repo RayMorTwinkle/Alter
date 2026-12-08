@@ -1,60 +1,146 @@
-import { ArrowsInSimple, ArrowsOutSimple, Brain, ChatsCircle, Cpu, Desktop, Lightning, Minus, Plus, PuzzlePiece, Rss, Sparkle, Wrench, X,
+import { ArrowLeft, ArrowsInSimple, ArrowsOutSimple, Brain, ChatsCircle, Clock, CloudArrowUp, Cpu, Desktop, Eye, Gauge, Lightning, ListChecks, Minus, Plus, PuzzlePiece,
+  Rss, ShieldCheck, Sparkle, Stack, Wrench, X,
   type Icon } from "@phosphor-icons/react";
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { api, peek } from "../api.ts";
 import { clock } from "../format.ts";
 import { useT } from "../i18n.tsx";
-import type { CapabilityTools, CatalogItem, ExtPluginView, Node, PluginView, SkillSummary } from "../types.ts";
+import type { CapabilityTools, CatalogItem, ExtPluginView, ModelPool, Node, Notification, PluginView, ScheduledTask, Settings, SkillSummary, Task, TimelineItem,
+  UsageRow, Watch } from "../types.ts";
 
-// 萬物互聯: everything the Brain is wired to, as one radial map. Nodes here are drawing nodes, not computers.
+// 萬物互聯: everything the Brain is wired to, as one living map. Nodes here are drawing nodes, not computers.
+// Layout is a small spring simulation: children hang off their parent like balloons and push each other aside.
 
-export type MeshJump = { tab?: "plugins" | "channels" | "sources" | "tools" | "skills"; plugin?: string; node?: string };
+export type MeshJump = { tab?: "plugins" | "channels" | "sources" | "tools" | "skills"; plugin?: string; node?: string; settings?: "models" | "safety" | "proactive" | "usage" };
 type State = "on" | "off" | "alert";
 type Fact = [string, ReactNode];
 type MNode = {
   id: string; label: string; sub?: string; level: number; icon?: Icon; state: State; count?: number;
-  children: MNode[]; kind: string; facts: Fact[]; text?: string; jump?: MeshJump; jumpLabel?: string;
+  children: MNode[]; kind: string; facts: Fact[]; text?: string; jump?: MeshJump; jumpLabel?: string; busy?: boolean;
 };
-type Placed = { node: MNode; x: number; y: number; angle: number; r: number; parent?: Placed; open: boolean };
+type Vis = { node: MNode; parent?: MNode; open: boolean };
+type Body = { x: number; y: number; vx: number; vy: number; held?: boolean };
 
-const RADII = [0, 170, 300, 420, 520];
-const SIZE = [44, 27, 17, 5, 4];
+const SIZE = [38, 24, 15, 5];
+const REST = [0, 150, 96, 62];
+const sizeOf = (n: MNode) => SIZE[Math.min(n.level, 3)]!;
+// Room a node needs, label included; leaves carry their label beside them.
+const roomOf = (n: MNode) => n.level === 0 ? 72 : n.level === 1 ? 50 : n.level === 2 ? 38 : 10 + Math.min(68, n.label.length * 3.6);
 
-function polar(angle: number, r: number) { return { x: Math.cos(angle) * r, y: Math.sin(angle) * r }; }
-
-// Radial tree: every node owns a wedge proportional to how many visible leaves hang below it.
-function layout(root: MNode, opened: Set<string>) {
-  const out: Placed[] = [];
-  const isOpen = (n: MNode) => n.level === 0 || (n.children.length > 0 && opened.has(n.id));
-  const weight = (n: MNode): number => {
-    if (!isOpen(n)) return n.level === 1 ? 1.5 : 1;
-    return Math.max(n.level === 1 ? 1.5 : 1, n.children.reduce((sum, c) => sum + weight(c), 0));
+function visibleOf(root: MNode, opened: Set<string>) {
+  const out: Vis[] = [];
+  const walk = (node: MNode, parent?: MNode) => {
+    const open = node.level === 0 || (node.children.length > 0 && opened.has(node.id));
+    out.push({ node, parent, open });
+    if (open) for (const child of node.children) walk(child, node);
   };
-  const place = (n: MNode, a0: number, a1: number, parent?: Placed) => {
-    const angle = n.level === 0 ? 0 : (a0 + a1) / 2;
-    const r = RADII[Math.min(n.level, RADII.length - 1)]!;
-    const p: Placed = { node: n, ...polar(angle, r), angle, r, parent, open: isOpen(n) };
-    out.push(p);
-    if (!p.open) return;
-    const total = n.children.reduce((sum, c) => sum + weight(c), 0) || 1;
-    // A narrow wedge would pile children on one spot; let them spread a little past it.
-    const span = n.level === 0 ? a1 - a0 : Math.max(a1 - a0, Math.min(Math.PI * 0.9, n.children.length * (n.level >= 2 ? 0.075 : 0.2)));
-    let at = n.level === 0 ? a0 : angle - span / 2;
-    for (const c of n.children) {
-      const w = (weight(c) / total) * span;
-      place(c, at, at + w, p);
-      at += w;
-    }
-  };
-  place(root, -Math.PI / 2, Math.PI * 1.5);
+  walk(root);
   return out;
 }
 
-function edgePath(from: Placed, to: Placed) {
-  const mid = from.r + (to.r - from.r) * 0.55;
-  const c1 = polar(from.r === 0 ? to.angle : from.angle, mid);
-  const c2 = polar(to.angle, mid);
-  return `M${from.x},${from.y} C${c1.x},${c1.y} ${c2.x},${c2.y} ${to.x},${to.y}`;
+function step(all: Vis[], bodies: Map<string, Body>) {
+  // A frame can land between a render and the effect that creates new bodies; skip those nodes for one tick.
+  const vis = all.filter(v => bodies.has(v.node.id) && (!v.parent || bodies.has(v.parent.id)));
+  const parentOf = new Map(vis.map(v => [v.node.id, v.parent]));
+  const force = new Map(vis.map(v => [v.node.id, { x: 0, y: 0 }]));
+  // Springs to the parent, plus a gentle pull outward so a branch keeps pointing away from its grandparent.
+  for (const v of vis) {
+    if (!v.parent) continue;
+    const a = bodies.get(v.parent.id)!, b = bodies.get(v.node.id)!;
+    const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 0.01;
+    const rest = REST[Math.min(v.node.level, 3)]! + (v.node.level === 1 ? 0 : roomOf(v.node) * 0.4);
+    const f = (d - rest) * 0.045;
+    const fx = (dx / d) * f, fy = (dy / d) * f;
+    force.get(v.node.id)!.x -= fx; force.get(v.node.id)!.y -= fy;
+    if (v.parent.level > 0) { force.get(v.parent.id)!.x += fx * 0.35; force.get(v.parent.id)!.y += fy * 0.35; }
+    const grand = parentOf.get(v.parent.id);
+    if (grand) {
+      const g = bodies.get(grand.id)!;
+      const ox = a.x - g.x, oy = a.y - g.y, od = Math.hypot(ox, oy) || 1;
+      const tx = a.x + (ox / od) * rest, ty = a.y + (oy / od) * rest;
+      const px = (tx - b.x) * 0.006, py = (ty - b.y) * 0.006;
+      // Equal and opposite on the parent, so the bias bends branches without spinning the whole map.
+      force.get(v.node.id)!.x += px; force.get(v.node.id)!.y += py;
+      force.get(v.parent.id)!.x -= px; force.get(v.parent.id)!.y -= py;
+    }
+  }
+  // Everyone repels everyone a little; overlapping balloons push apart hard.
+  for (let i = 0; i < vis.length; i++) {
+    const ni = vis[i]!.node, a = bodies.get(ni.id)!;
+    for (let j = i + 1; j < vis.length; j++) {
+      const nj = vis[j]!.node, b = bodies.get(nj.id)!;
+      let dx = b.x - a.x, dy = b.y - a.y, d2 = dx * dx + dy * dy;
+      if (d2 < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = 0.5; }
+      // Leaves of one branch may huddle closer than whole nodes do.
+      const d = Math.sqrt(d2), room = (roomOf(ni) + roomOf(nj)) * (ni.level >= 3 && nj.level >= 3 ? 0.72 : 1);
+      if (d > room * 3.2) continue;
+      let f = Math.min(4, (room * room * 0.35) / d2);
+      if (d < room) f += (room - d) * 0.25;
+      const fx = (dx / d) * f, fy = (dy / d) * f;
+      force.get(ni.id)!.x -= fx; force.get(ni.id)!.y -= fy;
+      force.get(nj.id)!.x += fx; force.get(nj.id)!.y += fy;
+    }
+  }
+  let energy = 0;
+  for (const v of vis) {
+    const b = bodies.get(v.node.id)!;
+    if (v.node.level === 0) { b.x = 0; b.y = 0; b.vx = 0; b.vy = 0; continue; }
+    if (b.held) { b.vx = 0; b.vy = 0; continue; }
+    const f = force.get(v.node.id)!;
+    // Light damping keeps a little bounce when things move.
+    b.vx = (b.vx + f.x) * 0.84; b.vy = (b.vy + f.y) * 0.84;
+    const speed = Math.hypot(b.vx, b.vy);
+    if (speed > 28) { b.vx *= 28 / speed; b.vy *= 28 / speed; }
+    b.x += b.vx; b.y += b.vy;
+    energy = Math.max(energy, speed);
+  }
+  return energy;
+}
+
+// Runs the simulation while anything is still moving; new nodes pop out of their parent.
+function useSimulation(vis: Vis[]) {
+  const bodies = useRef(new Map<string, Body>());
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  const frame = useRef(0);
+  const visRef = useRef(vis);
+  visRef.current = vis;
+  const settled = useRef<(() => void) | null>(null);
+  const kick = () => {
+    if (frame.current) return;
+    let calm = 0;
+    const tick = () => {
+      const energy = step(visRef.current, bodies.current);
+      redraw();
+      calm = energy < 0.06 && ![...bodies.current.values()].some(b => b.held) ? calm + 1 : 0;
+      if (calm > 20) { frame.current = 0; settled.current?.(); return; }
+      frame.current = requestAnimationFrame(tick);
+    };
+    frame.current = requestAnimationFrame(tick);
+  };
+  useEffect(() => {
+    const map = bodies.current;
+    const ids = new Set(vis.map(v => v.node.id));
+    for (const id of [...map.keys()]) if (!ids.has(id)) map.delete(id);
+    const first = map.size === 0;
+    vis.forEach((v, i) => {
+      if (map.has(v.node.id)) return;
+      if (!v.parent) { map.set(v.node.id, { x: 0, y: 0, vx: 0, vy: 0 }); return; }
+      const p = map.get(v.parent.id) ?? { x: 0, y: 0 };
+      const siblings = v.parent.children.filter(c => ids.has(c.id));
+      const k = siblings.findIndex(c => c.id === v.node.id);
+      const base = Math.atan2(p.y, p.x) || 0;
+      const angle = v.parent.level === 0 ? (k / Math.max(1, siblings.length)) * Math.PI * 2 - Math.PI / 2
+        : base + ((k + 0.5) / siblings.length - 0.5) * Math.min(Math.PI * 1.4, siblings.length * 0.5);
+      const out = first ? REST[Math.min(v.node.level, 3)]! * 0.9 : 6;
+      map.set(v.node.id, { x: p.x + Math.cos(angle) * out, y: p.y + Math.sin(angle) * out,
+        vx: Math.cos(angle) * (first ? 0 : 9 + (i % 3)), vy: Math.sin(angle) * (first ? 0 : 9 + (i % 3)) });
+    });
+    // The first layout settles before it is drawn; later changes animate.
+    if (first) for (let i = 0; i < 600 && step(vis, map) > 0.05; i++) { /* settle */ }
+    kick();
+  }, [vis]);
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+  return { bodies: bodies.current, kick, onSettled: (fn: () => void) => { settled.current = fn; } };
 }
 
 const stateOf = (ok: boolean, alert = false): State => alert ? "alert" : ok ? "on" : "off";
@@ -66,7 +152,13 @@ function useMeshData(liveNodes: Node[] | null | undefined) {
   const [tools, setTools] = useState<CapabilityTools[]>(() => peek<CapabilityTools[]>("/api/capabilities/tools") ?? []);
   const [skills, setSkills] = useState<SkillSummary[]>(() => peek<{ skills: SkillSummary[] }>("/api/skills")?.skills ?? []);
   const [nodes, setNodes] = useState<Node[]>(() => liveNodes ?? peek<Node[]>("/api/nodes") ?? []);
+  const [usage, setUsage] = useState<UsageRow[]>(() => peek<UsageRow[]>("/api/usage") ?? []);
+  const [pool, setPool] = useState<ModelPool | null>(() => peek<ModelPool>("/api/model-pool") ?? null);
+  const [settings, setSettings] = useState<Settings | null>(() => peek<Settings>("/api/settings") ?? null);
   useEffect(() => {
+    api.usage().then(setUsage, () => {});
+    api.modelPool().then(setPool, () => {});
+    api.settings().then(setSettings, () => {});
     api.catalog().then(setCatalog, () => {});
     api.plugins().then(setPlugins, () => {});
     api.capabilityTools().then(setTools, () => {});
@@ -74,16 +166,19 @@ function useMeshData(liveNodes: Node[] | null | undefined) {
     if (!liveNodes) api.nodes().then(setNodes, () => {});
   }, []);
   useEffect(() => { if (liveNodes) setNodes(liveNodes); }, [liveNodes]);
-  return { catalog, plugins, tools, skills, nodes };
+  return { catalog, plugins, tools, skills, nodes, usage, pool, settings };
 }
 
-export function MeshPage({ liveNodes, extPlugins = [], brain, onJump }: {
-  liveNodes?: Node[] | null; extPlugins?: ExtPluginView[]; brain?: { location: string; online: boolean }; onJump: (jump: MeshJump) => void;
+export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeline, schedules, watches, notifications, onJump, onBack }: {
+  liveNodes?: Node[] | null; extPlugins?: ExtPluginView[]; brain?: { location: string; online: boolean }; hub: boolean;
+  tasks: Task[]; timeline: TimelineItem[]; schedules: ScheduledTask[]; watches: Watch[]; notifications: Notification[];
+  onJump: (jump: MeshJump) => void; onBack: () => void;
 }) {
   const all = useT();
   const m = all.mesh;
   const k = all.capabilities;
-  const { catalog, plugins, tools, skills, nodes } = useMeshData(liveNodes);
+  const { catalog, plugins, tools, skills, nodes, usage, pool, settings } = useMeshData(liveNodes);
+  const active = tasks.filter(task => task.status === "running" || task.status === "queued");
 
   const root = useMemo<MNode>(() => {
     const name = (id: string, fallback?: string): string => {
@@ -112,6 +207,7 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, onJump }: {
       }));
       return {
         id: `node:${node.id}`, label: node.name, sub: node.online ? (node.cloud ? m.cloud : m.online) : m.offline, level: 2, icon: Desktop,
+        busy: active.some(task => task.status === "running" && (task.runner?.node === node.id || task.runner?.node === node.name)),
         kind: m.kinds.node, state: stateOf(node.online), children: [...harnesses, ...caps, ...adapters], count: harnesses.length + adapters.length,
         facts: [[m.f.state, node.online ? m.online : node.lastSeen ? m.lastSeen(clock(node.lastSeen)) : m.offline],
           [m.f.platform, node.platform ?? "—"], [m.f.folders, node.roots?.length ? node.roots.join("\n") : "—"],
@@ -140,7 +236,7 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, onJump }: {
     });
 
     const toolGroups: MNode[] = tools.filter(g => g.tools.length).map(group => ({
-      id: `tools:${group.id}`, label: name(group.id), level: 2, icon: Wrench, kind: m.kinds.toolGroup, state: "on", count: group.tools.length,
+      id: `tools:${group.id}`, label: group.id === "core" ? m.more.core : name(group.id), level: 2, icon: Wrench, text: group.id === "core" ? m.coreText : undefined, kind: m.kinds.toolGroup, state: "on", count: group.tools.length,
       children: group.tools.map(tool => ({
         id: `tool:${group.id}:${tool.name}`, label: tool.name, level: 3, kind: m.kinds.tool, state: "on" as State, children: [],
         text: tool.description, facts: [[m.f.effect, tool.effect === "write" ? m.write : tool.effect === "read" ? m.read : (tool.effect ?? "—")],
@@ -177,6 +273,66 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, onJump }: {
         jump: { tab: "sources" as const }, jumpLabel: m.openTab }))),
     ];
 
+    const fmt = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
+    const usageOf = (provider: string, model: string) =>
+      usage.filter(row => row.model === model || row.model === `${provider}/${model}` || row.model.endsWith(`/${model}`));
+    const seenModels = new Map<string, MNode>();
+    for (const role of ["main", "task"] as const) for (const [i, entry] of (pool?.chains[role] ?? []).entries()) {
+      const key = `${entry.provider}/${entry.model}`;
+      const existing = seenModels.get(key);
+      const roleText = `${m.roles[role]}${i ? ` · ${i + 1}` : ""}`;
+      if (existing) { existing.facts[0] = [m.mf.role, `${existing.facts[0]![1]}、${roleText}`]; continue; }
+      const rows = usageOf(entry.provider, entry.model);
+      const sum = (pick: (row: UsageRow) => number) => rows.reduce((n, row) => n + pick(row), 0);
+      const providerName = pool?.providers.find(p => p.id === entry.provider)?.name ?? entry.provider;
+      seenModels.set(key, {
+        id: `model:${key}`, label: entry.model, sub: i === 0 ? m.roles[role] : undefined, level: 2, icon: Gauge, kind: m.moreKinds.model,
+        state: i === 0 ? "on" : "off", children: [],
+        facts: [[m.mf.role, roleText], [m.mf.provider, providerName], [m.mf.calls, String(sum(r => r.calls))],
+          [m.mf.tokens, `${fmt(sum(r => r.inputTokens))} / ${fmt(sum(r => r.outputTokens))}`],
+          ...(rows[0] ? [[m.mf.latency, `${(rows[0].p50Ms / 1000).toFixed(1)}s / ${(rows[0].p95Ms / 1000).toFixed(1)}s`] as Fact, [m.mf.failure, rows[0].failureRate] as Fact] : [])],
+        jump: { settings: "usage" }, jumpLabel: m.openTab,
+      });
+    }
+    const modelItems = [...seenModels.values()];
+    const totalTokens = usage.reduce((n, row) => n + row.inputTokens + row.outputTokens, 0);
+
+    const hb = settings?.heartbeat;
+    const scheduleItems: MNode[] = schedules.map(item => ({
+      id: `schedule:${item.id}`, label: item.brief.length > 28 ? item.brief.slice(0, 27) + "…" : item.brief, level: 3, kind: m.moreKinds.schedule,
+      state: item.paused ? "off" : "on", children: [], text: item.brief,
+      facts: [[m.mf.next, item.nextAt ? clock(item.nextAt) : m.none], [m.f.type, item.action]],
+    }));
+    const watchItems: MNode[] = watches.filter(w => w.status === "running").map(w => ({
+      id: `watch:${w.id}`, label: w.brief.length > 28 ? w.brief.slice(0, 27) + "…" : w.brief, level: 3, kind: m.moreKinds.watch,
+      state: w.pollError ? "alert" : "on", children: [], text: w.brief,
+      facts: [[m.f.from, w.where.contact ?? w.where.chatId ?? w.where.channel], [m.mf.until, clock(w.until)], [m.mf.wakes, String(w.wakes)]],
+    }));
+    const mechanisms: MNode[] = [
+      { id: "mech:heartbeat", label: m.mech.heartbeat, level: 2, icon: Eye, kind: m.moreKinds.mechanism, state: hb?.enabled ? "on" : "off", children: [],
+        text: m.heartbeatText, jump: { settings: "proactive" }, jumpLabel: m.openTab, facts: [[m.mf.status, hb?.enabled ? m.on : m.off], ...(hb ? [[m.mf.window, `${hb.start} – ${hb.end}`] as Fact] : []),
+          ...(hb?.intervalHours ? [[m.mf.every, m.hours(hb.intervalHours)] as Fact] : [])] },
+      { id: "mech:approval", label: m.mech.approval, level: 2, icon: ShieldCheck, kind: m.moreKinds.mechanism, state: settings?.approvalModel === "on" ? "on" : "off",
+        children: [], text: m.approvalText, jump: { settings: "safety" }, jumpLabel: m.openTab, facts: [[m.mf.status, settings?.approvalModel === "on" ? m.on : m.off]] },
+      { id: "mech:schedules", label: m.mech.schedules, level: 2, icon: Clock, kind: m.moreKinds.mechanism, state: scheduleItems.some(i => i.state === "on") ? "on" : "off",
+        count: scheduleItems.length, children: scheduleItems, facts: [[m.f.count, String(scheduleItems.length)]] },
+      { id: "mech:watches", label: m.mech.watches, level: 2, icon: Eye, kind: m.moreKinds.mechanism, state: watchItems.length ? "on" : "off",
+        count: watchItems.length, children: watchItems, facts: [[m.f.count, String(watchItems.length)]] },
+      ...(settings ? [{ id: "mech:compact", label: m.mech.compact, level: 2, icon: Stack, kind: m.moreKinds.mechanism, state: "on" as State, children: [],
+        text: m.compactText(fmt(settings.compactAtTokens)), facts: [] as Fact[] }] : []),
+    ];
+
+    const taskItems: MNode[] = active.map(task => {
+      const node = nodes.find(n => n.id === task.runner?.node || n.name === task.runner?.node);
+      const title = task.headline ?? task.brief;
+      return {
+        id: `task:${task.taskId}`, label: title.length > 18 ? title.slice(0, 17) + "…" : title, sub: node?.name, level: 2, icon: ListChecks,
+        kind: m.moreKinds.task, state: task.pending.length ? "alert" : "on", busy: task.status === "running", children: [], text: task.brief,
+        facts: [[m.mf.status, m.taskStatus[task.status] ?? task.status], [m.mf.node, node?.name ?? m.none],
+          [m.mf.agent, task.runner ? (all.nodes.harnessNames[task.runner.harness] ?? task.runner.harness) : m.none], [m.mf.started, clock(task.createdAt)]],
+      };
+    });
+
     const group = (id: string, label: string, icon: Icon, children: MNode[], count: number, jump: MeshJump, extra: Fact[] = []): MNode => ({
       id, label, level: 1, icon, kind: m.kinds.group, state: children.some(c => c.state === "alert") ? "alert" : children.length ? "on" : "off",
       count, children, facts: [[m.f.count, String(count)], ...extra], jump, jumpLabel: m.openTab,
@@ -192,11 +348,17 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, onJump }: {
         group("g:skills", m.groups.skills, Sparkle, skillItems, skillItems.length, { tab: "skills" }),
         group("g:channels", m.groups.channels, ChatsCircle, channels, channels.length, { tab: "channels" }),
         group("g:sources", m.groups.sources, Rss, sourceItems, sourceItems.length, { tab: "sources" }),
+        group("g:models", m.more.models, Gauge, modelItems, modelItems.length, { settings: "models" }, [[m.mf.total, fmt(totalTokens)]]),
+        group("g:mechanisms", m.more.mechanisms, Eye, mechanisms, mechanisms.length, { settings: "proactive" }),
+        { ...group("g:tasks", m.more.tasks, ListChecks, taskItems, taskItems.length, { tab: "tools" }), jump: undefined, busy: taskItems.some(t => t.busy) },
+        ...(hub ? [{ id: "hub", label: m.more.hub, sub: brain ? m.place[brain.location] ?? brain.location : undefined, level: 1, icon: CloudArrowUp,
+          kind: m.moreKinds.hub, state: (brain && !brain.online ? "alert" : "on") as State, children: [], text: m.hubText,
+          facts: [[m.f.place, brain ? (m.place[brain.location] ?? brain.location) : "—"]] as Fact[] }] : []),
       ],
       facts: [[m.f.place, brain ? (m.place[brain.location] ?? brain.location) : "—"], [m.f.nodes, `${online} / ${nodes.length}`],
         [m.f.tools, String(toolCount)], [m.f.skills, String(skills.length)]],
     };
-  }, [catalog, plugins, tools, skills, nodes, extPlugins, brain, all]);
+  }, [catalog, plugins, tools, skills, nodes, extPlugins, brain, all, usage, pool, settings, schedules, watches, tasks, hub]);
 
   // Computers are few and the point of the map, so they start unfolded.
   const [opened, setOpened] = useState<Set<string>>(() => {
@@ -206,62 +368,118 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, onJump }: {
   useEffect(() => { try { localStorage.setItem("alter.mesh.open", JSON.stringify([...opened])); } catch { /* convenience only */ } }, [opened]);
   const toggle = (id: string) => setOpened(prev => { const next = new Set(prev); if (!next.delete(id)) next.add(id); return next; });
 
-  const target = useMemo(() => layout(root, opened), [root, opened]);
-  const shown = useTween(target);
-  const byId = new Map(shown.map(p => [p.node.id, p]));
+  const vis = useMemo(() => visibleOf(root, opened), [root, opened]);
+  const sim = useSimulation(vis);
+  const parentOf = new Map(vis.map(v => [v.node.id, v.parent?.id]));
 
   const [selected, setSelected] = useState<string | null>(null);
   const [hover, setHover] = useState<string | null>(null);
   const focusId = hover ?? selected;
   const lineage = new Set<string>();
-  for (let p = target.find(x => x.node.id === focusId); p; p = p.parent) lineage.add(p.node.id);
-  const picked = target.find(p => p.node.id === selected)?.node;
+  for (let id: string | undefined = focusId ?? undefined; id; id = parentOf.get(id)) lineage.add(id);
+  const picked = vis.find(v => v.node.id === selected)?.node;
 
-  const { ref, view, zoom, fit, reveal, handlers } = usePanZoom(target);
+  const { ref, view, zoom, fit, reveal, toWorld, handlers, manual } = usePanZoom(sim.bodies, vis);
+  sim.onSettled(() => { if (!manual.current) fit(true); });
 
+  // Dragging a node: it follows the pointer and its branch swings after it; let go and it springs back into place.
+  function grab(e: ReactPointerEvent, id: string) {
+    if (id === "brain") return;
+    e.stopPropagation();
+    const body = sim.bodies.get(id);
+    if (!body) return;
+    const start = { x: e.clientX, y: e.clientY };
+    let moved = false;
+    const move = (ev: PointerEvent) => {
+      if (!moved && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 4) return;
+      moved = true;
+      const p = toWorld(ev.clientX, ev.clientY);
+      body.held = true; body.x = p.x; body.y = p.y;
+      sim.kick();
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      body.held = false;
+      if (moved) { suppressClick(); sim.kick(); }
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
+
+  const pos = (id: string) => sim.bodies.get(id) ?? { x: 0, y: 0 };
+  const visible = new Set(vis.map(v => v.node.id));
+  // Arriving data gives the receiver a little nudge, so the map answers with a bounce.
+  const [pings, setPings] = useState<{ id: string; at: number }[]>([]);
+  const pulses = usePulses(root, { tasks, timeline, notifications }, visible, id => {
+    const b = id !== "brain" ? sim.bodies.get(id) : undefined;
+    if (b) { const d = Math.hypot(b.x, b.y) || 1; b.vx += (b.x / d) * 7; b.vy += (b.y / d) * 7; sim.kick(); }
+    const at = performance.now();
+    setPings(list => [...list.filter(p => at - p.at < 900), { id, at }]);
+  });
+  const now = performance.now();
+  const flowing = new Set<string>();
+  const comets: { x1: number; y1: number; x2: number; y2: number; key: string }[] = [];
+  for (const [i, pulse] of pulses.entries()) {
+    const path = pulse.path.filter(id => visible.has(id));
+    if (path.length < 2) continue;
+    const hops = path.length - 1, t = Math.min(hops, (now - pulse.born) / HOP_MS);
+    const hop = Math.min(hops - 1, Math.floor(t)), f = t - hop;
+    const a = pos(path[hop]!), b = pos(path[hop + 1]!);
+    flowing.add(parentOf.get(path[hop]!) === path[hop + 1] ? path[hop]! : path[hop + 1]!);
+    const tail = Math.max(0, f - 0.35);
+    comets.push({ key: `${i}:${pulse.born}`, x1: a.x + (b.x - a.x) * tail, y1: a.y + (b.y - a.y) * tail, x2: a.x + (b.x - a.x) * f, y2: a.y + (b.y - a.y) * f });
+  }
+  const livePings = pings.filter(p => now - p.at < 900 && visible.has(p.id));
   return (
     <section className="page mesh-page">
       <header className="mesh-head">
+        <button className="mesh-back" onClick={onBack}><ArrowLeft /> {m.back}</button>
         <h1>{m.title}</h1>
         <p>{m.lead}</p>
       </header>
       <div className="mesh-stage" ref={ref} {...handlers} onClick={() => setSelected(null)}>
         <svg className="mesh-svg" role="img" aria-label={m.title}>
           <defs>
-            <radialGradient id="mesh-halo">
-              <stop offset="0%" stopColor="var(--mesh-halo)" stopOpacity="1" />
-              <stop offset="100%" stopColor="var(--mesh-halo)" stopOpacity="0" />
-            </radialGradient>
-            <pattern id="mesh-dots" width="22" height="22" patternUnits="userSpaceOnUse">
-              <circle cx="1" cy="1" r="0.9" className="mesh-dot" />
+            <pattern id="mesh-dots" width="24" height="24" patternUnits="userSpaceOnUse"
+              patternTransform={`translate(${view.x % (24 * view.k)},${view.y % (24 * view.k)}) scale(${view.k})`}>
+              <circle cx="1" cy="1" r="0.8" className="mesh-dot" />
             </pattern>
           </defs>
           <rect width="100%" height="100%" fill="url(#mesh-dots)" />
           <g transform={`translate(${view.x},${view.y}) scale(${view.k})`}>
-            <circle r={RADII[2]! + 120} fill="url(#mesh-halo)" />
-            {RADII.slice(1, 4).map((r, i) => <circle key={r} r={r} className={`mesh-ring ring-${i}`} />)}
-            <g className="mesh-orbit"><circle r={RADII[1]! - 70} className="mesh-orbit-line" /><circle r="3" cx={RADII[1]! - 70} className="mesh-orbit-dot" /></g>
-            {shown.filter(p => p.parent).map(p => {
-              const parent = byId.get(p.parent!.node.id) ?? p.parent!;
-              const lit = lineage.has(p.node.id);
-              return <path key={"e" + p.node.id} d={edgePath(parent, p)}
-                className={`mesh-edge l${p.node.level} ${p.node.state}${lit ? " lit" : ""}${focusId && !lit ? " dim" : ""}`} />;
+            {vis.filter(v => v.parent).map(v => {
+              const a = pos(v.parent!.id), b = pos(v.node.id);
+              const lit = lineage.has(v.node.id);
+              return <line key={"e" + v.node.id} x1={a.x} y1={a.y} x2={b.x} y2={b.y}
+                className={`mesh-edge l${v.node.level} ${v.node.state}${lit ? " lit" : ""}${flowing.has(v.node.id) ? " flow" : ""}${focusId && !lit ? " dim" : ""}`} />;
             })}
-            {shown.map(p => (
-              <MeshNodeView key={p.node.id} p={p} selected={selected === p.node.id} dim={!!focusId && !lineage.has(p.node.id) && p.node.id !== focusId && p.parent?.node.id !== focusId}
-                onSelect={() => { setSelected(p.node.id); reveal(p.x, p.y); }} onToggle={() => toggle(p.node.id)} onHover={on => setHover(on ? p.node.id : null)} />
-            ))}
+            {comets.map(c => <line key={c.key} className="mesh-comet" x1={c.x1} y1={c.y1} x2={c.x2} y2={c.y2} />)}
+            {livePings.map(p => {
+              const b = pos(p.id), t = (now - p.at) / 900, n = vis.find(v => v.node.id === p.id)?.node;
+              return <circle key={p.id + p.at} className="mesh-ping" cx={b.x} cy={b.y} r={(n ? sizeOf(n) : 20) + 4 + t * 22} opacity={1 - t} />;
+            })}
+            {vis.map(v => {
+              const b = pos(v.node.id);
+              const p = v.parent ? pos(v.parent.id) : null;
+              return (
+                <MeshNodeView key={v.node.id} node={v.node} x={b.x} y={b.y} right={!p || b.x >= p.x} open={v.open}
+                  selected={selected === v.node.id} dim={!!focusId && !lineage.has(v.node.id) && v.parent?.id !== focusId}
+                  onGrab={e => grab(e, v.node.id)} onSelect={() => { setSelected(v.node.id); reveal(b.x, b.y); }}
+                  onToggle={() => toggle(v.node.id)} onHover={on => setHover(on ? v.node.id : null)} />
+              );
+            })}
           </g>
         </svg>
         <div className="mesh-legend" onClick={e => e.stopPropagation()}>
           <span><i className="lg on" />{m.legend.on}</span><span><i className="lg off" />{m.legend.off}</span><span><i className="lg alert" />{m.legend.alert}</span>
         </div>
-        <div className="mesh-controls" onClick={e => e.stopPropagation()}>
+        <div className="mesh-controls" onClick={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()}>
           <button className="icon-btn" title={m.zoomIn} aria-label={m.zoomIn} onClick={() => zoom(1.25)}><Plus /></button>
           <button className="icon-btn" title={m.zoomOut} aria-label={m.zoomOut} onClick={() => zoom(0.8)}><Minus /></button>
-          <button className="icon-btn" title={m.fit} aria-label={m.fit} onClick={fit}><ArrowsInSimple /></button>
+          <button className="icon-btn" title={m.fit} aria-label={m.fit} onClick={() => fit(true)}><ArrowsInSimple /></button>
           <button className="icon-btn" title={m.expandAll} aria-label={m.expandAll}
-            onClick={() => setOpened(prev => prev.size > 1 ? new Set(["g:nodes"]) : new Set(target.filter(p => p.node.children.length && p.node.level <= 2).map(p => p.node.id)))}>
+            onClick={() => setOpened(prev => prev.size > 1 ? new Set(["g:nodes"]) : new Set(vis.flatMap(v => v.node.level === 1 ? [v.node.id, ...v.node.children.filter(c => c.children.length).map(c => c.id)] : [])))}>
             <ArrowsOutSimple />
           </button>
         </div>
@@ -274,9 +492,9 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, onJump }: {
             </div>
             {picked.text && <p className="mesh-text">{picked.text}</p>}
             <dl className="mesh-facts">{picked.facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-            {picked.children.length > 0 && (
+            {picked.children.length > 0 && picked.level > 0 && (
               <button className="text-btn mesh-expand" onClick={() => toggle(picked.id)}>
-                {opened.has(picked.id) || picked.level === 0 ? m.collapse : m.expand(picked.children.length)}
+                {opened.has(picked.id) ? m.collapse : m.expand(picked.children.length)}
               </button>
             )}
             {picked.jump && <button className="btn mesh-go" onClick={() => onJump(picked.jump!)}>{picked.jumpLabel ?? m.openTab} →</button>}
@@ -287,129 +505,212 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, onJump }: {
   );
 }
 
-function MeshNodeView({ p, selected, dim, onSelect, onToggle, onHover }: {
-  p: Placed; selected: boolean; dim: boolean; onSelect: () => void; onToggle: () => void; onHover: (on: boolean) => void;
+function MeshNodeView({ node: n, x, y, right, open, selected, dim, onGrab, onSelect, onToggle, onHover }: {
+  node: MNode; x: number; y: number; right: boolean; open: boolean; selected: boolean; dim: boolean;
+  onGrab: (e: ReactPointerEvent) => void; onSelect: () => void; onToggle: () => void; onHover: (on: boolean) => void;
 }) {
-  const n = p.node;
-  const size = SIZE[Math.min(n.level, SIZE.length - 1)]!;
+  const size = sizeOf(n);
   const leaf = n.level >= 3;
   const Glyph = n.icon;
-  const deg = (p.angle * 180) / Math.PI;
-  const flip = Math.cos(p.angle) < 0;
-  const toggleAt = { x: size * 0.74 + 5, y: -size * 0.74 - 5 };
-  const cls = `mesh-node l${n.level} ${n.state}${selected ? " selected" : ""}${dim ? " dim" : ""}`;
+  const cls = `mesh-node l${n.level} ${n.state}${n.busy ? " busy" : ""}${selected ? " selected" : ""}${dim ? " dim" : ""}`;
+  const toggleAt = { x: size * 0.72 + 4, y: -size * 0.72 - 4 };
   return (
-    <g className={cls} transform={`translate(${p.x},${p.y})`}
+    <g className={cls} transform={`translate(${x},${y})`} onPointerDown={onGrab}
       onClick={e => { e.stopPropagation(); onSelect(); }} onPointerEnter={() => onHover(true)} onPointerLeave={() => onHover(false)}>
-      <circle r={Math.max(size + 10, 14)} className="mesh-hit" />
-      {n.level === 0 && <>
-        <circle r={size + 22} className="mesh-core-ring outer" />
-        <circle r={size + 10} className="mesh-core-ring" />
-      </>}
+      <circle r={Math.max(size + 8, 14)} className="mesh-hit" />
+      {n.level === 0 && <circle r={size + 9} className="mesh-core-ring" />}
+      {n.busy && <circle r={size + 5} className="mesh-busy" />}
       <circle r={size} className="mesh-disc" />
       {Glyph && !leaf && <Glyph x={-size * 0.5} y={-size * 0.5} width={size} height={size} className="mesh-glyph" weight={n.level === 0 ? "fill" : "regular"} />}
       {n.state === "alert" && !leaf && <circle r="4" cx={-size * 0.72} cy={-size * 0.72} className="mesh-alert" />}
       {leaf ? (
-        <text className="mesh-leaf-label" transform={`rotate(${flip ? deg + 180 : deg})`} x={flip ? -(size + 7) : size + 7} dy="0.33em" textAnchor={flip ? "end" : "start"}>
-          {n.label.length > 28 ? n.label.slice(0, 27) + "…" : n.label}
+        <text className="mesh-leaf-label" x={right ? size + 6 : -(size + 6)} dy="0.33em" textAnchor={right ? "start" : "end"}>
+          {n.label.length > 24 ? n.label.slice(0, 23) + "…" : n.label}
         </text>
       ) : (
         <g className="mesh-label">
-          <text y={size + 17} textAnchor="middle" className="mesh-title">{n.label.length > 18 ? n.label.slice(0, 17) + "…" : n.label}</text>
-          {(n.sub || n.count !== undefined) && (
-            <text y={size + 31} textAnchor="middle" className="mesh-sub">{[n.count !== undefined && n.level > 0 ? String(n.count) : null, n.sub].filter(Boolean).join(" · ")}</text>
+          <text y={size + 16} textAnchor="middle" className="mesh-title">{n.label.length > 13 ? n.label.slice(0, 12) + "…" : n.label}</text>
+          {(n.sub || (n.count !== undefined && n.level > 0)) && (
+            <text y={size + 29} textAnchor="middle" className="mesh-sub">{[n.count !== undefined && n.level > 0 ? String(n.count) : null, n.sub].filter(Boolean).join(" · ")}</text>
           )}
         </g>
       )}
       {n.level > 0 && n.children.length > 0 && (
-        <g className="mesh-toggle" transform={`translate(${toggleAt.x},${toggleAt.y})`} onClick={e => { e.stopPropagation(); onToggle(); }}>
+        <g className="mesh-toggle" transform={`translate(${toggleAt.x},${toggleAt.y})`} onPointerDown={e => e.stopPropagation()}
+          onClick={e => { e.stopPropagation(); onToggle(); }}>
           <circle r="11" className="mesh-hit" />
           <circle r="7.5" />
-          <path d={p.open ? "M-3.5,0 H3.5" : "M-3.5,0 H3.5 M0,-3.5 V3.5"} />
+          <path d={open ? "M-3.5,0 H3.5" : "M-3.5,0 H3.5 M0,-3.5 V3.5"} />
         </g>
       )}
     </g>
   );
 }
 
-// Move nodes smoothly between layouts; new ones grow out of their parent.
-function useTween(target: Placed[]) {
-  const [shown, setShown] = useState(target);
-  const last = useRef(new Map<string, { x: number; y: number }>());
-  useEffect(() => {
-    const from = new Map(last.current);
-    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const start = performance.now();
-    const duration = reduce ? 0 : 520;
-    let frame = 0;
-    const step = (now: number) => {
-      const t = duration ? Math.min(1, (now - start) / duration) : 1;
-      const e = 1 - Math.pow(1 - t, 3);
-      const next = target.map(p => {
-        const origin = from.get(p.node.id) ?? (p.parent && from.get(p.parent.node.id)) ?? { x: p.parent?.x ?? 0, y: p.parent?.y ?? 0 };
-        return { ...p, x: origin.x + (p.x - origin.x) * e, y: origin.y + (p.y - origin.y) * e };
+// A pulse is one thing travelling along the tree: a message coming in, a task going out.
+type Pulse = { path: string[]; born: number };
+const HOP_MS = 360;
+
+// Turns live events into pulses. History present at mount is ignored; only what happens while you watch moves.
+function usePulses(root: MNode, events: { tasks: Task[]; timeline: TimelineItem[]; notifications: Notification[] }, shown: Set<string>, onArrive: (id: string) => void) {
+  const pulses = useRef<Pulse[]>([]);
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  const frame = useRef(0);
+  const arrive = useRef(onArrive);
+  arrive.current = onArrive;
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
+  const linger = useRef(0);
+  const parents = useMemo(() => {
+    const map = new Map<string, string>();
+    const walk = (n: MNode) => { for (const c of n.children) { map.set(c.id, n.id); walk(c); } };
+    walk(root);
+    return map;
+  }, [root]);
+  const ids = useMemo(() => { const set: string[] = []; const walk = (n: MNode) => { set.push(n.id); n.children.forEach(walk); }; walk(root); return set; }, [root]);
+  const lineTo = (id: string) => { const path = [id]; for (let p = parents.get(id); p; p = parents.get(p)) path.unshift(p); return path; };
+  const send = (target: string | undefined, inward: boolean) => {
+    if (!target || !parents.has(target)) return;
+    // Data for a folded branch stops at the deepest node you can see.
+    const path = lineTo(target).filter(id => shownRef.current.has(id));
+    if (path.length < 2) return;
+    pulses.current.push({ path: inward ? path.reverse() : path, born: performance.now() });
+    if (frame.current) return;
+    const tick = (now: number) => {
+      pulses.current = pulses.current.filter(p => {
+        const done = now - p.born > (p.path.length - 1) * HOP_MS;
+        if (done) { arrive.current(p.path[p.path.length - 1]!); linger.current = now + 900; }
+        return !done;
       });
-      setShown(next);
-      if (t < 1) frame = requestAnimationFrame(step);
-      else last.current = new Map(target.map(p => [p.node.id, { x: p.x, y: p.y }]));
+      redraw();
+      frame.current = pulses.current.length || now < linger.current ? requestAnimationFrame(tick) : 0;
     };
-    frame = requestAnimationFrame(step);
-    return () => {
-      cancelAnimationFrame(frame);
-      last.current = new Map(target.map(p => [p.node.id, { x: p.x, y: p.y }]));
-    };
-  }, [target]);
-  return shown;
+    frame.current = requestAnimationFrame(tick);
+  };
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+
+  const channelOf = (source?: string) => {
+    const key = source?.replace(/^user-/, "");
+    if (!key) return undefined;
+    return key === "web" ? "channel:web" : ids.find(id => id.startsWith("channel:") && id.includes(key));
+  };
+  const lastChannel = useRef<string | undefined>("channel:web");
+  const seenItems = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!seenItems.current) { seenItems.current = new Set(events.timeline.map(i => i.id)); return; }
+    for (const item of events.timeline) {
+      if (seenItems.current.has(item.id)) continue;
+      seenItems.current.add(item.id);
+      if (item.kind === "user") { lastChannel.current = channelOf(item.source) ?? "channel:web"; send(lastChannel.current, true); }
+      else if (item.kind === "assistant") send(lastChannel.current, false);
+      else if (item.kind === "message") send(channelOf(item.source) ?? lastChannel.current, false);
+      else if (item.kind === "tool" && item.tool) send(ids.find(id => id.startsWith("tool:") && id.endsWith(`:${item.tool}`)) ?? "g:tools", false);
+    }
+  }, [events.timeline]);
+  const seenTasks = useRef<Map<string, Task["status"]> | null>(null);
+  useEffect(() => {
+    const nodeOf = (task: Task) => ids.find(id => id === `node:${task.runner?.node}`) ?? (task.runner ? "g:nodes" : undefined);
+    if (!seenTasks.current) { seenTasks.current = new Map(events.tasks.map(t => [t.taskId, t.status])); return; }
+    for (const task of events.tasks) {
+      const before = seenTasks.current.get(task.taskId);
+      seenTasks.current.set(task.taskId, task.status);
+      if (before === task.status) continue;
+      const live = task.status === "running" || task.status === "queued";
+      if (!before && live) { send(`task:${task.taskId}`, false); send(nodeOf(task), false); }
+      else if (before && !live) send(nodeOf(task) ?? "g:tasks", true);
+    }
+  }, [events.tasks]);
+  const seenNotes = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!seenNotes.current) { seenNotes.current = new Set(events.notifications.map(n => n.id)); return; }
+    for (const note of events.notifications) {
+      if (seenNotes.current.has(note.id)) continue;
+      seenNotes.current.add(note.id);
+      send(ids.find(id => id.startsWith("source:") && id.includes(note.source)) ?? channelOf(note.channel) ?? "g:sources", true);
+    }
+  }, [events.notifications]);
+  return pulses.current;
 }
 
 type View = { x: number; y: number; k: number };
 function zoomAt(v: View, factor: number, el: HTMLElement | null, cx?: number, cy?: number): View {
   const rect = el?.getBoundingClientRect();
   const px = cx ?? (rect ? rect.width / 2 : 0), py = cy ?? (rect ? rect.height / 2 : 0);
-  const k = Math.min(2.5, Math.max(0.3, v.k * factor));
+  const k = Math.min(3, Math.max(0.15, v.k * factor));
   const f = k / v.k;
   return { k, x: px - (px - v.x) * f, y: py - (py - v.y) * f };
 }
 
-function usePanZoom(target: Placed[]) {
+function usePanZoom(bodies: Map<string, Body>, vis: Vis[]) {
   const ref = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const drag = useRef<{ x: number; y: number; vx: number; vy: number; moved: boolean } | null>(null);
-  // Until the user pans or zooms, keep the whole map in view as it grows and shrinks.
+  // Until the user pans or zooms, the map keeps itself in view as it grows and shrinks.
   const manual = useRef(false);
-  const fit = () => {
+  const glide = useRef(0);
+  const animateTo = (target: View) => {
+    cancelAnimationFrame(glide.current);
+    const from = viewRef.current, start = performance.now();
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / 420), e = 1 - Math.pow(1 - t, 3);
+      setView({ x: from.x + (target.x - from.x) * e, y: from.y + (target.y - from.y) * e, k: from.k + (target.k - from.k) * e });
+      if (t < 1) glide.current = requestAnimationFrame(tick);
+    };
+    glide.current = requestAnimationFrame(tick);
+  };
+  const fit = (smooth = false) => {
     const el = ref.current;
     if (!el) return;
     manual.current = false;
     const { width, height } = el.getBoundingClientRect();
-    let x0 = -120, x1 = 120, y0 = -120, y1 = 120;
-    for (const p of target) {
-      const pad = p.node.level >= 3 ? 130 : 70;
-      const ex = p.node.level >= 3 ? Math.cos(p.angle) * pad : 0, ey = p.node.level >= 3 ? Math.sin(p.angle) * pad : 0;
-      x0 = Math.min(x0, p.x - 50, p.x + ex); x1 = Math.max(x1, p.x + 50, p.x + ex);
-      y0 = Math.min(y0, p.y - 40, p.y + ey); y1 = Math.max(y1, p.y + 56, p.y + ey);
+    let x0 = -100, x1 = 100, y0 = -100, y1 = 100;
+    for (const v of vis) {
+      const b = bodies.get(v.node.id);
+      if (!b) continue;
+      const room = v.node.level >= 3 ? roomOf(v.node) * 2 : roomOf(v.node);
+      x0 = Math.min(x0, b.x - room); x1 = Math.max(x1, b.x + room);
+      y0 = Math.min(y0, b.y - room * (v.node.level >= 3 ? 0.4 : 1)); y1 = Math.max(y1, b.y + room);
     }
-    const top = width < 720 ? 70 : 40;
-    const k = Math.min(1.15, Math.max(0.3, Math.min((width - 48) / (x1 - x0), (height - top - 40) / (y1 - y0))));
-    setView({ k, x: width / 2 - ((x0 + x1) / 2) * k, y: top + (height - top) / 2 - ((y0 + y1) / 2) * k });
+    const top = 96, side = width < 720 ? 16 : 40;
+    const k = Math.min(1.2, Math.max(0.2, Math.min((width - side * 2) / (x1 - x0), (height - top - 72) / (y1 - y0))));
+    const target = { k, x: width / 2 - ((x0 + x1) / 2) * k, y: top + (height - top - 56) / 2 - ((y0 + y1) / 2) * k };
+    if (smooth) animateTo(target); else setView(target);
   };
-  useEffect(() => { if (!manual.current) fit(); }, [target]);
+  useEffect(() => { fit(); }, []);
+  const toWorld = (cx: number, cy: number) => {
+    const rect = ref.current!.getBoundingClientRect(), v = viewRef.current;
+    return { x: (cx - rect.left - v.x) / v.k, y: (cy - rect.top - v.y) / v.k };
+  };
+  const reveal = (x: number, y: number) => {
+    const el = ref.current;
+    if (!el) return;
+    const { width, height } = el.getBoundingClientRect();
+    const v = viewRef.current;
+    const sx = v.x + x * v.k, sy = v.y + y * v.k;
+    if (width < 720) { if (sy > height * 0.4) { manual.current = true; animateTo({ ...v, y: v.y + height * 0.32 - sy }); } return; }
+    const limit = width - 360;
+    const dy = sy < 100 ? 100 - sy : sy > height - 60 ? height - 60 - sy : 0;
+    if (sx > limit || dy) { manual.current = true; animateTo({ ...v, x: v.x + Math.min(0, limit - sx), y: v.y + dy }); }
+  };
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
-      const rect = el.getBoundingClientRect();
       manual.current = true;
+      cancelAnimationFrame(glide.current);
+      const rect = el.getBoundingClientRect();
       setView(v => zoomAt(v, Math.exp(-e.deltaY * 0.0015), el, e.clientX - rect.left, e.clientY - rect.top));
     };
     el.addEventListener("wheel", wheel, { passive: false });
     const resize = new ResizeObserver(() => { if (!manual.current) fit(); });
     resize.observe(el);
     return () => { el.removeEventListener("wheel", wheel); resize.disconnect(); };
-  }, [target.length]);
+  }, [vis]);
   const handlers = {
-    onPointerDown: (e: ReactPointerEvent) => { drag.current = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false }; },
+    onPointerDown: (e: ReactPointerEvent) => { cancelAnimationFrame(glide.current); drag.current = { x: e.clientX, y: e.clientY, vx: viewRef.current.x, vy: viewRef.current.y, moved: false }; },
     onPointerMove: (e: ReactPointerEvent) => {
       const d = drag.current;
       if (!d) return;
@@ -421,23 +722,8 @@ function usePanZoom(target: Placed[]) {
     onPointerUp: () => { const d = drag.current; drag.current = null; if (d?.moved) suppressClick(); },
     onPointerCancel: () => { drag.current = null; },
   };
-  // Keep a selected node clear of the inspector card on the right.
-  const reveal = (x: number, y: number) => {
-    const el = ref.current;
-    if (!el) return;
-    const { width, height } = el.getBoundingClientRect();
-    manual.current = true;
-    setView(v => {
-      const sx = v.x + x * v.k, sy = v.y + y * v.k;
-      // Phones put the card at the bottom; desktops on the right.
-      if (width < 720) return sy > height * 0.4 ? { ...v, y: v.y + height * 0.32 - sy } : v;
-      const limit = width - 360;
-      const dy = sy < 90 ? 90 - sy : sy > height - 60 ? height - 60 - sy : 0;
-      return sx > limit || dy ? { ...v, x: v.x + Math.min(0, limit - sx), y: v.y + dy } : v;
-    });
-  };
-  const zoom = (factor: number) => { manual.current = true; setView(v => zoomAt(v, factor, ref.current)); };
-  return { ref, view, zoom, fit, reveal, handlers };
+  const zoom = (factor: number) => { manual.current = true; animateTo(zoomAt(viewRef.current, factor, ref.current)); };
+  return { ref, view, zoom, fit, reveal, toWorld, handlers, manual };
 }
 
 // A drag ends with a click on whatever is under the pointer; swallow that one.

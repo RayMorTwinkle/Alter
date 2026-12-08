@@ -87,5 +87,7 @@ export async function catalog(app: AlterApp, plugins?: WebPluginManager): Promis
 }
 
 export async function capabilityTools(app: AlterApp, plugins?: WebPluginManager): Promise<CapabilityTools[]> {
-  return (await catalogEntries(app, plugins)).map(({ item, listTools }) => ({ id: item.id, tools: listTools?.() ?? [] }));
+  const entries = (await catalogEntries(app, plugins)).map(({ item, listTools }) => ({ id: item.id, tools: listTools?.() ?? [] }));
+  const declared = new Set(entries.flatMap(({ tools }) => tools.map(tool => tool.name)));
+  return [...entries, { id: "core", tools: app.coreTools().filter(tool => !declared.has(tool.name)) }];
 }
