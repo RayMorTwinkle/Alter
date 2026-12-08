@@ -416,7 +416,7 @@ type Tab = "plugins" | "channels" | "sources" | "tools" | "skills";
 
 // Capabilities: the plugins Alter has, then each kind of capability they register — where you talk to it,
 // what flows in, the tools it can use — and the skills that tell it how.
-export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers }: { extPlugins?: ExtPluginView[]; nodes?: Node[]; onOpenComputers?: () => void }) {
+export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers, openPlugin }: { extPlugins?: ExtPluginView[]; nodes?: Node[]; onOpenComputers?: () => void; openPlugin?: string }) {
   const all = useT();
   const s = all.shell;
   const c = all.console;
@@ -430,7 +430,7 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers 
   const [catalog, setCatalog] = useState<CatalogItem[]>(() => peek<CatalogItem[]>("/api/catalog") ?? []);
   const [tools, setTools] = useState<CapabilityTools[]>(() => peek<CapabilityTools[]>("/api/capabilities/tools") ?? []);
   const [restricted, setRestricted] = useState<string[]>(() => peek<ServiceState>("/api/service")?.restrictedCapabilities ?? []);
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(openPlugin ?? null);
   const [error, setError] = useState("");
   const { feishu, refresh } = useFeishu();
   const reloadMeta = () => {
