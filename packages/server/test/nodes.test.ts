@@ -67,7 +67,7 @@ async function fixture() {
   return { ...web, created, call, dispatch, modelInputs, modelTools };
 }
 
-it("automatically places computer tasks by eligible node and recent use while keeping Alter dispatch separate", async () => {
+it("defaults to pi and remembers successful explicit agents on eligible computers", async () => {
   const web = await fixture();
   const dispatch = (brief: string, runner: object) => web.call("dispatch_task", { brief, runner });
   await web.call("dispatch_task", { brief: "Alter 任务", context: "fresh", permission: "restricted" });
@@ -80,20 +80,31 @@ it("automatically places computer tasks by eligible node and recent use while ke
   await mac.hello([], { nodeId: randomUUID(), harnesses: [
     { id: "pi", available: true }, { id: "opencode", available: true }, { id: "claude-code", available: true },
   ] });
+  async function complete(node: Awaited<ReturnType<typeof socket>>, status: "completed" | "failed" = "completed") {
+    const { taskId } = await node.take("task.start");
+    node.send({ type: "task.end", taskId, seq: 1, at: Date.now(), status,
+      reportSource: status === "completed" ? "finish" : "failure", report: { summary: status, refs: [] } });
+    await expect.poll(async () => (await web.state()).tasks.find(task => task.taskId === taskId)?.status).toBe(status);
+  }
 
   await dispatch("名称平手", {});
-  expect(await mac.take("task.start")).toMatchObject({ brief: "名称平手", harness: "claude-code" });
+  expect(await mac.take("task.start")).toMatchObject({ brief: "名称平手", harness: "pi" });
   expect(web.modelTools.at(-1)).toEqual(before);
+  expect(web.modelInputs.at(-1)).toContain("电脑任务默认优先使用内置 pi");
   await dispatch("指定电脑", { node: "laptop" });
-  expect(await laptop.take("task.start")).toMatchObject({ brief: "指定电脑", harness: "codex" });
+  expect(await laptop.take("task.start")).toMatchObject({ brief: "指定电脑", harness: "pi" });
   await dispatch("平手取最近", {});
-  expect(await laptop.take("task.start")).toMatchObject({ brief: "平手取最近", harness: "codex" });
+  expect(await laptop.take("task.start")).toMatchObject({ brief: "平手取最近", harness: "pi" });
+  await dispatch("显式 Codex 失败", { node: "laptop", harness: "codex" });
+  await complete(laptop, "failed");
+  await dispatch("失败后仍默认用 pi", { node: "laptop" });
+  expect(await laptop.take("task.start")).toMatchObject({ harness: "pi" });
   await dispatch("仅指定代理", { harness: "opencode" });
-  expect(await mac.take("task.start")).toMatchObject({ brief: "仅指定代理", harness: "opencode" });
+  await complete(mac);
   await dispatch("继续增加使用次数", { node: web.created.id, harness: "dsh" });
-  await laptop.take("task.start");
+  await complete(laptop);
   await dispatch("近期更常用的代理", { node: web.created.id, harness: "dsh" });
-  await laptop.take("task.start");
+  await complete(laptop);
   await dispatch("按频次选位置", {});
   expect(await laptop.take("task.start")).toMatchObject({ brief: "按频次选位置", harness: "dsh" });
   await web.app.main.commit(async tx => {

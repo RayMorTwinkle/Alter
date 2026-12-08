@@ -113,12 +113,14 @@ export class NodeHub {
         reason = "按最常用离线电脑选择";
       }
     }
-    const byHarness = usage(history, runner => runner.node === node.id ? runner.harness : undefined);
+    const byHarness = usage(history.filter(task => task.status === "completed" && task.runner?.explicitHarness),
+      runner => runner.node === node.id ? runner.harness : undefined);
     const harness = requested.harness ?? harnessOrder
       .filter(id => node.harnesses.some(h => h.id === id && h.available))
       .sort((a, b) => compareUse(byHarness.get(a), byHarness.get(b)))[0] ?? (!node.online ? "pi" : undefined);
     if (!harness || (node.online && !eligible(node))) return { error: node.name + " 没有可用的" + (requested.harness ? " " + requested.harness : "编程代理") };
-    return { runner: { node: node.id, harness, reason, ...(requested.session && { session: requested.session }) } };
+    return { runner: { node: node.id, harness, reason,
+      ...(requested.harness && { explicitHarness: true }), ...(requested.session && { session: requested.session }) } };
   }
   async selectBrowser(tx: Tx, target?: string) {
     const nodes = await this.list(tx);
@@ -202,7 +204,7 @@ export class NodeHub {
     if (!nodes.length) return "";
     const inventory = nodes.map(n => ({ name: n.name, online: n.online, ...(n.cloud && { cloud: true }), harnesses: n.harnesses.filter(h => h.available).map(h => ({ id: h.id, sessions: !!h.sessions })), roots: n.roots }));
     return "\n我的电脑（节点资料）" + JSON.stringify(inventory) + "。用户提到自己的电脑或要写代码、改文件时，可以用 dispatch_task 的 runner 派给节点上的代理。自动选择时只有电脑都离线才会用云端节点；回执里的位置和理由应告知用户。派给离线电脑的任务会排队；结束后报告自动送回，不用轮询 task_status。" +
-      "sessions 表示支持已有会话，dsh 是 DeepSeek Harness，pi 是内置 pi。用户要求接着在 opencode、dsh 等代理里的对话做时，先用 node_sessions 找到对应会话，再将 sessionId 填入 dispatch_task 的 runner.session；这时 brief 会原样发进那个会话，要写成用户本人在原界面里会说的话，不要写“继续这个对话、向它提问”之类的转述。新任务默认开启新会话。";
+      "电脑任务默认优先使用内置 pi。只有用户指定代理、你知道用户明确偏好某个代理，或正在续接已有会话时，才填写 runner.harness。否则省略该字段，由系统选择。sessions 表示支持已有会话，dsh 是 DeepSeek Harness。用户要求接着在 opencode、dsh 等代理里的对话做时，先用 node_sessions 找到对应会话，再将 sessionId 填入 dispatch_task 的 runner.session；这时 brief 会原样发进那个会话，要写成用户本人在原界面里会说的话，不要写“继续这个对话、向它提问”之类的转述。新任务默认开启新会话。";
   }
 
   create(name: string, cloud = false) {

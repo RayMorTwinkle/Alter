@@ -98,11 +98,11 @@ npm install --global @earendil-works/pi-coding-agent
 pi --version
 ```
 
-`pi` 可来自 PATH、节点配置目录的 `tools/bin/` 或 Mac App 工具目录。给指定电脑派单时传 `runner.harness: "pi"`。该电脑只有内置 pi 可用时，可以省略 `runner.harness`。
+`pi` 可来自 PATH、节点配置目录的 `tools/bin/` 或桌面 App 工具目录。用 `runner.harness` 指定代理。省略该字段时，系统优先选择这台电脑上近期明确指定并成功运行过的代理，默认使用内置 pi。
 
 每次启动任务时，节点用配对令牌从网关的 `/gateway/llm/v1/models` 获取模型。默认使用第一项，也可运行 `alter-node harness model pi <模型 ID>` 为新会话指定列表中的模型。节点设置 `PI_CODING_AGENT_DIR` 指向其配置目录下的 `pi-agent/`（POSIX 权限 `0700`），写入 provider 为 `alter` 的 `models.json`。它使用 `openai-completions` 和 `$ALTER_PI_NODE_TOKEN`，pi 从进程环境取配对令牌，供应商密钥留在网关。网关超额度时，报告保留中文错误原因。
 
-节点用 `--mode rpc` 流式接收进度，在 `agent_settled` 后取最后一条非空助手正文作为报告。会话 JSONL 保存在 `pi-agent/sessions/`，可用 `continue_from` 或 `node_sessions` 续接。restricted 只提供 `read,grep,find,ls`。auto 与 full 都提供完整内置工具，包括 `bash,edit,write`，无需审批。配置格式与 CLI 实测结论见[节点协议](../../docs/architecture/node-protocol.md#内置-pi212)。
+节点用 `--mode rpc` 流式接收进度，在 `agent_settled` 后取最后一条非空助手正文作为报告。会话 JSONL 保存在 `pi-agent/sessions/`，可用 `continue_from` 或 `node_sessions` 续接。restricted 提供 `read,grep,find,ls,edit,write`。auto 与 full 也提供 `bash`。这些 pi 工具直接运行。配置格式与 CLI 实测结论见[节点协议](../../docs/architecture/node-protocol.md#内置-pi212)。
 
 ## 断线、退出与本地文件
 
