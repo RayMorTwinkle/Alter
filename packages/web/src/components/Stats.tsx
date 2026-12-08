@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { compactNumber, seconds } from "../format.ts";
+import { Empty } from "./Ui.tsx";
 import { useT } from "../i18n.tsx";
 import type { Stats, StatsRange, StatsUsage } from "../types.ts";
 import { Sheet } from "./Sheets.tsx";
@@ -100,7 +101,7 @@ export function StatsPanel({ onOpenFeedback }: { onOpenFeedback?: () => void }) 
       {onOpenFeedback && <button className="fb-entry" onClick={onOpenFeedback}><b>{all.fb.entryTitle}</b><span>{all.fb.entrySub}</span></button>}
       {error && <p className="form-error">{error}</p>}
       {!stats && !error && <p className="empty">{all.loading}</p>}
-      {empty && <p className="empty">{t.empty}</p>}
+      {empty && <Empty title={t.empty} />}
       {stats && total && !empty && <>
         <div className="stat-tiles">
           <Tile label={t.tokens} value={compactNumber(total.tokens)} sub={`${t.input} ${compactNumber(total.input)} · ${t.output} ${compactNumber(total.output)}`} />

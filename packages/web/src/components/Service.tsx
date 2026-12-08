@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { useT } from "../i18n.tsx";
 import type { ServiceFlag, ServiceState } from "../types.ts";
-import { SettingRow, Switch } from "./Ui.tsx";
+import { Empty, Section, SettingRow, Switch } from "./Ui.tsx";
 
 // Switching autostart or keep-alive hands the process to launchd (or back), so the server restarts.
 async function waitForRestart() {
@@ -42,15 +42,14 @@ export function Service() {
   const help = { autostart: t.autostartHelp, keepAlive: t.keepAliveHelp, preventSleep: t.preventSleepHelp };
 
   return (
-    <section className="settings-block">
-      <h3>{t.title}</h3>
+    <Section title={t.title}>
       {state.runtime === "container" ? (
         <ul className="list">
           <SettingRow title={t.restartBrain} hint={restarting ? t.restarting : t.containerManaged}>
             <button className="btn" disabled={restarting || !state.supported} onClick={() => void restart()}>{t.restart}</button>
           </SettingRow>
         </ul>
-      ) : !state.supported ? <p className="settings-hint">{t.unsupported}</p> : <>
+      ) : !state.supported ? <Empty title={t.unsupported} /> : <>
         <ul className="list">
           {flags.map(flag => (
             <SettingRow key={flag} title={t[flag]} hint={help[flag]}>
@@ -59,9 +58,9 @@ export function Service() {
           ))}
         </ul>
         {state.failedNode && !restarting && <p className="form-error">{t.failed(state.failedNode)}</p>}
-        <p className="settings-hint">{restarting ? t.restarting : `${state.managed ? t.managed : t.unmanaged}${t.restartNote}`}</p>
+        <p className="group-hint">{restarting ? t.restarting : `${state.managed ? t.managed : t.unmanaged}${t.restartNote}`}</p>
       </>}
       {error && <p className="form-error">{error}</p>}
-    </section>
+    </Section>
   );
 }

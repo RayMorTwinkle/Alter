@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { useT } from "../i18n.tsx";
-import { Lead, SettingRow } from "./Ui.tsx";
+import { Empty, Section, SettingRow } from "./Ui.tsx";
 
 export function AlwaysAllowed() {
   const all = useT();
@@ -22,10 +22,8 @@ export function AlwaysAllowed() {
   }
 
   return (
-    <section className="settings-block">
-      <h3>{t.title}</h3>
-      <Lead className="settings-hint" text={t.hint} />
-      {capabilities.length === 0 ? <p className="settings-hint">{t.empty}</p> : (
+    <Section title={t.title} count={capabilities.length || undefined} hint={t.hint}>
+      {capabilities.length === 0 ? <Empty title={t.empty} /> : (
         <ul className="list">
           {capabilities.map(capability => (
             <SettingRow key={capability} title={<span title={capability}>{capabilityName(capability)}</span>}>
@@ -35,6 +33,6 @@ export function AlwaysAllowed() {
         </ul>
       )}
       {error && <p className="form-error">{error}</p>}
-    </section>
+    </Section>
   );
 }
