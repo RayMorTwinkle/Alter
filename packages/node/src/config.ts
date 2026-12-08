@@ -8,7 +8,7 @@ import { parseNodeToken, type HarnessId, type Hello } from "@alter/node-protocol
 
 export type Platform = Hello["platform"];
 export type Config = { nodeId: string; name: string; server: string; token: string; roots: string[]; models?: Partial<Record<HarnessId, string>>;
-  paths?: Partial<Record<HarnessId, string>> };
+  paths?: Partial<Record<HarnessId, string>>; skillsDir?: string };
 
 const cloudRoot = "/work";
 
@@ -65,6 +65,7 @@ export function loadConfig(dir: string, env = process.env): Config {
       typeof c.token === "string" && (parseNodeToken(c.token) || (!c.token && !c.server)) && Array.isArray(c.roots) &&
       [c.models, c.paths].every(map => map === undefined || (map !== null && typeof map === "object" && !Array.isArray(map) &&
         Object.values(map).every(value => typeof value === "string" && value.trim()))) &&
+      (c.skillsDir === undefined || typeof c.skillsDir === "string" && !!c.skillsDir.trim()) &&
       c.roots.every((r: unknown) => typeof r === "string" && path.isAbsolute(r))) {
       return env.ALTER_NODE_CLOUD === "1" ? { ...c, roots: [cloudRoot] } : c;
     }
@@ -155,7 +156,7 @@ function savePairing(dir: string, server: string, token: string, name?: string, 
     const origin = serverOrigin(server);
     if (old?.token && (old.server !== origin || parseNodeToken(old.token)?.userId !== parseNodeToken(token)?.userId))
       throw new Error("此目录已与其他网关或用户配对");
-    const config = { models: old?.models, paths: old?.paths, server: origin, token, nodeId: old?.nodeId ?? randomUUID(), name: name || old?.name || hostname(),
+    const config = { models: old?.models, paths: old?.paths, skillsDir: old?.skillsDir, server: origin, token, nodeId: old?.nodeId ?? randomUUID(), name: name || old?.name || hostname(),
       roots: bootstrap?.cloud ? [cloudRoot] : roots ? directories(roots) : old?.roots ?? [] };
     saveConfig(dir, config);
     if (sessionToken !== undefined) {

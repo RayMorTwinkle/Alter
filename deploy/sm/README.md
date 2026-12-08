@@ -7,11 +7,13 @@
 | 服务 | 进程 | SM 挂载目录 | 端口 |
 | --- | --- | --- | --- |
 | `brain` | 监督脚本启动网关和管理员 Brain。普通用户实例仍由网关按需启动 | `./data:/data`，账号库和网关密钥在 `/data/gateway` | 容器 4300 为网关，映射到宿主回环。管理员 Brain 在容器内监听回环 4317 |
-| `cloud-node` | `node /app/packages/node/src/cli.ts run`，执行环境包含 pi 和 shell | `./node:/node` 保存配置和任务状态，`./work:/work` 是唯一授权的任务根目录 | 无宿主端口，通过 Compose 网络主动连接网关 |
+| `cloud-node` | `node /app/packages/node/src/cli.ts run`，执行环境包含 pi 和 shell | `./node:/node` 保存配置和任务状态，`./work:/work` 是唯一授权的任务根目录，`./data/node-skills:/skills:ro` 提供生效技能 | 无宿主端口，通过 Compose 网络主动连接网关 |
 
 `docker-compose.example.yml` 是 ServerX `alter/docker-compose.yml` 的参考。部署脚本使用 `~/app-configs/alter/docker-compose.yml`、服务名 `brain`、上述数据绑定路径和容器内端口。SM 上由 nginx 转发至网关的宿主回环端口，需转发 WebSocket upgrade 并保留 SSE。端口和域名由 ServerX 登记。
 
 两个服务用镜像内的 `node` 用户（UID/GID 1000）运行。SM 要让该用户可写三个绑定目录，并让 SSH 部署用户可写 `./data/deploy.log`。每个账号的云端节点应有单独的容器和两份独立目录。云端节点可联网，只向网关提交自己的节点令牌来使用模型代理。
+
+Brain 启动后创建 `./data/node-skills`，同一实例的云端节点通过 `ALTER_NODE_SKILLS_DIR=/skills` 供 pi 只读加载。已有云端节点的部署请先让 Brain 创建该目录，再启用新挂载。普通账号的节点应挂载对应实例的导出目录，Mac 节点保持默认配置。
 
 ## 环境变量
 
@@ -25,7 +27,7 @@
 | Compose 部署 | `ALTER_TAG`（部署脚本传入）、`ALTER_SM_PORT`、`COMPOSE_PROFILES`（配对后启用 `cloud`） |
 | 镜像中的运行配置 | `ALTER_RUNTIME`、`ALTER_AUTH`、`ALTER_ROLE`、`ALTER_BROWSER`、`ALTER_DATA_DIR`、`ALTER_GATEWAY_DATA`、`ALTER_DEPLOY_LOG`、`ALTER_GATEWAY_HOST`、`ALTER_WEB_HOST` |
 | 容器内回环网关目标 | `ALTER_ADMIN_INSTANCE` |
-| 云端节点配置 | `ALTER_NODE_HOME`、`ALTER_NODE_CLOUD`、`ALTER_NODE_SERVER`、`ALTER_NODE_TOKEN` |
+| 云端节点配置 | `ALTER_NODE_HOME`、`ALTER_NODE_CLOUD`、`ALTER_NODE_SERVER`、`ALTER_NODE_TOKEN`、`ALTER_NODE_SKILLS_DIR` |
 
 网关与 Brain 使用镜像中的容器默认配置。启用云端节点时，示例通过 Compose 内部服务名连接网关。使用公网网关地址时配置 HTTPS。其他可选应用变量见[网关说明](../../docs/architecture/gateway.md)和 [Web API 契约](../../docs/architecture/web-api.md#运行)。
 

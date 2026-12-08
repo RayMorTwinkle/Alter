@@ -10,13 +10,14 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
   AllowedCapabilities, answerUserPermission, approvalStats, parseApprovalDecision, context, funnel, interacted, observeSurface, readTranscript, stopMainTurn, submitMessage, updateNotification,
-  validModelOverrides, validHarness, alterOriginFromRedirect, PublicOrigin, FeedbackError, MemoryConflict, MemoryInputError, NodeSessionsError, TaskMessageError, schema, stats, subscribeHeartbeat, Tasks, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed,
+  validModelOverrides, validHarness, alterOriginFromRedirect, PublicOrigin, FeedbackError, MemoryConflict, MemoryInputError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, subscribeHeartbeat, Tasks, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed,
 } from "@alter/core";
 import { legacyPluginWeb, type LegacyPluginOptions } from "./legacy-plugin-options.ts";
 import { PluginError } from "@alter/plugin-runtime";
 import { AdapterError, adapterPresets, presetConfig } from "@alter/adapters";
 import type { WebPluginManager } from "./plugins.ts";
 import { settingsWriter } from "./settings-api.ts";
+import { skillsRoute } from "./skills-api.ts";
 import { openService, type ServiceOptions } from "./service.ts";
 import { uploadAttachment, downloadAttachment } from "./attachments.ts";
 import { body, json, readCookie, requestOrigin } from "./http.ts";
@@ -211,9 +212,15 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     if ((method === "GET" || method === "HEAD") && path.startsWith("/api/attachments/")) {
       return downloadAttachment(app, path.slice("/api/attachments/".length), req, res);
     }
-    if (method !== "GET" && method !== "HEAD" && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+    const skillEndpoint = path === "/api/skills" || path.startsWith("/api/skills/");
+    const bodylessSkillMutation = skillEndpoint && (method === "DELETE" || method === "POST" && /^\/api\/skills\/[^/]+\/copy$/.test(path));
+    if (bodylessSkillMutation && req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin) {
+      throw new HttpError(403, "Cross-origin skill mutation");
+    }
+    if (method !== "GET" && method !== "HEAD" && !bodylessSkillMutation && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       throw new HttpError(415, "Content-Type must be application/json");
     }
+    if (skillEndpoint) return skillsRoute(app.skills, routeContext);
     if (login) {
       const { password } = await body(req);
       if (typeof password !== "string" || !timingSafeEqual(digest(password), passwordHash)) throw new HttpError(401, "Invalid password");
@@ -500,7 +507,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     shouldUpgradeCallback: req => server.listenerCount("upgrade") > 0 && (!gatewayMode || trustedGateway(req)),
   }, (req, res) => {
     handle(req, res).catch((cause: unknown) => {
-      const error = cause instanceof AdapterError || cause instanceof FeedbackError || cause instanceof PluginHttpError || cause instanceof PluginError || cause instanceof NodeSessionsError || cause instanceof TaskMessageError ? new HttpError(cause.status, cause.message)
+      const error = cause instanceof AdapterError || cause instanceof FeedbackError || cause instanceof PluginHttpError || cause instanceof PluginError || cause instanceof NodeSessionsError || cause instanceof SettingsError || cause instanceof SkillError || cause instanceof TaskMessageError ? new HttpError(cause.status, cause.message)
         : cause instanceof MemoryConflict ? new HttpError(409, cause.message)
         : cause instanceof MemoryInputError ? new HttpError(400, cause.message) : cause;
       if (!(error instanceof HttpError)) console.error("Alter web request failed", error);

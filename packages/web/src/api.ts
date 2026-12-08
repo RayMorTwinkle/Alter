@@ -1,7 +1,7 @@
 import type { GatewayAdminUser, GatewayInvite, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage } from "./types.ts";
 import type { Node, NodeAdapterSummary, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery } from "./types.ts";
 import type { Action } from "./store.ts";
-import type { CatalogItem, HistoryKind, HistoryPage } from "./types.ts";
+import type { CatalogItem, HistoryKind, HistoryPage, SkillDetail, SkillHistoryEntry, SkillSummary } from "./types.ts";
 import type { AdapterCreate, AdapterPatch, AdapterPreset, AdapterPresetCreate, AdapterView, Agenda, AlwaysAllowedCapabilities, ApprovalDecision, ApprovalStats, ExtPluginView, FeedbackAnswer, FeedbackQuestion, FeedbackStats, FeedbackView, FeishuGuide, FeishuPairing, Funnel, HeartbeatView, ModelCapabilities, ModelOverrides, MemoryChange, MemoryPatch, MemoryView, PluginPatch, PluginView, ServiceFlag, ServiceState, Settings, SettingsPatch, Snapshot, SourceCreate, SourceCreateResult, SourcePatch, SourcePreview, SourcePreviewResult, SourceTemplate, SourceView, Stats, StatsRange, TranscriptItem, UsageRow, SessionsOverview, SessionTranscript } from "./types.ts";
 
 export class Unauthorized extends Error {}
@@ -139,6 +139,18 @@ export const api = {
   updateModel: (id: string, overrides: ModelOverrides) =>
     request<ModelCapabilities>("/api/models/" + encodeURIComponent(id), { method: "PUT", body: overrides }),
   settings: () => request<Settings>("/api/settings"),
+  skills: () => request<{ dir: string; skills: SkillSummary[] }>("/api/skills"),
+  skill: (name: string) => request<SkillDetail>(`/api/skills/${encodeURIComponent(name)}`),
+  skillFile: (name: string, path: string) => request<{ path: string; content: string }>(`/api/skills/${encodeURIComponent(name)}/files/${path.split("/").map(encodeURIComponent).join("/")}`),
+  saveSkill: (name: string, content: string) => request<SkillSummary>(`/api/skills/${encodeURIComponent(name)}`, { method: "PUT", body: { content } }),
+  saveSkillFile: (name: string, path: string, content: string) => request<unknown>(`/api/skills/${encodeURIComponent(name)}/files/${path.split("/").map(encodeURIComponent).join("/")}`, { method: "PUT", body: { content } }),
+  deleteSkillFile: (name: string, path: string) => request<void>(`/api/skills/${encodeURIComponent(name)}/files/${path.split("/").map(encodeURIComponent).join("/")}`, { method: "DELETE" }),
+  deleteSkill: (name: string) => request<void>(`/api/skills/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  copySkill: (name: string) => request<SkillSummary>(`/api/skills/${encodeURIComponent(name)}/copy`, { body: {} }),
+  toggleSkill: (name: string, enabled: boolean) => request<SkillSummary>(`/api/skills/${encodeURIComponent(name)}`, { method: "PATCH", body: { enabled } }),
+  skillHistory: (name: string) => request<{ entries: SkillHistoryEntry[] }>(`/api/skills/${encodeURIComponent(name)}/history`),
+  skillVersion: (name: string, id: string) => request<SkillHistoryEntry & { content: string }>(`/api/skills/${encodeURIComponent(name)}/history/${encodeURIComponent(id)}`),
+  restoreSkill: (name: string, id: string) => request<SkillSummary>(`/api/skills/${encodeURIComponent(name)}/restore`, { body: { id } }),
   updateSettings: (patch: SettingsPatch) => request<Settings>("/api/settings", { method: "PATCH", body: patch }),
   service: () => request<ServiceState>("/api/service"),
   alwaysAllowed: () => request<AlwaysAllowedCapabilities>("/api/settings/always-allowed"),

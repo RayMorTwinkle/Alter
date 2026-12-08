@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -153,4 +153,34 @@ test("cancels model discovery without starting pi", async ({ onTestFinished }) =
   await expect.poll(f.disconnected).toBe(true);
   expect(await f.end("stop")).toMatchObject({ status: "interrupted" });
   expect(existsSync(f.agent)).toBe(false);
+});
+
+test("loads only explicit skills from node settings or the mounted Brain generation", async ({ onTestFinished }) => {
+  const f = await setup(onTestFinished);
+  const configured = path.join(f.dir, "configured"), mounted = path.join(f.dir, "mount");
+  mkdirSync(configured);
+  mkdirSync(path.join(mounted, ".versions", "example"), { recursive: true });
+  symlinkSync(path.join(".versions", "example"), path.join(mounted, "current"), "dir");
+  saveConfig(f.dir, { ...f.config, skillsDir: configured });
+  const original = process.env.ALTER_NODE_SKILLS_DIR;
+  onTestFinished(() => {
+    if (original === undefined) delete process.env.ALTER_NODE_SKILLS_DIR;
+    else process.env.ALTER_NODE_SKILLS_DIR = original;
+  });
+  async function launch(taskId: string, dir?: string) {
+    if (dir === undefined) delete process.env.ALTER_NODE_SKILLS_DIR;
+    else process.env.ALTER_NODE_SKILLS_DIR = dir;
+    f.tasks.start({ type: "task.start", taskId, harness: "pi", cwd: f.root, brief: "skills", permission: "restricted" });
+    expect(await f.end(taskId)).toMatchObject({ status: "completed" });
+    return f.trace().filter(row => row.type === "launch").at(-1)!.args as string[];
+  }
+  const configuredArgs = await launch("configured");
+  expect(configuredArgs.slice(configuredArgs.indexOf("--no-skills"), configuredArgs.indexOf("--no-skills") + 3))
+    .toEqual(["--no-skills", "--skill", configured]);
+  const mountedArgs = await launch("mounted", mounted);
+  expect(mountedArgs.slice(mountedArgs.indexOf("--skill"), mountedArgs.indexOf("--skill") + 2))
+    .toEqual(["--skill", path.join(mounted, "current")]);
+  const missing = await launch("missing", path.join(f.dir, "missing"));
+  expect(missing).toContain("--no-skills");
+  expect(missing).not.toContain("--skill");
 });

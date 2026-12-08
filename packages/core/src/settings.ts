@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { defaultWorkspaceRoot, isWorkspaceRoot, workspacePath } from "@alter/task-workspace";
-import { Document, parseDocument } from "yaml";
+import { Document, isSeq, parseDocument } from "yaml";
 
 import { insideDirectory } from "./attachments.ts";
 import { conversationDoc } from "./runtime.ts";
 import type { FeedbackSettings } from "./feedback-settings.ts";
+import { lockedSkill, validSkillName } from "./skills.ts";
 
 export const defaultCompactAtTokens = 400_000;
 export const isCompactAtTokens = (value: unknown): value is number =>
@@ -20,7 +21,8 @@ export const heartbeatFrequencies = { more: 0.5, default: 1, less: 2 } as const;
 export type HeartbeatSettings = { enabled: boolean; start: string; end: string };
 export type HeartbeatOverrides = { intervalHours: number | null; frequency: keyof typeof heartbeatFrequencies | null };
 export type HeartbeatConfig = HeartbeatSettings & HeartbeatOverrides;
-type Overrides = { approvalModel?: ApprovalMode; compactAtTokens?: number; workspaceRoot?: string; heartbeat?: Partial<HeartbeatConfig> };
+type Overrides = { approvalModel?: ApprovalMode; compactAtTokens?: number; workspaceRoot?: string; heartbeat?: Partial<HeartbeatConfig>;
+  skills?: { disabled: string[] } };
 type Recommendation = { baseHours: number; minHours: number; maxHours: number; intervalHours: number; adoptionRate: number; demand: string };
 export const configPaths = { systemPath: "config/system.yaml", userPath: "config/user.yaml" } as const;
 const userTemplate = `# 在下方取消注释以覆盖 Alter 的默认配置。可只填写需要修改的键。
@@ -33,6 +35,7 @@ const userTemplate = `# 在下方取消注释以覆盖 Alter 的默认配置。�
 # approvalModel: "on"   # 开启或关闭自动审批模型。
 # compactAtTokens: 400000 # 主会话触发上下文压缩的 token 阈值。
 # workspaceRoot: "/path/to/workspace" # 任务工作区的根目录。
+# skills: { disabled: [] } # 填写要停用的技能名称，alter 始终启用。
 `;
 
 const isClock = (value: unknown): value is string => typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
@@ -49,12 +52,19 @@ export class SettingsError extends Error {
 }
 function overrides(value: unknown, patch = false): Overrides {
   if (!isMapping(value) || (patch && !Object.keys(value).length) ||
-      Object.keys(value).some(key => !["approvalModel", "compactAtTokens", "workspaceRoot", "heartbeat"].includes(key))) {
+      Object.keys(value).some(key => !["approvalModel", "compactAtTokens", "workspaceRoot", "heartbeat", "skills"].includes(key))) {
     throw new SettingsError("Invalid settings keys");
   }
   if ("approvalModel" in value && !isApprovalMode(value.approvalModel)) throw new SettingsError("approvalModel must be on or off");
   if ("compactAtTokens" in value && !isCompactAtTokens(value.compactAtTokens)) throw new SettingsError("Invalid compactAtTokens");
   if ("workspaceRoot" in value && !isWorkspaceRoot(value.workspaceRoot)) throw new SettingsError("Invalid workspaceRoot");
+  if ("skills" in value) {
+    const skills = value.skills;
+    if (!isMapping(skills) || Object.keys(skills).length !== 1 || !Array.isArray(skills.disabled) ||
+        !skills.disabled.every(name => validSkillName(name) && name !== lockedSkill)) {
+      throw new SettingsError("Invalid skills.disabled (expected skill names other than alter)");
+    }
+  }
   if ("heartbeat" in value) {
     const h = value.heartbeat;
     if (!isMapping(h) || (patch && !Object.keys(h).length) ||
@@ -98,7 +108,7 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
     const heartbeat = { ...initialHeartbeat, ...h };
     if (heartbeat.start === heartbeat.end) throw new SettingsError("Invalid heartbeat window: start and end must differ");
     if (other.workspaceRoot && !allowsWorkspaceRoot(other.workspaceRoot)) throw new SettingsError("Workspace path is outside the instance workspace");
-    return { ...system, ...other, heartbeat };
+    return { ...system, ...other, heartbeat, skills: other.skills ?? { disabled: [] } };
   }
   let current = effective({});
   let document: Document = parseDocument(userTemplate);
@@ -130,7 +140,17 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
   function write(patch: Overrides) {
     const next = document.clone();
     for (const [key, value] of Object.entries(patch)) {
-      if (key !== "heartbeat") next.set(key, value);
+      if (key !== "heartbeat" && key !== "skills") next.set(key, value);
+    }
+    if (patch.skills) {
+      const path = ["skills", "disabled"];
+      const previous = next.getIn(path, true);
+      const disabled = next.createNode(patch.skills.disabled);
+      if (isSeq(previous)) {
+        disabled.commentBefore = previous.commentBefore;
+        disabled.comment = previous.comment;
+      }
+      next.setIn(path, disabled);
     }
     for (const [key, value] of Object.entries(patch.heartbeat ?? {})) {
       if (value === null) {
@@ -189,7 +209,12 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
     get heartbeat() { refresh(); return { ...current.heartbeat }; },
     get compactAtTokens() { refresh(); return current.compactAtTokens; },
     get workspaceRoot() { refresh(); return current.workspaceRoot; },
-    view() { refresh(); return { ...current, heartbeat: { ...current.heartbeat }, config: configPaths, configError }; },
+    get disabledSkills() { refresh(); return [...current.skills.disabled]; },
+    view() {
+      refresh();
+      const { skills: _, ...rest } = current;
+      return { ...rest, heartbeat: { ...current.heartbeat }, config: configPaths, configError };
+    },
     fileStamp: () => userPath ? stamp(userPath) : null,
     validateUserFile() { refresh(); return configError; },
     patch,

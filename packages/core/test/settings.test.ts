@@ -79,3 +79,20 @@ it("exports system values and never loads system.yaml as input", async () => {
   settings.writeSystem(recommendation);
   expect(await readFile(f.system, "utf8")).toBe(sample);
 });
+
+it("validates and hot reloads disabled skills while preserving YAML comments", async () => {
+  const f = await prepare();
+  const settings = f.open();
+  expect(await readFile(f.user, "utf8")).toContain("# skills: { disabled: [] }");
+  await writeFile(f.user, "# saved comment\nskills:\n  disabled: [lookup] # disabled comment\n");
+  expect(settings.disabledSkills).toEqual(["lookup"]);
+  settings.patch({ skills: { disabled: ["lookup", "report"] } });
+  expect(await readFile(f.user, "utf8")).toContain("# saved comment");
+  expect(await readFile(f.user, "utf8")).toContain("# disabled comment");
+  for (const disabled of [["alter"], ["../lookup"], ["lookup", 1], "lookup"]) {
+    expect(() => settings.patch({ skills: { disabled } })).toThrow(/Invalid skills.disabled/);
+  }
+  await writeFile(f.user, "skills: { disabled: [alter] }\n");
+  expect(settings.disabledSkills).toEqual(["lookup", "report"]);
+  expect(settings.validateUserFile()).toContain("Invalid skills.disabled");
+});

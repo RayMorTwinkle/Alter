@@ -50,7 +50,7 @@ Web 前端（`packages/web`）与服务端（`packages/server`）之间的接口
 - `POST /api/login` `{ password }` → `204`，设置 `HttpOnly; SameSite=Strict` 的会话 Cookie；失败 `401`
 - `POST /api/logout` → `204`
 - 飞书 OAuth 的 `GET /api/feishu/oauth/callback` 通过 10 分钟内单次有效的 state 验证跨站回调。其余受保护的 API 未登录返回 `401`
-- 写请求要求 `Content-Type: application/json`。附件上传使用 `application/octet-stream`，两种类型均挡掉跨站表单提交。
+- 有 JSON 请求体的写请求要求 `Content-Type: application/json`。附件上传使用 `application/octet-stream`。技能复制和删除可省略请求体，浏览器提供的 `Origin` 必须与实例来源一致。
 
 ## 附件
 
@@ -449,6 +449,45 @@ type CatalogItem = {
 ```
 
 Brain 内置插件、转接器和社区插件使用 `/api/plugins` 中的标识符，消息来源使用 `SourceView.id`，节点转接器使用节点摘要中的 `capabilityId`，节点浏览器使用 `browser-<nodeId>`。尚未建立连接的转接器和待首次批准的社区插件显示为 `pending`。计数对应已注册的项目。模板来源分别计入各自条目，停用来源宿主时其条目随之显示为 `off`。目录响应省略配置和密钥。
+
+## 技能
+
+这些接口使用实例的 Web 登录或网关会话，JSON 错误统一为 `{ error: string }`。技能名称使用小写字母、数字及分隔用的连字符。文件路径相对于技能根目录，可含多级子目录。通用实例的列表、文件读取和复制遵守 frontmatter 的 `admin_files` 限制。
+
+```ts
+type SkillSummary = {
+  name: string;
+  description: string;
+  source: "builtin" | "user";
+  overrides: boolean;
+  enabled: boolean;
+  locked: boolean;
+  files: string[];
+  updatedAt: number | null;
+  updatedBy: "user" | "alter" | null;
+  error?: string;
+};
+type SkillVersion = { id: string; at: number; by: "user" | "alter" };
+```
+
+`files` 列出 `SKILL.md` 以外的相对路径。`updatedAt` 和 `at` 使用 Unix 毫秒。内置技能和直接在磁盘上编辑的技能没有已知作者，`updatedBy` 为 `null`。`enabled` 反映停用名单，格式无效的技能会显示 `error` 并从主会话和节点导出中跳过。`alter` 为锁定技能。
+
+| 方法 | 路径 | 请求与响应 |
+| --- | --- | --- |
+| GET | `/api/skills` | `200 { dir: "skills", skills: SkillSummary[] }` |
+| GET | `/api/skills/:name` | `200 SkillSummary & { content: string }`，含完整 frontmatter |
+| GET | `/api/skills/:name/files/*path` | `200 { path, content }`，仅限不超过 256 KB 的 UTF-8 文本 |
+| PUT | `/api/skills/:name` | `{ content }`，创建或更新用户技能，返回 `200 SkillSummary` |
+| PUT | `/api/skills/:name/files/*path` | `{ content }`，创建或更新用户技能文件，返回 `200 { path, content }` |
+| DELETE | `/api/skills/:name/files/*path` | 删除用户技能附件，返回 `204` |
+| DELETE | `/api/skills/:name` | 删除用户技能，返回 `204`。存在同名内置技能时恢复显示内置 |
+| POST | `/api/skills/:name/copy` | 无请求体，复制内置技能及可见附件，返回 `200 SkillSummary` |
+| PATCH | `/api/skills/:name` | `{ enabled: boolean }`，更新 `config/user.yaml` 的 `skills.disabled`，返回 `200 SkillSummary` |
+| GET | `/api/skills/:name/history` | `200 { entries: SkillVersion[] }`，由新到旧，保留最近 20 份 |
+| GET | `/api/skills/:name/history/:id` | `200 SkillVersion & { content: string }`，读取该版本的完整 `SKILL.md` |
+| POST | `/api/skills/:name/restore` | `{ id }`，恢复整个用户技能目录并保留替换前的版本，返回 `200 SkillSummary` |
+
+写入 `SKILL.md` 时，frontmatter 的 `name` 必须与路由名称一致。无效请求体、名称或路径、删除 `SKILL.md`、修改锁定技能返回 `400`。查无技能、附件或版本返回 `404`。直接修改内置技能、重复复制或用户配置存在解析错误时返回 `409`。附件超过 256 KB 或读取到二进制内容时返回 `415`。没有 `SKILL.md` 的无效目录和历史版本以空字符串返回 `content`。删除用户技能后仍可按名称查看与恢复其历史。
 
 ## 模板消息来源（v1.16）
 

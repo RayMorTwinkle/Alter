@@ -438,3 +438,10 @@ export type GatewayUsage = { month: string; users: (ModelUsage & { id: string; u
 export type GatewayInvite = {
   code: string; createdBy: string; createdAt: number; expiresAt: number; usedBy: string | null; usedAt: number | null; revoked: boolean; uses: number; maxUses: number;
 };
+
+export type SkillSummary = {
+  name: string; description: string; source: "builtin" | "user"; overrides: boolean; enabled: boolean; locked: boolean;
+  files: string[]; updatedAt: number | null; updatedBy: "user" | "alter" | null; error?: string;
+};
+export type SkillDetail = SkillSummary & { content: string };
+export type SkillHistoryEntry = { id: string; at: number; by: "user" | "alter" };
