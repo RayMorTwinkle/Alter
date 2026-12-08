@@ -476,7 +476,7 @@ type ModelPoolProvider = {
 
 `values` 按字段 key 返回实际使用值。secret 只返回 `{"set":true}` 或 `{"set":false}`。App ID 等普通文本完整返回，未填且无默认值时为 `null`。PATCH 的 `null` 清除本地覆盖，回退到环境变量，再回退到字段默认值。保存的插件字段和开关逐值加密到数据目录的 `secrets.json`，与 32 字节的 `secret.key` 均为 0600。未知插件返回 404，未知字段、非法类型及空补丁返回 400。连接失败时配置仍保存，响应为 200，原因见 `status.detail`。
 
-`status.state` 为 `off | needs-config | connecting | ok | error`，可带 `detail` 和 `checks: { id, label, ok, detail? }[]`。缺少必填项时进入 needs-config。配置就绪后飞书报告凭证、WebSocket、机器人配对和用户授权，邮件分别验证 IMAP 登录与 SMTP，浏览器检查 ego-browser。飞书引导优先使用配置的回调地址，否则从当前 HTTP(S) 请求的访问地址推导；OAuth 授权和换取令牌使用同一地址。
+`status.state` 为 `off | needs-config | connecting | ok | error`，可带 `detail` 和 `checks: { id, label, ok, detail? }[]`。缺少必填项时进入 needs-config。配置就绪后飞书报告凭证、WebSocket、机器人配对和用户授权，邮件分别验证 IMAP 登录与 SMTP，浏览器根据节点后端检查 ego-browser，或分别检查 Playwright MCP、所选浏览器和扩展连接。飞书引导优先使用配置的回调地址，否则从当前 HTTP(S) 请求的访问地址推导；OAuth 授权和换取令牌使用同一地址。
 
 `plugins` SSE 事件携带与 GET 相同的完整数组，首次连接、重连或插件状态变化时发送。客户端整体替换。巡检保存后即时更新原有 `heartbeat` 视图和调度事件。时间使用服务配置的时区，格式为 `HH:MM`，支持跨午夜，起止必须不同；停用后 `nextAt` 为 null。审批模式支持 `on / off`，默认开启。
 
@@ -523,7 +523,7 @@ type CapabilityTool = {
 type CapabilityTools = { id: string; tools: CapabilityTool[] };
 ```
 
-`name` 使用 Brain 注册工具时的完整名称。节点浏览器条目的 `id` 带节点后缀，工具名称仍为 `browser_*`。`parameters` 保留完整的原始 JSON Schema。`effect` 是动作策略或工具声明中的效果，例如 `read`、`write`、`irreversible`。工具调用时仍按参数应用实际审批策略。`usedBy` 表示工具可面向主会话和任务，主会话按现有租用规则启用工具。
+`name` 使用 Brain 注册工具时的完整名称。节点浏览器条目的 `id` 带节点后缀，工具名称仍为 `browser_*`。同名工具在不同节点可以有不同参数和审批效果，应以对应节点条目为准。Brain 条目中的 `browser_setup` 仅供主会话使用。`parameters` 保留完整的原始 JSON Schema，Playwright 工具会附加路由用的 `node` 参数。`effect` 是动作策略或工具声明中的效果，例如 `read`、`write`、`irreversible`。工具调用时仍按参数应用实际审批策略。`usedBy` 表示工具可面向主会话和任务，主会话按现有租用规则启用工具。
 
 停用、未就绪和待批准的条目保留可取得的工具声明。节点仅上报工具名称时，响应使用空字符串作为 `description`，使用 `{}` 作为 `parameters`，并省略未知的 `effect`。消息来源和没有工具声明的条目返回 `tools: []`。当前状态和注册计数见 `/api/catalog`。
 
@@ -818,6 +818,63 @@ type AdapterView = Definition & {
 离线派单在 `/api/state`、SSE tasks 和 `task_status` 中显示为 `queued`。节点任务的 transcript 包含正文、思考、工具调用、工具结果及状态。报告沿用 Ledger 和主会话的报告唤醒；`interrupted` 表示中断。节点审批能力名为 `node:<harness>`。断线期间仍可处理审批，节点重连后收到已有决定。
 
 `runner.node` 保存配对记录 ID，`runner.harness` 保存实际选定的代理。新派发的节点任务在 `runner.reason` 写入选择理由。支持能力上报的在线电脑可在 `GET /api/nodes` 和 `nodes` SSE 事件的 `capabilities` 中标出，例如 `["browser"]`。节点成功探测 GitHub CLI 时，节点资料中的 `ghVersion` 记录最近上报的版本。
+
+### 节点浏览器
+
+| 方法 | 路径 | 响应 |
+| --- | --- | --- |
+| GET | `/api/nodes/:id/browser` | `BrowserDetection`，与 `browser_setup` 的 `detect` 相同 |
+| PUT | `/api/nodes/:id/browser` | 切换后端，可同时写入或清除扩展令牌。返回更新后的 `BrowserDetection` |
+| POST | `/api/nodes/:id/browser/install` | 无需请求体。安装节点本地固定版本的 Playwright MCP，返回更新后的 `BrowserDetection` |
+| POST | `/api/nodes/:id/browser/open-extension` | 在节点的所选浏览器打开 `extensionUrl`，返回 `BrowserDetection` 和用户提示 `message` |
+
+PUT 请求为 `{"backend":"ego"}` 或 `{"backend":"existing","browser":"brave"}`。`browser` 使用节点检测返回的浏览器 ID，最长 64 字符。可用 ID 包括 `chrome`、`msedge` 及各自的 `-beta`、`-dev`、`-canary`，以及 `brave`、`arc`、`vivaldi`、`opera`、`chromium`、`dia` 和用于兼容性测试的 `ego-lite`。选择 `existing` 时，节点若缺少固定版本的 Playwright MCP 会先自动安装。安装失败返回中文详情，之前的后端与令牌保持原值。POST 可用于预先安装或重试安装。
+
+打开扩展页可传 JSON `{"browser":"brave"}`，也可省略请求体来使用节点当前选择的浏览器。打开页面不会切换后端或安装 MCP。成功时可直接展示 `message`，例如「已在 Brave Browser 中打开扩展页，请点『添加至 Brave Browser』或商店显示的安装按钮」。节点未找到指定浏览器、该浏览器不支持扩展模式或启动失败时返回 502 和中文详情。
+
+PUT 可附带 `extensionToken`。非空字符串写入节点的私有配置，传 `null` 清除，省略时保留原值。令牌接受 1 到 4096 个可打印 ASCII 字符，空格除外。响应只返回 `extensionTokenSet`。提交令牌时，网页到 Brain、Brain 到节点的连接均需走 HTTPS 或本机回环。
+
+请求使用现有会话鉴权和同源规则。无效参数返回 400，节点浏览器功能停用或提交不符合同源或 HTTPS 要求时返回 403，节点不存在返回 404，离线、云节点、节点版本过旧或当前节点连接不支持写入令牌时返回 409，节点调用失败或超时分别返回 502、504。
+
+`recommended` 在检测到任一可选浏览器时为 `existing`，其余为 `ego`。Firefox 和 Safari 若被检测到，返回 `supported: false` 及 `reason`。列表只包含检测到的浏览器，受支持的条目排在前面，组内保留检测顺序。推荐值独立于当前 `backend`，未配置的节点继续使用 `ego`。
+
+以下是已选择 Chrome、尚未完成扩展连接的响应示例。
+
+```json
+{
+  "backend": "existing",
+  "browser": "chrome",
+  "extensionTokenSet": false,
+  "recommended": "existing",
+  "browsers": [
+    { "id": "chrome", "name": "Google Chrome", "path": "/Applications/Google Chrome.app", "supported": true },
+    { "id": "brave", "name": "Brave Browser", "path": "/Applications/Brave Browser.app", "supported": true },
+    { "id": "safari", "name": "Safari", "path": "/System/Applications/Safari.app", "supported": false, "reason": "Safari 使用 WebKit，无法连接 Chromium 版 Playwright Extension。" }
+  ],
+  "egoAvailable": true,
+  "playwrightInstalled": true,
+  "playwrightVersion": "0.0.86",
+  "checks": [
+    { "id": "playwright", "label": "@playwright/mcp 已安装", "ok": true },
+    { "id": "browser", "label": "浏览器已安装", "ok": true },
+    { "id": "extension", "label": "扩展已连接", "ok": false, "detail": "尚未确认扩展已连接。" }
+  ],
+  "extensionUrl": "https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm",
+  "nextSteps": ["在所选浏览器的当前用户配置中打开商店链接，安装 Playwright Extension。"]
+}
+```
+
+`browser_setup({ node, action, browser? })` 支持按节点 ID 或名称操作。`detect` 为只读，`install` 安装节点本地固定版本 MCP，`use_ego` 和 `use_existing` 写入节点配置。`open_extension` 打开所选浏览器的扩展页，和安装、切换操作一样按写入审批。`use_existing` 要求提供 `browser`，并与 PUT 一样自动补装 MCP。配置时先用 `detect` 让用户指认浏览器。检测到受支持的浏览器时优先推荐 `existing`。`detect` 不会弹出扩展确认窗口，连接状态以最近一次实际调用的结果为准。首次调用 Playwright 浏览器工具时，扩展可要求用户确认和选择标签页。完成连接后可再次 GET 刷新检查项。扩展令牌由用户通过 PUT 或在节点本地配置，不进入 `browser_setup` 的参数。
+
+前端可用 GET 填充当前后端和浏览器下拉框，按 `recommended` 提示用户，并让 `supported: true` 的条目作为可选渠道。切换后重新获取 `/api/catalog` 和 `/api/capabilities/tools`，以 `browser-<nodeId>` 查到该节点工具、参数和审批效果。MCP 进程就绪后会先注册工具，扩展连接检查可能仍为 `ok: false`。前端可用 POST 提供单独的 MCP 安装入口和打开扩展页入口。扩展由用户在浏览器商店确认安装。
+
+#### Chromium 兼容性与扩展安装
+
+节点在 macOS 扫描 `/Applications` 和 `~/Applications`，并在系统目录识别 Safari。`ego-lite` 对应 `ego lite.app`（bundle ID `com.citrolabs.ego.lite`）的 `Contents/MacOS/ego lite`。Windows 扫描 Program Files、用户安装目录，以及 Arc、Dia 的 WindowsApps 启动别名或可访问的 MSIX 目录。打开商店页时 macOS 使用 `open -a` 指定应用，Windows 启动对应的 exe。
+
+固定版 `@playwright/mcp@0.0.86` 将 `--executable-path` 传给扩展连接工厂。它通过本机 CDP relay 生成扩展的 `connect.html` URL，并用选定的 exe 打开。显式路径优先于 channel 自带的查找。非 Chrome／Edge 使用 `--browser chromium` 加显式路径。上游会把该参数解析为 `chrome-for-testing` channel，但有显式路径时会跳过该 channel 的可执行文件及默认用户目录查找。Alter 不传 `--user-data-dir`，浏览器使用自己的默认用户配置。实机能否连通仍取决于浏览器能否安装、启用该扩展，并提供它使用的 Chromium API。特别是 ego lite 的扩展兼容性尚未实机验证。[固定版扩展工厂](https://github.com/microsoft/playwright/blob/8124fc39233c4c349b9dbebd4abc4103738eae81/packages/playwright-core/src/tools/mcp/extensionContextFactory.ts) · [固定版 relay](https://github.com/microsoft/playwright/blob/8124fc39233c4c349b9dbebd4abc4103738eae81/packages/playwright-core/src/tools/mcp/cdpRelay.ts)
+
+Chrome 的 macOS External Extensions JSON 和 Windows 外部注册可登记商店扩展，用户仍需确认启用。由管理员配置的 `ExtensionInstallForcelist` 或 `ExtensionSettings` 的 `force_installed` 模式能静默安装。可用性取决于目标浏览器、商店来源和设备管理状态。Edge 对来自 Chrome Web Store 等外部商店的强制安装另有设备管理要求。Alter 的配置流程由用户在商店确认，也单独处理扩展连接授权。[Chrome 外部安装](https://developer.chrome.com/docs/extensions/how-to/distribute/install-extensions) · [Chrome 企业策略](https://support.google.com/chrome/a/answer/7517624) · [Edge 企业策略](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/extensioninstallforcelist)
 
 WebSocket 消息结构以 `packages/node-protocol/src/index.ts` 为准。任务开始消息只携带 brief 和执行参数，需要节点读取的背景须写入 brief；接续任务使用上次的原生会话 ID。
 

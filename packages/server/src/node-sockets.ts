@@ -3,7 +3,7 @@ import type { Server, IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { posix, win32 } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
-import { connectPath, isTranscriptItem, protocolVersion, validCliEffects, type HubMessage, type NodeMessage } from "@alter/node-protocol";
+import { browserToolName, connectPath, isExistingBrowser, isTranscriptItem, validBrowserToolName, protocolVersion, validCliEffects, type HubMessage, type NodeMessage } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
 
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -17,10 +17,29 @@ const validAdapterCliEffects = (value: unknown) => value === undefined || record
     Object.keys(rules).every(key => key === "effects" || key === "ghApi") && validCliEffects(rules.effects) &&
     (rules.ghApi === undefined || rules.ghApi === true));
 
+function validBrowser(value: unknown) {
+  if (!record(value) || !oneOf(value.backend, "ego", "existing") || !id(value.revision) || typeof value.available !== "boolean" ||
+      (value.backend === "existing" ? !isExistingBrowser(value.browser) : value.browser !== undefined && !isExistingBrowser(value.browser)) ||
+      !Array.isArray(value.checks) || value.checks.length > 8 || !value.checks.every(check => record(check) &&
+        id(check.id) && string(check.label) && typeof check.ok === "boolean" && (check.detail === undefined || string(check.detail))) ||
+      !Array.isArray(value.tools) || value.tools.length > 128 ||
+      (value.backend === "ego" || !value.available) && value.tools.length !== 0) return false;
+  const names = new Set<string>();
+  return value.tools.every(tool => {
+    if (!record(tool) || !string(tool.name) || !validBrowserToolName(tool.name) || !string(tool.description) ||
+        !record(tool.inputSchema) || tool.inputSchema.type !== "object" || !oneOf(tool.effect, "read", "write")) return false;
+    const name = browserToolName(tool.name);
+    if (names.has(name)) return false;
+    names.add(name);
+    return true;
+  });
+}
+
 function valid(m: unknown): m is NodeMessage {
   if (!record(m)) return false;
   if (m.type === "hello") return m.protocol === protocolVersion && id(m.nodeId) && id(m.name) && (m.adapters === undefined || validAdapters(m.adapters)) &&
-    validAdapterCliEffects(m.adapterCliEffects) && (m.ghVersion === undefined || id(m.ghVersion)) &&
+    (m.browser === undefined || validBrowser(m.browser)) &&
+    (m.browserTokenWrite === undefined || m.browserTokenWrite === true && m.browser !== undefined) && validAdapterCliEffects(m.adapterCliEffects) && (m.ghVersion === undefined || id(m.ghVersion)) &&
     (m.cloud === undefined || typeof m.cloud === "boolean") &&
     (m.capabilities === undefined || Array.isArray(m.capabilities) && m.capabilities.length <= 128 && m.capabilities.every(id)) &&
     oneOf(m.platform, "darwin", "linux", "win32") && string(m.nodeVersion) &&
@@ -47,6 +66,7 @@ function valid(m: unknown): m is NodeMessage {
     (m.status === undefined || integer(m.status)) && (m.error === undefined || string(m.error));
   if (m.type === "tool.result") return id(m.callId) && typeof m.ok === "boolean" && (m.content === undefined || string(m.content)) &&
     (m.isError === undefined || typeof m.isError === "boolean") && (m.error === undefined || string(m.error));
+  if (m.type === "browser.state") return validBrowser(m.browser);
   if (m.type === "browser.result") return id(m.callId) && (string(m.error)
     ? m.output === undefined && m.more === undefined
     : m.error === undefined && string(m.output) && (m.more === undefined || m.more === true && m.output.length > 0));

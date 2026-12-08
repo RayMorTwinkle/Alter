@@ -1,22 +1,32 @@
 /// <reference lib="es2024.promise" />
 import "../../task-workspace/test/fixtures/mock-home.ts";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { context } from "@alter/core";
+import { fileURLToPath } from "node:url";
+import { discoverMcp } from "@alter/adapters";
+import { context, type CapabilityTools, type CatalogItem, type PluginView } from "@alter/core";
 import { rootsAddCapability, sessionsReadCapability } from "@alter/node-protocol";
 import { expect, it, vi } from "vitest";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
-import { pair } from "../../node/src/config.ts";
+import type { BrowserRuntime } from "../../node/src/browser.ts";
+import { loadConfig, pair } from "../../node/src/config.ts";
 import { runNode } from "../../node/src/connection.ts";
 import type { EgoRunner } from "../../plugin-browser/src/ego.ts";
 import { fakeEgo, png } from "../../plugin-browser/test/fake.ts";
 import { installedPlugins } from "../src/plugins.ts";
 import { cleanup, setup } from "./web-fixture.ts";
 
+function macBrowser(id: string, name: string) {
+  const path = "/Applications/" + name + ".app";
+  return { id, name, path, supported: true as const, executable: path + "/Contents/MacOS/" + name };
+}
+
 const brainEgo = vi.hoisted(() => ({ run: vi.fn<EgoRunner>() }));
 vi.mock("@alter/plugin-browser", async original => {
   const browser = await original<typeof import("@alter/plugin-browser")>();
-  return { ...browser, browserInstance: (_runner: EgoRunner, routing: Parameters<typeof browser.browserInstance>[1]) =>
-    browser.browserInstance(brainEgo.run, routing) };
+  return { ...browser, browserInstance: (_runner: EgoRunner, routing: Parameters<typeof browser.browserInstance>[1], changed: Parameters<typeof browser.browserInstance>[2]) =>
+    browser.browserInstance(brainEgo.run, routing, changed) };
 });
 
 async function fixture(mode: string, localAvailable: boolean) {
@@ -49,18 +59,20 @@ async function fixture(mode: string, localAvailable: boolean) {
     const capability = web.app.capabilities.manifests.find(cap => cap.id === "browser")!;
     return web.app.capabilities.locations(capability, await web.app.nodes.all());
   };
-  async function connect(name: string, snapshot: string, install?: (fake: ReturnType<typeof fakeEgo>) => EgoRunner) {
+  async function connect(name: string, snapshot: string, install?: (fake: ReturnType<typeof fakeEgo>) => EgoRunner,
+    browser?: (dir: string) => Promise<Partial<BrowserRuntime>>) {
     const { id, token } = (await web.app.nodes.create(name))!;
     const fake = fakeEgo();
     fake.page.snapshot.mockResolvedValue(snapshot);
     const dir = join(web.dir, "node-" + name), egoRunner = install?.(fake) ?? fake.runner;
     pair(dir, web.base, token, name, [web.dir]);
-    const node = runNode(dir, [{ id: "codex", executable: "codex", available: true }], { egoRunner });
+    const browserRuntime = await browser?.(dir);
+    const node = runNode(dir, [{ id: "codex", executable: "codex", available: true }], { egoRunner, browserRuntime });
     cleanup.push(node.stop);
     await expect.poll(() => web.app.nodes.all()).toEqual(expect.arrayContaining([
       expect.objectContaining({ id, online: true, capabilities: expect.arrayContaining([sessionsReadCapability, rootsAddCapability, "browser"]) }),
     ]));
-    return { id, fake, stop: node.stop };
+    return { id, dir, fake, stop: node.stop };
   }
   return { ...web, brain, inputs, offered, message, connect, locations };
 }
@@ -172,3 +184,238 @@ it("reports a disconnect during a browser operation and cancels a timed-out RPC"
   expect(web.inputs.at(-1)).toContain("电脑连接已断开");
   expect(await web.locations()).toEqual({ server: false, nodes: [] });
 });
+
+it("installs and switches on the node, registers MCP tools and routes collisions with the selected effect", async () => {
+  const web = await fixture("node", false);
+  let installed = false;
+  const fakeInstall = vi.fn(async () => { installed = true; });
+  const fakeToken = "fixture-extension-secret";
+  const first = await web.connect("MCP", "MCP node ego viewport", undefined, async dir => {
+    await mkdir(join(dir, "tools", "playwright-mcp"), { recursive: true });
+    return {
+      detect: () => [macBrowser("chrome", "Google Chrome")],
+      entry: () => installed ? fileURLToPath(new URL("./fixtures/browser-mcp.mjs", import.meta.url)) : undefined,
+      install: fakeInstall,
+    };
+  });
+  const route = "/api/nodes/" + first.id + "/browser";
+  const put = (body: object) => fetch(web.base + route, { method: "PUT",
+    headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const detect = await web.read(route);
+  expect(detect.status).toBe(200);
+  expect(await detect.json()).toMatchObject({ backend: "ego", recommended: "existing", extensionTokenSet: false, egoAvailable: true,
+    playwrightInstalled: false, browsers: [{ id: "chrome", supported: true }], extensionUrl: expect.stringContaining("chromewebstore.google.com") });
+  expect((await put({ backend: "existing", browser: "/Applications/Brave Browser.app" })).status).toBe(400);
+  await web.message("browser_setup", { action: "detect", node: first.id });
+  expect(web.offered.at(-1)).toContain("browser_setup");
+  expect(web.inputs.at(-1)).toContain("playwrightInstalled");
+  await web.message("browser_setup", { action: "install", node: first.id }, false);
+  const pending = async () => (await web.state()).pending[0];
+  await expect.poll(pending).toMatchObject({ tool: "browser_setup" });
+  expect(fakeInstall).not.toHaveBeenCalled();
+  await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
+  await web.app.main.waitForIdle(context);
+  expect(fakeInstall).toHaveBeenCalledOnce();
+
+  expect((await put({ backend: "existing", browser: "chrome", extensionToken: 42 })).status).toBe(400);
+  const switched = await put({ backend: "existing", browser: "chrome", extensionToken: fakeToken });
+  expect(switched.status).toBe(200);
+  const report = await switched.text();
+  expect(report).not.toContain(fakeToken);
+  expect(JSON.parse(report)).toMatchObject({ backend: "existing", browser: "chrome", extensionTokenSet: true, playwrightInstalled: true,
+    checks: [{ id: "playwright", ok: true }, { id: "browser", ok: true }, { id: "extension", ok: false }] });
+  expect(web.app.capabilities.toolActions.has("browser_guide")).toBe(false);
+  const second = await web.connect("Ego", "Ego viewport", undefined, async () => ({ detect: () => [] }));
+  expect(await (await web.read("/api/nodes/" + second.id + "/browser")).json()).toMatchObject({ backend: "ego", recommended: "ego", extensionTokenSet: false });
+  expect(web.app.capabilities.toolActions.has("browser_guide")).toBe(true);
+
+  const catalog = await (await web.read("/api/catalog")).json() as CatalogItem[];
+  expect(catalog.find(item => item.id === "browser-" + first.id)?.registers).toMatchObject({ mainTools: 3, taskTools: 3 });
+  expect(catalog.find(item => item.id === "browser-" + second.id)?.registers).toMatchObject({ mainTools: 11, taskTools: 11 });
+  expect(catalog.find(item => item.id === "browser")?.registers).toMatchObject({ mainTools: 1, taskTools: 0 });
+  const list = await (await web.read("/api/capabilities/tools")).json() as CapabilityTools[];
+  expect(list.find(item => item.id === "browser-" + first.id)?.tools).toMatchObject([
+    { name: "browser_click", effect: "read", parameters: {
+      required: ["ref"], additionalProperties: false, properties: { ref: { type: "string" }, node: { type: "string" } },
+    } },
+    { name: "browser_tabs", effect: "read" }, { name: "browser_snapshot", effect: "write" },
+  ]);
+  const setupTools = list.find(item => item.id === "browser")?.tools;
+  expect(setupTools).toMatchObject([{ name: "browser_setup", usedBy: ["main"] }]);
+  expect(setupTools?.[0]?.parameters.properties).not.toHaveProperty("extensionToken");
+
+  await web.message("enable_tool", { capability: "browser" });
+  await web.message("browser_click", { node: "MCP", ref: "mcp-ref" });
+  expect(web.inputs.at(-1)).toContain("attached:mcp-ref");
+  expect(web.inputs.at(-1)).not.toContain(fakeToken);
+  expect(first.fake.page.click).not.toHaveBeenCalled();
+  expect(second.fake.page.click).not.toHaveBeenCalled();
+  const plugins = await (await web.read("/api/plugins")).json() as PluginView[];
+  expect(plugins.find(plugin => plugin.id === "browser")?.status.checks).toContainEqual(
+    expect.objectContaining({ id: first.id + ":extension", ok: true }),
+  );
+
+  await web.message("browser_click", { node: second.id, target: "@21" }, false);
+  await expect.poll(pending).toMatchObject({ tool: "browser_click" });
+  await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
+  await web.app.main.waitForIdle(context);
+  expect(second.fake.page.click).toHaveBeenCalledWith("@21");
+
+  await web.message("browser_tabs", { node: second.id });
+  expect(web.inputs.at(-1)).toContain("没有提供 browser_tabs");
+  await web.message("browser_tabs");
+  expect(web.inputs.at(-1)).toContain("attached:tabs");
+
+  await web.message("browser_snapshot", { node: first.id }, false);
+  await expect.poll(pending).toMatchObject({ tool: "browser_snapshot" });
+  const review = (await pending())!.id;
+  const oldSnapshots = first.fake.page.snapshot.mock.calls.length;
+  const ego = await put({ backend: "ego" });
+  expect(ego.status).toBe(200);
+  const egoResult = await ego.text();
+  expect(egoResult).not.toContain(fakeToken);
+  expect(JSON.parse(egoResult)).toMatchObject({ backend: "ego", extensionTokenSet: true });
+  await web.post("/api/permissions/" + review, { decision: "once" });
+  await web.app.main.waitForIdle(context);
+  expect(web.inputs.at(-1)).not.toContain("attached:snapshot");
+  expect(first.fake.page.snapshot).toHaveBeenCalledTimes(oldSnapshots);
+  expect(web.app.capabilities.toolActions.has("browser_tabs")).toBe(false);
+  expect(web.app.capabilities.toolActions.has("browser_guide")).toBe(true);
+  expect(loadConfig(first.dir).browser?.extensionToken).toBe(fakeToken);
+  const cleared = await put({ backend: "ego", extensionToken: null });
+  expect(cleared.status).toBe(200);
+  expect(await cleared.json()).toMatchObject({ backend: "ego", extensionTokenSet: false });
+  expect(loadConfig(first.dir).browser).not.toHaveProperty("extensionToken");
+  expect(web.inputs.join("")).not.toContain(fakeToken);
+}, 20_000);
+
+it("recommends installed supported browsers and shares automatic installation across HTTP and browser_setup", async () => {
+  const web = await fixture("node", false);
+  function runtime(failFirst = false) {
+    let installed = false;
+    const install = vi.fn(async () => { installed = true; });
+    if (failFirst) install.mockRejectedValueOnce(new Error("无法启动 npm，请检查节点的 Node.js 和 npm。"));
+    return { install, async options(dir: string): Promise<Partial<BrowserRuntime>> {
+      await mkdir(join(dir, "tools", "playwright-mcp"), { recursive: true });
+      return {
+        detect: () => [
+          { id: "firefox", name: "Firefox", path: "/Applications/Firefox.app", supported: false, reason: "Firefox 使用 Gecko。" },
+          macBrowser("msedge", "Microsoft Edge"), macBrowser("chrome", "Google Chrome"),
+        ],
+        entry: () => installed ? fileURLToPath(new URL("./fixtures/browser-mcp.mjs", import.meta.url)) : undefined,
+        install,
+      };
+    } };
+  }
+  const http = runtime(true);
+  const mac = await web.connect("Mac", "ego", undefined, http.options);
+  const route = "/api/nodes/" + mac.id + "/browser";
+  const put = (body: object) => fetch(web.base + route, { method: "PUT",
+    headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  expect(await (await web.read(route)).json()).toMatchObject({
+    backend: "ego", recommended: "existing", playwrightInstalled: false, browsers: [
+      { id: "msedge" }, { id: "chrome" }, { id: "firefox", supported: false, reason: expect.stringContaining("Gecko") },
+    ],
+  });
+  expect((await fetch(web.base + route + "/install", { method: "POST" })).status).toBe(401);
+  expect((await fetch(web.base + route + "/install", { method: "POST", headers: {
+    cookie: web.sessionCookie(), origin: "https://example.test",
+  } })).status).toBe(403);
+  expect((await web.post("/api/nodes/missing/browser/install")).status).toBe(404);
+  const failed = await put({ backend: "existing", browser: "msedge", extensionToken: "fixture-not-written" });
+  expect(failed.status).toBe(502);
+  const error = await failed.text();
+  expect(error).toContain("无法启动 npm");
+  expect(error).not.toContain("fixture-not-written");
+  expect(loadConfig(mac.dir).browser).toBeUndefined();
+
+  const auto = await put({ backend: "existing", browser: "msedge" });
+  expect(auto.status).toBe(200);
+  expect(await auto.json()).toMatchObject({ backend: "existing", browser: "msedge", playwrightInstalled: true });
+  expect(http.install).toHaveBeenCalledTimes(2);
+  expect((await put({ backend: "existing", browser: "msedge" })).status).toBe(200);
+  expect(http.install).toHaveBeenCalledTimes(2);
+
+  const standalone = runtime();
+  const spare = await web.connect("Spare", "ego", undefined, standalone.options);
+  const installed = await fetch(web.base + "/api/nodes/" + spare.id + "/browser/install", {
+    method: "POST", headers: { cookie: web.sessionCookie() },
+  });
+  expect(installed.status).toBe(200);
+  expect(await installed.json()).toMatchObject({ backend: "ego", recommended: "existing", playwrightInstalled: true });
+  expect(standalone.install).toHaveBeenCalledOnce();
+  expect(loadConfig(spare.dir).browser).toBeUndefined();
+
+  const agent = runtime();
+  const third = await web.connect("Agent", "ego", undefined, agent.options);
+  await web.message("browser_setup", { action: "use_existing", node: third.id, browser: "chrome" }, false);
+  const pending = async () => (await web.state()).pending[0];
+  await expect.poll(pending).toMatchObject({ tool: "browser_setup" });
+  expect(agent.install).not.toHaveBeenCalled();
+  await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
+  await web.app.main.waitForIdle(context);
+  expect(agent.install).toHaveBeenCalledOnce();
+  expect(loadConfig(third.dir).browser).toEqual({ backend: "existing", browser: "chrome" });
+}, 20_000);
+
+it("opens the selected browser's extension page and preserves roots management after switching to custom Chromium", async () => {
+  const web = await fixture("node", false);
+  const brave = macBrowser("brave", "Brave Browser");
+  const egoLite = macBrowser("ego-lite", "ego lite");
+  const open = vi.fn<BrowserRuntime["open"]>().mockResolvedValue(undefined);
+  const connect = vi.fn(discoverMcp);
+  let installed = false;
+  const install = vi.fn(async () => { installed = true; });
+  const mac = await web.connect("Custom", "ego", undefined, async dir => {
+    await mkdir(join(dir, "tools", "playwright-mcp"), { recursive: true });
+    return { detect: () => [brave, egoLite], open, connect, install,
+      entry: () => installed ? fileURLToPath(new URL("./fixtures/browser-mcp.mjs", import.meta.url)) : undefined };
+  });
+
+  const route = "/api/nodes/" + mac.id + "/browser";
+  const auth = { cookie: web.sessionCookie() };
+  const launch = await web.post(route + "/open-extension", { browser: "brave" });
+  expect(launch.status).toBe(200);
+  const detection = await launch.json();
+  expect(detection).toMatchObject({ backend: "ego", recommended: "existing", playwrightInstalled: false,
+    message: expect.stringContaining("已在 Brave Browser 中打开扩展页") });
+  expect(open).toHaveBeenCalledExactlyOnceWith(brave, detection.extensionUrl, expect.any(AbortSignal));
+  expect(install).not.toHaveBeenCalled();
+  expect(loadConfig(mac.dir).browser).toBeUndefined();
+  expect((await web.post(route + "/open-extension", { browser: brave.executable })).status).toBe(400);
+  expect((await fetch(web.base + route + "/open-extension", {
+    method: "POST", headers: { ...auth, origin: "https://example.test" },
+  })).status).toBe(403);
+  expect(open).toHaveBeenCalledOnce();
+
+  const switched = await fetch(web.base + route, { method: "PUT", headers: { ...auth, "Content-Type": "application/json" },
+    body: JSON.stringify({ backend: "existing", browser: "brave" }) });
+  expect(switched.status).toBe(200);
+  expect(await switched.json()).toMatchObject({ backend: "existing", browser: "brave", playwrightInstalled: true });
+  expect(connect.mock.calls[0]?.[0]).toMatchObject({
+    args: expect.arrayContaining(["--extension", "--browser", "chromium", "--executable-path", brave.executable]),
+  });
+  expect(connect.mock.calls[0]?.[0]).not.toMatchObject({ args: expect.arrayContaining(["--user-data-dir"]) });
+  expect(web.app.capabilities.toolActions.has("browser_tabs")).toBe(true);
+
+  const project = await mkdtemp(join(tmpdir(), "alter-browser-root-"));
+  cleanup.push(() => rm(project, { recursive: true, force: true }));
+  const root = await realpath(project);
+  await web.app.nodes.addRoot(mac.id, root);
+  expect((await web.app.nodes.all()).find(node => node.id === mac.id)).toMatchObject({
+    capabilities: expect.arrayContaining([rootsAddCapability, "browser"]), roots: expect.arrayContaining([root]),
+  });
+
+  expect((await fetch(web.base + route + "/open-extension", { method: "POST", headers: auth })).status).toBe(200);
+  expect(open).toHaveBeenLastCalledWith(brave, detection.extensionUrl, expect.any(AbortSignal));
+  await web.message("browser_setup", { node: mac.id, action: "open_extension", browser: "ego-lite" }, false);
+  const pending = async () => (await web.state()).pending[0];
+  await expect.poll(pending).toMatchObject({ tool: "browser_setup" });
+  expect(open).toHaveBeenCalledTimes(2);
+  await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
+  await web.app.main.waitForIdle(context);
+  expect(open).toHaveBeenLastCalledWith(egoLite, detection.extensionUrl, expect.any(AbortSignal));
+  expect(open).toHaveBeenCalledTimes(3);
+  expect(web.inputs.at(-1)).toContain("已在 ego lite 中打开扩展页");
+  expect(loadConfig(mac.dir)).toMatchObject({ browser: { backend: "existing", browser: "brave" }, roots: expect.arrayContaining([root]) });
+}, 20_000);

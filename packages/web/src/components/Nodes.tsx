@@ -8,6 +8,7 @@ import { PairingCode } from "./Account.tsx";
 import { AdapterList, nodeAdapterDisplay } from "./Adapters.tsx";
 import { Sheet } from "./Sheets.tsx";
 import { LocalPage } from "./LocalNode.tsx";
+import { NodeBrowser } from "./NodeBrowser.tsx";
 import { desktop } from "../desktop.ts";
 import { Empty, ItemIcon, Lead, Section, SettingRow } from "./Ui.tsx";
 
@@ -141,6 +142,7 @@ function NodeDetails({ node, presets, onRemoved, onRefresh, onOpenTasks, local }
         </ul>
       </Section>
     )}
+    {node.online && !node.cloud && <NodeBrowser node={node} />}
     {(node.online || (node.adapters && node.adapters.length > 0)) && <NodeAdapters node={node} presets={presets} onMutated={onRefresh} />}
     <Section title={t.dangerZone}>
       <ul className="list">

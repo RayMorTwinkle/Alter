@@ -1,19 +1,21 @@
+import { browserIdPattern, browserTimeoutMs, browserToolName, parseBrowserManagement, type BrowserToolReport } from "@alter/node-protocol";
 import { Readable } from "node:stream";
-import { context, conversationDoc, defineTool, reply, schema, ToolLocations, type AlterApp, type AlterPlugin, type AttachmentStore, type ToolRegistration } from "@alter/core";
+import { context, conversationDoc, defineTool, reply, schema, toolArgumentError, ToolLocations, type AlterApp, type AlterPlugin, type AttachmentStore, type ToolRegistration } from "@alter/core";
 import { actions, checkedView, clip, createSpace, describePage, finishSpace, probeEgo, readGuide, runEgo, screenshotView, view, type EgoRunner, type View } from "./ego.ts";
 
 export type { EgoRunner } from "./ego.ts";
 
 const { int, obj, oneOf, opt, str } = schema;
 const target = str({ pattern: "^(@[0-9]+|text=[\\s\\S]+)$", description: "A viewport snapshot ref (@21) or text=..." });
-const nodeParam = opt(str({ minLength: 1, description: "Browser computer name or ID. Omit to select automatically." }));
+const nodeSchema = str({ minLength: 1, description: "Browser computer name or ID. Omit to select automatically." });
+const nodeParam = opt(nodeSchema);
 type SpaceState = { id: number | null; selected?: string };
 type BrowserSpaces = SpaceState & { nodes?: Record<string, SpaceState> };
 const Space = conversationDoc<BrowserSpaces>("browser-space", () => ({ id: null }));
 const server = "server";
-export type BrowserRouting = { mode: "auto" | "local" | "node"; nodes: Pick<AlterApp["nodes"], "selectBrowser" | "callBrowser" | "all"> };
+export type BrowserRouting = { mode: "auto" | "local" | "node"; nodes: Pick<AlterApp["nodes"], "selectBrowser" | "callBrowser" | "all" | "browserState" | "subscribeBrowser" | "selectBrowserSetup" | "manageBrowser"> };
 type Execute = ToolRegistration["execute"];
-type Api = Pick<Parameters<Execute>[1], "conversationId" | "taskId" | "commit">;
+type Api = Parameters<Execute>[1];
 type Ctx = Parameters<Execute>[2];
 type Tx = Parameters<NonNullable<AlterPlugin["selectLocation"]>>[0];
 const spaceName = (conversationId: Api["conversationId"], location: string) =>
@@ -21,13 +23,22 @@ const spaceName = (conversationId: Api["conversationId"], location: string) =>
 const atLocation = (space: BrowserSpaces | undefined, location: string) =>
   location === server ? space : space?.nodes?.[location];
 
+type BrowserPlugin = AlterPlugin & {
+  forInventory(ego: boolean, reports: BrowserToolReport[]): AlterPlugin;
+};
+
+export function existingToolParameters(tool: BrowserToolReport) {
+  const { properties, ...schema } = tool.inputSchema;
+  return { ...schema, type: "object" as const, properties: { ...properties as Record<string, unknown>, node: nodeSchema } };
+}
+
 function escape(text: string) {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
 export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, routing }: {
   runner?: EgoRunner; snapshotLimit?: number; routing?: BrowserRouting;
-} = {}): AlterPlugin {
+} = {}): BrowserPlugin {
   if (!Number.isSafeInteger(snapshotLimit) || snapshotLimit < 0) throw new Error("Invalid snapshotLimit");
   const opened = new Map<string, { id: number; location: string; conversationId: Api["conversationId"] }>();
   const pending = new Map<string, Promise<unknown>>();
@@ -42,28 +53,40 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
     return probe.result;
   }
 
-  async function selectLocation(tx: Tx, args: unknown) {
+  async function selectLocation(tx: Tx, args: unknown, tool: string) {
     const value = (args as { node?: unknown } | null)?.node;
     const node = typeof value === "string" ? value : undefined;
     if (routing && routing.mode !== "local") {
-      const selected = await routing.nodes.selectBrowser(tx, node);
+      if (tool === "browser_setup") {
+        if (node === undefined) throw new Error("请指定要配置的电脑");
+        if (!parseBrowserManagement(args)) throw new Error("use_existing 必须提供浏览器 ID。open_extension 可指定浏览器 ID，或使用节点当前选择。");
+        return (await routing.nodes.selectBrowserSetup(tx, node)).id;
+      }
+      const selected = await routing.nodes.selectBrowser(tx, node, tool, egoTools.has(tool));
       if (selected) return selected.id;
     } else if (node !== undefined) {
       throw new Error("浏览器已配置为仅使用 Brain 本机，无法指定电脑");
     }
-    if (await serverAvailable()) return server;
+    if (egoTools.has(tool) && await serverAvailable()) return server;
     throw new Error("没有在线的电脑提供浏览器" + (routing?.mode === "local" ? "。Brain 本机没有可用的 ego-browser" : ""));
   }
 
-  async function locationFor(api: Api, ctx: Ctx, node?: string) {
-    if (!routing && node === undefined) return server;
+  async function locationFor(api: Api, ctx: Ctx, tool: string, args: unknown) {
+    if (!routing && (args as { node?: unknown } | null)?.node === undefined) return { location: server };
     return api.commit(async tx => {
       const locations = await tx.doc(ToolLocations, api.conversationId);
       const pinned = locations.byTask[api.taskId];
-      if (!pinned) return selectLocation(tx, { node });
-      if (pinned !== server) await routing!.nodes.selectBrowser(tx, pinned);
-      return pinned;
+      if (!pinned) return { location: await selectLocation(tx, args, tool) };
+      if (pinned !== server && tool !== "browser_setup") await routing!.nodes.selectBrowser(tx, pinned, tool, egoTools.has(tool));
+      return { location: pinned, revision: locations.revisions?.[api.taskId], pinned: true };
     }, ctx);
+  }
+
+  function currentTool(location: string, name: string) {
+    const state = location === server ? undefined : routing?.nodes.browserState(location);
+    const mcp = state?.backend === "existing" ? state.tools.find(t => browserToolName(t.name) === name) : undefined;
+    const ego = state?.backend !== "existing" ? egoTools.get(name) : undefined;
+    return { state, mcp, ego };
   }
 
   function runnerAt(location: string): EgoRunner {
@@ -96,7 +119,7 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
     try {
       return await serial(String(api.conversationId), async () => {
         const action = build?.();
-        const location = await locationFor(api, ctx, node);
+        const location = node ?? server;
         const name = spaceName(api.conversationId, location);
         const activeRunner = runnerAt(location);
         const save = (id: number | null, selected = "p1") => api.commit(async tx => {
@@ -155,7 +178,7 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
     }
   }
 
-  return {
+  const base: AlterPlugin = {
     capability: { id: "browser", summary: "浏览器 browser", runsOn: routing?.mode === "local" ? "server" : routing?.mode === "node" ? "node" : "both", mainLeasable: true, actions: [
       { name: "open", effect: "read" }, { name: "snapshot", effect: "read" }, { name: "scroll", effect: "read" },
       { name: "click", effect: "write" }, { name: "fill", effect: "write" },
@@ -164,9 +187,19 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
       { name: "run", effect: "write" }, { name: "guide", effect: "read" },
     ] },
     serverAvailable,
-    ...(routing && { selectLocation }),
+    ...(routing && { selectLocation, locationPolicy(location: string, name: string, args: unknown) {
+      if (name === "browser_setup") return { effect: (args as { action?: string })?.action === "detect" ? "read" : "write" };
+      const { mcp, ego, state } = currentTool(location, name);
+      // Keep the old offline-node error during execution for legacy ego calls.
+      const parameters = mcp ? existingToolParameters(mcp) : ego?.tool.parameters;
+      if (!parameters) throw new Error("电脑上的浏览器工具已变更，请重新选择工具。");
+      const error = toolArgumentError(parameters, args);
+      if (error) throw new Error("Invalid arguments for " + name + ": " + error);
+      return { effect: mcp?.effect ?? ego!.effect, revision: mcp ? state?.revision : undefined };
+    } }),
     async describe({ tool, arguments: args }, state) {
       const location = state.location ?? server;
+      if (tool === "browser_setup" || currentTool(location, tool).mcp) return;
       const name = spaceName(state.conversationId, location);
       return serial(String(state.conversationId), async () => {
         const space = atLocation(await state.snapshot(Space), location);
@@ -202,7 +235,7 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
       defineTool({ name: "browser_guide", description: "Read the installed ego-browser API guide before using browser_run.",
         parameters: obj({ node: nodeParam }), replay: "safe", execute: async ({ node }, api, ctx) => {
           try {
-            const location = await locationFor(api, ctx, node);
+            const location = node ?? server;
             return reply(await readGuide(runnerAt(location), ctx.abortSignal));
           }
           catch (error) { return reply(String(error), true); }
@@ -244,6 +277,79 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
       };
     },
   };
+
+  const egoTools = new Map(base.tools.map((tool, i) => [tool.name, { tool, effect: base.capability.actions[i]!.effect }]));
+  const setup = defineTool({
+    name: "browser_setup",
+    description: "配置指定电脑的浏览器后端。先用只读的 detect 列出已安装的浏览器，让用户指认要用哪一个。" +
+      "优先推荐 existing，通过 Playwright 连接用户现有的受支持 Chromium 浏览器。use_existing 接受 detect 返回的浏览器 ID，并在缺少 MCP 时自动安装。" +
+      "open_extension 在指定浏览器或节点当前选定的浏览器中打开扩展商店页，由用户点击安装。" +
+      "仅当没有受支持的浏览器或用户明确要求时才用 use_ego。install 可单独安装 Playwright MCP。",
+    parameters: obj({ node: str({ minLength: 1 }), action: oneOf(["detect", "use_ego", "use_existing", "install", "open_extension"]),
+      browser: opt(str({ pattern: browserIdPattern.source, maxLength: 64, description: "Browser ID returned by detect." })) }),
+    async execute(args, api, ctx) {
+      const request = parseBrowserManagement(args);
+      if (!request) return reply("use_existing 必须提供浏览器 ID。open_extension 可指定浏览器 ID，或使用节点当前选择。", true);
+      try {
+        const { location } = await locationFor(api, ctx, "browser_setup", args);
+        return reply(JSON.stringify(await routing!.nodes.manageBrowser(location, request, ctx.abortSignal)));
+      } catch (error) { return reply(error instanceof Error ? error.message : String(error), true); }
+    },
+  });
+
+  async function execute(name: string, args: Record<string, unknown>, api: Api, ctx: Ctx) {
+    try {
+      const { location, revision, pinned } = await locationFor(api, ctx, name, args);
+      const { state, mcp, ego } = currentTool(location, name);
+      if (pinned && revision !== (mcp ? state?.revision : undefined)) throw new Error("电脑上的浏览器后端已变更，请重新调用工具。");
+      if (ego) return ego.tool.execute({ ...args, node: location }, api, ctx);
+      if (!mcp || !state || !routing) throw new Error("电脑上的浏览器工具已变更，请重新选择工具。");
+      const { node: _, ...input } = args;
+      const output = await routing.nodes.callBrowser(location, { command: "mcp", name: mcp.name, revision: state.revision,
+        args: input, effect: mcp.effect }, browserTimeoutMs, ctx.abortSignal);
+      const result = JSON.parse(output) as { isError: boolean; output: ({ type: "text"; text: string } |
+        { type: "image"; mimeType: string; data: string })[] };
+      const text = result.output.flatMap(item => item.type === "text" ? [item.text] : []).join("\n");
+      const response = external(text, "", result.isError);
+      return { ...response, output: [...response.output, ...result.output.filter(item => item.type === "image")] };
+    } catch (error) { return external(String(error), "", true); }
+  }
+
+  function forInventory(ego: boolean, reports: BrowserToolReport[]): AlterPlugin {
+    const variants = new Map<string, { description: string; parameters: object; effect: typeof base.capability.actions[number]["effect"] }[]>();
+    const add = (name: string, entry: NonNullable<ReturnType<typeof variants.get>>[number]) => {
+      const list = variants.get(name) ?? [];
+      if (!list.some(item => JSON.stringify(item) === JSON.stringify(entry))) list.push(entry);
+      variants.set(name, list);
+    };
+    if (ego) for (const [name, { tool, effect }] of egoTools) add(name, { description: tool.description, parameters: tool.parameters, effect });
+    for (const tool of reports) add(browserToolName(tool.name), {
+      description: tool.description, parameters: existingToolParameters(tool), effect: tool.effect,
+    });
+    const actions: AlterPlugin["capability"]["actions"] = [];
+    const tools: ToolRegistration[] = [];
+    for (const [name, list] of variants) {
+      const first = list[0]!;
+      const parameters = list.length === 1 ? first.parameters : {
+        type: "object", anyOf: list.map(item => item.parameters),
+      };
+      const description = list.length === 1 ? first.description
+        : [...new Set(list.map(item => item.description))].join("\n") + "\nSpecify node to choose the browser backend.";
+      const effect = list.some(item => item.effect === "write") ? "write" : first.effect;
+      actions.push({ name: name.slice("browser_".length), effect });
+      tools.push(defineTool({ name, description, parameters,
+        ...(list.length === 1 && egoTools.get(name)?.tool.parameters === parameters && { replay: egoTools.get(name)?.tool.replay }),
+        execute: (args, api, ctx) => execute(name, args as Record<string, unknown>, api, ctx),
+      }));
+    }
+    if (routing && routing.mode !== "local") {
+      actions.push({ name: "setup", effect: "write", mainOnly: true,
+        effectFor: args => (args as { action?: string })?.action === "detect" ? "read" : "write" });
+      tools.push(setup);
+    }
+    return { ...base, capability: { ...base.capability, actions }, tools };
+  }
+  return { ...(routing ? forInventory(true, []) : base), forInventory };
 }
 
 export { browserDescription, browserInstance } from "./settings.ts";

@@ -175,6 +175,9 @@ importers:
       '@alter/core':
         specifier: workspace:*
         version: link:../core
+      '@alter/node-protocol':
+        specifier: workspace:*
+        version: link:../node-protocol
 
   packages/plugin-calendar:
     dependencies:

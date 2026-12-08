@@ -1380,3 +1380,9 @@ button.list-row:hover { background: var(--fill); }
   .mesh-controls { bottom: 16px; right: 16px; }
 }
 .session-head > .btn { flex: none; white-space: nowrap; }
+.browser-choice.current { box-shadow: inset 2px 0 0 var(--ink); }
+.browser-checks .list-row > svg { flex: none; font-size: 18px; }
+.check-ok { color: var(--ink); }
+.check-wait { color: var(--faint); }
+.check-bad { color: var(--accent); }
+a.btn { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; }

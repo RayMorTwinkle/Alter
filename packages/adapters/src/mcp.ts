@@ -14,9 +14,9 @@ function objectSchema(schema: unknown): Record<string, unknown> {
   return { ...value, type: "object", properties: value.properties ?? {} };
 }
 
-export async function discoverMcp(config: McpConfig, expand: Expand, signal: AbortSignal, disconnected: (reason: string) => void): Promise<Connection> {
+export async function discoverMcp(config: McpConfig, expand: Expand, signal: AbortSignal, disconnected: (reason: string) => void, stdioOptions?: { cwd?: string }): Promise<Connection> {
   if (config.transport === "stdio") {
-    const transport = new StdioClientTransport({ command: config.command, args: await Promise.all((config.args ?? []).map(expand)), env: await expandMap(config.env, expand), stderr: "ignore" });
+    const transport = new StdioClientTransport({ command: config.command, args: await Promise.all((config.args ?? []).map(expand)), env: await expandMap(config.env, expand), cwd: stdioOptions?.cwd, stderr: "ignore" });
     return discover(transport, signal, disconnected, config.readOnly);
   }
   const url = new URL(await expand(config.url));

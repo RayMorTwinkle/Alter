@@ -135,7 +135,9 @@ export async function openAlter(
 
   const tools = () => [...demo.tools.filter(tool => capabilities.activeDemos.some(cap => tool.name.startsWith(cap.id + "_"))), ...plugins.flatMap(plugin => plugin.tools)];
   let offeredReports: { generation: TaskId; reports: Awaited<ReturnType<typeof queuedReports>> } | undefined;
-  const extension = defineExtension({ name: demo.extension.name, tools: tools(), hooks: [hook(GenerationTask, {
+  const forMainOnly = (tool: ToolRegistration) => capabilities.toolActions.get(tool.name)?.mainOnly === true;
+  const mainPluginTools = defineExtension({ name: "alter.main-plugin-tools", tools: tools().filter(forMainOnly) });
+  const extension = defineExtension({ name: demo.extension.name, tools: tools().filter(tool => !forMainOnly(tool)), hooks: [hook(GenerationTask, {
     async beforeRequest({ messages }, api, ctx) {
       if (api.conversationId === main.id) {
         const prepared = await main.commit(async tx => {
@@ -218,7 +220,7 @@ export async function openAlter(
   async function updateOffered(tx: Tx, id: ConversationId, lastUsed: Record<string, number>) {
     const offered = tools().filter(tool => {
       const { capability, action } = capabilities.toolActions.get(tool.name)!;
-      return capability === "memory" || (leasing && activeLease(lastUsed, capability, action));
+      return forMainOnly(tool) || capability === "memory" || (leasing && activeLease(lastUsed, capability, action));
     });
     await configure(tx, id, { modelTools: [...controls, ...offered] });
   }
@@ -338,14 +340,14 @@ export async function openAlter(
   const installTools = (ext: typeof extension) => registry.install({
     ...ext, ...(ext.tools && { tools: ext.tools.map(tool => interruptibleMainTool(withStrictToolArguments(tool))) }),
   });
-  for (const extension of [...taskExtensions, WatchTools, controlPlane]) installTools(extension);
+  for (const extension of [...taskExtensions, WatchTools, controlPlane, mainPluginTools]) installTools(extension);
   const harness = await Harness.open(storage, {
     models: typeof models === "function" ? meteredModels : meteredModels(),
     registry, now: options.now, setTimer: options.setTimer, settings: () => ({ toolExecution: "sequential", retry: { enabled: false },
       compaction: compactionSettings(currentModels(), [mainModel, taskModel], settings.compactAtTokens) }),
   }, context);
   const main: Conversation = await harness.root(context, { agent: {
-    extensions: [controlPlane, extension, broker], modelTools: controls,
+    extensions: [controlPlane, extension, broker, mainPluginTools], modelTools: [...controls, ...mainPluginTools.tools ?? []],
   } });
   mainInterruptions.set(main, interruption.prepare);
   notificationClocks.set(main, now);
@@ -353,7 +355,7 @@ export async function openAlter(
   // root's agent options only apply on creation. Upgrade M0's model refs before resume,
   // preserving persisted leases and conversational history.
   await main.commit(async tx => {
-    await configure(tx, main.id, { extensions: [controlPlane, extension, broker], model: mainModel, thinkingLevel: thinking.main, instructions: mainInstructions });
+    await configure(tx, main.id, { extensions: [controlPlane, extension, broker, mainPluginTools], model: mainModel, thinkingLevel: thinking.main, instructions: mainInstructions });
     await restoreLeases(tx, id => options.deferredLeases === true || !!options.deferredLeases?.includes(id));
     await tx.doc(ProviderDoc, main.id);
     const lastWake = await restoreActivity(tx, now());
@@ -470,7 +472,8 @@ export async function openAlter(
     plugins = next;
     if (rebindEvents) sources = eventSources(plugins);
     Object.assign(capabilities, updated);
-    installTools({ ...extension, tools: tools() });
+    installTools({ ...extension, tools: tools().filter(tool => !forMainOnly(tool)) });
+    installTools({ ...mainPluginTools, tools: tools().filter(forMainOnly) });
     await main.commit(tx => restoreLeases(tx, cap => cap !== id || preserveLease), context);
     if (rebindEvents) stopSchedules = await schedules.start();
   }
@@ -482,7 +485,7 @@ export async function openAlter(
     return work;
   }
   const borrowSource = async (plugin: string, name: string, args: JsonObject, signal: AbortSignal) => {
-    const tool = tools().find(t => t.name === name);
+    const tool = tools().find(t => t.name === name && !forMainOnly(t));
     if (!tool) throw new Error("Source borrow requires an enabled capability");
     return borrowForSource(main, harness, [extension, broker], plugin, tool, args, signal, now());
   };

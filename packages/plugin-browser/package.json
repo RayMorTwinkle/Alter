@@ -10,7 +10,8 @@
     "live": "node scripts/live.ts"
   },
   "dependencies": {
-    "@alter/core": "workspace:*"
+    "@alter/core": "workspace:*",
+    "@alter/node-protocol": "workspace:*"
   },
   "exports": {
     ".": "./src/index.ts",

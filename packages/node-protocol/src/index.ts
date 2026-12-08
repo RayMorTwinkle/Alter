@@ -1,6 +1,9 @@
 // Wire contract between the Alter hub (a user's instance) and a node on that user's computer.
 // Spec and rationale: docs/architecture/node-protocol.md, ADR-0026.
 
+import type { BrowserRequest, BrowserState } from "./browser.ts";
+export * from "./browser.ts";
+
 import type { CliEffectRules } from "./cli-effects.ts";
 export { cliEffectFor, validCliEffects, type CliEffectRules, type CliEffects } from "./cli-effects.ts";
 
@@ -76,6 +79,8 @@ export type ToolResult = { type: "tool.result"; callId: string; ok: boolean; con
 export const browserTimeoutMs = 1_890_000;
 export const browserOutputLimit = 10 * 1024 * 1024;
 export type BrowserOperation =
+  | { command: "manage"; request: BrowserRequest }
+  | { command: "mcp"; name: string; args: Record<string, unknown>; revision: string; effect: "read" | "write" }
   | { command: "nodejs" | "skill"; script: string }
   | { command: "screenshot"; name: string; id: number; label: string; limit: number };
 export type BrowserCall = { type: "browser.call"; callId: string; timeoutMs: number; operation: BrowserOperation };
@@ -83,6 +88,8 @@ export type BrowserResult = { type: "browser.result"; callId: string } &
   ({ output: string; more?: true } | { error: string });
 
 export type Hello = {
+  browser?: BrowserState;
+  browserTokenWrite?: true;
   adapters?: NodeAdapterReport[];
   adapterCliEffects?: Record<string, CliEffectRules>;
   capabilities?: string[];
@@ -130,11 +137,11 @@ export type SessionsReadChunk = { type: "sessions.read.chunk"; requestId: string
 export type RootsAddResult = { type: "roots.add.result"; requestId: string } &
   ({ roots: string[]; error?: never } | { roots?: never; error: string });
 
-export type NodeMessage = { type: "adapters.state"; adapters: NodeAdapterReport[]; adapterCliEffects?: Hello["adapterCliEffects"] } | AdapterManagementResult | ToolResult | BrowserResult | Hello | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk | RootsAddResult;
+export type NodeMessage = { type: "browser.state"; browser: BrowserState } | { type: "adapters.state"; adapters: NodeAdapterReport[]; adapterCliEffects?: Hello["adapterCliEffects"] } | AdapterManagementResult | ToolResult | BrowserResult | Hello | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk | RootsAddResult;
 
 // ---- hub → node ----------------------------------------------------------
 
-export type Welcome = { type: "welcome"; adapterRpc?: boolean; protocol: number; userId: string; ackSeq: Record<string, number> };
+export type Welcome = { type: "welcome"; adapterRpc?: boolean; browserRpc?: boolean; protocol: number; userId: string; ackSeq: Record<string, number> };
 
 export type TaskStart = {
   type: "task.start"; taskId: string; harness: HarnessId; brief: string; permission: Permission;

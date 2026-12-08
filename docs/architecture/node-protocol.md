@@ -21,7 +21,7 @@
 配置目录在 macOS 为 `~/Library/Application Support/alter-node/`，Windows 为 `%APPDATA%\alter-node\`，Linux 为 `~/.config/alter-node/`。`config.json` 保存节点令牌和稳定的本机 UUID，用作 `hello.nodeId`。网关返回的 `nodeId` 标识 Brain 的节点记录。网页会话令牌单独写入同目录的 `session`，POSIX 权限为 `0600`。
 
 1. `alter-node run` 打开 `wss://<域名>/api/node/connect`，请求头 `Authorization: Bearer <token>`。网关按 `userId` 转发（含 WebSocket upgrade），hub 校验 secret，失败回 `rejected` 并关闭。
-2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务以及可选的 `capabilities`、`adapters`、`adapterCliEffects` 和 `ghVersion`），hub 回 `welcome`（含各任务已确认的 `ackSeq`）。设置 `ALTER_NODE_CLOUD=1` 的节点上报 `cloud: true`，仅使用 `/work` 作为任务根目录，也不探测浏览器。
+2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务以及可选的 `capabilities`、`browser`、`adapters`、`adapterCliEffects` 和 `ghVersion`），hub 回 `welcome`（含各任务已确认的 `ackSeq`）。设置 `ALTER_NODE_CLOUD=1` 的节点上报 `cloud: true`，仅使用 `/work` 作为任务根目录，也不探测浏览器。
 3. hub 每 20 秒发送 `ping`，节点回 `pong`。60 秒无消息视为离线。节点断线后指数退避重连（1 秒起，上限 60 秒）。
 
 macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测和子进程使用。Windows 和 Linux 沿用启动环境的 PATH。
@@ -135,14 +135,14 @@ alter-node adapter remove git
 
 ## 节点浏览器（#214，协议 1 扩展）
 
-节点通过 `ego-browser nodejs` 验证能列出任务空间，成功时在 `hello.capabilities` 上报 `browser`。旧节点可省略能力字段，仍然能接代理任务。Brain 按当前连接计算可用位置，断开后立即移除对应位置。
+节点通过 `ego-browser nodejs` 验证能列出任务空间，成功时在 `hello.capabilities` 上报 `browser`。旧节点可省略能力字段，仍然能接代理任务。支持配置的节点还在 `hello.browser` 上报后端、检查结果和可调用的工具。Brain 通过 `welcome.browserRpc` 确认支持配置，节点随后可用 `browser.state` 更新清单。扩展令牌保存在节点。支持通过安全连接写入令牌的节点在 `hello.browserTokenWrite` 上报 `true`。写入使用 `browser.call` 的管理请求 `configure`，响应只包含令牌是否已设置。管理请求 `open_extension` 在本机检测到的目标浏览器中打开固定的扩展商店链接，返回检测结果和提示。Brain 按当前连接计算可用位置，断开后立即移除对应位置。
 
 | 方向 | 消息 | 语义 |
 |---|---|---|
-| hub → 节点 | `browser.call {callId, timeoutMs, operation}` | 用本机 ego 执行。操作为 `{command: "nodejs" 或 "skill", script}`，截图使用 `{command: "screenshot", name, id, label, limit}`，由节点生成并清理临时 PNG。 |
+| hub → 节点 | `browser.call {callId, timeoutMs, operation}` | 用本机 ego 执行。操作为 `{command: "nodejs" 或 "skill", script}`，截图使用 `{command: "screenshot", name, id, label, limit}`，由节点生成并清理临时 PNG。扩展模式发送 `{command:"mcp",name,args,revision,effect}`，由节点核对工具清单和效果。配置请求使用 `{command:"manage",request}`。 |
 | 节点 → hub | `browser.result {callId, output, more?}` 或 `{callId, error}` | 输出可分帧。中间帧的 `more` 为 true，末帧省略。快照和脚本结果按原有规则处理，截图返回包含 Base64 PNG 的 JSON。节点截图上限为 6 MiB。 |
 | hub → 节点 | `browser.cancel {callId}` | Brain 超时或调用被取消时中止。节点也在收到取消、连接断开或本地超时时结束 ego 子进程。 |
 
-浏览器 RPC 只接受原认证连接的响应，不进入任务出站日志，也不排队或重放。连接断开或被替换时，Brain 结束等待并返回中文错误。浏览器工具保留原有效果分级，Brain 在审批前固定本次调用的位置，节点收到放行的调用后直接执行。审批模型如需页面上下文，只读取同一位置的识别信息。
+浏览器 RPC 只接受原认证连接的响应，不进入任务出站日志，也不排队或重放。连接断开或被替换时，Brain 结束等待并返回中文错误。Brain 在审批前固定位置。ego 工具使用原有效果分级，Playwright 工具将 `readOnlyHint: true` 映射为 read，其余映射为 write。节点核对后端和工具版本后执行。审批模型如需页面上下文，只读取同一位置的识别信息。
 
 浏览器工具接受可选的 `node`（名称或 ID）。默认 `ALTER_BROWSER=auto`，优先选择近期最常用的在线浏览器节点，没有时尝试 Brain 本机。指定电脑时返回该电脑的状态或结果。`local` 只走 Brain，`node` 只走节点，`off` 禁用。每个会话在各位置单独保存 ego 空间，审批和执行均使用同一位置的空间。
