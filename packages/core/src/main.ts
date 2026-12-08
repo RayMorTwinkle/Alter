@@ -38,7 +38,7 @@ import { addNotification, claim, isClaimed, digestSource, staySilentTool, delive
 import { reportGuidance } from "./task-lifecycle.ts";
 import { createProactiveBudget } from "./usage.ts";
 import { openDebugTraces, type DebugTraces } from "./debug-traces.ts";
-import { gatewayCapabilities, auxiliaryModels, tagRequest, withUsage } from "./models.ts";
+import { gatewayCapabilities, gatewayPools, auxiliaryModels, tagRequest, withUsage } from "./models.ts";
 import { createTriage } from "./triage.ts";
 import { consolidationThreshold, startConsolidation } from "./memory-consolidation.ts";
 import { memoryPrompt } from "./memory-prompt.ts";
@@ -147,7 +147,8 @@ export async function openAlter(
         if (!prepared) return waitForMainAbort(ctx);
         const { wake, reports, inputs } = prepared;
         offeredReports = reports.length ? { generation: api.taskId, reports } : undefined;
-        return tagRequest([...recentImages(inputs), ...reports.map(r => r.message)], { conversation: "main", conversationId: String(api.conversationId), ...wake });
+        return tagRequest([...recentImages(inputs), ...reports.map(r => r.message)], { conversation: "main", conversationId: String(api.conversationId),
+          defaultThinking: thinking.main ?? "off", ...wake });
       }
       const [identity, live] = await Promise.all([
         api.snapshot(TaskIdentity, api.conversationId, ctx), api.snapshot(LiveDoc, api.conversationId, ctx),
@@ -156,6 +157,7 @@ export async function openAlter(
       const entry = first === undefined ? undefined : await api.entry(first, ctx);
       return tagRequest(messages, { conversation: "task", conversationId: String(api.conversationId), taskId: identity?.taskId, wakeId: identity?.wakeId,
         entryId: entry?.id, entryKind: entry?.kind,
+        ...(identity?.usesDefaultThinking && { defaultThinking: thinking.task ?? "high" }),
         ...(identity?.scheduled && { role: "schedule" }),
         ...(identity?.watchWakeId && { role: "watch", watchWakeId: identity.watchWakeId }) });
     },
@@ -497,6 +499,7 @@ export async function openAlter(
   }
   const app = { attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, skills, syncSettings, traces, debugSchedule, nodes,
     get modelCapabilities() { return gatewayCapabilities.get(currentModels()); },
+    get modelPool() { return gatewayPools.get(currentModels()); },
     feedback, replacePlugin, finishPluginRegistration, borrowSource, demo, memory, scheduler, schedules, watches, capabilities, now, timeZone, events: host, reports,
     heartbeat: { ...heartbeat,
       async run() { await syncSettings(); return heartbeat.run(); },

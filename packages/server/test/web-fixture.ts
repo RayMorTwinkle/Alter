@@ -26,7 +26,7 @@ export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) 
   const dist = join(dir, "dist");
   const config = gatewayConfig({ ALTER_LLM_BASE_URL: gateway.baseUrl, ALTER_LLM_API_KEY: "offline-key",
     ALTER_MAIN_MODEL: "offline/main", ALTER_TASK_MODEL: "offline/task", ALTER_DATA_DIR: dir });
-  const { models, mainModel, taskModel } = await createGatewayModels(config);
+  const { models, mainModel, taskModel } = await createGatewayModels(config, { fetch: async () => new Response(null, { status: 503 }) });
   async function open() {
     const calendar = withCalendar ? createCalendarPlugin({ dataDir: dir, timeZone: "Asia/Shanghai" }) : undefined;
     const plugins = calendar ? [calendar] : [];

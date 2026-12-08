@@ -1,7 +1,7 @@
 import type { GatewayAdminUser, GatewayInvite, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage } from "./types.ts";
 import type { Node, NodeAdapterSummary, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery } from "./types.ts";
 import type { Action } from "./store.ts";
-import type { CatalogItem, HistoryKind, HistoryPage, SkillDetail, SkillHistoryEntry, SkillSummary } from "./types.ts";
+import type { CatalogItem, ModelPool, ModelProvider, HistoryKind, HistoryPage, SkillDetail, SkillHistoryEntry, SkillSummary } from "./types.ts";
 import type { AdapterCreate, AdapterPatch, AdapterPreset, AdapterPresetCreate, AdapterView, Agenda, AlwaysAllowedCapabilities, ApprovalDecision, ApprovalStats, ExtPluginView, FeedbackAnswer, FeedbackQuestion, FeedbackStats, FeedbackView, FeishuGuide, FeishuPairing, Funnel, HeartbeatView, ModelCapabilities, ModelOverrides, MemoryChange, MemoryPatch, MemoryView, PluginPatch, PluginView, ServiceFlag, ServiceState, Settings, SettingsPatch, Snapshot, SourceCreate, SourceCreateResult, SourcePatch, SourcePreview, SourcePreviewResult, SourceTemplate, SourceView, Stats, StatsRange, TranscriptItem, UsageRow, SessionsOverview, SessionTranscript } from "./types.ts";
 
 export class Unauthorized extends Error {}
@@ -138,6 +138,21 @@ export const api = {
   models: () => request<ModelCapabilities[]>("/api/models"),
   updateModel: (id: string, overrides: ModelOverrides) =>
     request<ModelCapabilities>("/api/models/" + encodeURIComponent(id), { method: "PUT", body: overrides }),
+  modelPool: () => request<ModelPool>("/api/model-pool"),
+  addProvider: (input: { name: string; baseUrl: string; apiKey: string }) => request<ModelProvider>("/api/model-pool/providers", { body: input }),
+  updateProvider: (id: string, input: { name?: string; baseUrl?: string; apiKey?: string }) =>
+    request<ModelProvider>("/api/model-pool/providers/" + encodeURIComponent(id), { method: "PATCH", body: input }),
+  deleteProvider: (id: string) => request<void>("/api/model-pool/providers/" + encodeURIComponent(id), { method: "DELETE" }),
+  refreshProvider: (id: string) => request<ModelProvider>("/api/model-pool/providers/" + encodeURIComponent(id) + "/refresh", { body: {} }),
+  addPoolModel: (provider: string, id: string) =>
+    request<ModelProvider>("/api/model-pool/providers/" + encodeURIComponent(provider) + "/models", { body: { id } }),
+  updatePoolModel: (provider: string, id: string, input: { enabled?: boolean; overrides?: ModelOverrides }) =>
+    request<ModelProvider>("/api/model-pool/providers/" + encodeURIComponent(provider) + "/models/" + encodeURIComponent(id), { method: "PATCH", body: input }),
+  deletePoolModel: (provider: string, id: string) =>
+    request<ModelProvider>("/api/model-pool/providers/" + encodeURIComponent(provider) + "/models/" + encodeURIComponent(id), { method: "DELETE" }),
+  testProvider: (provider: string, model?: string) =>
+    request<{ ok: true }>("/api/model-pool/providers/" + encodeURIComponent(provider) + "/test", { body: model ? { model } : {} }),
+  saveChains: (chains: ModelPool["chains"]) => request<ModelPool["chains"]>("/api/model-pool/chains", { method: "PUT", body: chains }),
   settings: () => request<Settings>("/api/settings"),
   skills: () => request<{ dir: string; skills: SkillSummary[] }>("/api/skills"),
   skill: (name: string) => request<SkillDetail>(`/api/skills/${encodeURIComponent(name)}`),
