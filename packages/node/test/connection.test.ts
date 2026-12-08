@@ -7,7 +7,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import { afterEach, expect, test, vi } from "vitest";
-import type { ApprovalRequest, HarnessId, Hello, HubMessage, NodeMessage, TaskEnd, TaskStart } from "@alter/node-protocol";
+import { rootsAddCapability, type ApprovalRequest, type HarnessId, type Hello, type HubMessage, type NodeMessage, type TaskEnd, type TaskStart } from "@alter/node-protocol";
 import type { EgoRunner } from "@alter/plugin-browser/ego";
 import { runNode } from "../src/connection.ts";
 import { configDir, directory, loadConfig, loadRunConfig, pair, saveConfig, unpair } from "../src/config.ts";
@@ -62,7 +62,7 @@ test("hello, ping, roots and unavailable harness", async () => {
   const f = await setup();
   expect(f.connections).toEqual([{ path: "/api/node/connect", auth: "Bearer user.fake-secret" }]);
   expect(f.hello).toMatchObject({ protocol: 1, nodeId: f.config.nodeId, roots: f.config.roots, tasks: [] });
-  expect(f.hello.capabilities).toEqual(["sessions.read"]);
+  expect(f.hello.capabilities).toEqual(["sessions.read", rootsAddCapability]);
   expect(JSON.stringify(f.hello)).not.toContain("executable");
   f.send({ type: "ping", at: 123 }); await until(() => f.messages.find(m => m.type === "pong" && m.at === 123));
   f.start("escape", "run", "codex", { cwd: f.base });
@@ -71,6 +71,28 @@ test("hello, ping, roots and unavailable harness", async () => {
   f.start("missing", "run", "opencode");
   expect((await f.end("missing")).report.summary).toContain("不可用");
   expect(existsSync(path.join(f.root, "trace.jsonl"))).toBe(false);
+});
+
+test("adds a verified root to the running node and retains it on reconnect", async () => {
+  const f = await setup();
+  const project = path.join(f.base, "其他專案");
+  mkdirSync(project);
+  async function add(requestId: string, cwd: string) {
+    f.send({ type: "roots.add", requestId, cwd });
+    return until(() => f.messages.find(m => m.type === "roots.add.result" && m.requestId === requestId));
+  }
+  expect(await add("relative", ".")).toMatchObject({ error: "需要有效的绝对目录路径" });
+  expect(await add("missing", path.join(f.base, "missing"))).toMatchObject({ error: "会话工作目录不存在或无法访问" });
+  expect(loadConfig(f.dir).roots).toEqual(f.config.roots);
+  const roots = [...f.config.roots, directory(project)];
+  expect(await add("append", project)).toEqual({ type: "roots.add.result", requestId: "append", roots });
+  expect(await add("repeat", project)).toMatchObject({ roots });
+  expect(loadConfig(f.dir)).toEqual({ ...f.config, roots });
+  f.start("now-allowed", "run", "codex", { cwd: project });
+  expect(await f.end("now-allowed")).toMatchObject({ status: "completed" });
+  f.reconnect({});
+  const hello = await until(() => f.messages.filter(m => m.type === "hello")[1]);
+  expect(hello.roots).toEqual(roots);
 });
 
 test.each([true, false])("reports and mentions gh only when detected (%s)", async available => {
@@ -120,7 +142,7 @@ test("bootstraps cloud config once and sends cloud hello without probing a brows
 test("advertises ego on hello and executes a browser call on the node", async () => {
   const ego = vi.fn<EgoRunner>().mockResolvedValueOnce("ALTER_EGO_READY true\n").mockResolvedValueOnce("guide from this node");
   const f = await setup(undefined, 30, undefined, undefined, ego);
-  expect(f.hello.capabilities).toEqual(["sessions.read", "browser"]);
+  expect(f.hello.capabilities).toEqual(["sessions.read", rootsAddCapability, "browser"]);
   f.send({ type: "browser.call", callId: "guide", timeoutMs: 1000, operation: { command: "skill", script: "" } });
   expect(await until(() => f.messages.find(msg => msg.type === "browser.result"))).toEqual({
     type: "browser.result", callId: "guide", output: "guide from this node",

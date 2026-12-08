@@ -40,6 +40,8 @@ function valid(m: unknown): m is NodeMessage {
     (m.inRoots === undefined || typeof m.inRoots === "boolean") &&
     Array.isArray(m.items) && m.items.every(isTranscriptItem);
   if (m.type === "sessions.read.chunk") return id(m.requestId) && validHarness.check(m.harness) && string(m.data);
+  if (m.type === "roots.add.result") return id(m.requestId) && (string(m.error)
+    ? m.roots === undefined : m.error === undefined && Array.isArray(m.roots) && m.roots.length > 0 && m.roots.every(absolute));
   if (m.type === "adapters.state") return validAdapters(m.adapters) && validAdapterCliEffects(m.adapterCliEffects);
   if (m.type === "adapters.manage.result") return id(m.requestId) && typeof m.ok === "boolean" &&
     (m.status === undefined || integer(m.status)) && (m.error === undefined || string(m.error));

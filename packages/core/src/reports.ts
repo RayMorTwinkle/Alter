@@ -7,7 +7,9 @@ import { dataLine, reportDigests } from "./notifications.ts";
 import { context, ROOT_CONVERSATION_ID as root, type Conversation, type Cursor, type Harness, type Tx } from "./runtime.ts";
 import { Schedules, type createScheduler } from "./scheduler.ts";
 import { Reports } from "./report-state.ts";
+import { nativeSessionManagement, SessionManagement } from "./session-management.ts";
 import { Ledger, Tasks } from "./state.ts";
+import { nativeSessionForTask } from "./task-messages.ts";
 import { submitWake } from "./timeline.ts";
 import type { ProactiveBudget } from "./usage.ts";
 import { Wakes } from "./wake.ts";
@@ -50,9 +52,15 @@ export function registerReports(scheduler: ReturnType<typeof createScheduler>, m
     }
     const ledger = (await tx.doc(Ledger, root)).entries;
     const tasks = (await tx.doc(Tasks, root)).byId;
+    const { overrides } = await tx.doc(SessionManagement, root);
+    const managed = nativeSessionManagement(overrides, tasks);
     const wakes = (await tx.doc(Wakes, root)).byId;
-    const completed = new Map(ledger.slice(state.ledgerCursor)
-      .filter(r => tasks[r.taskId]?.status === "completed" && tasks[r.taskId]!.heartbeatReview === undefined).map(r => [r.taskId, r]));
+    const completed = new Map(ledger.slice(state.ledgerCursor).flatMap(r => {
+      const task = tasks[r.taskId];
+      if (task?.status !== "completed" || task.heartbeatReview !== undefined) return [];
+      const native = nativeSessionForTask(task);
+      return !native || managed(native) ? [[r.taskId, r] as const] : [];
+    }));
     const results = [...completed.values()];
     if (results.length < 2) return;
     const digests = await reportDigests(tx, state.digestCursor);

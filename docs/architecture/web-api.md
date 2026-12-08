@@ -829,6 +829,25 @@ WebSocket 消息结构以 `packages/node-protocol/src/index.ts` 为准。任务�
 
 主会话用 `node_sessions` 查到的 `sessionId` 可作为 `dispatch_task` 的 `runner.session`。任务记录保留此次指定的会话，后续 `continue_from` 使用任务结束时返回的 `nativeSessionId`。
 
+### 任务页会话接管
+
+以下接口沿用网页会话鉴权。原生会话按配对节点 ID、代理类型和原生会话 ID 标识。服务端持久化用户选定的接管状态。默认接管 Alter 主会话、定时安排等由 Alter 派出的任务所在的会话。用户从任务页直接续聊的其他原生会话默认未接管。
+
+| 方法与路径 | 请求与响应 |
+|---|---|
+| `GET /api/sessions` | `200 { computers }`，每个 `computers[].harnesses[].sessions[]` 都有 `managed: boolean`。可以加 `?refresh=1` 重新向在线节点查询。 |
+| `POST /api/sessions/:key/managed` | JSON 请求体为 `{ "managed": true }` 或 `{ "managed": false }`。成功返回 200 和保存后的 `{ managed }`。 |
+| `POST /api/sessions/:key/messages` | JSON 请求体为 `{ "text": "接着聊" }`。成功返回 `202 { taskId }`。 |
+| `GET /api/sessions/:key/transcript` | `200 { items, running, taskId? }`。可传 `since`（Unix 毫秒，严格大于该时间），原生会话记录从节点读取。 |
+
+`:key` 直接使用列表中的 `session.key`。例如，接管会话 ID 为 `abc` 的 Codex 会话可发送 `POST /api/sessions/native:node-id:codex:YWJj/managed`，请求体为 `{"managed":true}`，成功响应为 `{"managed":true}`。纯 Alter 任务使用 `task:<taskId>`，始终为已接管。取消接管纯 Alter 任务返回 409。
+
+开启接管时，节点核实原生会话及其工作目录。若目录超出 roots，节点把真实目录追加到自身配置并立即生效。状态从未接管变为已接管时，Alter 收到一条系统消息，附可取得的最近对话节选。主会话会了解进度，再询问用户需要做什么。重复开启不会再次发接管事件。取消接管保留历史和已授权的目录。已知会话可在节点离线时取消接管，正在运行的任务照常结束，从取消确认起结算结果不再写入报告、唤醒主会话或产生完成通知。
+
+切换接管时，无效请求体返回 400，无效 key、未知任务或未知节点返回 404，节点离线时开启接管返回 409。目录超出 roots 且节点版本没有远程追加能力时返回 409，请更新节点或在电脑设置中添加目录。云端节点的 roots 固定为 `/work`。节点核查或写入失败返回 502，节点响应超时返回 504。错误正文为 `{ error: string }`。
+
+前端用 `managed` 判断是否归入 Alter 任务分组，用存在的 `sessionId` 识别可切换接管的原生会话。已接管的原生会话可能还没有 `taskId`。未接管会话发送消息后会收到执行回执，继续按原 `session.key` 轮询 transcript 获取回覆和运行状态。发送消息仍需会话目录位于 roots 内。切换成功后按响应更新开关并刷新概览，显示最新的 `inRoots`。节点设置页可用 `GET /api/nodes` 获取更新后的 roots。
+
 ## 用户节点转接器（#172）
 
 管理员与普通用户均可管理自己配对的节点。API 通过网页会话鉴权。公网使用 HTTPS，创建、预设安装和补丁中的密钥只在请求期间经过 Brain，持久化由节点负责。宿主 `/api/adapters` 系列在普通用户实例返回 403。节点接口不启动宿主适配器。

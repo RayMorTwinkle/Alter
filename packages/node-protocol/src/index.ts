@@ -6,6 +6,7 @@ export { cliEffectFor, validCliEffects, type CliEffectRules, type CliEffects } f
 
 export const protocolVersion = 1;
 export const sessionsReadCapability = "sessions.read";
+export const rootsAddCapability = "roots.add";
 export const sessionTranscriptMaxBytes = 64 * 1024 * 1024;
 
 /** Path the node opens a WebSocket to, relative to the gateway origin. */
@@ -126,8 +127,10 @@ export type SessionsResult = { type: "sessions.result"; requestId: string; harne
 export type SessionsReadResult = { type: "sessions.read.result"; requestId: string; harness: HarnessId; items: TranscriptItem[];
   cwd?: string; inRoots?: boolean; error?: string };
 export type SessionsReadChunk = { type: "sessions.read.chunk"; requestId: string; harness: HarnessId; data: string };
+export type RootsAddResult = { type: "roots.add.result"; requestId: string } &
+  ({ roots: string[]; error?: never } | { roots?: never; error: string });
 
-export type NodeMessage = { type: "adapters.state"; adapters: NodeAdapterReport[]; adapterCliEffects?: Hello["adapterCliEffects"] } | AdapterManagementResult | ToolResult | BrowserResult | Hello | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk;
+export type NodeMessage = { type: "adapters.state"; adapters: NodeAdapterReport[]; adapterCliEffects?: Hello["adapterCliEffects"] } | AdapterManagementResult | ToolResult | BrowserResult | Hello | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk | RootsAddResult;
 
 // ---- hub → node ----------------------------------------------------------
 
@@ -154,9 +157,11 @@ export type Rejected = { type: "rejected"; reason: string };
 export type SessionsList = { type: "sessions.list"; requestId: string; harness: HarnessId; cwd?: string; limit?: number };
 /** Oldest first. since is an exclusive Unix-millisecond cursor; limit selects the newest matches. */
 export type SessionsRead = { type: "sessions.read"; requestId: string; harness: HarnessId; sessionId: string; since?: number; limit?: number };
+/** Approve one existing directory without replacing any other configured roots. */
+export type RootsAdd = { type: "roots.add"; requestId: string; cwd: string };
 
 export type ToolCall = { type: "tool.call"; callId: string; adapterId: string; toolName: string; args: unknown; expectedEffect?: Effect };
-export type HubMessage = ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | (AdapterManagement & { type: "adapters.manage"; requestId: string }) | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | Ping | Rejected | SessionsList | SessionsRead;
+export type HubMessage = ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | (AdapterManagement & { type: "adapters.manage"; requestId: string }) | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | Ping | Rejected | SessionsList | SessionsRead | RootsAdd;
 
 /** Node tokens are `<userId>.<secret>`; the gateway routes by userId, the instance verifies the secret. */
 export function parseNodeToken(token: string): { userId: string; secret: string } | undefined {

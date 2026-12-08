@@ -353,6 +353,11 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
         throw new HttpError(400, "since must be a Unix-millisecond timestamp");
       }
       return json(res, 200, await sessionsApi.transcript(path.split("/")[3]!, since));
+    } else if (method === "POST" && /^\/api\/sessions\/[^/]+\/managed$/.test(path)) {
+      const input = await body(req);
+      const { managed } = input;
+      if (typeof managed !== "boolean" || Object.keys(input).length !== 1) throw new HttpError(400, "请求体须为 { managed: 布尔值 }");
+      return json(res, 200, await sessionsApi.setManaged(path.split("/")[3]!, managed));
     } else if (method === "POST" && /^\/api\/(sessions|tasks)\/[^/]+\/messages$/.test(path)) {
       const { text } = await body(req);
       if (typeof text !== "string" || !text.trim()) throw new HttpError(400, "Expected non-empty text");

@@ -2,6 +2,7 @@
 import "../../task-workspace/test/fixtures/mock-home.ts";
 import { join } from "node:path";
 import { context } from "@alter/core";
+import { rootsAddCapability, sessionsReadCapability } from "@alter/node-protocol";
 import { expect, it, vi } from "vitest";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import { pair } from "../../node/src/config.ts";
@@ -57,7 +58,7 @@ async function fixture(mode: string, localAvailable: boolean) {
     const node = runNode(dir, [{ id: "codex", executable: "codex", available: true }], { egoRunner });
     cleanup.push(node.stop);
     await expect.poll(() => web.app.nodes.all()).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id, online: true, capabilities: ["sessions.read", "browser"] }),
+      expect.objectContaining({ id, online: true, capabilities: expect.arrayContaining([sessionsReadCapability, rootsAddCapability, "browser"]) }),
     ]));
     return { id, fake, stop: node.stop };
   }

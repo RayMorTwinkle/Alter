@@ -101,6 +101,7 @@ export const api = {
   sessions: (refresh = false) => request<SessionsOverview>(`/api/sessions${refresh ? "?refresh=1" : ""}`),
   sessionTranscript: (key: string, since?: number) =>
     request<SessionTranscript>(`/api/sessions/${encodeURIComponent(key)}/transcript${since ? `?since=${since}` : ""}`),
+  setSessionManaged: (key: string, managed: boolean) => request<{ managed: boolean }>(`/api/sessions/${encodeURIComponent(key)}/managed`, { body: { managed } }),
   sendToSession: (key: string, text: string) => request<{ taskId: string }>(`/api/sessions/${encodeURIComponent(key)}/messages`, { body: { text } }),
   sendToTask: (taskId: string, text: string) => request<{ taskId: string }>(`/api/tasks/${encodeURIComponent(taskId)}/messages`, { body: { text } }),
   usage: () => request<UsageRow[]>("/api/usage"),

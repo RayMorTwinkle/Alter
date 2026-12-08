@@ -1379,3 +1379,4 @@ button.list-row:hover { background: var(--fill); }
   .mesh-inspector { top: auto; bottom: 0; left: 0; right: 0; width: auto; max-height: 55%; border-radius: 16px 16px 0 0; }
   .mesh-controls { bottom: 16px; right: 16px; }
 }
+.session-head > .btn { flex: none; white-space: nowrap; }

@@ -63,7 +63,8 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 用户在代理自己的界面（opencode TUI、dsh 网页、Claude Code、Codex）里已有的对话，Alter 可以列出并接着做，用户回到原界面能看到 Alter 续写的内容。
 
 - `hello.harnesses[].sessions` 为 true 表示节点能列出并续接该代理的会话。
-- hub 发 `sessions.list{requestId, harness, cwd?, limit?}`，节点回 `sessions.result`（新到旧，含标题与更新时间；失败给 `error`）。不进 seq/ack，断线由 hub 超时重问。只列 roots 内的会话。
+- hub 发 `sessions.list{requestId, harness, cwd?, limit?}`，节点回 `sessions.result`（新到旧，含标题、更新时间和 `inRoots`；失败给 `error`）。不进 seq/ack，断线由 hub 超时重问。
+- 已有会话被用户交给 Alter 时，若工作目录不在 roots 内，hub 可向上报 `roots.add` 能力的在线节点发 `roots.add{requestId,cwd}`。节点解析实际目录，在配置锁内原子更新 `config.json`，追加目录并保留其他 roots。随后回 `roots.add.result{requestId,roots}` 或 `roots.add.result{requestId,error}`。后续任务和会话查询直接读取更新后的配置。该请求按连接关联，等待上限为 25 秒。云端节点不开放此能力。
 - 续接：`task.start.resume` 填该会话的 `sessionId`。ACP 代理用 `session/resume`（或 `session/load`），Claude 用 `resume`，Codex 用 `thread/resume`。会话正被原界面占用（如 dsh 的会话锁）时，任务以 `failed` 结束并写明原因。
 
 ## 审批
@@ -84,7 +85,7 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 - 主会话能力列表里出现「我的电脑」：每个节点的名称、在线状态、可用代理。
 - `dispatch_task` 接受 `runner: { node?: <节点名或 id>, harness?: "claude-code" | "codex" | "opencode" | "dsh" | "pi", session?: <已有会话 id> }` 和可选 `cwd`。省略 `runner` 时由 Brain 执行 Alter 任务。传 `runner: {}` 时，Brain 按最近 30 天任务数、最近使用时间、电脑名称排序选择在线节点。指定代理后仅考虑提供该代理的在线电脑。省略代理时优先使用该电脑近 30 天最常用且可用的代理，无历史则按上面的顺序选择。主会话用 `node_sessions` 列出指定代理已有的会话，续接时指定对应电脑。
 - 自动派发在任一用户电脑在线时仅考虑用户电脑。全部离线时，优先使用带有可用代理的在线云端节点，回执和记录显示「落到云端节点（你的电脑都不在线）」。没有符合条件的云端节点时，仍可排到最常用的配对电脑。排队状态为 `queued`，回执提示「已排队，电脑上线后开始」。节点 `hello` 后 hub 按派发顺序发 `task.start`。没有可选节点或电脑时，自动派发返回错误。
-- 节点事件写进任务记录，网页任务详情与内置任务一样显示；`task.end` 照常形成任务报告唤醒主会话。
+- 节点事件写进运行记录。Alter 接管的会话收到 `task.end` 后生成任务报告并唤醒主会话。用户直接续聊的原生会话默认未接管，聊天记录仍可由网页查询。
 
 ## 内置 pi（#212）
 

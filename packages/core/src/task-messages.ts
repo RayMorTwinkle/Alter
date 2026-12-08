@@ -4,15 +4,20 @@ import { TaskIdentity, Tasks, type TaskRecord } from "./state.ts";
 
 export type NativeSessionTarget = { node: string; harness: HarnessId; sessionId: string };
 export type TaskMessageTarget = { taskId: string } | NativeSessionTarget;
+export const taskReplyPrefix = "task-reply-";
 
 export class TaskMessageError extends Error {
   readonly status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
 
-export function nativeSessionForTask(task: TaskRecord): NativeSessionTarget | undefined {
+export function nativeSessionForTask(task: Pick<TaskRecord, "runner" | "nativeSessionId">): NativeSessionTarget | undefined {
   const sessionId = task.nativeSessionId ?? task.runner?.session;
   if (sessionId && task.runner) return { node: task.runner.node, harness: task.runner.harness, sessionId };
+}
+
+export function nativeSessionKey({ node, harness, sessionId }: NativeSessionTarget) {
+  return `native:${node}:${harness}:${Buffer.from(sessionId).toString("base64url")}`;
 }
 
 function activeTask(task: Pick<TaskRecord, "status">) {
