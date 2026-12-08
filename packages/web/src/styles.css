@@ -157,6 +157,7 @@ button.card:hover { box-shadow: 0 0 0 1px var(--fill-strong), 0 4px 16px rgba(0,
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .tag { font-size: 12px; line-height: 1.5; padding: 1px 8px; border-radius: 999px; background: var(--fill); color: var(--ink-2); white-space: nowrap; }
 .tag.place { background: transparent; box-shadow: inset 0 0 0 1px var(--fill-strong); color: var(--muted); }
+.tag.muted { background: transparent; box-shadow: inset 0 0 0 1px var(--fill); color: var(--faint); white-space: normal; }
 .computer-card header { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .computer-card header b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .computer-card header small { margin-left: auto; color: var(--faint); font-size: 12px; }

@@ -1,4 +1,5 @@
 import { nodeAdapters } from "./node-adapters.ts";
+import { piGatewayModelIds } from "./adapters/pi.ts";
 import { probeEgo, runEgo, screenshotView, type EgoRunner } from "@alter/plugin-browser/ego";
 import { serveAdapterCli } from "./adapter-cli.ts";
 import path from "node:path";
@@ -6,7 +7,7 @@ import WebSocket from "ws";
 import { browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, sessionsReadCapability, sessionTranscriptMaxBytes, type BrowserCall, type HubMessage, type NodeMessage } from "@alter/node-protocol";
 import { loadBrain } from "./brain.ts";
 import { atomicWrite, loadRunConfig, lock, Unpaired, type Platform } from "./config.ts";
-import type { Detected } from "./spawn.ts";
+import { detectHarnesses, type Detected } from "./spawn.ts";
 import { readSession } from "./session-read.ts";
 import { listSessions } from "./sessions.ts";
 import { Tasks } from "./tasks.ts";
@@ -24,8 +25,9 @@ async function executeBrowser({ operation, timeoutMs }: BrowserCall, runner: Ego
   return runner(script, { command, timeoutMs, signal });
 }
 
-export function runNode(dir: string, harnesses: Detected[], options: { retryMs?: number; idleMs?: number; timeoutMs?: number; listTimeoutMs?: number; egoRunner?: EgoRunner; ghVersion?: string } = {}) {
+export function runNode(dir: string, detected: Detected[] | undefined, options: { retryMs?: number; idleMs?: number; timeoutMs?: number; listTimeoutMs?: number; egoRunner?: EgoRunner; ghVersion?: string } = {}) {
   const release = lock(dir, "run");
+  const harnesses = detected ?? [];
   let socket: WebSocket | undefined, online = false, closing = false, retry: NodeJS.Timeout | undefined, idle: NodeJS.Timeout | undefined;
   const initial = options.retryMs ?? 1000;
   let delay = initial;
@@ -86,9 +88,13 @@ export function runNode(dir: string, harnesses: Detected[], options: { retryMs?:
       heartbeat();
       const signal = AbortSignal.any([shutdown.signal, disconnected.signal]);
       const browser = cloud ? Promise.resolve(false) : probeEgo(egoRunner, signal);
-      void browser.then(available => {
+      const inventory = detected ?? detectHarnesses(process.env, signal, config.paths, {
+        piModels: signal => piGatewayModelIds(config, brain, signal), piModel: config.models?.pi,
+      });
+      void Promise.all([browser, inventory]).then(([available, agents]) => {
         if (signal.aborted) return;
         browserAvailable = available;
+        if (agents !== harnesses) harnesses.splice(0, harnesses.length, ...agents);
         send({ type: "hello", protocol: protocolVersion, nodeId: config.nodeId, name: config.name, platform: process.platform as Platform,
           ...(cloud && { cloud: true }), ...(supportsAdapters && adapters.inventory()), capabilities: [sessionsReadCapability, ...(available ? ["browser"] : [])],
           ...(options.ghVersion && { ghVersion: options.ghVersion }),

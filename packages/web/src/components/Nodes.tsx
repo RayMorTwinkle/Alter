@@ -175,12 +175,19 @@ function NodeDetails({ node, presets, onRemoved, onRefresh, local }: {
 function AgentChips({ node, full }: { node: Node; full?: boolean }) {
   const t = useT().nodes;
   const usable = node.harnesses.filter(h => h.available);
-  if (!usable.length) return <p className="local-hint">{t.none}</p>;
+  // Installed but not logged in or without a model: Alter will not pick these, so say why.
+  const setup = full ? node.harnesses.filter(h => h.state === "needs_setup") : [];
+  if (!usable.length && !setup.length) return <p className="local-hint">{t.none}</p>;
   return (
     <div className="tags">
       {usable.map(h => (
         <span key={h.id} className="tag">
           {t.harnessNames[h.id] ?? h.id}{full && h.version ? ` ${h.version}` : ""}{full && h.model ? ` · ${modelName(h.model)}` : ""}
+        </span>
+      ))}
+      {setup.map(h => (
+        <span key={h.id} className="tag muted" title={h.reason}>
+          {t.harnessNames[h.id] ?? h.id} · {h.reason ?? t.needsSetup}
         </span>
       ))}
     </div>

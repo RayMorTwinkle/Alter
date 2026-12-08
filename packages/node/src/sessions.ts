@@ -1,5 +1,5 @@
 import { listSessions as claudeSessions } from "@anthropic-ai/claude-agent-sdk";
-import type { NativeSession, SessionsList, SessionsResult } from "@alter/node-protocol";
+import { harnessState, type NativeSession, type SessionsList, type SessionsResult } from "@alter/node-protocol";
 import { acpArgs, initializeAcp } from "./adapters/acp.ts";
 import { dshLog, dshTitle, logTime } from "./adapters/dsh-history.ts";
 import { piSessions } from "./adapters/pi.ts";
@@ -15,7 +15,7 @@ export async function listSessions(dir: string, harnesses: Detected[], request: 
   let rpc: ReturnType<typeof stdioRpc> | undefined;
   async function list(): Promise<NativeSession[]> {
     signal.throwIfAborted();
-    const agent = harnesses.find(h => h.id === harness && h.available && h.sessions);
+    const agent = harnesses.find(h => h.id === harness && harnessState(h) !== "missing" && h.sessions);
     if (!agent?.executable) throw new Error("代理不可用或不支持列出会话");
     if (!Number.isSafeInteger(limit) || limit < 0) throw new Error("limit 需要非负整数");
     const { roots } = loadConfig(dir);
