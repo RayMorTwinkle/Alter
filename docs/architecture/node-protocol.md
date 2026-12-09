@@ -137,6 +137,8 @@ alter-node adapter remove git
 
 节点通过 `ego-browser nodejs` 验证能列出任务空间，成功时在 `hello.capabilities` 上报 `browser`。旧节点可省略能力字段，仍然能接代理任务。支持配置的节点还在 `hello.browser` 上报后端、检查结果和可调用的工具。Brain 通过 `welcome.browserRpc` 确认支持配置，节点随后可用 `browser.state` 更新清单。扩展令牌保存在节点。支持通过安全连接写入令牌的节点在 `hello.browserTokenWrite` 上报 `true`。写入使用 `browser.call` 的管理请求 `configure`，响应只包含令牌是否已设置。管理请求 `open_extension` 在本机检测到的目标浏览器中打开固定的扩展商店链接，返回检测结果和提示。Brain 按当前连接计算可用位置，断开后立即移除对应位置。
 
+协议版本仍为 1。支持 `profile` 的节点设置 `hello.browserProfile: true`，Brain 通过 `welcome.browserProfile: true` 确认。握手确认前，已选择 `profile` 的节点对 Brain 报告 `off`；确认后用 `browser.state` 报告实际模式。旧版 Brain 继续看到 `off`，节点仍保留本地选择。新版 Brain 对旧节点的独立配置切换请求返回 409，等节点升级再应用相应的 YAML 覆盖。
+
 | 方向 | 消息 | 语义 |
 |---|---|---|
 | hub → 节点 | `browser.call {callId, timeoutMs, operation}` | 用本机 ego 执行。操作为 `{command: "nodejs" 或 "skill", script}`，截图使用 `{command: "screenshot", name, id, label, limit}`，由节点生成并清理临时 PNG。扩展模式发送 `{command:"mcp",name,args,revision,effect}`，由节点核对工具清单和效果。配置请求使用 `{command:"manage",request}`。 |

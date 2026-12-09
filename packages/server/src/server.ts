@@ -274,7 +274,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
         throw new HttpError(400, "无效的浏览器设置");
       const { backend, browser: channel } = input;
       const selection = parseBrowserSelection({ backend, browser: channel });
-      if (!selection) throw new HttpError(400, "请选择 ego、off，或为 existing 提供 detect 返回的浏览器 ID");
+      if (!selection) throw new HttpError(400, "请选择 ego、off，或为 existing、profile 提供 detect 返回的浏览器 ID");
       if (Object.hasOwn(input, "extensionToken")) {
         const request = parseBrowserRequest({ ...input, action: "configure" });
         if (!request) throw new HttpError(400, "扩展令牌必须是非空字符串或 null。");
@@ -284,6 +284,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
         return mutation(200, await app.nodes.manageBrowser(node, request));
       }
       const request = selection.backend === "existing" ? { action: "use_existing" as const, browser: selection.browser }
+        : selection.backend === "profile" ? { action: "use_profile" as const, browser: selection.browser }
         : { action: selection.backend === "off" ? "use_off" as const : "use_ego" as const };
       return mutation(200, await app.nodes.manageBrowser(node, request));
     } else if (path === "/api/nodes/adapter-presets" || /^\/api\/nodes\/[^/]+\/adapters(\/|$)/.test(path)) {

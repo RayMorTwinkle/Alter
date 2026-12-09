@@ -1,10 +1,14 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
+import type { DiscoveredTool } from "@alter/adapters";
+import type { BrowserState } from "@alter/node-protocol";
+import { NodeBrowserRuntime, type BrowserRuntime } from "../src/browser.ts";
 import { detectBrowsers, type BrowserExecutable } from "../src/browser-detect.ts";
 import { browserPageCommand } from "../src/browser-open.ts";
 import { installPlaywright, playwrightEntry, playwrightVersion } from "../src/browser-install.ts";
+import { loadConfig, saveConfig } from "../src/config.ts";
 
 it("detects macOS browsers in both app folders and reports why Firefox and Safari are unsupported", () => {
   const apps = [
@@ -91,6 +95,68 @@ it("uses the desktop's bundled npm CLI with an isolated prefix and browser downl
     expect(playwrightEntry(dir)).toBe(join(dir, "tools", "playwright-mcp", "node_modules", "@playwright", "mcp", "cli.js"));
   } finally {
     vi.unstubAllEnvs();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("launches the installed browser per profile ID, reports lock failures and resets on changes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "alter-browser-profile-"));
+  const signal = new AbortController().signal;
+  const cwd = join(dir, "tools", "playwright-mcp");
+  const entry = join(cwd, "cli.js");
+  const browser = (id: string) => ({ id, name: id, supported: true as const, path: join(dir, id), executable: join(dir, id) });
+  const edge = browser("msedge"), brave = browser("brave");
+  const lockMessage = "这个独立配置正被另一个窗口占用，关掉 Alter 打开的那个浏览器窗口后重试。";
+  const call = vi.fn<DiscoveredTool["call"]>();
+  const navigate: DiscoveredTool = { name: "browser_navigate", description: "Navigate", inputSchema: { type: "object" }, defaultEffect: "write", call };
+  const close = vi.fn(async () => {});
+  const connect = vi.fn<BrowserRuntime["connect"]>().mockResolvedValue({ close, tools: [navigate, { ...navigate, name: "browser_install" }] });
+  const install = vi.fn<BrowserRuntime["install"]>();
+  let state: BrowserState | undefined;
+  const node = new NodeBrowserRuntime(dir, async () => "", signal, value => { state = value; }, {
+    detect: () => [edge, brave], connect, install, entry: () => entry,
+  });
+  try {
+    saveConfig(dir, { nodeId: "fixture", name: "Fixture", server: "http://127.0.0.1:1", token: "user.fixture-secret", roots: [],
+      browser: { backend: "ego", extensionToken: "fixture-token" } });
+    connect.mockRejectedValueOnce(new Error("Failed to create a ProcessSingleton"));
+    const failed = await node.manage({ action: "use_profile", browser: edge.id }, signal);
+    expect(failed.checks[0]).toMatchObject({ id: "playwright", ok: false, detail: lockMessage });
+    expect(state?.available).toBe(false);
+
+    const detection = await node.manage({ action: "detect" }, signal);
+    const profilePath = join(dir, "browser-profiles", edge.id);
+    expect(connect.mock.lastCall?.[0]).toMatchObject({ args: [entry, "--browser", "msedge", "--executable-path", edge.executable,
+      "--user-data-dir", profilePath, "--no-webmcp", "--output-dir", cwd] });
+    expect(connect.mock.lastCall?.[0]).not.toHaveProperty("env.PLAYWRIGHT_MCP_EXTENSION_TOKEN");
+    expect((await stat(profilePath)).isDirectory()).toBe(true);
+    expect(detection.checks.map(({ id, ok }) => [id, ok])).toEqual([["playwright", true], ["browser", true]]);
+    expect(state).toMatchObject({ backend: "profile", available: true, tools: [{ name: navigate.name }] });
+
+    const operation = { command: "mcp" as const, name: navigate.name, revision: state!.revision, args: {}, effect: "write" as const };
+    call.mockResolvedValueOnce({ isError: true, output: [{ type: "text", text: "Browser is already in use for " + profilePath }] });
+    expect(JSON.parse(await node.call(operation, signal))).toEqual({ isError: true, output: [{ type: "text", text: lockMessage }] });
+    call.mockRejectedValueOnce(new Error("user data dir is in use"));
+    await expect(node.call(operation, signal)).rejects.toThrow(lockMessage);
+    await expect(node.call({ ...operation, name: "browser_install" }, signal)).rejects.toThrow("工具已变更");
+
+    await writeFile(join(profilePath, "persisted"), "fixture");
+    await node.manage({ action: "use_profile", browser: brave.id }, signal);
+    const bravePath = join(dir, "browser-profiles", brave.id);
+    expect(connect.mock.lastCall?.[0]).toMatchObject({ args: [entry, "--browser", "chromium", "--executable-path", brave.executable,
+      "--user-data-dir", bravePath, "--no-webmcp", "--output-dir", cwd] });
+    expect(close).toHaveBeenCalledOnce();
+    expect((await stat(bravePath)).isDirectory()).toBe(true);
+    expect((await stat(join(profilePath, "persisted"))).isFile()).toBe(true);
+    expect(loadConfig(dir).browser).toEqual({ backend: "profile", browser: brave.id, extensionToken: "fixture-token" });
+    await expect(node.call(operation, signal)).rejects.toThrow("工具已变更");
+    await node.manage({ action: "use_existing", browser: brave.id }, signal);
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(connect.mock.lastCall?.[0]).toMatchObject({ args: expect.arrayContaining(["--extension"]),
+      env: { PLAYWRIGHT_MCP_EXTENSION_TOKEN: "fixture-token" } });
+    expect(install).not.toHaveBeenCalled();
+  } finally {
+    await node.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

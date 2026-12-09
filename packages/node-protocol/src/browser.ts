@@ -14,7 +14,14 @@ export function isExistingBrowser(value: unknown): value is ExistingBrowser {
   return typeof value === "string" && value.length <= 64 && browserIdPattern.test(value);
 }
 
-export type BrowserSelection = { backend: "ego" | "off"; browser?: never } | { backend: "existing"; browser: ExistingBrowser };
+export function isPlaywrightBackend(backend: unknown): backend is "existing" | "profile" {
+  return backend === "existing" || backend === "profile";
+}
+
+export type BrowserSelection =
+  | { backend: "ego" | "off"; browser?: never }
+  | { backend: "existing"; browser: ExistingBrowser }
+  | { backend: "profile"; browser: ExistingBrowser };
 export type BrowserConfig = { extensionToken?: string } &
   (BrowserSelection | { backend: "ego"; browser?: ExistingBrowser });
 export function parseBrowserSelection(value: unknown): BrowserSelection | undefined {
@@ -22,11 +29,12 @@ export function parseBrowserSelection(value: unknown): BrowserSelection | undefi
       Object.keys(value).some(key => key !== "backend" && key !== "browser")) return;
   const { backend, browser } = value as Record<string, unknown>;
   if ((backend === "ego" || backend === "off") && browser === undefined) return { backend };
-  if (backend === "existing" && isExistingBrowser(browser)) return { backend, browser };
+  if (isPlaywrightBackend(backend) && isExistingBrowser(browser)) return { backend, browser };
 }
 export type BrowserManagement =
   | { action: "detect" | "install" | "use_ego" | "use_off" }
   | { action: "use_existing"; browser: ExistingBrowser }
+  | { action: "use_profile"; browser: ExistingBrowser }
   | { action: "open_extension"; browser?: ExistingBrowser };
 export function isExtensionToken(value: unknown): value is string {
   return typeof value === "string" && /^[!-~]{1,4096}$/.test(value);
@@ -38,6 +46,7 @@ export type BrowserRequest = BrowserManagement | BrowserConfigUpdate | BrowserOv
 export function browserSelection(request: BrowserRequest): BrowserSelection | undefined {
   if (request.action === "configure") return parseBrowserSelection({ backend: request.backend, browser: request.browser });
   if (request.action === "use_existing") return { backend: "existing", browser: request.browser };
+  if (request.action === "use_profile") return { backend: "profile", browser: request.browser };
   if (request.action === "use_ego" || request.action === "use_off") return { backend: request.action === "use_ego" ? "ego" : "off" };
 }
 export type BrowserCheck = { id: string; label: string; ok: boolean; detail?: string };
@@ -48,7 +57,7 @@ export type BrowserState = {
 };
 export type DetectedBrowser = { id: string; name: string; path: string; supported: boolean; reason?: string };
 export type BrowserDetection = {
-  backend: BrowserConfig["backend"]; browser?: ExistingBrowser; extensionTokenSet: boolean; recommended: BrowserConfig["backend"];
+  backend: BrowserConfig["backend"]; browser?: ExistingBrowser; extensionTokenSet: boolean; recommended: "existing" | "ego";
   browsers: DetectedBrowser[];
   egoAvailable: boolean; playwrightInstalled: boolean; playwrightVersion: string;
   checks: BrowserCheck[]; extensionUrl: string; nextSteps: string[]; message?: string;
@@ -61,7 +70,7 @@ export const validBrowserToolName = (name: string) =>
 export function parseBrowserManagement(value: unknown): BrowserManagement | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
   const { action, browser } = value as Record<string, unknown>;
-  if (action === "use_existing") {
+  if (action === "use_existing" || action === "use_profile") {
     if (isExistingBrowser(browser)) return { action, browser };
   } else if (action === "open_extension") {
     if (browser === undefined || isExistingBrowser(browser)) return { action, ...(browser !== undefined && { browser }) };

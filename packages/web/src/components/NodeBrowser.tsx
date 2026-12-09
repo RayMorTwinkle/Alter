@@ -5,8 +5,9 @@ import { useT } from "../i18n.tsx";
 import type { BrowserDetection, BrowserPatch, Node } from "../types.ts";
 import { Empty, ItemIcon, Section, SettingRow } from "./Ui.tsx";
 
-// Which browser Alter drives on this computer: the user's own Chromium browser through Playwright (preferred),
-// ego lite, or none. Switching is a rebind: the tools change with the mode, and Playwright needs its extension again.
+// Which browser Alter drives on this computer: the user's own Chromium browser through Playwright, either attached to
+// the running browser via its extension (keeps logins) or launched on a separate Alter profile (no extension), ego lite,
+// or none. Both Playwright modes use the installed browser; nothing is downloaded. Switching is a rebind.
 export function NodeBrowser({ node, title }: { node: Node; title?: string }) {
   const t = useT().browser;
   const [info, setInfo] = useState<BrowserDetection | null>(null);
@@ -43,33 +44,44 @@ export function NodeBrowser({ node, title }: { node: Node; title?: string }) {
   const supported = info.browsers.filter(b => b.supported);
   const mode = info.backend;
   const existing = mode === "existing";
+  const profile = mode === "profile";
+  const playwright = existing || profile;
   const recommended = info.recommended ?? (supported.length ? "existing" : "ego");
   const extensionOk = info.checks.find(c => c.id === "extension")?.ok;
-  const using = existing ? info.browsers.find(b => b.id === info.browser)?.name ?? info.browser : mode === "ego" ? "ego lite" : t.offNow;
-  const pill = mode === "off" ? "" : existing ? (extensionOk ? " on" : " alert") : info.egoAvailable ? " on" : " alert";
+  const browserName = info.browsers.find(b => b.id === info.browser)?.name ?? info.browser;
+  const choiceName = supported.find(b => b.id === choice)?.name ?? choice;
+  const using = playwright ? (profile ? `${browserName} · ${t.profileTag}` : browserName) : mode === "ego" ? "ego lite" : t.offNow;
+  const checksOk = info.checks.every(c => c.ok);
+  const pill = mode === "off" ? "" : playwright ? (checksOk ? " on" : " alert") : info.egoAvailable ? " on" : " alert";
+  // A Playwright row offers 使用 when it isn't the current mode, or when another browser is picked above.
+  const offer = (row: "existing" | "profile") => mode !== row || choice !== info.browser;
 
   return (
     <Section title={title ?? t.title} hint={title ? undefined : t.hint} action={<span className={`status-pill${pill}`}>{using}</span>}>
       <ul className="list">
-        <li className={`list-row browser-choice${existing ? " current" : ""}`}>
-          <ItemIcon icon={Browser} state={existing ? "on" : "off"} />
-          <span className="list-main">
-            <span className="list-title"><b>{t.existing}</b>{recommended === "existing" && <small className="tag">{t.recommended}</small>}</span>
-            <span className="list-meta">{supported.length ? t.existingHint : t.noBrowser}</span>
-          </span>
-          {supported.length > 0 && (
-            <span className="list-trail">
-              <select className="compact" value={choice} onChange={e => setChoice(e.target.value)} aria-label={t.pick}>
-                {supported.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
-              </select>
-              {(!existing || choice !== info.browser) && (
-                <button className="btn" disabled={!!busy || !choice} onClick={() => use("existing", { backend: "existing", browser: choice })}>
-                  {busy === "existing" ? t.switching : t.use}
-                </button>
-              )}
+        {supported.length > 0 ? (
+          <SettingRow title={t.whichBrowser} hint={t.whichBrowserHint}>
+            <select className="compact" value={choice} onChange={e => setChoice(e.target.value)} aria-label={t.pick}>
+              {supported.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+            </select>
+          </SettingRow>
+        ) : <li className="list-row"><span className="list-meta">{t.noBrowser}</span></li>}
+        {([["existing", t.existing, t.existingHint], ["profile", t.profile, t.profileHint]] as const).map(([row, title, hint]) => (
+          <li key={row} className={`list-row browser-choice${mode === row ? " current" : ""}`}>
+            <ItemIcon icon={Browser} state={mode === row ? "on" : "off"} />
+            <span className="list-main">
+              <span className="list-title"><b>{title}</b>{recommended === row && <small className="tag">{t.recommended}</small>}</span>
+              <span className="list-meta">{hint}</span>
             </span>
-          )}
-        </li>
+            {supported.length > 0 && offer(row) && (
+              <span className="list-trail">
+                <button className="btn" disabled={!!busy || !choice} onClick={() => use(row, { backend: row, browser: choice })}>
+                  {busy === row ? t.switching : mode === row ? t.useNamed(choiceName) : t.use}
+                </button>
+              </span>
+            )}
+          </li>
+        ))}
         <li className={`list-row browser-choice${mode === "ego" ? " current" : ""}`}>
           <ItemIcon icon={Browser} state={mode === "ego" ? "on" : "off"} />
           <span className="list-main">
@@ -97,7 +109,7 @@ export function NodeBrowser({ node, title }: { node: Node; title?: string }) {
       </ul>
       <p className="group-hint">{t.switchHint}</p>
 
-      {existing && <>
+      {playwright && <>
         <ul className="list browser-checks">
           {info.checks.map(check => (
             <li key={check.id} className="list-row">
@@ -117,7 +129,7 @@ export function NodeBrowser({ node, title }: { node: Node; title?: string }) {
                 <span className="list-trail">
                   {/* Opening it on the node puts the store page in the browser Alter will drive, not in whatever is showing this page. */}
                   <button className="btn" disabled={!!busy} onClick={() => void run("open", () => api.openNodeBrowserExtension(node.id))}>
-                    {busy === "open" ? t.opening : t.openIn(using ?? "")}
+                    {busy === "open" ? t.opening : t.openIn(browserName ?? "")}
                   </button>
                   <a className="text-btn" href={info.extensionUrl} target="_blank" rel="noreferrer">{t.copyLink} <ArrowSquareOut /></a>
                 </span>
@@ -125,7 +137,10 @@ export function NodeBrowser({ node, title }: { node: Node; title?: string }) {
             </li>
           ))}
         </ul>
-        {!extensionOk && !notice && <p className="group-hint">{t.extensionSteps(using ?? "")}</p>}
+        {existing && !extensionOk && !notice && <p className="group-hint">{t.extensionSteps(browserName ?? "")}</p>}
+        {profile && <p className="group-hint">{t.profileFirst(browserName ?? "")}</p>}
+      </>}
+      {existing && <>
         <ul className="list">
           <SettingRow title={t.token} hint={info.extensionTokenSet ? t.tokenSet : t.tokenHint}>
             <span className="inline-form">

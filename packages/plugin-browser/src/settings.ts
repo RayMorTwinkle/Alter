@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import type { NativePluginDescription, PluginStatus } from "@alter/core";
-import { browserDisplayName } from "@alter/node-protocol";
+import { browserDisplayName, isPlaywrightBackend } from "@alter/node-protocol";
 import { probeEgo, runEgo } from "./ego.ts";
 import { createBrowserPlugin, type BrowserRouting } from "./index.ts";
 
@@ -30,11 +30,11 @@ export function browserInstance(runner = runEgo, routing?: BrowserRouting, chang
       if (!routing || routing.mode === "local") return plugin;
       const online = await onlineNodes();
       const nodes = online.filter(providesBrowser);
-      const existing = nodes.filter(node => node.browser?.backend === "existing");
+      const playwright = nodes.filter(node => isPlaywrightBackend(node.browser?.backend));
       const hasOff = online.some(node => node.browser?.backend === "off");
-      const ego = !existing.length && !hasOff || nodes.some(node => node.browser?.backend !== "existing" && node.capabilities?.includes("browser")) ||
+      const ego = !playwright.length && !hasOff || nodes.some(node => !isPlaywrightBackend(node.browser?.backend) && node.capabilities?.includes("browser")) ||
         await plugin.serverAvailable!();
-      const reports = existing.flatMap(node => node.browser?.tools ?? []);
+      const reports = playwright.flatMap(node => node.browser?.tools ?? []);
       const next = JSON.stringify([ego, reports]);
       if (next !== key) {
         key = next;
@@ -49,15 +49,16 @@ export function browserInstance(runner = runEgo, routing?: BrowserRouting, chang
           const state = node.browser;
           const legacyEgo = !state && node.capabilities?.includes("browser");
           const backend = state?.backend ?? (legacyEgo ? "ego" : undefined);
-          const browser = backend === "existing" ? (state?.browser ? browserDisplayName(state.browser) : "现有浏览器") : "ego-browser";
+          const browser = isPlaywrightBackend(backend) ? (state?.browser ? browserDisplayName(state.browser) : "现有浏览器") : "ego-browser";
           const mode = backend === "existing" ? "Playwright (" + browser + ")" :
+            backend === "profile" ? browser + " 独立配置" :
             backend === "ego" ? browser : backend === "off" ? "已关闭" : "未配置";
-          const enabled = backend === "existing" || backend === "ego";
+          const enabled = isPlaywrightBackend(backend) || backend === "ego";
           const failed = state?.checks.find(check => !check.ok);
           const ok = enabled && (state ? state.available && !failed : !!legacyEgo);
           const issue = enabled && !ok ? failed?.detail ?? failed?.label ?? "浏览器尚未就绪，请检查这台电脑的浏览器设置" : undefined;
           const check = { id: node.id, label: node.name + " · " + mode, ok, ...(issue && { detail: issue }) };
-          return { check, enabled, detail: ok ? node.name + " 上用 " + browser : issue && node.name + "：" + issue };
+          return { check, enabled, detail: ok ? node.name + " 上用 " + (backend === "profile" ? mode : browser) : issue && node.name + "：" + issue };
         });
         const checks = reports.map(report => report.check);
         const ready = reports.filter(report => report.check.ok);

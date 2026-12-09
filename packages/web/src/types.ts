@@ -6,7 +6,7 @@ export type { HarnessId, NativeSession, NodeAdapterSummary, NodeAdapterToolSumma
 import type { BrowserDetection as NodeBrowserDetection } from "../../node-protocol/src/browser.ts";
 // `recommended` arrives with newer Brains.
 export type BrowserDetection = NodeBrowserDetection & { recommended?: "existing" | "ego" };
-export type BrowserPatch = { backend: "ego" | "off" } | { backend: "existing"; browser: string; extensionToken?: string | null };
+export type BrowserPatch = { backend: "ego" | "off" } | { backend: "existing"; browser: string; extensionToken?: string | null } | { backend: "profile"; browser: string };
 export type SettingsHistoryEntry = { id: string; at: number; source: "api" | "bash" | "manual" | "restore" | "migration"; path: string; diff: string; truncated?: boolean };
 export type NodeRunner = { node: string; harness: HarnessId; session?: string; reason?: string };
 export type Node = Pick<Hello, "name" | "roots" | "harnesses" | "cloud" | "ghVersion" | "capabilities"> & {

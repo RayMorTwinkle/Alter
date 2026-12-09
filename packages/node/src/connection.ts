@@ -79,11 +79,16 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     const calls = new Map<string, AbortController>();
     const browserCalls = new Map<string, AbortController>();
     const socketSignal = AbortSignal.any([shutdown.signal, disconnected.signal]);
-    let browserState: BrowserState | undefined, browserRpc = false;
+    let browserState: BrowserState | undefined, browserRpc = false, browserProfile = false;
     let browserPoll: NodeJS.Timeout | undefined;
     let refreshing = false;
+    // Only publish a profile backend after the hub has opted in to its wire format.
+    const reportableBrowserState = () => browserState?.backend === "profile" && !browserProfile
+      ? { backend: "off" as const, revision: browserState.revision, override: browserState.override, available: false, checks: [], tools: [] }
+      : browserState;
     const reportBrowser = () => {
-      if (!closing && socket === ws && online && browserRpc && browserState) send({ type: "browser.state", browser: browserState });
+      const state = reportableBrowserState();
+      if (!closing && socket === ws && online && browserRpc && state) send({ type: "browser.state", browser: state });
     };
     const browser = cloud ? undefined : new NodeBrowserRuntime(dir, egoRunner, socketSignal, state => {
       browserState = state;
@@ -112,7 +117,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
         if (agents !== harnesses) harnesses.splice(0, harnesses.length, ...agents);
         send({ type: "hello", protocol: protocolVersion, nodeId: config.nodeId, name: config.name, platform: process.platform as Platform,
           ...(cloud && { cloud: true }), ...(secureManagement && adapters.inventory()), capabilities: [sessionsReadCapability, ...(!cloud ? [rootsAddCapability] : []), ...(browser?.egoAvailable ? ["browser"] : [])],
-          ...(browserState && { browser: browserState, ...(secureManagement && { browserTokenWrite: true }) }),
+          ...(browserState && { browser: reportableBrowserState(), browserProfile: true, ...(secureManagement && { browserTokenWrite: true }) }),
           ...(options.ghVersion && { ghVersion: options.ghVersion }),
           nodeVersion: process.version, roots: config.roots, tasks: tasks.box.tasks(),
           harnesses: harnesses.map(({ executable: _, ...h }) => ({ ...h, model: config.models?.[h.id] })) });
@@ -134,6 +139,8 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
         online = true; delay = initial; status("在线"); tasks.replay(m.ackSeq);
         reportAdapters = secureManagement && m.adapterRpc === true; report();
         browserRpc = m.browserRpc === true;
+        browserProfile = browserRpc && m.browserProfile === true;
+        if (browserProfile && browserState?.backend === "profile") reportBrowser();
         if (browserRpc && browser) browserPoll = setInterval(() => void refreshBrowser().catch(() => {}), 10_000).unref();
         return;
       }
@@ -160,7 +167,12 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
               if (!secureManagement && (request?.action === "configure" ||
                   request?.action === "set_override" && Object.hasOwn(request, "extensionToken")))
                 throw new Error("扩展令牌只能通过 HTTPS 或本机回环连接写入。");
-              return JSON.stringify(await browser.manage(operation.request, signal));
+              const detection = await browser.manage(operation.request, signal);
+              if (!browserProfile && detection.backend === "profile") {
+                const { browser: _, ...rest } = detection;
+                return JSON.stringify({ ...rest, backend: "off", checks: [], nextSteps: [] });
+              }
+              return JSON.stringify(detection);
             }
             if (operation.command === "mcp" && browserRpc) return browser.call(operation, signal);
             if (!browser.egoAvailable) throw new Error("电脑上的浏览器后端已变更或不可用");
