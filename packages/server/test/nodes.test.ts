@@ -1,21 +1,25 @@
 import "../../task-workspace/test/fixtures/mock-home.ts";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import { connectPath, protocolVersion, rootsAddCapability, type Hello, type HubMessage, type NodeMessage, type TaskEnd } from "@alter/node-protocol";
-import { context, Tasks } from "@alter/core";
+import { attachmentUploadPath, connectPath, protocolVersion, rootsAddCapability, type Hello, type HubMessage, type NodeAdapterSummary, type NodeMessage, type TaskEnd } from "@alter/node-protocol";
+import { context, Events, maxAttachmentBytes, nodeCapability, Notifications, Tasks } from "@alter/core";
 import { defaultWorkspaceRoot } from "@alter/task-workspace";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
-import { cleanup, setup } from "./web-fixture.ts";
+import { cleanup, setup, stream } from "./web-fixture.ts";
 
 type Web = Awaited<ReturnType<typeof setup>>;
 const device: Hello = { type: "hello", protocol: protocolVersion, nodeId: randomUUID(), name: "laptop",
   platform: "linux", nodeVersion: "24", roots: ["/work"], harnesses: [
     { id: "codex", available: true }, { id: "dsh", available: true, sessions: true, model: "test-model" },
   ], tasks: [] };
+const native: NodeAdapterSummary<"native"> = { id: "reader", name: "消息插件", kind: "native", capabilityId: "reader",
+  enabled: true, state: "ok", effects: {}, tools: [{ name: "download", description: "Download an image", effect: "read", defaultEffect: "read" }] };
+const android: Partial<Hello> = { platform: "android", roots: [], harnesses: [], adapters: [native],
+  sources: [{ id: "inbox", name: "校内消息", adapterId: native.id }] };
 
 async function socket(web: Pick<Web, "base">, token: string) {
   const ws = new WebSocket(web.base.replace("http:", "ws:") + connectPath, { headers: { Authorization: "Bearer " + token } });
@@ -180,12 +184,15 @@ it("uses an online cloud node only after every personal computer goes offline", 
   expect(remote.frames.some(m => m.type === "task.start")).toBe(false);
 
   await laptop.close();
+  const phone = (await web.app.nodes.create("Android"))!;
+  const androidSocket = await socket(web, phone.token);
+  await androidSocket.hello([], { ...android, nodeId: "phone" });
   await expect.poll(async () => (await web.app.nodes.all()).find(node => node.id === web.created.id)?.online).toBe(false);
   await web.call("dispatch_task", { brief: "电脑离线", runner: {} });
   expect(await remote.take("task.start")).toMatchObject({ brief: "电脑离线", harness: "pi" });
   const state = await web.state();
   const task = state.tasks.find(t => t.brief === "电脑离线")!;
-  const reason = "落到云端节点（你的电脑都不在线）";
+  const reason = "落到云端节点（在线个人节点未提供编程代理）";
   expect(task).toMatchObject({ status: "running", runner: { node: cloud.id, reason } });
   expect(state.timeline.find(i => i.tool === "dispatch_task" && i.taskId === task.taskId)?.runner?.reason).toBe(reason);
   expect(web.modelInputs.some(input => input.includes(reason))).toBe(true);
@@ -196,7 +203,183 @@ it("uses an online cloud node only after every personal computer goes offline", 
   expect((await web.state()).tasks.find(t => t.brief === "所有节点离线")).toMatchObject({
     status: "queued", runner: { node: web.created.id },
   });
+  await web.call("dispatch_task", { brief: "指定安卓", runner: { node: phone.id, harness: "pi" } });
+  expect(web.modelInputs.some(input => input.includes("Android 没有可用的 pi"))).toBe(true);
+  expect(androidSocket.frames.some(m => m.type === "task.start")).toBe(false);
 }, 20_000);
+
+it("rejects Android task inventories and ambiguous source declarations at the socket boundary", async () => {
+  const web = await setup();
+  for (const fields of [{ ...android, harnesses: device.harnesses }, { ...android, sources: [...android.sources!, ...android.sources!] }]) {
+    const pairing = (await web.app.nodes.create(randomUUID()))!;
+    const phone = await socket(web, pairing.token);
+    phone.send({ ...device, ...fields });
+    expect((await phone.closed)[0]).toBe(1002);
+  }
+  expect((await web.app.nodes.all()).every(node => node.platform === null)).toBe(true);
+});
+
+it("acknowledges Android sources durably, reports duplicates and gaps, and sends each new item through triage", async () => {
+  const requests: string[] = [];
+  const at = Date.parse("2026-12-08T08:00:00Z");
+  const web = await setup(({ messages }, res) => {
+    requests.push(JSON.stringify(messages));
+    say(res, '{"level":"digest","reason":"可以稍后阅读"}');
+  }, false, undefined, () => at);
+  await web.login();
+  const feed = await stream(web.read);
+  const pairing = (await web.app.nodes.create("Android"))!;
+  const phone = await socket(web, pairing.token);
+  expect(await phone.hello([], android)).toMatchObject({ sourceAckSeq: 0, adapterRpc: true });
+  const [source] = await (await web.read("/api/sources")).json();
+  expect(source).toMatchObject({ sourceId: "inbox", sourceName: "校内消息", name: "校内消息（Android）", adapterId: "reader", online: true });
+  await feed.seen(e => e.event === "sources" && e.data.some(item => item.id === source.id));
+  expect(await (await web.read("/api/catalog")).json()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: source.id, kind: "source", state: "ok", online: true, placement: { type: "node", nodeId: pairing.id, nodeName: "Android" } }),
+    expect.objectContaining({ id: nodeCapability(pairing.id, native.id), kind: "native", state: "ok" }),
+  ]));
+  expect(await (await web.read("/api/nodes")).json()).toMatchObject([{
+    id: pairing.id, platform: "android", harnesses: [], nativeAdapters: [{ kind: "native", id: "reader" }],
+  }]);
+  const event = (seq: number, id = "external-1", sourceId = "inbox"): NodeMessage => ({
+    type: "source.event", seq, sourceId, at, item: { id, title: "课程有更新", body: "查看课程公告", url: "https://example.org/course", ref: "course/42" },
+  });
+  phone.send(event(2));
+  expect(await phone.take("source.error")).toMatchObject({ code: "sequence_gap", seq: 2, expectedSeq: 1 });
+  phone.send(event(1));
+  expect(await phone.take("source.ack")).toEqual({ type: "source.ack", seq: 1 });
+  phone.send(event(1, "different-id"));
+  expect(await phone.take("source.ack")).toMatchObject({ seq: 1, error: { code: "duplicate_sequence" } });
+  phone.send(event(2));
+  expect(await phone.take("source.ack")).toMatchObject({ seq: 2, error: { code: "duplicate_item" } });
+  phone.send(event(3, "unknown", "missing"));
+  expect(await phone.take("source.ack")).toMatchObject({ seq: 3, error: { code: "unknown_source" } });
+  await expect.poll(async () => (await web.app.harness.snapshot(Notifications, web.app.main.id, context))?.entries)
+    .toMatchObject([{ source: source.id, level: "digest", category: "new-message" }]);
+  expect(requests.filter(input => input.includes("课程有更新"))).toHaveLength(1);
+  expect((await web.state()).tasks).toEqual([]);
+  const listEvents = (app: Web["app"]) => app.harness.snapshot(Events, app.main.id, context);
+  expect((await listEvents(web.app))?.entries).toMatchObject([{
+    source: source.id, at, untrusted: true, author: "external", summary: expect.stringContaining("course/42"),
+  }]);
+  const setting = await fetch(web.base + "/api/sources/" + source.id, { method: "PATCH",
+    headers: { "Content-Type": "application/json", cookie: web.sessionCookie() }, body: '{"enabled":false}' });
+  expect(await setting.json()).toMatchObject({ enabled: false });
+  phone.send(event(4, "suppressed"));
+  expect(await phone.take("source.ack")).toMatchObject({ seq: 4, error: { code: "source_disabled" } });
+  await phone.close();
+  await expect.poll(async () => (await (await web.read("/api/sources")).json())[0]).toMatchObject({
+    online: false, enabled: false, status: { todayCount: 1, error: "节点离线，上次在线时间：" + new Date(at).toISOString() },
+  });
+  await web.close();
+  const restarted = await web.reopen();
+  await restarted.login();
+  expect(await (await restarted.read("/api/sources")).json()).toMatchObject([{ id: source.id, enabled: false, online: false }]);
+  const reconnected = await socket(restarted, pairing.token);
+  expect(await reconnected.hello([], android)).toMatchObject({ sourceAckSeq: 4 });
+  reconnected.send(event(4, "suppressed"));
+  expect(await reconnected.take("source.ack")).toMatchObject({ seq: 4, error: { code: "duplicate_sequence" } });
+  const enable = await fetch(restarted.base + "/api/sources/" + source.id, { method: "PATCH",
+    headers: { "Content-Type": "application/json", cookie: restarted.sessionCookie() }, body: '{"enabled":true}' });
+  expect(enable.status).toBe(200);
+  reconnected.send(event(5));
+  expect(await reconnected.take("source.ack")).toMatchObject({ seq: 5, error: { code: "duplicate_item" } });
+  expect((await listEvents(restarted.app))?.entries).toHaveLength(1);
+  const other = (await restarted.app.nodes.create("第二台安卓"))!;
+  const secondNode = await socket(restarted, other.token);
+  expect(await secondNode.hello([], { ...android, nodeId: "second" })).toMatchObject({ sourceAckSeq: 0 });
+  secondNode.send(event(1));
+  expect(await secondNode.take("source.ack")).toEqual({ type: "source.ack", seq: 1 });
+  expect((await listEvents(restarted.app))?.entries).toHaveLength(2);
+});
+
+it("authenticates and limits node uploads, resolves attachment IDs for the main model, and reports native tools offline", async () => {
+  const seen: string[] = [];
+  const at = Date.parse("2026-12-08T08:00:00Z");
+  let cap = "", path = "";
+  const web = await setup(({ messages }, res) => {
+    seen.push(JSON.stringify(messages));
+    const last = messages.at(-1)!;
+    if (typeof last.content !== "string") return say(res, "ok");
+    if (last.role === "user" && last.content.endsWith("\nrent")) return toolCall(res, "enable_tool", { capability: cap });
+    if (last.role === "user" && last.content.endsWith("\ndownload")) return toolCall(res, cap + "_download", {});
+    if (last.role === "tool" && last.content.includes("附件元数据")) {
+      path = JSON.parse(last.content.match(/<untrusted>\n(\[.*\])\n<\/untrusted>/)![1]!)[0].path;
+      return toolCall(res, "view_image", { path });
+    }
+    say(res, "ok");
+  }, false, undefined, () => at);
+  await web.login();
+  const pairing = (await web.app.nodes.create("Android"))!;
+  cap = nodeCapability(pairing.id, "reader");
+  const phone = await socket(web, pairing.token);
+  await phone.hello([], android);
+  const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j3ioAAAAASUVORK5CYII=", "base64");
+  function upload(body: BodyInit, token = "", adapter = "reader") {
+    const init = { method: "POST", body, duplex: "half", headers: { cookie: web.sessionCookie(), "Content-Type": "image/png",
+      "X-Alter-Adapter-Id": adapter, "X-Alter-Filename": encodeURIComponent("截图.png"), ...(token && { Authorization: "Bearer " + token }) } };
+    return fetch(web.base + attachmentUploadPath, init);
+  }
+  expect((await upload(image)).status).toBe(401);
+  expect((await upload(image, "admin.invalid")).status).toBe(401);
+  expect((await upload(image, pairing.token, "unknown")).status).toBe(404);
+  const oversized = await upload(new Uint8Array(maxAttachmentBytes + 1), pairing.token);
+  expect(oversized.status).toBe(413);
+  expect((await oversized.json()).error).toContain("25 MB");
+  const block = new Uint8Array(1024 * 1024);
+  const chunked = await upload(new ReadableStream({ start(controller) {
+    for (let offset = 0; offset <= maxAttachmentBytes; offset += block.length) controller.enqueue(block);
+    controller.close();
+  } }), pairing.token);
+  expect(chunked.status).toBe(413);
+  expect((await chunked.json()).error).toContain("25 MB");
+  expect(await readdir(join(web.dir, "workspace", "inbox", "2026-12-08"))).toEqual([]);
+  const response = await upload(image, pairing.token);
+  expect(response.status).toBe(201);
+  const file = await response.json();
+  expect(file).toEqual({ id: expect.any(String), source: "reader", name: "截图.png", type: "image/png", size: image.length, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  expect((await web.state()).timeline).toEqual([]);
+  await web.post("/api/messages", { text: "rent" });
+  await web.app.main.waitForIdle(context);
+  await web.post("/api/messages", { text: "download" });
+  const call = await phone.take("tool.call");
+  phone.send({ type: "tool.result", callId: call.callId, ok: true, content: "已取得截图", attachmentIds: [file.id] });
+  await web.app.main.waitForIdle(context);
+  expect(seen.some(input => input.includes(file.sha256) && input.includes("附件元数据"))).toBe(true);
+  expect(seen.some(input => input.includes(image.toString("base64")))).toBe(true);
+  expect(await readFile(path)).toEqual(image);
+
+  const other = (await web.app.nodes.create("Other"))!;
+  const otherNode = await socket(web, other.token);
+  await otherNode.hello([], { ...android, nodeId: "other" });
+  const foreign = await (await upload(image, other.token)).json();
+  await web.post("/api/messages", { text: "download" });
+  const wrong = await phone.take("tool.call");
+  phone.send({ type: "tool.result", callId: wrong.callId, ok: true, attachmentIds: [foreign.id] });
+  await web.app.main.waitForIdle(context);
+  expect(seen.at(-1)).toContain("找不到此节点和插件上传的附件");
+  await web.post("/api/messages", { text: "download" });
+  await phone.take("tool.call");
+  await phone.close();
+  await web.app.main.waitForIdle(context);
+  expect(seen.at(-1)).toContain("节点离线，上次在线时间：" + new Date(at).toISOString());
+  await web.post("/api/messages", { text: "download" });
+  await web.app.main.waitForIdle(context);
+  expect(seen.at(-1)).toContain("节点离线，上次在线时间：" + new Date(at).toISOString());
+  await web.close();
+  const restarted = await web.reopen();
+  expect(restarted.app.capabilities.toolActions.has(cap + "_download")).toBe(true);
+  const afterRestart = await socket(restarted, pairing.token);
+  await afterRestart.hello([], android);
+  await restarted.login();
+  await restarted.post("/api/messages", { text: "rent" });
+  await restarted.app.main.waitForIdle(context);
+  await restarted.post("/api/messages", { text: "download" });
+  const again = await afterRestart.take("tool.call");
+  afterRestart.send({ type: "tool.result", callId: again.callId, ok: true, attachmentIds: [file.id] });
+  await restarted.app.main.waitForIdle(context);
+  expect(seen.at(-1)).toContain(image.toString("base64"));
+}, 15_000);
 
 it("authenticates the instance token separately from browser login, binds the device and revokes live connections", async () => {
   vi.stubEnv("ALTER_USER_ID", "roommate");

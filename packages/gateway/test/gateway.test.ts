@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createGatewayModels, gatewayConfig, openAlter, openNodeSqliteStorage } from "@alter/core";
-import { connectPath, protocolVersion, type Hello } from "@alter/node-protocol";
+import { attachmentUploadPath, connectPath, protocolVersion, type Hello } from "@alter/node-protocol";
 import { unpackBrainArchive } from "@alter/node-protocol/brain-archive";
 import { relayClient, relayMaxPayload } from "@alter/node-protocol/relay";
 import { WebSocket as RelayWebSocket } from "ws";
@@ -393,6 +393,7 @@ test("token pairing and both device credential flows connect to the external Bra
   const { models, mainModel, taskModel } = await createGatewayModels(config);
   const app = await openAlter(await openNodeSqliteStorage(join(dir, "main.sqlite")), models, mainModel, taskModel);
   cleanup.push(app.close);
+  app.settings.set("off", undefined, undefined, join(dir, "workspace"));
   const instanceDist = join(dir, "instance-dist"), gatewayDist = join(dir, "gateway-dist");
   await mkdir(instanceDist);
   await mkdir(join(gatewayDist, "site"), { recursive: true });
@@ -428,7 +429,7 @@ test("token pairing and both device credential flows connect to the external Bra
     method: "POST", headers: { Authorization: "Bearer " + token },
   })).status).toBe(401);
 
-  async function handshake(token: string, online?: (ws: WebSocket) => Promise<void>) {
+  async function handshake(token: string, online?: (ws: WebSocket) => Promise<void>, extra?: Partial<Hello>) {
     const ws = websocket(base + connectPath, { Authorization: "Bearer " + token });
     try {
       const frame = await new Promise<string>((resolve, reject) => {
@@ -436,7 +437,7 @@ test("token pairing and both device credential flows connect to the external Bra
         ws.onclose = () => reject(new Error("Node socket closed before handshake"));
         ws.onmessage = e => resolve(e.data);
         ws.onopen = () => ws.send(JSON.stringify({ type: "hello", protocol: protocolVersion, nodeId: "laptop", name: "Laptop",
-          platform: "darwin", nodeVersion: "24", roots: [], harnesses: [], tasks: [] } satisfies Hello));
+          platform: "darwin", nodeVersion: "24", roots: [], harnesses: [], tasks: [], ...extra } satisfies Hello));
       });
       await online?.(ws);
       return JSON.parse(frame);
@@ -444,6 +445,22 @@ test("token pairing and both device credential flows connect to the external Bra
   }
   expect(await handshake(token)).toMatchObject({ type: "welcome", protocol: protocolVersion, userId: "admin", ackSeq: {} });
   expect(await handshake("admin.invalid")).toMatchObject({ type: "rejected", reason: "Invalid node token" });
+  const bytes = Buffer.from([0, 255, 65, 0, 197]);
+  function upload(bearer?: string) {
+    return fetch(base + attachmentUploadPath, { method: "POST", body: bytes, headers: {
+      cookie, "X-Alter-Adapter-Id": "reader", "X-Alter-Filename": encodeURIComponent("测试.bin"), "Content-Type": "application/octet-stream",
+      ...(bearer && { Authorization: "Bearer " + bearer }),
+    } });
+  }
+  expect((await upload()).status).toBe(401);
+  expect((await upload("admin.invalid")).status).toBe(401);
+  expect(await handshake(token, async () => {
+    const response = await upload(token);
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ id: expect.any(String), name: "测试.bin", size: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"), source: "reader" });
+  }, { platform: "android", adapters: [{ id: "reader", name: "Reader", kind: "native",
+    capabilityId: "reader", enabled: true, state: "ok", tools: [], effects: {} }] })).toMatchObject({ type: "welcome" });
   const request = { username: "owner", password: "password", name: "Laptop" };
   expect((await call("/gateway/device/login", "POST", { ...request, password: "wrong" })).status).toBe(401);
   const outgoing = httpRequest(base + "/gateway/device/login", {

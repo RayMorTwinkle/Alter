@@ -31,3 +31,8 @@ export function compactNumber(n: number) {
 export function seconds(ms: number) {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`;
 }
+
+// Plugin tools on a node are exposed as `<capability-id>_<tool>`, where the id carries a hash or UUID; people only need the tool.
+export function toolName(name: string) {
+  return name.replace(/^[a-z][a-z0-9-]*?-[0-9a-f]{8,}(?:-[0-9a-f]{4,})*_/i, "");
+}

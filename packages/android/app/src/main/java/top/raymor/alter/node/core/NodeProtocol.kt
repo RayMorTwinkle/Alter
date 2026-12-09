@@ -1,0 +1,103 @@
+package top.raymor.alter.node.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal fun json(vararg fields: Pair<String, Any?>): JSONObject =
+    JSONObject().apply { fields.forEach { (key, value) -> if (value != null) put(key, value) } }
+
+internal fun JSONObject.string(key: String): String? = (opt(key) as? String)?.takeIf { it.isNotEmpty() }
+
+internal fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
+
+internal sealed interface HubFrame {
+    data class Welcome(val userId: String, val sourceAck: Long) : HubFrame
+    data class Ping(val at: Number) : HubFrame
+    data class Call(val id: String, val adapter: String, val tool: String, val args: Any?, val effect: String?) : HubFrame
+    data class Cancel(val id: String) : HubFrame
+    data class SourceAck(val seq: Long) : HubFrame
+    data class SourceGap(val expected: Long) : HubFrame
+    data class Manage(val id: String) : HubFrame
+    data object Rejected : HubFrame
+    data object Ignored : HubFrame
+}
+
+internal object NodeProtocol {
+    const val VERSION = 1
+    const val CONNECT = "/api/node/connect"
+    const val ATTACHMENTS = "/api/node/attachments"
+
+    fun decode(raw: String): HubFrame {
+        val m = JSONObject(raw)
+        fun required(key: String) = requireNotNull(m.string(key))
+        fun number(key: String) = m.get(key) as Number
+        return when (required("type")) {
+            "welcome" -> {
+                require(number("protocol").toDouble() == VERSION.toDouble() && m.optJSONObject("ackSeq") != null)
+                HubFrame.Welcome(required("userId"), m.optLong("sourceAckSeq", 0))
+            }
+            "ping" -> HubFrame.Ping(number("at"))
+            "tool.call" -> HubFrame.Call(required("callId"), required("adapterId"), required("toolName"), m.opt("args"), m.string("expectedEffect"))
+            "tool.cancel" -> HubFrame.Cancel(required("callId"))
+            "source.ack" -> HubFrame.SourceAck(number("seq").toLong())
+            "source.error" -> HubFrame.SourceGap(number("expectedSeq").toLong())
+            "adapters.manage" -> HubFrame.Manage(required("requestId"))
+            "rejected" -> HubFrame.Rejected
+            else -> HubFrame.Ignored
+        }
+    }
+
+    fun hello(id: String, name: String, version: String, adapters: JSONArray) = json(
+        "type" to "hello", "protocol" to VERSION, "nodeId" to id, "name" to name,
+        "platform" to "android", "nodeVersion" to version, "harnesses" to JSONArray(),
+        "roots" to JSONArray(), "tasks" to JSONArray(), "adapters" to adapters, "sources" to JSONArray(),
+    )
+
+    fun pong(at: Number) = json("type" to "pong", "at" to at)
+
+    fun result(id: String, output: ToolOutput) = json(
+        "type" to "tool.result", "callId" to id, "ok" to true,
+        "content" to output.text, "isError" to output.error,
+        "attachmentIds" to output.attachments.takeIf { it.isNotEmpty() }?.let(::JSONArray),
+    )
+}
+
+internal data class ToolOutput(val text: String, val error: Boolean = false, val attachments: List<String> = emptyList())
+
+internal class ReconnectBackoff {
+    private var next = 1_000L
+    fun take(): Long = next.also { next = (next * 2).coerceAtMost(60_000) }
+    fun reset() { next = 1_000 }
+}
+
+/** The v1 source stream has one cumulative sequence per paired node. Tool RPCs have no replay acknowledgement. */
+internal class SourceOutbox(private val read: () -> String?, private val write: (String) -> Unit) {
+    private fun snapshot() = read()?.let(::JSONObject) ?: json("last" to 0L, "events" to JSONArray())
+
+    @Synchronized
+    fun append(sourceId: String, at: Long, item: JSONObject): JSONObject {
+        val state = snapshot()
+        val seq = state.getLong("last") + 1
+        val event = json("type" to "source.event", "sourceId" to sourceId, "at" to at, "seq" to seq, "item" to item)
+        state.getJSONArray("events").put(event)
+        state.put("last", seq)
+        write(state.toString())
+        return event
+    }
+
+    @Synchronized
+    fun replay(ack: Long): List<JSONObject> = snapshot().getJSONArray("events").objects()
+        .filter { it.getLong("seq") > ack }
+
+    @Synchronized
+    fun acknowledge(seq: Long) {
+        val state = snapshot()
+        val last = state.getLong("last")
+        if (seq < 0) return
+        val events = state.getJSONArray("events").objects()
+        val pending = events.filter { it.getLong("seq") > seq }
+        if (events.size != pending.size || seq > last) {
+            write(json("last" to maxOf(last, seq), "events" to JSONArray(pending)).toString())
+        }
+    }
+}

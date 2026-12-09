@@ -1,0 +1,80 @@
+package top.raymor.alter.node.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import top.raymor.alter.node.hit.HitInventory
+
+class NodeProtocolTest {
+    @Test fun helloAdvertisesAndroidNativeReadToolsWithoutTasksOrSources() {
+        val hello = NodeProtocol.hello("local-id", "Tablet", "1.2.3", HitInventory.report(true, null))
+        val decoded = JSONObject(hello.toString())
+        assertEquals("hello", decoded.getString("type"))
+        assertEquals(1, decoded.getInt("protocol"))
+        assertEquals("android", decoded.getString("platform"))
+        listOf("harnesses", "roots", "tasks", "sources").forEach { assertEquals(0, decoded.getJSONArray(it).length()) }
+        val adapter = decoded.getJSONArray("adapters").getJSONObject(0)
+        assertEquals("native", adapter.getString("kind"))
+        assertEquals(listOf("hit_chats", "hit_messages", "hit_files", "hit_download"),
+            adapter.getJSONArray("tools").objects().map { it.getString("name") })
+        assertTrue(adapter.getJSONArray("tools").objects().all { it.getString("effect") == "read" &&
+            it.getString("defaultEffect") == "read" && it.getJSONObject("inputSchema").getString("type") == "object" })
+    }
+
+    @Test fun decodesWelcomePingAndCallsAndEncodesReplies() {
+        assertEquals(HubFrame.Welcome("u", 4), NodeProtocol.decode("""{"type":"welcome","protocol":1,"userId":"u","ackSeq":{},"sourceAckSeq":4}"""))
+        val ping = NodeProtocol.decode("""{"type":"ping","at":1788888888000}""") as HubFrame.Ping
+        assertEquals(1788888888000, NodeProtocol.pong(ping.at).getLong("at"))
+        val call = NodeProtocol.decode("""{"type":"tool.call","callId":"c","adapterId":"hit","toolName":"hit_messages","expectedEffect":"read","args":{"chat":"42"}}""") as HubFrame.Call
+        assertEquals("42", (call.args as JSONObject).getString("chat"))
+        assertEquals("read", call.effect)
+        assertEquals(HubFrame.Cancel(call.id), NodeProtocol.decode("""{"type":"tool.cancel","callId":"c"}"""))
+        assertEquals(HubFrame.SourceAck(3), NodeProtocol.decode("""{"type":"source.ack","seq":3}"""))
+        assertEquals(HubFrame.SourceGap(4), NodeProtocol.decode("""{"type":"source.error","expectedSeq":4}"""))
+        val result = NodeProtocol.result(call.id, ToolOutput("status", attachments = listOf("attachment")))
+        assertTrue(result.getBoolean("ok"))
+        assertFalse(result.getBoolean("isError"))
+        assertEquals("attachment", result.getJSONArray("attachmentIds").getString(0))
+        assertFalse(NodeProtocol.result("c", ToolOutput("failure", true)).has("attachmentIds"))
+    }
+
+    @Test fun rejectsMalformedProtocolFrames() {
+        assertThrows(IllegalArgumentException::class.java) {
+            NodeProtocol.decode("""{"type":"welcome","protocol":2,"userId":"u","ackSeq":{}}""")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            NodeProtocol.decode("""{"type":"welcome","protocol":1,"userId":"u","ackSeq":[]}""")
+        }
+        assertEquals(HubFrame.Ignored, NodeProtocol.decode("""{"type":"task.start"}"""))
+        assertEquals(0, NodeProtocol.hello("n", "test", "1", JSONArray()).getJSONArray("adapters").length())
+    }
+
+    @Test fun backoffCapsAndResetsOnWelcome() {
+        val backoff = ReconnectBackoff()
+        assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 32_000L, 60_000L, 60_000L),
+            List(8) { backoff.take() })
+        backoff.reset()
+        assertEquals(1_000L, backoff.take())
+    }
+
+    @Test fun outboxReplaysAfterRestartAndDoesNotReuseAcknowledgedSequences() {
+        var disk: String? = null
+        fun open() = SourceOutbox({ disk }, { disk = it })
+        fun item(id: Int) = json("id" to "$id", "title" to "title $id")
+        val first = open()
+        assertEquals(1L, first.append("source", 10, item(1)).getLong("seq"))
+        first.append("source", 11, item(2))
+        val reopened = open()
+        assertEquals(listOf(2L), reopened.replay(1).map { it.getLong("seq") })
+        reopened.acknowledge(1)
+        reopened.acknowledge(0)
+        assertEquals(listOf(2L), open().replay(0).map { it.getLong("seq") })
+        reopened.acknowledge(2)
+        assertTrue(open().replay(0).isEmpty())
+        assertEquals(3L, open().append("source", 12, item(3)).getLong("seq"))
+    }
+}

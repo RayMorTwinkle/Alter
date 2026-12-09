@@ -60,6 +60,7 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 - 受管实例始终使用 `ALTER_ROLE=user`，浏览器固定使用本账号配对的在线节点。网关配置 `ALTER_BROWSER=off` 或 `local` 时，受管实例关闭浏览器。宿主机的飞书、CLI/MCP/HTTP 转接器、自写插件和服务管理接口返回 `403`。用户仍可配置自己的邮件和消息来源。子进程会清除继承的管理员邮箱与飞书配置。
 - 网关角色控制账号和邀请码管理。晋升已有云端账号时保留其个人实例和数据。晋升未设置 Brain 的账号时为其分配受管实例。本地 Brain 账号不能直接晋升。宿主机专属能力属于最初绑定的正式实例。初始管理员必须保持启用且保留 admin 角色。正式实例的生命周期仍由原服务管理。
 - `/api/node/connect` 的 WebSocket 升级使用 `Authorization: Bearer <userId>.<secret>`。网关按令牌里的用户 ID 找到启用账号，转发原始 Authorization、握手和后续双向数据。`admin.` 是外部正式实例的默认前缀，若未匹配账号 ID，则路由到 `port` 为 `null` 的管理员账号。实例负责验证节点密钥。实际节点握手依赖实例侧 #149；同一路径的 HTTP 请求也按节点令牌路由，缺少令牌时返回 `401`。见[节点协议](node-protocol.md)。
+- `POST /api/node/attachments` 采用相同的节点令牌路由。网关流式转发原始文件、`Authorization`、`X-Alter-Adapter-Id`、`X-Alter-Filename` 和 `Content-Type`。Brain 校验节点密钥、声明的插件和 25 MiB 上限，成功返回 `201`，超限返回 `413`。此路由只接受节点令牌。见[节点附件上传](node-protocol.md#节点附件上传adr-0041)。
 
 ### 网页入口
 

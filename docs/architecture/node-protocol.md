@@ -1,11 +1,11 @@
 # 节点协议（v1）
 
-类型定义：`packages/node-protocol/src/index.ts`（唯一权威）。决策背景：ADR-0026。
+类型定义：`packages/node-protocol/src/index.ts`（唯一权威）。决策背景见 [ADR-0026](../adr/0026-gateway-and-nodes.md) 和 [ADR-0041](../adr/0041-android-node.md)。
 
 ## 角色
 
 - **hub**：某个用户自己的 Alter 实例（大脑）。管理员的 hub 是正式实例。普通账号可使用网关拉起的受管实例，或迁移到自己的电脑。
-- **节点（node）**：运行 `packages/node` 的电脑或云端容器。一个用户可以有多个节点（宿舍台式、笔记本、云端节点）。
+- **节点（node）**：运行 `packages/node` 的电脑或云端容器，或运行原生 Alter 节点 App 的安卓设备。
 - **网关**：对外入口。节点连接经网关按 token 中的 `userId` 转发到该用户的 hub。
 
 ## 配对与连接
@@ -21,8 +21,10 @@
 配置目录在 macOS 为 `~/Library/Application Support/alter-node/`，Windows 为 `%APPDATA%\alter-node\`，Linux 为 `~/.config/alter-node/`。`config.json` 保存节点令牌和稳定的本机 UUID，用作 `hello.nodeId`。网关返回的 `nodeId` 标识 Brain 的节点记录。网页会话令牌单独写入同目录的 `session`，POSIX 权限为 `0600`。
 
 1. `alter-node run` 打开 `wss://<域名>/api/node/connect`，请求头 `Authorization: Bearer <token>`。网关按 `userId` 转发（含 WebSocket upgrade），hub 校验 secret，失败回 `rejected` 并关闭。
-2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务以及可选的 `capabilities`、`browser`、`adapters`、`adapterCliEffects` 和 `ghVersion`），hub 回 `welcome`（含各任务已确认的 `ackSeq`）。设置 `ALTER_NODE_CLOUD=1` 的节点上报 `cloud: true`，仅使用 `/work` 作为任务根目录，也不探测浏览器。
+2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务以及可选的 `capabilities`、`browser`、`adapters`、`sources`、`adapterCliEffects` 和 `ghVersion`），hub 回 `welcome`（含各任务已确认的 `ackSeq`，声明来源时另有 `sourceAckSeq`）。设置 `ALTER_NODE_CLOUD=1` 的节点上报 `cloud: true`，仅使用 `/work` 作为任务根目录，也不探测浏览器。
 3. hub 每 20 秒发送 `ping`，节点回 `pong`。60 秒无消息视为离线。节点断线后指数退避重连（1 秒起，上限 60 秒）。
+
+`hello.platform` 接受 `darwin`、`linux`、`win32` 和 `android`。安卓节点用 `nodeVersion` 上报 App 版本，发送 `harnesses: []`、`tasks: []`，没有工作目录时发送 `roots: []`。自动派发忽略没有代理的节点，在线安卓节点不会挡住云端回退或向其他节点离线排队。显式指派给安卓节点时，Brain 返回没有可用代理的错误。
 
 macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测和子进程使用。Windows 和 Linux 沿用启动环境的 PATH。
 
@@ -105,12 +107,14 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 |---|---|---|
 | 节点 → hub | `adapters.state {adapters, adapterCliEffects?}` | 完整替换在线快照。工具发现异步进行，状态为 off、connecting、ok 或 error。 |
 | hub → 节点 | `tool.call {callId, adapterId, toolName, args, expectedEffect?}` | 使用节点本地的转接器 ID 和工具名。Brain 携带 Broker 所见的效果，节点拒绝效果已变更的调用。 |
-| 节点 → hub | `tool.result {callId, ok, content?, isError?, error?}` | content 为脱敏后的文本。成功完成传输的工具仍可返回 isError。 |
+| 节点 → hub | `tool.result {callId, ok, content?, isError?, error?, attachmentIds?}` | content 为脱敏后的文本。成功完成传输的工具仍可返回 isError。可选的 `attachmentIds` 引用同一节点和插件已上传的附件。 |
 | hub → 节点 | `tool.cancel {callId}` | 中止当前连接上的调用。节点也会在 WS 断开或本地截止时间到时中止。 |
 | hub → 节点 | `adapters.manage {requestId, action, adapterId?, presetId?, payload?}` | action 支持 list、presets、create、preset.create、patch、refresh、remove。创建与补丁采用 Web API 的请求体。 |
 | 节点 → hub | `adapters.manage.result {requestId, ok, data?, error?, status?}` | list 返回摘要数组，presets 返回目录，创建、修改、刷新返回摘要，删除返回 null。失败可附 HTTP 状态码。 |
 
 转接器摘要含 `id, name, kind, capabilityId, enabled, state, detail?, tools, effects`。每个工具含 `name, description, effect, defaultEffect, inputSchema?`。配置、密钥和运行参数留在节点。hub 用配对记录 ID 派生实例内的 capabilityId；网页以 hub 返回的值为准。只有 enabled 且 state 为 ok 的工具才注册。注册沿用普通插件入口，主会话租约、任务工具、Broker 的只读放行、写操作审批和始终允许授权均沿用现有规则。
+
+`kind` 支持 `mcp`、`cli`、`http` 和 `native`。原生插件由节点管理，Android 实现 `tool.call` / `tool.result` / `tool.cancel` 即可提供工具。原生插件的 `capabilityId` 可填本地插件 ID，Brain 会派生自己的标识符。Brain 保留上次声明的原生工具，离线调用返回「节点离线，上次在线时间：<ISO 8601>」。
 
 命令行规则通过可选的 `adapterCliEffects` 以节点转接器 ID 为键随快照上报，包含已配置的效果前缀和可选的 `ghApi: true`。Brain 和节点对同一参数计算效果，显式的逐工具覆写优先。节点按本地配置核对 `expectedEffect`，审批与执行之间发生效果变化时拒绝调用。旧 Brain 忽略新增字段，按静态效果发出的调用若与节点计算的效果不同，会被节点拒绝。
 
@@ -132,6 +136,45 @@ alter-node adapter remove git
 ```
 
 所有子命令接受 `--dir DIR`。运行中的守护进程通过私有本地套接字处理命令。守护进程停止时，CLI 获取同一写锁保存更改，下次启动自动加载。离线 list 展示已保存的工具，启用项的 connecting 状态表示尚未在当前进程建立连接。
+
+## 节点消息来源（ADR-0041）
+
+在 `hello` 中声明 `sources?: { id: string; name: string; adapterId: string }[]`。列表是完整快照，最多 128 项。来源 `id` 在同一配对节点内唯一且稳定，`name` 是显示名，`adapterId` 是所属插件的本地 ID（小写字母、数字或连字符，1–48 字符）。来源 ID 及显示名最多 256 个 UTF-16 代码单元。调整声明后重新连接并发送完整列表。Brain 在断线期间保留上次的声明和停用状态。
+
+```json
+{"type":"source.event","seq":1,"sourceId":"inbox","at":1796716800000,
+ "item":{"id":"message-42","title":"课程更新","body":"课程通知正文","url":"https://example.org/message/42","ref":"conversation/7/message/42"}}
+```
+
+`at` 是事件的 Unix 毫秒时间。条目必须有稳定的外部 `id`（1–256）和非空白 `title`（最多 512），可选 `body`（16,000）、`url`、`ref`（各 2,048）、`publishedAt`（128）、`repo` 和 `type`（各 256）。这些可选字段均为字符串，长度按 UTF-16 代码单元计算。Brain 将标题、正文和引用作为不可信外部数据提交现有消息分诊。是否唤醒主会话由分诊决定。
+
+所有来源共享一个按配对节点持久化的序列。首次从 1 开始，连续递增。节点将分配的序号和待发帧一起写入本地 outbox，经握手确认后按序发送。`hello.sources` 存在时，`welcome.sourceAckSeq` 给出 Brain 已提交的累计游标（初始为 0）。重连时清理游标及之前的帧，继续补发后续帧。重新安装且失去序列状态时，先从 `welcome.sourceAckSeq + 1` 恢复编号。任务序号与此游标独立。
+
+| hub 回帧 | 处理 |
+|---|---|
+| `{"type":"source.ack","seq":1}` | 持久化接收成功，清理 `seq` 及之前的 outbox 帧。 |
+| `{"type":"source.ack","seq":2,"error":{"code":"duplicate_item","message":"此来源的外部消息 ID 已接收"}}` | 已确认该游标，按同一方式清理 outbox。错误码还有 `duplicate_sequence`（重发已确认序号）、`unknown_source`（当前 hello 未声明该来源）、`source_disabled`（Brain 已停用该来源）。这些回执均不会再次分诊。 |
+| `{"type":"source.error","seq":3,"expectedSeq":2,"code":"sequence_gap","message":"来源事件序号不连续"}` | 游标没有推进。从 `expectedSeq` 补发。 |
+
+外部 ID 的去重范围是配对节点和来源 ID。Brain 将去重记录、事件和游标在同一事务中提交。停用或未知来源的下一条合法序号也会推进游标，避免阻塞其余来源。
+
+## 节点附件上传（ADR-0041）
+
+`POST /api/node/attachments` 使用与 WebSocket 相同的节点 Bearer 令牌。请求体是一个文件的原始字节。
+
+```http
+POST /api/node/attachments
+Authorization: Bearer <userId>.<secret>
+X-Alter-Adapter-Id: reader
+X-Alter-Filename: %E6%88%AA%E5%9B%BE.png
+Content-Type: image/png
+```
+
+`X-Alter-Adapter-Id` 是最近一次 `hello.adapters` 或 `adapters.state` 声明的本地插件 ID。`X-Alter-Filename` 是 UTF-8 百分号编码的文件名，解码后最多 512 个 UTF-16 代码单元。客户端可提供 `Content-Type` 或省略，让附件库根据内容及扩展名推断。每个文件上限为 25 MiB（26,214,400 字节），支持分块传输。成功返回 `201` 和 `{id, name, type, size, sha256, source}`。其中 `id` 是附件 UUID，`name` 是入库后的文件名，`size` 是字节数，`sha256` 为小写十六进制，`source` 为本地插件 ID。
+
+错误响应为 `{error: string}`。令牌无效或已吊销返回 `401`，请求头无效返回 `400`，未声明的插件返回 `404`，超限返回 `413`，multipart 或非 identity 内容编码返回 `415`。
+
+`tool.result` 在 `ok: true` 时可包含 `attachmentIds?: string[]`，最多 32 个 UUID。Brain 校验附件属于正在执行该调用的配对节点及插件，将入库路径及元数据以邮件附件相同的不可信格式交给主会话。模型可用 `view_image` 查看图片。未知或其他插件的 ID 会产生工具错误。上传本身不触发主会话。
 
 ## 节点浏览器（#214，协议 1 扩展）
 

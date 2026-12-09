@@ -50,11 +50,12 @@ Web 前端（`packages/web`）与服务端（`packages/server`）之间的接口
 - `POST /api/login` `{ password }` → `204`，设置 `HttpOnly; SameSite=Strict` 的会话 Cookie；失败 `401`
 - `POST /api/logout` → `204`
 - 飞书 OAuth 的 `GET /api/feishu/oauth/callback` 通过 10 分钟内单次有效的 state 验证跨站回调。其余受保护的 API 未登录返回 `401`
-- 有 JSON 请求体的写请求要求 `Content-Type: application/json`。附件上传使用 `application/octet-stream`。技能复制和删除可省略请求体，浏览器提供的 `Origin` 必须与实例来源一致。
+- 有 JSON 请求体的写请求要求 `Content-Type: application/json`。网页附件上传使用 `application/octet-stream`。技能复制和删除可省略请求体，浏览器提供的 `Origin` 必须与实例来源一致。
 
 ## 附件
 
 - 已登录的客户端通过 `POST /api/attachments?name=<文件名>&type=<MIME>&text=<附言>` 上传一个文件。请求体是文件原始字节，`Content-Type: application/octet-stream`。`name` 必填，`type` 和 `text` 可选，查询参数需 URL 编码。成功返回 `202 { id, attachment }`，同时创建一条网页用户消息，附言为消息文本。超过 25 MiB 返回 `413`。
+- 节点通过 `POST /api/node/attachments` 上传原始字节，使用节点 Bearer 令牌、`X-Alter-Adapter-Id`、`X-Alter-Filename` 及可选的 MIME `Content-Type`。成功返回 `201 {id, name, type, size, sha256, source}`，上限同为 25 MiB。上传创建附件，工具回执通过 `attachmentIds` 把附件元数据交给主会话。字段编码和状态码见[节点附件上传](node-protocol.md#节点附件上传adr-0041)。
 - 上传后的消息通过和普通 `POST /api/messages` 相同的时间线与 SSE 发送。入站附件引用包含本机路径、名称、类型、字节数、SHA-256 和来源。文件保存在当前实例的 `workspaceRoot/inbox/YYYY-MM-DD/`，日期按实例时区，重名增加数字后缀。
 - 主会话通过 `send_file` 发往网页的文件在时间线上产生独立的 `kind: "message"` 条目，`attachments` 中提供 `url`。使用同一会话请求 `GET <url>` 或 `HEAD <url>`。下载由当前实例鉴权，链接使用不可猜测的 ID，下载响应强制保存为文件。网页可以直接使用引用里的 URL，不需要传递或解析服务器路径。
 - 受管实例默认使用其数据目录下的 `workspace/`，只允许将工作区设置为该目录或其子目录。飞书机器人的文件和图片收发需要开启租户权限 `im:resource`。
@@ -337,7 +338,7 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 |---|---|---|
 | `watches` | `Watch[]` | 盯梢记录变化（v1.14） |
 | `ext-plugins` | `ExtPluginView[]` | 首连、重连、审批、运行状态、版本或来源轮询状态变化时整体替换（v1.17） |
-| `sources` | `SourceView[]` | 首次连接、重连、实例配置或轮询状态变化时整体替换（v1.16） |
+| `sources` | `(SourceView \| NodeSourceView)[]` | 首次连接、重连、来源设置或状态变化时整体替换，含节点在线状态 |
 | `snapshot` | 同 `/api/state` | 首次连接与重连时 |
 | `timeline` | `TimelineItem` | 按 id 新增或更新条目，含用户消息回显与工具结果状态 |
 | `delta` | `{ id: string; text: string }` | 主会话正在生成的回答，`text` 为**累计全文**，结束时由同 `id` 的 `timeline` 条目取代 |
@@ -513,15 +514,16 @@ type SettingsHistoryEntry = {
 
 ### 统一插件目录（#239）
 
-`GET /api/catalog` 采用现有网页会话鉴权，返回当前账号可见的内置插件、模板消息来源实例、Brain 转接器、在线节点的转接器和浏览器，以及社区插件。前端使用 `api.catalog()` 读取。详情和管理操作仍使用各类原有接口。
+`GET /api/catalog` 采用现有网页会话鉴权，返回当前账号可见的内置插件、模板和节点消息来源、Brain 转接器、节点的转接器和浏览器，以及社区插件。节点来源和原生插件在离线期间依然列出。前端使用 `api.catalog()` 读取。详情和管理操作仍使用各类原有接口。
 
 ```ts
 type CatalogItem = {
   id: string; name: string; description?: string;
-  kind: "builtin" | "source" | "mcp" | "cli" | "http" | "community";
+  kind: "builtin" | "source" | "mcp" | "cli" | "http" | "native" | "community";
   placement: { type: "brain" } | { type: "node"; nodeId: string; nodeName: string };
   registers: { mainTools: number; taskTools: number; sources: number; channels: number; skills: number };
   enabled: boolean; state: "ok" | "needs-config" | "error" | "off" | "pending"; detail?: string;
+  online?: boolean; adapterId?: string;
 };
 ```
 
@@ -599,7 +601,7 @@ type SkillVersion = { id: string; at: number; by: "user" | "alter" };
 | 方法 | 路径 | 请求与响应 |
 |---|---|---|
 | GET | `/api/sources/templates` | 返回 `SourceTemplate[]`。每个模板含 `template, name, fields`，字段使用 `PluginField` |
-| GET | `/api/sources` | 返回 `SourceView[]`，包括已停用的实例 |
+| GET | `/api/sources` | 返回 `(SourceView \| NodeSourceView)[]`，包括已停用的实例 |
 | POST | `/api/sources/preview` | 提交 `template, params`，返回 `200 { samples }`，最多三条。试拉期间不保存配置、进度或消息 |
 | POST | `/api/sources` | 提交 `name, template, params, intervalMinutes?, enabled?`。试拉成功返回 `201 { source, samples }`，失败不创建实例 |
 | PATCH | `/api/sources/:id` | 可修改名称、启用状态、间隔及部分参数。返回更新后的 `SourceView`。模板类型固定 |
@@ -825,6 +827,24 @@ type AdapterView = Definition & {
 
 `gh api` 支持显式指定 GET，省略方法且未提供请求数据时默认视为只读。指定其他方法，或省略方法但用 `--field`、`--raw-field` 或 `--input` 隐式发起 POST 时，按写入处理。一次授权的十分钟复用范围以该次批准的效果为上限。租约和长期能力授权仍覆盖该能力的所有效果档位。参见 [GitHub CLI 的 API 命令](https://cli.github.com/manual/gh_api)。
 
+## 节点消息来源（ADR-0041）
+
+`GET /api/sources` 和 `sources` SSE 快照包含以下视图。节点的最新声明也出现在 `GET /api/nodes` 的 `sources` 字段中，该处用 `name` 直接表示原始来源名，省略 `sourceName`。
+
+```ts
+type NodeSourceView = {
+  id: string; sourceId: string; sourceName: string; name: string; adapterId: string;
+  template: "node"; params: {}; intervalMinutes: null;
+  placement: { type: "node"; nodeId: string; nodeName: string };
+  online: boolean; lastSeen: number | null; enabled: boolean;
+  status: { lastPollAt: number; nextPollAt: null; todayCount: number; error: string | null };
+};
+```
+
+`id` 是 Brain 生成的稳定 ID，用于来源设置、目录和分诊。`sourceId` 是节点声明的来源 ID，`sourceName` 是原始名称，`name` 带节点名称以便在来源列表中区分。兼容字段 `status.lastPollAt` 是最近一条新消息的接收时间，尚无消息时为 0。`todayCount` 按 Brain 时区统计进入分诊的消息数。离线时 `status.error` 携带最近在线时间。目录条目使用 `kind: "source"`，包含 `placement`、`adapterId` 和 `online`。
+
+`PATCH /api/sources/:id` 接受 `{"enabled":false}` 或 `{"enabled":true}`，返回 `200` 和更新后的视图。其他字段返回 `400`，未知来源返回 `404`，`DELETE` 返回 `405`。节点重发 `hello.sources` 负责新增、改名或撤下来源。
+
 ## v1.28 我的电脑（#149）
 
 节点管理沿用网页鉴权，响应禁止缓存。时间戳为 Unix 毫秒。
@@ -835,12 +855,15 @@ type AdapterView = Definition & {
 | POST | `/api/nodes` | 提交 `{name}`，成功返回 201 和 `{id, token, installCommand, pairCommand, pairCommandPowerShell, rootCommand, runCommand}`。名称重复返回 409。token 只在这次响应中提供。 |
 | DELETE | `/api/nodes/:id` | 204，立即吊销 token 并关闭连接，未结束的任务生成失败报告。未知 ID 返回 404。 |
 | WS | `/api/node/connect` | 使用 `Authorization: Bearer <userId>.<secret>`，校验通过后通过 hello / welcome 建立会话。无效 token 收到 rejected 后断开。 |
+| POST | `/api/node/attachments` | 使用同一个节点 Bearer 令牌。上传原始字节，返回 201 和附件 ID。 |
 
 安装、配对和启动命令在含节点程序的 Alter 源码根目录执行，使用 Node 24 和仓库的 pnpm。POSIX shell 使用 `pairCommand`，PowerShell 使用 `pairCommandPowerShell`。首次配对后，将 `rootCommand` 的路径占位符替换为允许代理操作的项目目录，执行后再运行 `runCommand`。网页创建配对时使用浏览器的 Origin 生成服务地址。hub 在实例的持久化数据库里保存 secret 的 SHA-256 哈希，首次 hello 绑定节点本地的设备 ID。节点管理接口和任务 runner 使用稳定的配对记录 ID，在首次上线前也可以排队。
 
 离线派单在 `/api/state`、SSE tasks 和 `task_status` 中显示为 `queued`。节点任务的 transcript 包含正文、思考、工具调用、工具结果及状态。报告沿用 Ledger 和主会话的报告唤醒；`interrupted` 表示中断。节点审批能力名为 `node:<harness>`。断线期间仍可处理审批，节点重连后收到已有决定。
 
 `runner.node` 保存配对记录 ID，`runner.harness` 保存实际选定的代理。新派发的节点任务在 `runner.reason` 写入选择理由。支持能力上报的在线电脑可在 `GET /api/nodes` 和 `nodes` SSE 事件的 `capabilities` 中标出，例如 `["browser"]`。节点成功探测 GitHub CLI 时，节点资料中的 `ghVersion` 记录最近上报的版本。
+
+安卓节点报告 `platform: "android"` 和空 `harnesses`，不会收到任务。节点的 `nativeAdapters` 可在离线后读取，工具调用会返回上次在线时间。
 
 ### 节点浏览器
 
@@ -941,7 +964,7 @@ WebSocket 消息结构以 `packages/node-protocol/src/index.ts` 为准。任务�
 | 方法和路径 | 请求体 | 成功结果 |
 |---|---|---|
 | GET /api/nodes/adapter-presets | — | 200，静态预设数组，可离线查看 |
-| GET /api/nodes/:id/adapters | — | 200，`{online, adapters: NodeAdapterSummary[]}`，离线时数组为空 |
+| GET /api/nodes/:id/adapters | — | 200，`{online, adapters, nativeAdapters?}`，离线时 `adapters` 为空，`nativeAdapters` 保留最近的报告 |
 | POST /api/nodes/:id/adapters | `{id, name, kind, config, secrets?}` | 201，节点摘要 |
 | POST /api/nodes/:id/adapters/presets/:presetId | `{auth, token?, variant?, id?, name?}` | 201，节点摘要 |
 | PATCH /api/nodes/:id/adapters/:adapterId | `{name?, enabled?, config?, effects?, secrets?}` | 200，节点摘要 |

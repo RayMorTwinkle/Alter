@@ -3,7 +3,8 @@ import type { Server, IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { posix, win32 } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
-import { browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, validBrowserToolName, protocolVersion, validCliEffects, type HubMessage, type NodeMessage } from "@alter/node-protocol";
+import { browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeBearer,
+  validBrowserToolName, protocolVersion, validCliEffects, validNodeAdapterId, validNodeAttachmentId, type HubMessage, type NodeMessage } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
 
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -12,6 +13,12 @@ const absolute = (v: unknown): v is string => string(v) && !v.includes("\0") && 
 const id = (v: unknown): v is string => string(v) && !!v && v.length <= 256;
 const integer = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const oneOf = (v: unknown, ...choices: string[]) => string(v) && choices.includes(v);
+const bounded = (v: unknown, length: number) => v === undefined || string(v) && v.length <= length;
+function validSources(value: unknown) {
+  return Array.isArray(value) && value.length <= 128 && value.every(source => record(source) && id(source.id) &&
+    id(source.name) && !!source.name.trim() && validNodeAdapterId(source.adapterId)) &&
+    new Set(value.map(source => source.id)).size === value.length;
+}
 const validAdapterCliEffects = (value: unknown) => value === undefined || record(value) &&
   Object.entries(value).every(([name, rules]) => /^[a-z0-9-]{1,48}$/.test(name) && record(rules) &&
     Object.keys(rules).every(key => key === "effects" || key === "ghApi") && validCliEffects(rules.effects) &&
@@ -44,14 +51,16 @@ function valid(m: unknown): m is NodeMessage {
     (m.browserTokenWrite === undefined || m.browserTokenWrite === true && m.browser !== undefined) && validAdapterCliEffects(m.adapterCliEffects) && (m.ghVersion === undefined || id(m.ghVersion)) &&
     (m.cloud === undefined || typeof m.cloud === "boolean") &&
     (m.capabilities === undefined || Array.isArray(m.capabilities) && m.capabilities.length <= 128 && m.capabilities.every(id)) &&
-    oneOf(m.platform, "darwin", "linux", "win32") && string(m.nodeVersion) &&
+    (m.sources === undefined || validSources(m.sources)) &&
+    oneOf(m.platform, "darwin", "linux", "win32", "android") && string(m.nodeVersion) &&
     Array.isArray(m.roots) && m.roots.every(string) && Array.isArray(m.harnesses) && m.harnesses.every(h =>
       record(h) && validHarness.check(h.id) && typeof h.available === "boolean" &&
       (h.state === undefined || oneOf(h.state, "ready", "needs_setup", "missing")) &&
       (h.reason === undefined || string(h.reason)) && (h.models === undefined || Array.isArray(h.models) && h.models.every(string)) &&
       (h.version === undefined || string(h.version)) && (h.detail === undefined || string(h.detail)) &&
       (h.sessions === undefined || typeof h.sessions === "boolean") && (h.model === undefined || string(h.model))) &&
-    Array.isArray(m.tasks) && m.tasks.every(t => record(t) && id(t.taskId) && integer(t.lastSeq) && oneOf(t.state, "running", "ended"));
+    Array.isArray(m.tasks) && m.tasks.every(t => record(t) && id(t.taskId) && integer(t.lastSeq) && oneOf(t.state, "running", "ended")) &&
+    (m.platform !== "android" || !m.harnesses.length && !m.tasks.length);
   if (m.type === "sessions.result") return id(m.requestId) && validHarness.check(m.harness) &&
     (m.error === undefined || string(m.error)) && Array.isArray(m.sessions) && m.sessions.every(s =>
       record(s) && id(s.sessionId) && string(s.cwd) && (s.title === undefined || string(s.title)) &&
@@ -67,13 +76,19 @@ function valid(m: unknown): m is NodeMessage {
   if (m.type === "adapters.manage.result") return id(m.requestId) && typeof m.ok === "boolean" &&
     (m.status === undefined || integer(m.status)) && (m.error === undefined || string(m.error));
   if (m.type === "tool.result") return id(m.callId) && typeof m.ok === "boolean" && (m.content === undefined || string(m.content)) &&
-    (m.isError === undefined || typeof m.isError === "boolean") && (m.error === undefined || string(m.error));
+    (m.isError === undefined || typeof m.isError === "boolean") && (m.error === undefined || string(m.error)) &&
+    (m.attachmentIds === undefined || m.ok && Array.isArray(m.attachmentIds) &&
+      m.attachmentIds.length <= maxToolAttachments && m.attachmentIds.every(validNodeAttachmentId));
   if (m.type === "browser.state") return validBrowser(m.browser);
   if (m.type === "browser.result") return id(m.callId) && (string(m.error)
     ? m.output === undefined && m.more === undefined
     : m.error === undefined && string(m.output) && (m.more === undefined || m.more === true && m.output.length > 0));
   if (!integer(m.at)) return false;
   if (m.type === "pong") return true;
+  if (m.type === "source.event") return integer(m.seq) && m.seq > 0 && id(m.sourceId) && record(m.item) &&
+    id(m.item.id) && string(m.item.title) && m.item.title.length <= 512 && !!m.item.title.trim() &&
+    bounded(m.item.body, 16_000) && bounded(m.item.url, 2048) && bounded(m.item.ref, 2048) &&
+    bounded(m.item.repo, 256) && bounded(m.item.type, 256) && bounded(m.item.publishedAt, 128);
   if (!id(m.taskId) || !integer(m.seq) || m.seq < 1) return false;
   if (m.type === "task.event") return oneOf(m.kind, "text", "thinking", "tool_call", "tool_result", "status") &&
     (m.text === undefined || string(m.text)) && (m.tool === undefined || string(m.tool)) &&
@@ -110,7 +125,7 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
     }
     let node: string | undefined;
     let ready = false;
-    const token = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization ?? "")?.[1];
+    const token = nodeBearer(req.headers.authorization);
     let pending = Promise.resolve().then(async () => {
       node = token && await nodes.authenticate(token);
       if (!node) reject("Invalid node token");

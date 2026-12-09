@@ -279,6 +279,9 @@ if [[ ! -x $electron_source/dist/Electron.app/Contents/MacOS/Electron ]]; then
   node "$electron_source/install.js"
 fi
 rsync -a --delete "$electron_source/dist/Electron.app/" "$state/Electron.app/"
+# The stock bundle carries Electron's icon; give the dev app Alter's so the Dock shows it.
+cp "$repo/packages/desktop/build/icon.icns" "$state/Electron.app/Contents/Resources/electron.icns"
+touch "$state/Electron.app"
 rsync -a --delete "$repo/packages/desktop/dist/" "$state/dist/"
 rsync -a "$repo/packages/desktop/package.json" "$state/"
 mkdir -p -- "$state/build"

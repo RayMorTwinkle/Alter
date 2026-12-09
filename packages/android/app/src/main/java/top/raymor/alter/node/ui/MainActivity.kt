@@ -1,0 +1,30 @@
+package top.raymor.alter.node.ui
+
+import android.Manifest
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import top.raymor.alter.node.core.Node
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= 33) registerForActivityResult(ActivityResultContracts.RequestPermission()) {}.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val node = Node.controller(this)
+        val s = strings()
+        // Debug builds accept prefilled pairing fields for device tests (adb input mangles text through the IME).
+        val prefill = if (top.raymor.alter.node.BuildConfig.DEBUG) intent.getStringExtra("server") to intent.getStringExtra("code") else null to null
+        setContent {
+            AlterTheme {
+                val state by node.state.collectAsState()
+                if (state.paired) HomeScreen(node, s) else PairScreen(node, s, prefill)
+            }
+        }
+    }
+}

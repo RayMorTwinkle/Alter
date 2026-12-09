@@ -17,10 +17,11 @@ export type PluginView = PluginDescription & {
 };
 export type CatalogItem = {
   id: string; name: string; description?: string;
-  kind: "builtin" | "source" | "mcp" | "cli" | "http" | "community";
+  kind: "builtin" | "source" | "mcp" | "cli" | "http" | "native" | "community";
   placement: { type: "brain" } | { type: "node"; nodeId: string; nodeName: string };
   registers: { mainTools: number; taskTools: number; sources: number; channels: number; skills: number };
   enabled: boolean; state: "ok" | "needs-config" | "error" | "off" | "pending"; detail?: string;
+  online?: boolean; adapterId?: string;
 };
 export type CapabilityTool = {
   name: string; description: string; parameters: Record<string, unknown>;

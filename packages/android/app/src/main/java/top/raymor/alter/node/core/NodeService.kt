@@ -1,0 +1,126 @@
+package top.raymor.alter.node.core
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.util.concurrent.TimeUnit
+
+class NodeService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var controller: Controller? = null
+    private var waitingForUnlock = false
+    private val notifications get() = getSystemService(NotificationManager::class.java)
+    private val unlock = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) { startWhenUnlocked() }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Alter 节点", NotificationManager.IMPORTANCE_LOW))
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification("等待解锁或连接网关"),
+            if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
+        running = true
+        if (!Node.unlocked(this)) {
+            ContextCompat.registerReceiver(this, unlock, IntentFilter(Intent.ACTION_USER_UNLOCKED), ContextCompat.RECEIVER_NOT_EXPORTED)
+            waitingForUnlock = true
+        }
+        startWhenUnlocked()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startWhenUnlocked()
+        return START_STICKY
+    }
+
+    private fun startWhenUnlocked() {
+        if (controller != null || !Node.unlocked(this)) return
+        val node = Node.runtime(this)
+        controller = node
+        node.start()
+        NodeWatchdog.schedule(this)
+        scope.launch {
+            node.state.collect { state ->
+                val line = when {
+                    !state.paired -> "等待配对"
+                    state.connection == Connection.Online -> "已连接网关"
+                    state.connection == Connection.Connecting -> "正在连接网关"
+                    else -> state.lastError ?: "节点离线"
+                }
+                notifications.notify(NOTIFICATION_ID, notification(line))
+            }
+        }
+    }
+
+    private fun notification(line: String): Notification {
+        val builder = Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle("Alter 节点").setContentText(line).setOngoing(true).setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+        if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        packageManager.getLaunchIntentForPackage(packageName)?.let { intent ->
+            builder.setContentIntent(PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE))
+        }
+        return builder.build()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        running = false
+        if (waitingForUnlock) unregisterReceiver(unlock)
+        controller?.stop()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val CHANNEL = "alter_node"
+        private const val NOTIFICATION_ID = 41
+        @Volatile internal var running: Boolean = false
+            private set
+    }
+}
+
+class NodeBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_LOCKED_BOOT_COMPLETED) return
+        Node.start(context)
+        if (Node.unlocked(context)) NodeWatchdog.schedule(context)
+    }
+}
+
+class NodeWatchdog(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result {
+        if (!Node.unlocked(applicationContext)) return Result.retry()
+        if (!NodeService.running && !Node.start(applicationContext) && !KeepAlive(applicationContext).wakeNode()) return Result.retry()
+        Node.runtime(applicationContext).watchdog()
+        return Result.success()
+    }
+
+    companion object {
+        fun schedule(context: Context) {
+            val job = PeriodicWorkRequestBuilder<NodeWatchdog>(15, TimeUnit.MINUTES).build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork("alter-node-watchdog", ExistingPeriodicWorkPolicy.KEEP, job)
+        }
+    }
+}

@@ -1,4 +1,4 @@
-import { parseBrowserManagement, parseBrowserRequest, parseBrowserSelection } from "@alter/node-protocol";
+import { attachmentUploadPath, nodeBearer, parseBrowserManagement, parseBrowserRequest, parseBrowserSelection } from "@alter/node-protocol";
 import { nodeAdapterRoute } from "./node-adapters.ts";
 import { capabilityTools, catalog } from "./catalog.ts";
 import { RESTRICTED_HOST_CAPABILITIES, hostPolicy } from "./role-policy.ts";
@@ -20,7 +20,7 @@ import type { WebPluginManager } from "./plugins.ts";
 import { settingsWriter } from "./settings-api.ts";
 import { skillsRoute } from "./skills-api.ts";
 import { openService, type ServiceOptions } from "./service.ts";
-import { uploadAttachment, downloadAttachment } from "./attachments.ts";
+import { uploadAttachment, downloadAttachment, uploadNodeAttachment } from "./attachments.ts";
 import { body, json, readCookie, requestOrigin } from "./http.ts";
 import { trustedGateway } from "./gateway-trust.ts";
 import { HttpError, requestPath, serveStatic } from "./static.ts";
@@ -102,6 +102,12 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     if (event === "notifications" && clients.size) webDelivery(data);
   }, { timelineHistory: true });
   const { plugins } = options;
+  type NodeSourceView = NonNullable<Awaited<ReturnType<AlterApp["nodes"]["all"]>>[number]["sources"]>[number];
+  const sourceView = (source: NodeSourceView) => ({ ...source, sourceName: source.name, name: source.name + "（" + source.placement.nodeName + "）" });
+  async function sourceList() {
+    const nodes = await app.nodes.all();
+    return [...plugins?.sources?.list() ?? [], ...nodes.flatMap(node => (node.sources ?? []).map(sourceView))];
+  }
   const fallback = legacyPluginWeb(options, !plugins, !restricted);
   const extensions = () => [...plugins?.web() ?? [], ...fallback];
   const hasExternalChannel = () => extensions().some(web => web.externalDelivery);
@@ -109,11 +115,16 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     const message = frame(event, data);
     for (const res of clients.keys()) write(res, message);
   }
+  const publishSources = () => {
+    if (clients.size) void sourceList().then(sources => broadcast("sources", sources)).catch(() => {});
+  };
+  const stopNodeSources = app.nodes.subscribeSources(publishSources);
+  const stopBrainSources = plugins?.sources?.subscribe(publishSources);
   const feeds = new Map<string, { feed: PluginSseFeed; stop(): void }>();
   function bindFeeds() {
     const next = new Map<string, PluginSseFeed>();
     for (const web of extensions()) for (const feed of web.sse ?? []) {
-      if (!next.has(feed.event)) next.set(feed.event, feed);
+      if (feed.event !== "sources" && !next.has(feed.event)) next.set(feed.event, feed);
     }
     for (const [event, binding] of feeds) {
       if (next.get(event) === binding.feed) continue;
@@ -169,7 +180,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     if (path === "/api/internal/node-token") {
       if (!trusted) throw new HttpError(401, "Gateway authentication required");
       if (method !== "POST") throw new HttpError(405, "Method not allowed");
-      const token = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization ?? "")?.[1];
+      const token = nodeBearer(req.headers.authorization);
       if (!token || !await app.nodes.authenticate(token)) throw new HttpError(401, "Unauthorized node");
       return res.writeHead(204).end();
     }
@@ -181,6 +192,10 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       const created = await app.nodes.create(name.trim(), true);
       if (!created) throw new HttpError(409, "Node name already exists");
       return json(res, 201, created);
+    }
+    if (path === attachmentUploadPath) {
+      if (method !== "POST") throw new HttpError(405, "Method not allowed");
+      return uploadNodeAttachment(app, req, res);
     }
     const route = extensions().flatMap(web => web.routes ?? []).find(r =>
       r.method === method && (typeof r.path === "string" ? r.path === path : r.path.test(path)));
@@ -217,6 +232,9 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     if ((method === "GET" || method === "HEAD") && path.startsWith("/api/attachments/")) {
       return downloadAttachment(app, path.slice("/api/attachments/".length), req, res);
     }
+    if (method === "GET" && path === "/api/sources") return json(res, 200, await sourceList());
+    const nodeSource = /^\/api\/sources\/(node-source-[A-Za-z0-9_-]{43})$/.exec(path);
+    if (nodeSource && method === "DELETE") throw new HttpError(405, "节点来源由节点声明，可通过 enabled 停用");
     const skillEndpoint = path === "/api/skills" || path.startsWith("/api/skills/");
     const modelPoolEndpoint = path === "/api/model-pool" || path.startsWith("/api/model-pool/");
     const nodeBrowser = /^\/api\/nodes\/([^/]+)\/browser(?:\/(install|open-extension))?$/.exec(path);
@@ -236,6 +254,13 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     }
     if (method !== "GET" && method !== "HEAD" && !bodylessSkillMutation && !bodylessModelMutation && !bodylessBrowser && !bodylessRestore && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       throw new HttpError(415, "Content-Type must be application/json");
+    }
+    if (nodeSource && method === "PATCH") {
+      const input = await body(req);
+      if (typeof input.enabled !== "boolean" || Object.keys(input).length !== 1) throw new HttpError(400, "Expected a boolean enabled field");
+      const source = await app.nodes.setSourceEnabled(nodeSource[1]!, input.enabled);
+      if (!source) throw new HttpError(404, "Unknown node source");
+      return mutation(200, sourceView(source));
     }
     if (skillEndpoint) return skillsRoute(app.skills, routeContext);
     if (modelPoolEndpoint) {
@@ -354,6 +379,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       const query = new URL(req.url!, "http://localhost").searchParams;
       return json(res, 200, historyPage(path.split("/")[3]!, query, surface.snapshot(), surface.fullTimeline()));
     } else if (method === "GET" && path === "/api/events") {
+      const sources = await sourceList();
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
       clients.set(res, token ?? "");
       const entryStream = new URL(req.url!, "http://localhost").searchParams.get("memory") === "entries";
@@ -369,6 +395,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       if (plugins) write(res, frame("plugins", plugins.list()));
       if (ext) write(res, frame("ext-plugins", ext.list()));
       for (const { feed } of feeds.values()) if (feed.onConnect !== false) write(res, frame(feed.event, feed.snapshot()));
+      write(res, frame("sources", sources));
       write(res, frame("feedback", latestFeedback));
       backlog.set(res, res.writableLength);
       return;
@@ -594,6 +621,8 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     stopPlugins?.();
     stopNodeUpdates();
     stopNodeBrowser();
+    stopNodeSources();
+    stopBrainSources?.();
     stopExt?.();
     for (const binding of feeds.values()) binding.stop();
     feeds.clear();

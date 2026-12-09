@@ -1,0 +1,134 @@
+package top.raymor.alter.node.core
+
+import android.content.Context
+import android.os.Build
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
+
+internal class Pairing(val id: String, val server: String, val name: String, val token: String, val cookie: String) {
+    val userId get() = token.substringBefore('.')
+}
+
+internal val nodeHttp = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+    .connectTimeout(15, TimeUnit.SECONDS).callTimeout(35, TimeUnit.SECONDS).build()
+
+internal suspend fun <T> Call.await(use: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
+        override fun onResponse(call: Call, response: Response) {
+            response.use {
+                if (continuation.isActive) {
+                    val result = runCatching { use(it) }
+                    continuation.resumeWith(result)
+                }
+            }
+        }
+    })
+}
+
+internal fun origin(input: String): String {
+    val trimmed = input.trim()
+    val normalized = when {
+        trimmed.startsWith("wss://", true) -> "https://" + trimmed.substring(6)
+        trimmed.startsWith("ws://", true) -> "http://" + trimmed.substring(5)
+        else -> trimmed
+    }
+    val url = requireNotNull(normalized.toHttpUrlOrNull()) { "请输入网关地址，例如 https://alter.example.com" }
+    require(url.encodedUsername.isEmpty() && url.encodedPassword.isEmpty() && url.encodedPath == "/" &&
+        url.query == null && url.fragment == null) { "网关地址只应包含协议、主机和端口" }
+    return url.toString().removeSuffix("/")
+}
+
+internal class NodeStorage(context: Context) {
+    private val prefs = context.getSharedPreferences("node", Context.MODE_PRIVATE)
+    private val identity = prefs.getString("id", null) ?: UUID.randomUUID().toString().also {
+        check(prefs.edit().putString("id", it).commit())
+    }
+    val outbox = SourceOutbox(
+        { prefs.getString("source_outbox", null) },
+        { check(prefs.edit().putString("source_outbox", it).commit()) },
+    )
+
+    fun pairing(): Pairing? = prefs.getString("pairing", null)?.let {
+        val data = JSONObject(it)
+        Pairing(identity, data.getString("server"), data.getString("name"), data.getString("token"), data.getString("cookie"))
+    }
+
+    suspend fun exchange(server: String, code: String, name: String): Pairing {
+        val base = origin(server)
+        val device = name.trim().ifEmpty { Build.MODEL }
+        val request = Request.Builder().url("$base/gateway/device/pair").post(
+            json("code" to code.trim(), "name" to device).toString().toRequestBody("application/json".toMediaType()),
+        ).build()
+        return nodeHttp.newCall(request).await { response ->
+            if (!response.isSuccessful) error(when (response.code) {
+                400 -> "配对码无效、已过期或已使用，请在网页重新生成"
+                429 -> "配对尝试过多，请稍后再试"
+                else -> "网关配对失败（HTTP ${response.code}）"
+            })
+            val result = JSONObject(response.body?.string().orEmpty())
+            val token = result.string("nodeToken") ?: error("网关未发放节点令牌，请先完成 Brain 初始化")
+            val user = result.optJSONObject("user")?.string("id")
+            require(user != null && token.substringBefore('.') == user && token.substringAfter('.', "").isNotEmpty()) {
+                "网关返回的节点凭证无效"
+            }
+            val cookie = response.headers("Set-Cookie").firstOrNull { value ->
+                value.substringBefore(';').substringAfter('=', "") == result.string("sessionToken")
+            } ?: error("网关未返回网页会话 Cookie")
+            val responseOrigin = origin(result.getString("server"))
+            require(!base.startsWith("https://") || responseOrigin.startsWith("https://")) { "网关返回了降级的协议" }
+            Pairing(identity, responseOrigin, device, token, cookie)
+        }
+    }
+
+    fun save(pairing: Pairing?) {
+        val edit = prefs.edit().remove("source_outbox").remove("outages").remove("tracked_at").remove("heartbeat_at")
+        if (pairing == null) edit.remove("pairing")
+        else edit.putString("pairing", json("server" to pairing.server, "name" to pairing.name,
+            "token" to pairing.token, "cookie" to pairing.cookie).toString())
+        check(edit.commit())
+    }
+
+    var hitEnabled: Boolean
+        get() = prefs.getBoolean("hit_enabled", true)
+        set(value) { check(prefs.edit().putBoolean("hit_enabled", value).commit()) }
+
+    fun updateOutages(online: Boolean, reason: String?, now: Long = System.currentTimeMillis()): Pair<List<Outage>, Double?> {
+        // Tracking starts at the first successful connection; connecting before that is not an outage.
+        if (!prefs.contains("tracked_at") && !online) return emptyList<Outage>() to null
+        val since = prefs.getLong("tracked_at", now)
+        val cutoff = maxOf(since, now - 86_400_000L)
+        val outages = JSONArray(prefs.getString("outages", "[]")).objects()
+            .map { Outage(it.getLong("from"), if (it.has("to")) it.getLong("to") else null, it.string("reason")) }
+            .toMutableList()
+        val open = outages.lastOrNull()?.takeIf { it.to == null }
+        if (online && open != null) outages[outages.lastIndex] = open.copy(to = maxOf(open.from, now))
+        if (!online && open == null) outages += Outage(now, null, reason)
+        if (!online && open != null && reason != null && reason != open.reason) {
+            outages[outages.lastIndex] = open.copy(reason = reason)
+        }
+        prefs.edit().putLong("tracked_at", since).putString("outages", JSONArray(outages.map {
+            json("from" to it.from, "to" to it.to, "reason" to it.reason)
+        }).toString()).apply()
+        val duration = now - cutoff
+        val downtime = outages.sumOf { ((it.to ?: now) - maxOf(cutoff, it.from)).coerceAtLeast(0) }
+        return outages.asReversed().filter { it.to == null || it.to > cutoff } to if (duration < 60_000) null else (1.0 - downtime.toDouble() / duration).coerceIn(0.0, 1.0)
+    }
+
+    fun wasOnlineAt(): Long = prefs.getLong("heartbeat_at", 0)
+    fun heartbeat(at: Long) { prefs.edit().putLong("heartbeat_at", at).apply() }
+}
