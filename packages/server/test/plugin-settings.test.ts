@@ -139,7 +139,11 @@ it("accepts and clears cadence overrides and exposes YAML errors without restart
   expect(await (await patch({ intervalHours: 12, frequency: "less" })).json()).toMatchObject({ heartbeat: { intervalHours: 12, frequency: "less" } });
   expect(await (await web.read("/api/heartbeat")).json()).toMatchObject({ nextAt: at + 12 * hour, intervalMs: 12 * hour, decision: { mode: "fixed" } });
   expect(await (await patch({ intervalHours: null, frequency: null })).json()).toMatchObject({ heartbeat: { intervalHours: null, frequency: null } });
+  await patch({ intervalHours: 12, frequency: "less" });
   const user = join(web.dir, "config/user.yaml");
+  await writeFile(user, "heartbeat:\n  intervalHours:\n  frequency:\n");
+  expect(await (await web.read("/api/settings")).json()).toMatchObject({ heartbeat: { intervalHours: null, frequency: null }, configError: null });
+  expect(await (await web.read("/api/heartbeat")).json()).toMatchObject({ decision: { mode: "adaptive" } });
   await writeFile(user, "heartbeat: {enabled: false}\n");
   expect(await (await web.read("/api/heartbeat")).json()).toMatchObject({ enabled: false, nextAt: null });
   await writeFile(user, "heartbeat: [\n");
@@ -250,4 +254,7 @@ it("hot-reloads YAML plugin overrides, rejects credential fields, and restores f
   const response = await (await web.read(history)).text();
   expect(JSON.parse(response).entries[0]).toMatchObject({ source: "restore", path: expect.stringMatching(/^config\/\.history\//) });
   for (const value of ["fixture-credential", "replacement-credential", "forbidden-yaml-value"]) expect(response).not.toContain(value);
+  await writeFile(user, "plugins:\n  mail:\n    enabled: true\n    ALTER_MAIL_ADDRESS:\n");
+  await expect.poll(() => opened.at(-1), { timeout: 4000 }).toBe("baseline@example.test");
+  expect(await (await web.read("/api/plugins")).json()).toMatchObject([{ values: { ALTER_MAIL_ADDRESS: "baseline@example.test" } }]);
 });

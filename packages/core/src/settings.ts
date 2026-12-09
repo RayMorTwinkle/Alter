@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parseBrowserSelection, type BrowserSelection } from "@alter/node-protocol";
 import { defaultWorkspaceRoot, isWorkspaceRoot, workspacePath } from "@alter/task-workspace";
-import { Document, isSeq, parseDocument } from "yaml";
+import { Document, isScalar, isSeq, parseDocument } from "yaml";
 
 import { insideDirectory } from "./attachments.ts";
 import { conversationDoc } from "./runtime.ts";
@@ -28,10 +28,13 @@ export type HeartbeatConfig = HeartbeatSettings & HeartbeatOverrides;
 type Overrides = { approvalModel?: ApprovalMode; compactAtTokens?: number; workspaceRoot?: string; heartbeat?: Partial<HeartbeatConfig>;
   skills?: { disabled: string[] }; plugins?: Record<string, PluginOverrides>; nodes?: NodeOverrides };
 type PluginOverrides = Record<string, string | boolean>;
+type PluginFields = ReadonlyMap<string, NativePluginDescription["settings"]>;
 export type NodeOverrides = Record<string, { browser: BrowserSelection }>;
 export type SettingsApproval = { kind: "settings"; path: string; diff: string; fromLastValid: boolean };
 type ConfigWrite = { content: string } | { historyId: string };
 const reservedKey = (key: string) => key === "prototype" || Object.hasOwn(Object.prototype, key);
+const validPluginId = (id: string) => /^[a-z][a-z0-9-]{0,47}$/.test(id) && !reservedKey(id);
+const validNodeKey = (key: string) => !!key.trim() && key.length <= 256 && !reservedKey(key);
 type Recommendation = { baseHours: number; minHours: number; maxHours: number; intervalHours: number; adoptionRate: number; demand: string };
 export const configPaths = { systemPath: "config/system.yaml", userPath: "config/user.yaml" } as const;
 const userTemplate = `# 在下方取消注释以覆盖 Alter 的默认配置。可只填写需要修改的键。
@@ -62,7 +65,9 @@ export function isHeartbeatSettings(value: unknown): value is HeartbeatSettings 
   return typeof value.enabled === "boolean" && isClock(value.start) && isClock(value.end) && value.start !== value.end;
 }
 function isMapping(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+  if (value === null || typeof value !== "object") return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 export class SettingsError extends Error {
   readonly status: number;
@@ -97,9 +102,46 @@ function changedSettings(before: unknown, after: unknown, path: string): string[
   return isDeepStrictEqual(before, after) ? [] : [path];
 }
 
-function overrides(value: unknown, patch = false, pluginFields?: ReadonlyMap<string, NativePluginDescription["settings"]>): Overrides {
+type OverrideShape = { readonly [key: string]: OverrideShape | true } |
+  ((key: string) => OverrideShape | true | undefined);
+const heartbeatKeys = { enabled: true, start: true, end: true, intervalHours: true, frequency: true } as const;
+const settingsKeys = { approvalModel: true, compactAtTokens: true, workspaceRoot: true, heartbeat: heartbeatKeys,
+  skills: { disabled: true }, plugins: true, nodes: true } as const;
+
+function publicPluginField(pluginFields: PluginFields | undefined, id: string, key: string) {
+  const field = pluginFields?.get(id)?.find(field => field.key === key);
+  return field && !isPrivatePluginField(field) ? field : undefined;
+}
+
+function omitUnsetOverrides(value: unknown, shape: OverrideShape): unknown {
+  if (!isMapping(value)) return value;
+  return Object.fromEntries(Object.entries(value).flatMap(([key, entry]) => {
+    const child = typeof shape === "function" ? shape(key) : Object.hasOwn(shape, key) ? shape[key] : undefined;
+    // Keep unknown keys for the existing validators, even when left blank.
+    if (child === undefined) return [[key, entry]];
+    if (entry === null) return [];
+    const normalized = child === true ? entry : omitUnsetOverrides(entry, child);
+    return child !== true && isMapping(normalized) && !Object.keys(normalized).length ? [] : [[key, normalized]];
+  }));
+}
+
+function setOverride(document: Document, path: string[], value: unknown) {
+  for (let depth = 1; depth < path.length; depth++) {
+    const parent = path.slice(0, depth);
+    const previous = document.getIn(parent, true);
+    if (!isScalar(previous) || previous.value !== null) continue;
+    const mapping = document.createNode({});
+    mapping.commentBefore = previous.commentBefore;
+    mapping.comment = previous.comment;
+    mapping.spaceBefore = previous.spaceBefore;
+    document.setIn(parent, mapping);
+  }
+  document.setIn(path, value);
+}
+
+function overrides(value: unknown, patch = false, pluginFields?: PluginFields): Overrides {
   if (!isMapping(value) || (patch && !Object.keys(value).length) ||
-      Object.keys(value).some(key => !["approvalModel", "compactAtTokens", "workspaceRoot", "heartbeat", "skills", ...(!patch ? ["plugins", "nodes"] : [])].includes(key))) {
+      Object.keys(value).some(key => !Object.hasOwn(settingsKeys, key) || patch && (key === "plugins" || key === "nodes"))) {
     throw new SettingsError("Invalid settings keys");
   }
   if ("approvalModel" in value && !isApprovalMode(value.approvalModel)) throw new SettingsError("approvalModel must be on or off");
@@ -115,7 +157,7 @@ function overrides(value: unknown, patch = false, pluginFields?: ReadonlyMap<str
   if ("heartbeat" in value) {
     const h = value.heartbeat;
     if (!isMapping(h) || (patch && !Object.keys(h).length) ||
-        Object.keys(h).some(key => !["enabled", "start", "end", "intervalHours", "frequency"].includes(key))) {
+        Object.keys(h).some(key => !Object.hasOwn(heartbeatKeys, key))) {
       throw new SettingsError("Invalid heartbeat keys");
     }
     if (("enabled" in h && typeof h.enabled !== "boolean") || ("start" in h && !isClock(h.start)) || ("end" in h && !isClock(h.end))) {
@@ -129,11 +171,11 @@ function overrides(value: unknown, patch = false, pluginFields?: ReadonlyMap<str
   if ("plugins" in value) {
     if (!isMapping(value.plugins)) throw new SettingsError("Invalid plugins mapping");
     for (const [id, entries] of Object.entries(value.plugins)) {
-      if (!/^[a-z][a-z0-9-]{0,47}$/.test(id) || reservedKey(id) || !isMapping(entries)) throw new SettingsError("Invalid plugin override");
+      if (!validPluginId(id) || !isMapping(entries)) throw new SettingsError("Invalid plugin override");
       for (const [key, entry] of Object.entries(entries)) {
         if (key === "enabled" && typeof entry === "boolean") continue;
-        const field = pluginFields?.get(id)?.find(field => field.key === key);
-        if (!field || isPrivatePluginField(field) || pluginFieldValue(field, entry) === undefined || entry === null)
+        const field = publicPluginField(pluginFields, id, key);
+        if (!field || entry === null || pluginFieldValue(field, entry) === undefined)
           throw new SettingsError("Invalid plugin override: only declared non-secret settings and boolean enabled are allowed");
       }
     }
@@ -141,7 +183,7 @@ function overrides(value: unknown, patch = false, pluginFields?: ReadonlyMap<str
   if ("nodes" in value) {
     if (!isMapping(value.nodes)) throw new SettingsError("Invalid nodes mapping");
     for (const [key, entry] of Object.entries(value.nodes)) {
-      if (!key.trim() || key.length > 256 || reservedKey(key) || !isMapping(entry) ||
+      if (!validNodeKey(key) || !isMapping(entry) ||
           Object.keys(entry).some(key => key !== "browser") || !parseBrowserSelection(entry.browser)) {
         throw new SettingsError("Invalid nodes browser override (expected backend and, for existing, a browser ID)");
       }
@@ -160,6 +202,12 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
   const systemPath = dir && join(dir, configPaths.systemPath);
   const history = dir && settingsHistory(dir, now);
   const pluginFields = new Map(plugins.map(({ id, settings }) => [id, settings]));
+  const userShape: OverrideShape = { ...settingsKeys,
+    plugins: id => validPluginId(id)
+      ? key => key === "enabled" || publicPluginField(pluginFields, id, key) ? true : undefined
+      : undefined,
+    nodes: key => validNodeKey(key) ? { browser: { backend: true, browser: true } } : undefined,
+  };
   const approval = process.env.ALTER_APPROVAL_MODEL ?? "on";
   const mode = approval === "shadow" || approval === "auto" ? "on" : approval;
   if (!isApprovalMode(mode)) throw new Error("approvalModel must be on or off");
@@ -174,6 +222,7 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
     return { ...system, ...other, heartbeat, skills: other.skills ?? { disabled: [] } };
   }
   let current = effective({});
+  let userOverrides: Overrides = {};
   let document: Document = parseDocument(userTemplate);
   let content = userTemplate;
   let initialized = false;
@@ -188,11 +237,13 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
     let yaml: unknown;
     try { yaml = doc.toJS({ maxAliasCount: 0 }); }
     catch { throw new SettingsError("YAML aliases are unsupported"); }
-    return { doc, resolved: effective(overrides(doc.contents === null ? {} : yaml, false, pluginFields)) };
+    const user = overrides(omitUnsetOverrides(doc.contents === null ? {} : yaml, userShape), false, pluginFields);
+    return { doc, user, resolved: effective(user) };
   }
   function activate(raw: string, next: ReturnType<typeof parse>) {
     document = next.doc;
     current = next.resolved;
+    userOverrides = next.user;
     content = raw;
     initialized = true;
     configError = null;
@@ -264,9 +315,9 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
     if (!userPath || shellBaseline) throw new SettingsError("Settings are busy; retry", 409);
     const next = "content" in write ? write.content : history ? history.read(write.historyId) : undefined;
     if (next === undefined) throw new SettingsError("Settings version not found", 404);
-    const { resolved } = parse(next);
+    const { user } = parse(next);
     const digest = createHash("sha256").update(JSON.stringify([seen, content, next])).digest("hex");
-    return { next, resolved, digest, approval: { kind: "settings", path: configPaths.userPath,
+    return { next, user, digest, approval: { kind: "settings", path: configPaths.userPath,
       diff: settingsDiff(content, next), fromLastValid: !!configError } satisfies SettingsApproval };
   }
   function write(patch: Overrides, source: SettingsSource = "api") {
@@ -282,12 +333,12 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
         disabled.commentBefore = previous.commentBefore;
         disabled.comment = previous.comment;
       }
-      next.setIn(path, disabled);
+      setOverride(next, path, disabled);
     }
     for (const [key, value] of Object.entries(patch.heartbeat ?? {})) {
       if (value === null) {
         if (next.hasIn(["heartbeat", key])) next.deleteIn(["heartbeat", key]);
-      } else next.setIn(["heartbeat", key], value);
+      } else setOverride(next, ["heartbeat", key], value);
     }
     commit(next.toString(), source);
   }
@@ -299,7 +350,7 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
     for (const [key, value] of Object.entries(changes)) {
       if (value === null) {
         if (next.hasIn([...path, key])) next.deleteIn([...path, key]);
-      } else next.setIn([...path, key], value);
+      } else setOverride(next, [...path, key], value);
     }
     const updated = next.toString();
     if (document.toString() !== updated) commit(updated, "api");
@@ -370,7 +421,7 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
       if (!digest) throw new SettingsError("Missing approval digest for config/user.yaml", 409);
       const prepared = configProposal(write);
       if (digest !== prepared.digest) throw new SettingsError("Settings changed since the approval preview; submit the change again", 409);
-      const changed = changedSettings(current, prepared.resolved, "");
+      const changed = changedSettings(userOverrides, prepared.user, "");
       const result = commit(prepared.next, "bash");
       return result ? { status: "applied" as const, changed, historyId: result.historyId ?? null }
         : { status: "unchanged" as const, changed, historyId: null };
