@@ -15,6 +15,7 @@ import { reportGuidance } from "./task-lifecycle.ts";
 import { ExplorationEnded, type createDispatcher, type createTaskCancellation } from "./tasks.ts";
 import { submitWake } from "./timeline.ts";
 import type { ProactiveBudget } from "./usage.ts";
+import { brainUpdateKind } from "./wake.ts";
 
 type Signals = { adoptionRate: number; dueGoals: number; digestCount: number; userMessages: number };
 const baseMs = 8 * hour, minMs = 4 * hour, maxMs = 48 * hour;
@@ -167,7 +168,11 @@ export function registerHeartbeat(scheduler: ReturnType<typeof createScheduler>,
       return { run, nextAt };
     }
     if (await inactive(tx, at)) return result("skipped", "inactive");
-    const busy = state.exploring || (await tx.doc(LiveDoc, ROOT_CONVERSATION_ID)).run || (await tx.doc(InboxDoc, ROOT_CONVERSATION_ID)).items.length;
+    const run = !state.exploring && (await tx.doc(LiveDoc, ROOT_CONVERSATION_ID)).run;
+    // A scheduled inspection can explore while the Brain handles its own update notice.
+    const busy = state.exploring || (run && (manual || run.first === undefined || run.inputs.length > 1 ||
+      (await tx.entry(run.first))?.kind !== brainUpdateKind)) ||
+      (await tx.doc(InboxDoc, ROOT_CONVERSATION_ID)).items.some(item => manual || item.mode === "write" || item.entry?.kind !== brainUpdateKind);
     if (manual && busy) return result("skipped", "busy");
     if (!config.enabled || (manual && (await tx.doc(Schedules, ROOT_CONVERSATION_ID)).byId["adaptive-heartbeat"]?.item.status !== "scheduled")) {
       return result("skipped", "disabled");

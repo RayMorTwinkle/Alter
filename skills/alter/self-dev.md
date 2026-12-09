@@ -42,4 +42,4 @@ ALTER_DEPLOY_TARGET=<local或sm> scripts/ship.sh <PR编号> <获批SHA>
 
 ## 5. 上线结果
 
-等目标 Brain 的「部署结果」系统消息，再告诉用户成功、已回滚或回滚失败，以及当前提交。始终按实际收到的结果汇报。本地部署完整输出在 Mac 的 `~/Library/Logs/Alter/deploy.log`。SM 部署结果在 SM 的 `~/app-configs/alter/data/deploy.log`，构建和部署输出在 Mac 的 `~/Library/Logs/Alter/deploy-sm.log`。
+收到「部署结果」系统消息时，按实际结果向用户汇报已回滚、回滚失败或本地部署被拒绝，并说明当前提交。成功结果只保存回执。修订变化会触发「Brain 更新」系统消息，通常保持静默，有用户可感知的新功能时可简短告知。用户询问部署是否成功时，核对部署记录和健康检查结果。Mac 本地部署完整输出在 `~/Library/Logs/Alter/deploy.log`。SM 部署结果在 SM 的 `~/app-configs/alter/data/deploy.log`，构建和部署输出在 Mac 的 `~/Library/Logs/Alter/deploy-sm.log`。

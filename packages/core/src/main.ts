@@ -299,8 +299,8 @@ export async function openAlter(
     phases: {
       advance: ({ input }, runtime, ctx) => runtime.commit(async tx => {
         if (input && !await interruptingMain(tx)) await deliverReply(tx, input.first, input.answer, runtime.now());
+        else (await tx.doc(Heartbeat, runtime.conversationId)).lastActivity = runtime.now();
         const leases = await tx.doc(Leases, runtime.conversationId);
-        (await tx.doc(Heartbeat, runtime.conversationId)).lastActivity = runtime.now();
         leases.turns++;
         for (const [id, last] of Object.entries(leases.lastUsed)) {
           if (leases.turns - last >= leaseWindow) {

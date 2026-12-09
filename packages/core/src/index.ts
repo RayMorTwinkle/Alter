@@ -10,6 +10,7 @@ export {
   type AlterPlugin, type Capability, type CapabilityRegistry, type ScheduleEvents, type Effect, type ExternalEvent, type WatchWhere, type WatchSource, type PluginHost,
 } from "./capabilities.ts";
 export { dataDirectory, gatewayConfig, loadRepoEnv, proactiveConfig } from "./config.ts";
+export { recordBrainRevision, type BrainBuild } from "./brain-update.ts";
 export { Events, Leases, openAlter } from "./main.ts";
 export { MemoryInputError, MemoryConflict, type MemoryChange, type MemoryEntry, type MemoryItem } from "./memory.ts";
 export { createGatewayModels } from "./models.ts";

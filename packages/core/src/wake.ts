@@ -4,6 +4,7 @@ import { context, conversationDoc, InboxDoc, LiveDoc, type Conversation, type Co
 
 export type Wake = { wakeId: string; wakeSource: string; wakeAt: number; entryId?: number; entryKind?: string; thinking?: "low" | "medium" | "high" | "max" };
 export const deployReportKind = "alter.deploy-report";
+export const brainUpdateKind = "alter.brain-update";
 export const sessionTakeoverKind = "alter.session-takeover";
 export const deployLabels = { success: "部署成功", rolled_back: "部署失败，已回滚", rollback_failed: "部署失败，回滚也失败", rejected: "部署未开始" };
 export const Wakes = conversationDoc<{
@@ -38,6 +39,7 @@ async function recordWake(tx: Tx, id: ConversationId, run: NonNullable<LiveState
   } else if (entry?.kind === "alter.task-report") wakeSource = meta?.wakeSource === "watch" ? "watch" : "report";
   else if (entry?.kind === "alter.triage") wakeSource = "triage";
   else if (entry?.kind === "alter.report-due") wakeSource = "report-due";
+  else if (entry?.kind === brainUpdateKind) wakeSource = "brain-update";
   else if (entry?.kind === sessionTakeoverKind) wakeSource = "session-takeover";
   else if (entry?.kind === "alter.heartbeat") wakeSource = "heartbeat";
   else if (entry?.kind === "alter.schedule" && !/^expired-permission-/.test(submission?.requestId ?? "")) wakeSource = "schedule";
@@ -58,21 +60,24 @@ export function startsTurn(entry: EntryRecord) {
   return entry.kind !== "pi.compaction" && !isInlineTaskReport(entry) && entry.model?.some(msg => msg.role === "user");
 }
 
+export function keepsQueuedOnAbort(kind?: string) {
+  return kind === "alter.task-report" || kind === deployReportKind || kind === brainUpdateKind || kind === sessionTakeoverKind;
+}
+
 export async function observeWakes(harness: Harness, main: Conversation, now: () => number) {
   let previous: number | undefined;
   let pending = Promise.resolve();
   function observe(run?: LiveState["run"]) {
     if (!run) {
-      // A failed or interrupted run can leave reports queued until the next input.
+      // A failed or interrupted run can leave durable system inputs queued until the next input.
       pending = main.commit(async tx => {
         if ((await tx.doc(LiveDoc, main.id)).run) return;
         if ((await tx.doc(MainInterruption, main.id)).active) return;
         const { items } = await tx.doc(InboxDoc, main.id);
-        if (items.some(item => item.mode !== "write" &&
-          (item.entry?.kind === "alter.task-report" || item.entry?.kind === deployReportKind || item.entry?.kind === sessionTakeoverKind))) {
+        if (items.some(item => item.mode !== "write" && keepsQueuedOnAbort(item.entry?.kind))) {
           await main.submit(tx, { type: "continue" });
         }
-      }, context).catch(error => { console.error("Failed to resume queued task report", error); });
+      }, context).catch(error => { console.error("Failed to resume queued system input", error); });
       return;
     }
     const input = run.inputs[0];

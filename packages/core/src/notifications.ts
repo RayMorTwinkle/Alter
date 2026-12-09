@@ -5,9 +5,9 @@ import { arr, obj, opt, str } from "@earendil-works/pi-schema";
 import { contentText } from "@earendil-works/pi-ai";
 import { Tasks, taskSource, type TaskRecord } from "./state.ts";
 import { rateRun, recordHeartbeatReply, Runs } from "./heartbeat-runs.ts";
-import { activeWake, Wakes } from "./wake.ts";
+import { activeWake, brainUpdateKind, Wakes } from "./wake.ts";
 import { acknowledgeReport } from "./report-state.ts";
-import { recordAdoption, recordInspectionDelivery } from "./heartbeat-state.ts";
+import { Heartbeat, recordAdoption, recordInspectionDelivery } from "./heartbeat-state.ts";
 import { context, InboxDoc, type Cursor, type EntryId, defineTool, reply, conversationDoc, ROOT_CONVERSATION_ID, type Conversation, type Tx } from "./runtime.ts";
 
 export type Notification = {
@@ -173,6 +173,8 @@ export async function deliverReply(tx: Tx, first: EntryId, answer: EntryId, at: 
   const wakes = await tx.doc(Wakes, root);
   const trigger = wakes.current?.entry ?? first;
   const input = await tx.entry(trigger);
+  // The update notice must not count as recent activity and suppress an overdue inspection.
+  if (input?.kind !== brainUpdateKind) (await tx.doc(Heartbeat, root)).lastActivity = at;
   const data = input?.data;
   const origin = data && typeof data === "object" && !Array.isArray(data) ? data : undefined;
   const final = (await tx.entry(answer))?.model?.findLast(msg => msg.role === "assistant");
