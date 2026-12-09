@@ -6,7 +6,7 @@ import { activeLease, holdsLease, LeaseHistory, Leases } from "./leases.ts";
 import { interacted } from "./feedback-settings.ts";
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import type { ApprovalCall, ApprovalContext, Judgment } from "./approval-model.ts";
-import { AllowedCapabilities, type ApprovalMode, type SettingsApproval } from "./settings.ts";
+import { AllowedCapabilities, configFailure, configWriteFailure, type ApprovalMode, type SettingsApproval } from "./settings.ts";
 import { actionEffect, normalizeEffect, permitsBorrow, ToolLocations, type CapabilityRegistry, type Effect, type ToolAction } from "./capabilities.ts";
 import {
   context, conversationDoc, defineExtension, defineSignal, defineTask, hook, reply, ToolTask,
@@ -77,6 +77,7 @@ type Answer = { requestId: string; decision: ApprovalDecision; note?: string };
 export const approvalClocks = new WeakMap<Conversation, () => number>();
 const expiredMessage = "Approval expired without a decision";
 const deferredMessage = "暂未获批，可先做别的，做不下去就 finish 报告";
+const expiredConfig = JSON.stringify(configFailure("expired", "配置修改审批已过期，文件未改动", "如仍需要修改，重新提交提案并等待用户决定"));
 
 const onceWindow = 10 * 60_000;
 
@@ -232,7 +233,8 @@ export async function migrateRequests(tx: Tx, main: Conversation, at: number, ti
 
 async function expire(tx: Tx, main: Conversation, req: Request, at: number) {
   const { byId } = await tx.doc(Reviews, main.id);
-  byId[req.id] = { ...byId[req.id], taskId: req.taskId, tool: req.tool, ended: "expired", expiredAt: at };
+  byId[req.id] = { ...byId[req.id], taskId: req.taskId, tool: req.tool, ended: "expired", expiredAt: at,
+    ...(req.approvalDigest && { approvalDigest: req.approvalDigest }) };
   delete (await tx.doc(Requests, main.id)).pending[req.id];
 }
 
@@ -355,8 +357,9 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       if (task?.proactive && !control && (effect !== "read" || capability !== "browser")) return block("Proactive research is read-only");
       const { byId } = await tx.doc(Reviews, main.id);
       const result = byId[id];
-      if (result?.ended) return block(result.ended === "expired" ? expiredMessage : deferredMessage);
       let req = pending[id];
+      const configApproval = !remote && call.name === "brain_bash" && (req?.preview?.kind === "settings" || !!result?.approvalDigest);
+      if (result?.ended) return block(result.ended === "expired" ? (configApproval ? expiredConfig : expiredMessage) : deferredMessage);
       const legacy = req && signal && "value" in signal ? signal.value : undefined;
       const user = result?.user ?? (legacy && (legacy.allow ? "once" : "deny"));
       const priorEffect = req?.callEffect ?? result?.callEffect;
@@ -371,7 +374,9 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
             audit.refused ??= {};
             audit.refused[`${taskId} ${call.name}`] = true;
           }
-          return block(`The user declined this ${call.name} call. ${result?.note ?? legacy?.note ?? ""} Do not retry it; finish and report that it was declined.`);
+          const note = result?.note ?? legacy?.note;
+          if (configApproval) return block(JSON.stringify(configFailure("denied", "用户拒绝了这次配置修改，文件未改动", "不要换方式重试", note)));
+          return block(`The user declined this ${call.name} call. ${note ?? ""} Do not retry it; finish and report that it was declined.`);
         }
         record("allow");
         return;
@@ -381,9 +386,12 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       const setting = mode();
       let approval: ReturnType<NonNullable<ToolAction["explicitApproval"]>>;
       try { approval = req?.onceOnly ? {} : descriptor?.explicitApproval?.(call.arguments); }
-      catch (error) { return block(error instanceof Error ? error.message : "Could not preview this change"); }
+      catch (error) {
+        return block(call.name === "brain_bash" ? JSON.stringify(configWriteFailure(error))
+          : error instanceof Error ? error.message : "Could not preview this change");
+      }
       const route = approval ? "ask" : approvalRoute(effect, { internal, permission: task?.permission, canReview: setting === "on" });
-      if (req && at >= req.expiresAt) { await expire(tx, main, req, at); return block(expiredMessage); }
+      if (req && at >= req.expiresAt) { await expire(tx, main, req, at); return block(configApproval ? expiredConfig : expiredMessage); }
       const scope = await tx.doc(ScopeDoc, api.conversationId);
       const always = await tx.doc(AllowedCapabilities, main.id);
       const granted = always.capabilities.includes(capability) || (leases

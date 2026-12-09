@@ -94,7 +94,9 @@ export async function openAlter(
   const skills = openSkills(skillsDir, settingsDir, admin, settings, now);
   await skills.refresh();
   if (plugins.some(plugin => plugin.capability.id === "brain")) throw new Error("Reserved capability: brain");
-  const brain = admin && settingsDir ? createBrainShell(resolve(settingsDir), skillsDir, timeZone, settings, skills) : undefined;
+  const brain = admin && settingsDir
+    ? createBrainShell(resolve(settingsDir), skillsDir, timeZone, settings, skills, (): ConversationId => main.id)
+    : undefined;
   if (brain) plugins.push(brain);
   const capabilities = createCapabilityRegistry([...plugins, scheduler], options.demos ?? true);
   const demo = createDemoCapabilities(capabilities.activeDemos);
@@ -103,7 +105,7 @@ export async function openAlter(
       .map(cap => cap.summary ?? cap.id),
     ...plugins.filter(p => p.capability.id !== "brain" && p.capability.actions.length).map(describe)];
   const leaseDescription = (capability: AlterPlugin["capability"]) => {
-    // Lead with the id: it is what enable_tool takes, and action names (e.g. bash) are easy to mistake for it.
+    // Lead with the canonical ID because action names can be ambiguous.
     const label = capability.summary ? capability.id + "：" + capability.summary : capability.id;
     return capability.id === "memory" ? label : label + " [" + capability.actions.map(a => a.name).join(", ") + "]";
   };
@@ -275,20 +277,24 @@ export async function openAlter(
   ];
   if (leasing) controls.push(
     defineTool({
-      name: "enable_tool", description: "Lease an enabled capability or a single action for 30 idle turns.",
+      name: "enable_tool", description: "Lease an enabled capability or a single action for 30 idle turns. Use a capability ID or an unambiguous action or tool name.",
       parameters: obj({ capability: str(), action: opt(str()) }), replay: "safe",
       async execute({ capability, action }, api, ctx) {
         if (capability === "schedule") return reply("Schedule is always available");
         if (capability === "memory") return reply("Memory is always available");
         return api.commit(async tx => {
-          const target = leaseTarget(capabilities, capability, action);
-          if (!target) return reply("Capability is not leasable", true);
+          const leasable = capabilities.manifests.filter(cap => leaseTarget(capabilities, cap.id));
+          const matches = leasable.filter(cap => cap.actions.some(item => item.name === capability || `${cap.id}_${item.name}` === capability));
+          const resolved = capabilities.manifests.some(cap => cap.id === capability) ? capability
+            : matches.length === 1 ? matches[0]!.id : undefined;
+          const target = leaseTarget(capabilities, resolved, action);
+          if (!target) return reply("Capability is not leasable. 可租用：" + (leasable.map(cap => cap.id).sort().join(", ") || "无"), true);
           const history = await tx.doc(LeaseHistory, api.conversationId);
           const id = String(api.taskId);
           if (!history.byId[id]) {
             const at = api.now();
             const wake = await activeWake(tx, api.conversationId, at);
-            history.byId[id] = { capability, tools: target.tools, reason: "", at, ...(wake && { wakeId: wake.wakeId }),
+            history.byId[id] = { capability: target.capability, tools: target.tools, reason: "", at, ...(wake && { wakeId: wake.wakeId }),
               approved: false, useWakeIds: [], calls: 0, succeeded: 0, failed: 0, dispatched: false };
             const leases = await tx.doc(Leases, api.conversationId);
             leases.records ??= {};

@@ -481,7 +481,9 @@ type SettingsHistoryEntry = {
 };
 ```
 
-`brain_bash` 的设置写入和历史复制通过原有 `GET /api/state` 的 `pending` 与 `pending` SSE 事件发送审批请求。卡片渲染 `preview.diff` 为纯文本 unified diff；`preview.fromLastValid: true` 表示当前文件无效，diff 的旧侧使用上一份有效版本。`onceOnly: true` 时显示「仅本次允许」和「拒绝」，向 `POST /api/permissions/:id` 发送 `{"decision":"once"}` 或 `{"decision":"deny"}`。旧客户端提交的宽范围允许会按本次允许处理。校验失败的提案直接返回工具错误，等待期间文件变更则需要重新提案。网页设置和恢复按钮直接使用各自的写入 API。
+`brain_bash` 的设置写入和历史复制通过原有 `GET /api/state` 的 `pending` 与 `pending` SSE 事件发送审批请求。卡片渲染 `preview.diff` 为纯文本 unified diff；`preview.fromLastValid: true` 表示当前文件无效，diff 的旧侧使用上一份有效版本。`onceOnly: true` 时显示「仅本次允许」和「拒绝」，向 `POST /api/permissions/:id` 发送 `{"decision":"once"}` 或 `{"decision":"deny","note":"可选留言"}`。旧客户端提交的宽范围允许会按本次允许处理。网页设置和恢复按钮直接使用各自的写入 API。
+
+配置工具调用等待用户决定或审批过期。`config.status` 为 `applied` 时，回执含 `approvedBy: "user"`、写入前有效快照的 `historyId`（无有效快照时为 `null`），以及以点分隔的生效变更键 `changed`。文件内容相同且无需写入时返回 `unchanged`。错误回执含 `reason` 和 `nextStep`，例如 `invalid` 表示提案校验失败，`conflict` 表示审批摘要缺失、文件或目标版本与预览不符，`denied` 表示用户拒绝，可带 `note`。`expired` 表示审批过期，`reverted` 表示通用 Bash 命令意外修改配置后已还原，`failed` 表示读写失败。审批拦截会把 JSON 回执附在工具错误文本里。
 
 `workspaceRoot` 默认是 `~/AlterWorkspace` 对应的绝对路径，可设置为绝对路径或以 `~/` 开头的路径。本地新任务首次使用时创建根目录和独立任务目录，本地 CLI 转接器在任务目录中启动命令。派单可指定既有目录作为 `cwd`，续接沿用原任务的目录。任务报告和账本文件引用最多添加 50 条新增或修改的文件绝对路径，报告正文标明余下数量。
 
@@ -495,7 +497,7 @@ type SettingsHistoryEntry = {
 
 `values` 按字段 key 返回实际使用值。secret 只返回 `{"set":true}` 或 `{"set":false}`。App ID 等普通文本完整返回，未填且无默认值时为 `null`。PATCH 的 `null` 清除本地覆盖，回退到环境变量，再回退到字段默认值。内置插件开关和一般字段用 `plugins.<id>.enabled`、`plugins.<id>.<settings[].key>` 写入 `config/user.yaml`，同名旧值继续作为回退。密钥通过既有 PATCH 按值加密到实例的 `secrets.json`，并从 YAML 与其历史中排除。已审批的社区插件可在 `plugins.ext-<id>.enabled` 覆盖开关，社区 manifest 当前只声明密钥字段。未知插件返回 404，未知字段、非法类型及空补丁返回 400。连接失败时配置仍保存，响应为 200，原因见 `status.detail`。
 
-`status.state` 为 `off | needs-config | connecting | ok | error`，可带 `detail` 和 `checks: { id, label, ok, detail? }[]`。缺少必填项时进入 needs-config。配置就绪后飞书报告凭证、WebSocket、机器人配对和用户授权，邮件分别验证 IMAP 登录与 SMTP，浏览器根据节点后端检查 ego-browser，或分别检查 Playwright MCP、所选浏览器和扩展连接。飞书引导优先使用配置的回调地址，否则从当前 HTTP(S) 请求的访问地址推导；OAuth 授权和换取令牌使用同一地址。
+`status.state` 为 `off | needs-config | connecting | ok | error`，可带 `detail` 和 `checks: { id, label, ok, detail? }[]`。缺少必填项时进入 `needs-config`。配置就绪后飞书报告凭证、WebSocket、机器人配对和用户授权，邮件分别验证 IMAP 登录与 SMTP。浏览器插件按在线节点汇总，每台电脑一项检查，标签包含电脑名和后端模式。至少一台启用的电脑通过检查时返回 `ok`，`detail` 列出可用电脑和浏览器。在线电脑全部关闭浏览器或启用的后端尚未就绪时返回 `needs-config`。浏览器管理接口仍可查看该节点的原始检查项。飞书引导优先使用配置的回调地址，否则从当前 HTTP(S) 请求的访问地址推导；OAuth 授权和换取令牌使用同一地址。
 
 `plugins` SSE 事件携带与 GET 相同的完整数组，首次连接、重连或插件状态变化时发送。客户端整体替换。巡检保存后即时更新原有 `heartbeat` 视图和调度事件。时间使用服务配置的时区，格式为 `HH:MM`，支持跨午夜，起止必须不同；停用后 `nextAt` 为 null。审批模式支持 `on / off`，默认开启。
 

@@ -79,7 +79,7 @@ export function settingsHistory(dir: string, now: () => number) {
       atomicWrite(join(dir, path(id)), before);
       try { atomicWrite(join(folder, id + ".json"), JSON.stringify({ at, source, diff: diff.slice(0, 8192), truncated: diff.length > 8192 })); }
       catch (error) { remove(id); throw error; }
-      return () => remove(id);
+      return { id, undo: () => remove(id) };
     },
     prune() { for (const id of ids().slice(50)) remove(id); },
   };

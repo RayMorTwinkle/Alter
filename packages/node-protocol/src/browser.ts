@@ -1,5 +1,14 @@
 export const existingBrowserChannels = ["chrome", "chrome-beta", "chrome-dev", "chrome-canary", "msedge", "msedge-beta", "msedge-dev", "msedge-canary"] as const;
 export type ExistingBrowser = string;
+const browserDisplayNames: Readonly<Record<string, string>> = {
+  chrome: "Google Chrome", "chrome-beta": "Google Chrome Beta", "chrome-dev": "Google Chrome Dev", "chrome-canary": "Google Chrome Canary",
+  msedge: "Microsoft Edge", "msedge-beta": "Microsoft Edge Beta", "msedge-dev": "Microsoft Edge Dev", "msedge-canary": "Microsoft Edge Canary",
+  brave: "Brave Browser", arc: "Arc", vivaldi: "Vivaldi", opera: "Opera", chromium: "Chromium", dia: "Dia",
+  "ego-lite": "ego lite", firefox: "Firefox", safari: "Safari",
+};
+export function browserDisplayName(id: ExistingBrowser) {
+  return Object.hasOwn(browserDisplayNames, id) ? browserDisplayNames[id]! : id;
+}
 export const browserIdPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 export function isExistingBrowser(value: unknown): value is ExistingBrowser {
   return typeof value === "string" && value.length <= 64 && browserIdPattern.test(value);

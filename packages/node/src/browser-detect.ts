@@ -1,7 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import type { DetectedBrowser } from "@alter/node-protocol";
+import { browserDisplayName, type DetectedBrowser } from "@alter/node-protocol";
 import { resolveCommand } from "./spawn.ts";
 
 type BrowserLocation = Pick<DetectedBrowser, "id" | "name" | "path">;
@@ -9,24 +9,24 @@ export type BrowserExecutable = BrowserLocation & { supported: true; executable:
 export type BrowserInstallation = BrowserExecutable | BrowserLocation & { supported: false; reason: string };
 
 const browsers = [
-  ["chrome", "Google Chrome", ["Google/Chrome/Application/chrome.exe"], "google-chrome"],
-  ["chrome-beta", "Google Chrome Beta", ["Google/Chrome Beta/Application/chrome.exe"], "google-chrome-beta"],
-  ["chrome-dev", "Google Chrome Dev", ["Google/Chrome Dev/Application/chrome.exe"], "google-chrome-unstable"],
-  ["chrome-canary", "Google Chrome Canary", ["Google/Chrome SxS/Application/chrome.exe"], null],
-  ["msedge", "Microsoft Edge", ["Microsoft/Edge/Application/msedge.exe"], "microsoft-edge"],
-  ["msedge-beta", "Microsoft Edge Beta", ["Microsoft/Edge Beta/Application/msedge.exe"], "microsoft-edge-beta"],
-  ["msedge-dev", "Microsoft Edge Dev", ["Microsoft/Edge Dev/Application/msedge.exe"], "microsoft-edge-dev"],
-  ["msedge-canary", "Microsoft Edge Canary", ["Microsoft/Edge SxS/Application/msedge.exe"], null],
-  ["brave", "Brave Browser", ["BraveSoftware/Brave-Browser/Application/brave.exe"], "brave-browser"],
-  ["arc", "Arc", ["Programs/Arc/Arc.exe", "Arc/Arc.exe", "Microsoft/WindowsApps/Arc.exe",
+  ["chrome", ["Google/Chrome/Application/chrome.exe"], "google-chrome"],
+  ["chrome-beta", ["Google/Chrome Beta/Application/chrome.exe"], "google-chrome-beta"],
+  ["chrome-dev", ["Google/Chrome Dev/Application/chrome.exe"], "google-chrome-unstable"],
+  ["chrome-canary", ["Google/Chrome SxS/Application/chrome.exe"], null],
+  ["msedge", ["Microsoft/Edge/Application/msedge.exe"], "microsoft-edge"],
+  ["msedge-beta", ["Microsoft/Edge Beta/Application/msedge.exe"], "microsoft-edge-beta"],
+  ["msedge-dev", ["Microsoft/Edge Dev/Application/msedge.exe"], "microsoft-edge-dev"],
+  ["msedge-canary", ["Microsoft/Edge SxS/Application/msedge.exe"], null],
+  ["brave", ["BraveSoftware/Brave-Browser/Application/brave.exe"], "brave-browser"],
+  ["arc", ["Programs/Arc/Arc.exe", "Arc/Arc.exe", "Microsoft/WindowsApps/Arc.exe",
     "Microsoft/WindowsApps/TheBrowserCompany.Arc_ttt1ap7aakyb4/Arc.exe"], null],
-  ["vivaldi", "Vivaldi", ["Vivaldi/Application/vivaldi.exe", "Programs/Vivaldi/Application/vivaldi.exe"], "vivaldi"],
-  ["opera", "Opera", ["Opera/opera.exe", "Opera/launcher.exe", "Programs/Opera/opera.exe", "Programs/Opera/launcher.exe"], "opera"],
-  ["chromium", "Chromium", ["Chromium/Application/chrome.exe", "Chromium/chrome.exe"], "chromium"],
-  ["dia", "Dia", ["Programs/Dia/Dia.exe", "Dia/Dia.exe", "Microsoft/WindowsApps/Dia.exe", "Microsoft/WindowsApps/TheBrowserCompany.Dia_ttt1ap7aakyb4/Dia.exe"], null],
-  ["ego-lite", "ego lite", ["Programs/ego lite/ego lite.exe", "ego lite/ego lite.exe"], null],
-  ["firefox", "Firefox", ["Mozilla Firefox/firefox.exe"], "firefox"],
-  ["safari", "Safari", ["Safari/Safari.exe"], null],
+  ["vivaldi", ["Vivaldi/Application/vivaldi.exe", "Programs/Vivaldi/Application/vivaldi.exe"], "vivaldi"],
+  ["opera", ["Opera/opera.exe", "Opera/launcher.exe", "Programs/Opera/opera.exe", "Programs/Opera/launcher.exe"], "opera"],
+  ["chromium", ["Chromium/Application/chrome.exe", "Chromium/chrome.exe"], "chromium"],
+  ["dia", ["Programs/Dia/Dia.exe", "Dia/Dia.exe", "Microsoft/WindowsApps/Dia.exe", "Microsoft/WindowsApps/TheBrowserCompany.Dia_ttt1ap7aakyb4/Dia.exe"], null],
+  ["ego-lite", ["Programs/ego lite/ego lite.exe", "ego lite/ego lite.exe"], null],
+  ["firefox", ["Mozilla Firefox/firefox.exe"], "firefox"],
+  ["safari", ["Safari/Safari.exe"], null],
 ] as const;
 
 const unsupported: Record<string, string> = {
@@ -46,7 +46,8 @@ export function detectBrowsers(platform = process.platform, home = homedir(), en
         .sort((a, b) => b.localeCompare(a, "en", { numeric: true })).map(name => ({ root, name }));
     } catch { return []; } // Windows may only permit access through the per-user launch aliases.
   }) : [];
-  return browsers.flatMap(([id, name, windows, linux]): BrowserInstallation[] => {
+  return browsers.flatMap(([id, windows, linux]): BrowserInstallation[] => {
+    const name = browserDisplayName(id);
     if (platform === "darwin") {
       const dirs = id === "safari" ? [...applications, "/System/Applications"] : applications;
       const apps = dirs.map(dir => path.posix.join(dir, name + ".app")).filter(exists);

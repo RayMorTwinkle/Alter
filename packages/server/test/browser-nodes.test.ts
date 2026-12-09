@@ -252,7 +252,7 @@ it("installs and switches on the node, registers MCP tools and routes collisions
   expect(second.fake.page.click).not.toHaveBeenCalled();
   const plugins = await (await web.read("/api/plugins")).json() as PluginView[];
   expect(plugins.find(plugin => plugin.id === "browser")?.status.checks).toContainEqual(
-    expect.objectContaining({ id: first.id + ":extension", ok: true }),
+    expect.objectContaining({ id: first.id, label: "MCP · Playwright (Google Chrome)", ok: true }),
   );
 
   await web.message("browser_click", { node: second.id, target: "@21" }, false);
@@ -437,6 +437,11 @@ it("turns browsing off through PUT and browser_setup, retains detect, and reconc
   const original = await readFile(user, "utf8");
 
   expect(await (await put("off")).json()).toMatchObject({ backend: "off", checks: [], browsers: [{ id: "chrome" }] });
+  const plugins = await (await web.read("/api/plugins")).json() as PluginView[];
+  expect(plugins.find(plugin => plugin.id === "browser")?.status).toEqual({
+    state: "needs-config", detail: "还没有电脑启用浏览器，在下方选择方式",
+    checks: [{ id: mac.id, label: "Office · 已关闭", ok: false }],
+  });
   expect(loadConfig(mac.dir)?.browser).toEqual({ backend: "off" });
   expect(await web.locations()).toEqual({ server: false, nodes: [] });
   expect(web.app.capabilities.toolActions.has("browser_snapshot")).toBe(false);

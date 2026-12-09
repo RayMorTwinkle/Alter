@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { parseBrowserSelection, type BrowserSelection } from "@alter/node-protocol";
 import { defaultWorkspaceRoot, isWorkspaceRoot, workspacePath } from "@alter/task-workspace";
 import { Document, isSeq, parseDocument } from "yaml";
@@ -67,6 +68,35 @@ export class SettingsError extends Error {
   readonly status: number;
   constructor(message: string, status = 400) { super(message); this.status = status; }
 }
+
+export function configFailure(status: "invalid" | "conflict" | "failed" | "denied" | "reverted" | "expired",
+  reason: string, nextStep: string, note?: string) {
+  return {
+    exitCode: 1,
+    config: { status, path: configPaths.userPath, reason, nextStep, ...(note && { note }) },
+    stdout: reason + "，" + nextStep + "。" + (note ? "用户留言：" + note : ""),
+  };
+}
+
+export function configWriteFailure(error: unknown) {
+  if (error instanceof SettingsError) {
+    if (error.status === 409) return configFailure("conflict", error.message, "重新读取当前配置，再提交提案并等待用户批准");
+    return configFailure("invalid", error.message, "修正 YAML 或选择有效的历史版本，再提交提案");
+  }
+  return configFailure("failed", "无法读写 config/user.yaml 或设置历史", "检查实例配置目录及权限后重新提交");
+}
+
+function changedSettings(before: unknown, after: unknown, path: string): string[] {
+  if (isMapping(before) || isMapping(after)) {
+    const old = isMapping(before) ? before : {};
+    const next = isMapping(after) ? after : {};
+    const keys = [...new Set([...Object.keys(old), ...Object.keys(next)])].sort();
+    return keys.flatMap(key => changedSettings(Object.hasOwn(old, key) ? old[key] : undefined,
+      Object.hasOwn(next, key) ? next[key] : undefined, path ? path + "." + key : key));
+  }
+  return isDeepStrictEqual(before, after) ? [] : [path];
+}
+
 function overrides(value: unknown, patch = false, pluginFields?: ReadonlyMap<string, NativePluginDescription["settings"]>): Overrides {
   if (!isMapping(value) || (patch && !Object.keys(value).length) ||
       Object.keys(value).some(key => !["approvalModel", "compactAtTokens", "workspaceRoot", "heartbeat", "skills", ...(!patch ? ["plugins", "nodes"] : [])].includes(key))) {
@@ -189,8 +219,8 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
       if (raw === undefined) throw new SettingsError("Expected a regular YAML file");
       const next = parse(raw);
       if (stamp(userPath) !== signature) return;
-      const undo = initialized && raw !== content && history ? history.save(content, raw, "manual") : undefined;
-      if (stamp(userPath) !== signature) { undo?.(); return; }
+      const snapshot = initialized && raw !== content && history ? history.save(content, raw, "manual") : undefined;
+      if (stamp(userPath) !== signature) { snapshot?.undo(); return; }
       if (!initialized || raw !== content) checkpoint(raw);
       activate(raw, next);
       seen = signature;
@@ -203,22 +233,26 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
   }
   function commit(raw: string, source: SettingsSource) {
     const next = parse(raw);
+    let historyId: string | undefined;
     if (userPath) {
       const signature = stamp(userPath);
       if (signature !== (shellBaseline ? shellBaseline.stamp : seen)) throw new SettingsError("user.yaml changed while applying the patch; retry", 409);
       if (signature !== null && readRegularFile(userPath) === undefined) throw new SettingsError("Expected a regular YAML file", 409);
       if (raw === content && !configError && signature !== null && source !== "restore") return;
-      const undo = initialized && (raw !== content || source === "restore") && history ? history.save(content, raw, source) : undefined;
+      const snapshot = initialized && (raw !== content || configError || source === "restore") && history
+        ? history.save(content, raw, source) : undefined;
       try {
         atomicWrite(userPath, raw, () => {
           if (stamp(userPath) !== signature) throw new SettingsError("user.yaml changed while applying the patch; retry", 409);
         });
-      } catch (error) { undo?.(); throw error; }
+      } catch (error) { snapshot?.undo(); throw error; }
+      historyId = snapshot?.id;
       seen = stamp(userPath);
       if (shellBaseline) shellBaseline = { stamp: seen, content: raw };
       checkpoint(raw);
     }
     activate(raw, next);
+    return { historyId };
   }
   function writableDocument() {
     refresh();
@@ -230,9 +264,9 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
     if (!userPath || shellBaseline) throw new SettingsError("Settings are busy; retry", 409);
     const next = "content" in write ? write.content : history ? history.read(write.historyId) : undefined;
     if (next === undefined) throw new SettingsError("Settings version not found", 404);
-    parse(next);
+    const { resolved } = parse(next);
     const digest = createHash("sha256").update(JSON.stringify([seen, content, next])).digest("hex");
-    return { next, digest, approval: { kind: "settings", path: configPaths.userPath,
+    return { next, resolved, digest, approval: { kind: "settings", path: configPaths.userPath,
       diff: settingsDiff(content, next), fromLastValid: !!configError } satisfies SettingsApproval };
   }
   function write(patch: Overrides, source: SettingsSource = "api") {
@@ -333,9 +367,13 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
     },
     configProposal,
     applyShell(write: ConfigWrite, digest?: string) {
+      if (!digest) throw new SettingsError("Missing approval digest for config/user.yaml", 409);
       const prepared = configProposal(write);
       if (digest !== prepared.digest) throw new SettingsError("Settings changed since the approval preview; submit the change again", 409);
-      commit(prepared.next, "bash");
+      const changed = changedSettings(current, prepared.resolved, "");
+      const result = commit(prepared.next, "bash");
+      return result ? { status: "applied" as const, changed, historyId: result.historyId ?? null }
+        : { status: "unchanged" as const, changed, historyId: null };
     },
     async guardShell<T>(run: () => Promise<T>) {
       if (!userPath) return { result: await run(), changed: false };
