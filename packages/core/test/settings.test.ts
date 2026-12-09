@@ -67,6 +67,95 @@ it("preserves comments across a patch and keeps the last valid values during man
   expect(settings.view()).toMatchObject({ heartbeat: { enabled: false, start: "08:00" }, configError: null });
 });
 
+it("hot reloads blank leaves and comment-only parents as unset overrides", async () => {
+  const f = await prepare();
+  const settings = f.open();
+  settings.patch({ approvalModel: "off", compactAtTokens: 12345, workspaceRoot: join(f.root, "custom"),
+    heartbeat: { enabled: false, start: "09:00", end: "22:00", intervalHours: 12, frequency: "less" },
+    skills: { disabled: ["lookup"] } });
+  await writeFile(f.user, `approvalModel:
+compactAtTokens:
+workspaceRoot:
+heartbeat:
+  enabled:
+  start:
+  end: "21:00"
+  intervalHours:
+  frequency:
+skills:
+  disabled:
+`);
+  expect(settings.view()).toMatchObject({ approvalModel: "on", compactAtTokens: 400_000, workspaceRoot: f.root,
+    heartbeat: { ...defaults, end: "21:00", intervalHours: null, frequency: null }, configError: null });
+  expect(settings.disabledSkills).toEqual([]);
+  await writeFile(f.user, "heartbeat:\n  # end: '21:00'\nskills: # disabled list\n");
+  expect(settings.view()).toMatchObject({ heartbeat: { ...defaults, intervalHours: null, frequency: null }, configError: null });
+  expect(settings.disabledSkills).toEqual([]);
+  settings.patch({ heartbeat: { intervalHours: 6 }, skills: { disabled: ["lookup"] } });
+  expect(settings.heartbeat.intervalHours).toBe(6);
+  expect(settings.disabledSkills).toEqual(["lookup"]);
+  const written = await readFile(f.user, "utf8");
+  expect(written).toContain("# end: '21:00'");
+  expect(written).toContain("# disabled list");
+});
+
+it("reloads blank plugin and node overrides and allows patches under blank plugin parents", async () => {
+  const f = await prepare();
+  const settings = f.open([{ id: "demo", name: "Demo", provides: { channels: [], capabilities: [], sources: [] }, settings: [
+    { key: "DEMO_ADDRESS", label: "Address", type: "text", required: false, help: "Example address" },
+  ] }]);
+  await writeFile(f.user, `plugins:
+  demo:
+    enabled: true
+    DEMO_ADDRESS:
+  spare:
+nodes:
+  Office:
+    browser:
+  Studio:
+    browser:
+      backend:
+      browser:
+  Laptop:
+  Desk:
+    browser:
+      backend: ego
+      browser:
+`);
+  expect(settings.validateUserFile()).toBeNull();
+  expect(settings.plugin("demo")).toEqual({ enabled: true });
+  expect(settings.nodeOverrides).toEqual({ Desk: { browser: { backend: "ego" } } });
+  for (const yaml of ["plugins:\nnodes:\n", "plugins:\n  demo: # comment\n"]) {
+    await writeFile(f.user, yaml);
+    expect(settings.validateUserFile()).toBeNull();
+    expect(settings.plugin("demo")).toEqual({});
+    expect(settings.nodeOverrides).toEqual({});
+    settings.patchPlugin("demo", { DEMO_ADDRESS: "hello" });
+    expect(settings.plugin("demo")).toEqual({ DEMO_ADDRESS: "hello" });
+  }
+});
+
+it.each([
+  ["heartbeat: { intervalHours: abc }", "Invalid heartbeat.intervalHours"],
+  ["heartbeat: 5", "Invalid heartbeat keys"],
+  ['heartbeat: { frequency: "" }', "Invalid heartbeat.frequency"],
+  ["unexpected:", "Invalid settings keys"],
+  ["heartbeat: { unexpected: }", "Invalid heartbeat keys"],
+  ["skills: { unexpected: }", "Invalid skills.disabled"],
+  ["skills: { disabled: [null] }", "Invalid skills.disabled"],
+  ["skills: !!timestamp 2026-01-01", "Invalid skills.disabled"],
+  ["plugins: { demo: { unexpected: } }", "Invalid plugin override"],
+  ["nodes: { Office: { unexpected: } }", "Invalid nodes browser override"],
+  ["nodes: { Office: { browser: { extensionToken: } } }", "Invalid nodes browser override"],
+  ["nodes: { Office: { browser: { backend: existing, browser: } } }", "Invalid nodes browser override"],
+])("validates %s after processing blanks", async (yaml, error) => {
+  const f = await prepare();
+  const settings = f.open();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  await writeFile(f.user, yaml + "\n");
+  expect(settings.validateUserFile()).toContain(error);
+});
+
 it("exports system values and never loads system.yaml as input", async () => {
   const f = await prepare();
   const settings = f.open();
@@ -76,6 +165,8 @@ it("exports system values and never loads system.yaml as input", async () => {
   expect(sample).toContain("# 由 Alter 自动维护，修改会被覆盖；要改请写 user.yaml");
   expect(parse(sample)).toEqual({ heartbeat: { ...defaults, ...recommendation }, approvalModel: "on", compactAtTokens: 400_000, workspaceRoot: f.root });
   await writeFile(f.system, "heartbeat: { enabled: false }\napprovalModel: 'off'\n");
+  await writeFile(f.user, "approvalModel:\nheartbeat:\n  intervalHours:\n");
+  expect(settings.view().configError).toBeNull();
   expect(settings.heartbeat.enabled).toBe(true);
   expect(f.open().approvalModel).toBe("on");
   settings.writeSystem(recommendation);
@@ -96,6 +187,17 @@ it("requires the approval digest and reports an unchanged approved write without
   expect(await readFile(join(dir, settings.history()[0]!.path), "utf8")).toBe(original);
   expect(settings.applyShell(edit, settings.configProposal(edit).digest)).toEqual({ status: "unchanged", historyId: null, changed: [] });
   expect(settings.history()).toHaveLength(1);
+});
+
+it("reports cleared keys in the approved write receipt", async () => {
+  const f = await prepare();
+  const settings = f.open();
+  settings.patch({ compactAtTokens: 400_000, heartbeat: { intervalHours: 12 } });
+  const edit = { content: "compactAtTokens:\nheartbeat:\n  intervalHours:\n" };
+  expect(settings.applyShell(edit, settings.configProposal(edit).digest)).toMatchObject({
+    status: "applied", changed: ["compactAtTokens", "heartbeat.intervalHours"],
+  });
+  expect(settings.view()).toMatchObject({ compactAtTokens: 400_000, heartbeat: { intervalHours: null }, configError: null });
 });
 
 it("validates and hot reloads disabled skills while preserving YAML comments", async () => {

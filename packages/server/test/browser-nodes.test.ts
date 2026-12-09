@@ -475,6 +475,9 @@ it("turns browsing off through PUT and browser_setup, retains detect, and reconc
   expect(await (await put("off")).json()).toMatchObject({ backend: "off" });
   expect(web.app.settings.nodeOverrides.Office?.browser).toEqual({ backend: "off" });
   expect(web.app.settings.history()[0]?.source).toBe("api");
+  await writeFile(user, original + "\nnodes:\n  Office:\n    browser:\n      # backend: off\n");
+  await expect.poll(state, { timeout: 5000 }).toMatchObject({ backend: "ego", override: false, available: true });
+  expect(loadConfig(mac.dir)?.browser).toEqual({ backend: "ego" });
   const restored = await web.post("/api/settings/history/" + version.id + "/restore", {});
   expect(restored.status).toBe(200);
   await expect.poll(state, { timeout: 5000 }).toMatchObject({ backend: "ego", override: false, available: true });
