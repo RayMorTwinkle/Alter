@@ -38,7 +38,7 @@ async function setup(timeoutMs?: number, retryMs = 30, listTimeoutMs?: number, p
     connections.push({ path: req.url, auth: req.headers.authorization });
     socket.on("message", raw => {
       const m: NodeMessage = JSON.parse(raw.toString()); messages.push(m);
-      if (m.type === "hello") send({ type: "welcome", protocol: 1, userId: "user", ackSeq });
+      if (m.type === "hello") send({ type: "welcome", protocol: 1, userId: "user", ackSeq, browserRpc: true });
     });
   });
   prepare?.(f.dir);
@@ -71,6 +71,21 @@ test("hello, ping, roots and unavailable harness", async () => {
   f.start("missing", "run", "opencode");
   expect((await f.end("missing")).report.summary).toContain("不可用");
   expect(existsSync(path.join(f.root, "trace.jsonl"))).toBe(false);
+});
+
+test("keeps a saved profile hidden from a hub that only negotiates legacy browser RPC", async () => {
+  const selection = { backend: "profile", browser: "msedge" } as const;
+  const f = await setup(undefined, 30, undefined, dir => saveConfig(dir, { ...loadConfig(dir), browser: selection }));
+  expect(f.hello).toMatchObject({ browserProfile: true, browser: { backend: "off", available: false, checks: [], tools: [] } });
+  f.send({ type: "browser.call", callId: "legacy-detect", timeoutMs: 5000, operation: { command: "manage", request: { action: "detect" } } });
+  const result = await until(() => f.messages.find(m => m.type === "browser.result" && m.callId === "legacy-detect"));
+  expect(result).toMatchObject({ output: expect.any(String) });
+  if (!result || !("output" in result)) throw new Error("Missing detection result");
+  const report = JSON.parse(result.output);
+  expect(report).toMatchObject({ backend: "off", checks: [] });
+  expect(report).not.toHaveProperty("browser");
+  expect(loadConfig(f.dir).browser).toEqual(selection);
+  expect(f.connections).toHaveLength(1);
 });
 
 test("adds a verified root to the running node and retains it on reconnect", async () => {

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { isExistingBrowser, isExtensionToken, parseNodeToken, type BrowserConfig, type HarnessId, type Hello } from "@alter/node-protocol";
+import { isExistingBrowser, isExtensionToken, isPlaywrightBackend, parseNodeToken, type BrowserConfig, type HarnessId, type Hello } from "@alter/node-protocol";
 
 export type Platform = Hello["platform"];
 export type Config = { nodeId: string; name: string; server: string; token: string; roots: string[]; models?: Partial<Record<HarnessId, string>>;
@@ -58,7 +58,7 @@ function validBrowser(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const { backend, browser, extensionToken } = value as Record<string, unknown>;
   return (backend === "ego" && (browser === undefined || isExistingBrowser(browser)) ||
-    backend === "existing" && isExistingBrowser(browser) || backend === "off" && browser === undefined) &&
+    isPlaywrightBackend(backend) && isExistingBrowser(browser) || backend === "off" && browser === undefined) &&
     (extensionToken === undefined || isExtensionToken(extensionToken));
 }
 

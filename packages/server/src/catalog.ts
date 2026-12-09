@@ -1,4 +1,5 @@
 import { nodeAdapterActionName, type AlterApp, type CapabilityTools, type CatalogItem } from "@alter/core";
+import { isPlaywrightBackend } from "@alter/node-protocol";
 import type { WebPluginManager } from "./plugins.ts";
 import { createBrowserPlugin } from "@alter/plugin-browser";
 import { browserNodeTools, declaredTools, pluginTools } from "./tools.ts";
@@ -25,11 +26,11 @@ async function catalogEntries(app: AlterApp, plugins?: WebPluginManager) {
       const egoTools = pluginTools(createBrowserPlugin());
       const setup = listTools().filter(tool => tool.name === "browser_setup");
       const browserNodes = manifest.runsOn === "server" ? [] : nodes.filter(node => node.online &&
-        (locations.nodes.includes(node.id) || node.browser?.backend === "existing"));
+        (locations.nodes.includes(node.id) || isPlaywrightBackend(node.browser?.backend)));
       for (const node of browserNodes) {
-        const existing = node.browser?.backend === "existing";
-        const list = existing ? browserNodeTools(node.browser!.tools) : egoTools;
-        const failed = existing ? node.browser!.checks.find(check => !check.ok) : undefined;
+        const playwright = node.browser && isPlaywrightBackend(node.browser.backend) ? node.browser : undefined;
+        const list = playwright ? browserNodeTools(playwright.tools) : egoTools;
+        const failed = playwright?.checks.find(check => !check.ok);
         add({ id: "browser-" + node.id, name, kind: "builtin", placement: placementFor(node),
           enabled, state: failed ? "needs-config" : "ok", registers: registers(list.length),
           ...(failed?.detail && { detail: failed.detail }) }, () => list);

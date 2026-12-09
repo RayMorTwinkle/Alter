@@ -1,4 +1,4 @@
-import { browserIdPattern, browserTimeoutMs, browserToolName, parseBrowserManagement, type BrowserToolReport } from "@alter/node-protocol";
+import { browserIdPattern, browserTimeoutMs, browserToolName, isPlaywrightBackend, parseBrowserManagement, type BrowserToolReport } from "@alter/node-protocol";
 import { Readable } from "node:stream";
 import { context, conversationDoc, defineTool, reply, schema, toolArgumentError, ToolLocations, type AlterApp, type AlterPlugin, type AttachmentStore, type ToolRegistration } from "@alter/core";
 import { actions, checkedView, clip, createSpace, describePage, finishSpace, probeEgo, readGuide, runEgo, screenshotView, view, type EgoRunner, type View } from "./ego.ts";
@@ -9,6 +9,7 @@ const { int, obj, oneOf, opt, str } = schema;
 const target = str({ pattern: "^(@[0-9]+|text=[\\s\\S]+)$", description: "A viewport snapshot ref (@21) or text=..." });
 const nodeSchema = str({ minLength: 1, description: "Browser computer name or ID. Omit to select automatically." });
 const nodeParam = opt(nodeSchema);
+const setupBrowserError = "use_existing 和 use_profile 必须提供浏览器 ID。open_extension 可指定浏览器 ID，或使用节点当前选择。";
 type SpaceState = { id: number | null; selected?: string };
 type BrowserSpaces = SpaceState & { nodes?: Record<string, SpaceState> };
 const Space = conversationDoc<BrowserSpaces>("browser-space", () => ({ id: null }));
@@ -59,7 +60,7 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
     if (routing && routing.mode !== "local") {
       if (tool === "browser_setup") {
         if (node === undefined) throw new Error("请指定要配置的电脑");
-        if (!parseBrowserManagement(args)) throw new Error("use_existing 必须提供浏览器 ID。open_extension 可指定浏览器 ID，或使用节点当前选择。");
+        if (!parseBrowserManagement(args)) throw new Error(setupBrowserError);
         return (await routing.nodes.selectBrowserSetup(tx, node)).id;
       }
       const selected = await routing.nodes.selectBrowser(tx, node, tool, egoTools.has(tool));
@@ -84,8 +85,9 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
 
   function currentTool(location: string, name: string) {
     const state = location === server ? undefined : routing?.nodes.browserState(location);
-    const mcp = state?.backend === "existing" ? state.tools.find(t => browserToolName(t.name) === name) : undefined;
-    const ego = state?.backend !== "existing" ? egoTools.get(name) : undefined;
+    const playwright = state && isPlaywrightBackend(state.backend) ? state : undefined;
+    const mcp = playwright?.tools.find(t => browserToolName(t.name) === name);
+    const ego = playwright ? undefined : egoTools.get(name);
     return { state, mcp, ego };
   }
 
@@ -283,13 +285,14 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
     name: "browser_setup",
     description: "配置指定电脑的浏览器后端。先用只读的 detect 列出已安装的浏览器，让用户指认要用哪一个。" +
       "优先推荐 existing，通过 Playwright 连接用户现有的受支持 Chromium 浏览器。use_existing 接受 detect 返回的浏览器 ID，并在缺少 MCP 时自动安装。" +
+      "use_profile 接受同样的浏览器 ID，在节点本地使用持久的独立配置，无需扩展，并在缺少 MCP 时自动安装。" +
       "open_extension 在指定浏览器或节点当前选定的浏览器中打开扩展商店页，由用户点击安装。" +
       "仅当没有受支持的浏览器或用户明确要求时才用 use_ego。install 可单独安装 Playwright MCP，use_off 停用这台电脑的浏览器能力。",
-    parameters: obj({ node: str({ minLength: 1 }), action: oneOf(["detect", "use_ego", "use_existing", "use_off", "install", "open_extension"]),
+    parameters: obj({ node: str({ minLength: 1 }), action: oneOf(["detect", "use_ego", "use_existing", "use_profile", "use_off", "install", "open_extension"]),
       browser: opt(str({ pattern: browserIdPattern.source, maxLength: 64, description: "Browser ID returned by detect." })) }),
     async execute(args, api, ctx) {
       const request = parseBrowserManagement(args);
-      if (!request) return reply("use_existing 必须提供浏览器 ID。open_extension 可指定浏览器 ID，或使用节点当前选择。", true);
+      if (!request) return reply(setupBrowserError, true);
       try {
         const { location } = await locationFor(api, ctx, "browser_setup", args);
         return reply(JSON.stringify(await routing!.nodes.manageBrowser(location, request, ctx.abortSignal, "tool")));

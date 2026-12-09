@@ -2,7 +2,7 @@ import { NodeAdapters, NodeRpcError } from "./node-adapters.ts";
 import { NodeBrowser } from "./node-browser.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { harnessState, isTranscriptItem, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, browserSelection, browserToolName, type BrowserDetection, type BrowserRequest, type BrowserOperation, type BrowserState, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
+import { harnessState, isPlaywrightBackend, isTranscriptItem, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, browserSelection, browserToolName, type BrowserDetection, type BrowserRequest, type BrowserOperation, type BrowserState, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { harnessOrder, harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
 import { context, conversationDoc, defineTask, defineTool, reply, type Conversation, type JsonObject, type Tx } from "./runtime.ts";
@@ -52,6 +52,7 @@ export class NodeHub {
   readonly adapters: NodeAdapters;
   private browser = new NodeBrowser();
   private browserTokenWriters = new WeakSet<NodePeer>();
+  private browserProfilePeers = new WeakSet<NodePeer>();
   private browserStates = new Map<string, BrowserState>();
   private browserUpdates = new Map<string, Promise<unknown>>();
   private browserRetry = new Map<string, { key: string; after: number }>();
@@ -163,7 +164,7 @@ export class NodeHub {
   }
   async selectBrowser(tx: Tx, target?: string, tool?: string, egoOffersTool = true) {
     const nodes = await this.list(tx);
-    const offers = (node: typeof nodes[number]) => node.browser?.backend !== "existing"
+    const offers = (node: typeof nodes[number]) => !node.browser || !isPlaywrightBackend(node.browser.backend)
       ? egoOffersTool
       : tool === undefined || node.browser.tools.some(t => browserToolName(t.name) === tool);
     if (target !== undefined) {
@@ -182,8 +183,8 @@ export class NodeHub {
     if (!this.advertised.get(id)?.includes("browser")) throw new Error("这台电脑没有提供浏览器");
     const state = this.browserStates.get(id);
     if (operation.command === "manage" || (operation.command === "mcp"
-      ? state?.backend !== "existing" || state.revision !== operation.revision
-      : state?.backend === "existing")) throw new Error("电脑上的浏览器后端已变更");
+      ? !state || !isPlaywrightBackend(state.backend) || state.revision !== operation.revision
+      : isPlaywrightBackend(state?.backend))) throw new Error("电脑上的浏览器后端已变更");
     return this.browser.call(peer, operation, timeoutMs, signal);
   }
   async selectBrowserSetup(tx: Tx, target: string) {
@@ -209,6 +210,8 @@ export class NodeHub {
         if (!node.online || state?.override === undefined || this.browserUpdates.has(node.id)) continue;
         const key = this.browserOverride(node);
         const selection = key ? this.settings!.nodeOverrides[key]?.browser ?? null : null;
+        const peer = this.peers.get(node.id);
+        if (selection?.backend === "profile" && (!peer || !this.browserProfilePeers.has(peer))) continue;
         if (selection ? state.override && state.backend === selection.backend && state.browser === selection.browser : !state.override)
           continue;
         const desired = JSON.stringify(selection);
@@ -256,8 +259,10 @@ export class NodeHub {
     if (!peer?.open()) throw new NodeRpcError(409, "电脑不在线");
     if ("extensionToken" in request && request.extensionToken !== undefined && !this.browserTokenWriters.has(peer))
       throw new NodeRpcError(409, "节点不支持写入扩展令牌，请更新节点并使用 HTTPS 或本机回环连接。");
-    const mayInstall = request.action === "install" || browserSelection(request)?.backend === "existing" ||
-      request.action === "set_override" && request.selection?.backend === "existing";
+    const selection = request.action === "set_override" ? request.selection : browserSelection(request);
+    if (selection?.backend === "profile" && !this.browserProfilePeers.has(peer))
+      throw new NodeRpcError(409, "节点需要更新才能使用独立配置。");
+    const mayInstall = request.action === "install" || isPlaywrightBackend(selection?.backend);
     try {
       const raw = await this.browser.call(peer, { command: "manage", request }, mayInstall ? 300_000 : 60_000, signal);
       return JSON.parse(raw) as BrowserDetection;
@@ -461,7 +466,9 @@ export class NodeHub {
           }
         }
         return { label: node.name, cloud: node.cloud,
-          replies: [{ type: "welcome", ...(hello.adapters && { adapterRpc: true }), ...(!node.cloud && hello.browser && { browserRpc: true }), userId: this.userId, protocol: protocolVersion, ackSeq }, ...answers] satisfies HubMessage[] };
+          replies: [{ type: "welcome", ...(hello.adapters && { adapterRpc: true }), ...(!node.cloud && hello.browser && {
+            browserRpc: true, ...(hello.browserProfile && { browserProfile: true }),
+          }), userId: this.userId, protocol: protocolVersion, ackSeq }, ...answers] satisfies HubMessage[] };
       }, context);
       if (!peer.open()) return;
       const previous = this.peers.get(id);
@@ -473,6 +480,7 @@ export class NodeHub {
       if (hello.browser && !cloud) {
         this.setBrowserState(id, hello.browser);
         if (hello.browserTokenWrite) this.browserTokenWriters.add(peer);
+        if (hello.browserProfile) this.browserProfilePeers.add(peer);
       }
       this.labels.set(id, label);
       this.sentStops.set(peer, new Set());

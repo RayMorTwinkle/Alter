@@ -851,15 +851,17 @@ type AdapterView = Definition & {
 | POST | `/api/nodes/:id/browser/install` | 无需请求体。安装节点本地固定版本的 Playwright MCP，返回更新后的 `BrowserDetection` |
 | POST | `/api/nodes/:id/browser/open-extension` | 在节点的所选浏览器打开 `extensionUrl`，返回 `BrowserDetection` 和用户提示 `message` |
 
-PUT 请求接受 `{"backend":"ego"}`、`{"backend":"off"}`、`{"backend":"existing","browser":"brave"}`。`browser` 使用节点检测返回的浏览器 ID，最长 64 字符。可用 ID 包括 `chrome`、`msedge` 及各自的 `-beta`、`-dev`、`-canary`，以及 `brave`、`arc`、`vivaldi`、`opera`、`chromium`、`dia` 和用于兼容性测试的 `ego-lite`。选择 `existing` 时，节点若缺少固定版本的 Playwright MCP 会先自动安装。安装失败返回中文详情，之前的后端与令牌保持原值。POST 可用于预先安装或重试安装。
+PUT 请求接受 `{"backend":"ego"}`、`{"backend":"off"}`、`{"backend":"existing","browser":"brave"}` 和 `{"backend":"profile","browser":"msedge"}`。`existing` 和 `profile` 要求提供节点检测返回的浏览器 ID，最长 64 字符。可用 ID 包括 `chrome`、`msedge` 及各自的 `-beta`、`-dev`、`-canary`，以及 `brave`、`arc`、`vivaldi`、`opera`、`chromium`、`dia` 和用于兼容性测试的 `ego-lite`。这两个后端若缺少固定版本的 Playwright MCP 会先自动安装 MCP 包。安装失败返回中文详情，之前的后端与令牌保持原值。POST 可用于预先安装或重试安装。
 
 打开扩展页可传 JSON `{"browser":"brave"}`，也可省略请求体来使用节点当前选择的浏览器。打开页面不会切换后端或安装 MCP。成功时可直接展示 `message`，例如「已在 Brave Browser 中打开扩展页，请点『添加至 Brave Browser』或商店显示的安装按钮」。节点未找到指定浏览器、该浏览器不支持扩展模式或启动失败时返回 502 和中文详情。
 
-PUT 可附带 `extensionToken`。非空字符串写入节点的私有配置，传 `null` 清除，省略时保留原值。令牌接受 1 到 4096 个可打印 ASCII 字符，空格除外。响应只返回 `extensionTokenSet`。提交令牌时，网页到 Brain、Brain 到节点的连接均需走 HTTPS 或本机回环。
+PUT 可附带 `extensionToken`。非空字符串写入节点的私有配置，传 `null` 清除，省略时保留原值。令牌接受 1 到 4096 个可打印 ASCII 字符，空格除外。响应只返回 `extensionTokenSet`。提交令牌时，网页到 Brain、Brain 到节点的连接均需走 HTTPS 或本机回环。令牌由 `existing` 使用。选择 `profile` 时应省略 `extensionToken`。
 
 请求使用现有会话鉴权和同源规则。无效参数返回 400，节点浏览器功能停用或提交不符合同源或 HTTPS 要求时返回 403，节点不存在返回 404，离线、云节点、节点版本过旧或当前节点连接不支持写入令牌时返回 409，节点调用失败或超时分别返回 502、504。
 
 `recommended` 在检测到任一可选浏览器时为 `existing`，其余为 `ego`。Firefox 和 Safari 若被检测到，返回 `supported: false` 及 `reason`。列表只包含检测到的浏览器，受支持的条目排在前面，组内保留检测顺序。推荐值独立于当前 `backend`，未配置的节点继续使用 `ego`。`backend:"off"` 时 `checks` 为空，仍返回浏览器检测清单；节点摘要的 `browser` 保留管理状态，`available:false`、`tools:[]`，`capabilities` 不含 `browser`。
+
+`backend:"profile"` 时 `checks` 包含 `playwright`、`browser`。两项就绪后，节点摘要的 `browser.available` 为 `true`，并提供 MCP 工具。首次实际调用（例如 `browser_navigate`）会打开独立窗口，`detect` 只检查安装和工具清单。遇到配置目录被占用时，关闭 Alter 打开的浏览器窗口再重试。节点插件状态使用「MacBook-Air · Microsoft Edge 独立配置」这样的检查项标签。
 
 以下是已选择 Chrome、尚未完成扩展连接的响应示例。
 
@@ -887,17 +889,19 @@ PUT 可附带 `extensionToken`。非空字符串写入节点的私有配置，�
 }
 ```
 
-`browser_setup({ node, action, browser? })` 支持按节点 ID 或名称操作。`detect` 为只读，`install` 安装节点本地固定版本 MCP，`use_ego` 、`use_existing` 和 `use_off` 切换后端。`open_extension` 打开所选浏览器的扩展页，和安装、切换操作一样按写入审批。`use_existing` 要求提供 `browser`，并与 PUT 一样自动补装 MCP。配置时先用 `detect` 让用户指认浏览器。检测到受支持的浏览器时优先推荐 `existing`。`detect` 不会弹出扩展确认窗口，连接状态以最近一次实际调用的结果为准。首次调用 Playwright 浏览器工具时，扩展可要求用户确认和选择标签页。完成连接后可再次 GET 刷新检查项。扩展令牌由用户通过 PUT 或在节点本地配置，不进入 `browser_setup` 的参数。
+`browser_setup({ node, action, browser? })` 支持按节点 ID 或名称操作。`detect` 为只读，`install` 安装节点本地固定版本 MCP，`use_ego`、`use_existing`、`use_profile` 和 `use_off` 切换后端。`open_extension` 打开所选浏览器的扩展页，和安装、切换操作一样按写入审批。`use_existing` 和 `use_profile` 要求提供 `browser`，并与 PUT 一样自动补装 MCP。配置时先用 `detect` 让用户指认浏览器。首次用 `existing` 调用 Playwright 工具时，扩展可要求用户确认和选择标签页。`use_profile` 成功后，用 `enable_tool` 刷新工具并调用 `browser_navigate` 打开窗口，请用户在其中登录。完成后可再次 GET 刷新检查项。扩展令牌由用户通过 PUT 或在节点本地配置。
 
 用户可在 YAML 用 `nodes.<节点 ID 或名称>.browser` 提供同形的后端选择，只接受 `backend` 与可选的 `browser`。节点 ID 匹配优先；支持设置覆盖的节点会上报 `browser.override: boolean`。Brain 在后台下发，离线节点重连后应用。移除覆盖会回到本机保存的后端。在线节点已有 YAML 覆盖时，PUT 切换也会更新该覆盖并记历史；有无覆盖都可通过原接口提交节点扩展令牌。已有覆盖时，AI 通过带 diff 审批的 YAML 修改来切换后端，`browser_setup` 仍可检测及完成扩展设置。覆盖的应用状态通过 `nodes` SSE 或 GET 节点列表观察。
 
-前端可用 GET 填充当前后端和浏览器下拉框，按 `recommended` 提示用户，并让 `supported: true` 的条目作为可选渠道。切换后重新获取 `/api/catalog` 和 `/api/capabilities/tools`，以 `browser-<nodeId>` 查到该节点工具、参数和审批效果。MCP 进程就绪后会先注册工具，扩展连接检查可能仍为 `ok: false`。前端可用 POST 提供单独的 MCP 安装入口和打开扩展页入口。扩展由用户在浏览器商店确认安装。
+前端可用 GET 填充当前后端和浏览器下拉框，按 `recommended` 提示用户。`existing` 和 `profile` 共用 `browsers` 中 `supported: true` 的选项，`profile` 显示为「独立配置」。切换后重新获取 `/api/catalog` 和 `/api/capabilities/tools`，以 `browser-<nodeId>` 查到该节点工具、参数和审批效果。MCP 进程就绪后会先注册工具，`existing` 的扩展连接检查可能仍为 `ok: false`。前端可用 POST 提供单独的 MCP 安装入口，并在 `existing` 显示扩展页入口及令牌设置。扩展由用户在浏览器商店确认安装。
 
 #### Chromium 兼容性与扩展安装
 
 节点在 macOS 扫描 `/Applications` 和 `~/Applications`，并在系统目录识别 Safari。`ego-lite` 对应 `ego lite.app`（bundle ID `com.citrolabs.ego.lite`）的 `Contents/MacOS/ego lite`。Windows 扫描 Program Files、用户安装目录，以及 Arc、Dia 的 WindowsApps 启动别名或可访问的 MSIX 目录。打开商店页时 macOS 使用 `open -a` 指定应用，Windows 启动对应的 exe。
 
-固定版 `@playwright/mcp@0.0.86` 将 `--executable-path` 传给扩展连接工厂。它通过本机 CDP relay 生成扩展的 `connect.html` URL，并用选定的 exe 打开。显式路径优先于 channel 自带的查找。非 Chrome／Edge 使用 `--browser chromium` 加显式路径。上游会把该参数解析为 `chrome-for-testing` channel，但有显式路径时会跳过该 channel 的可执行文件及默认用户目录查找。Alter 不传 `--user-data-dir`，浏览器使用自己的默认用户配置。实机能否连通仍取决于浏览器能否安装、启用该扩展，并提供它使用的 Chromium API。特别是 ego lite 的扩展兼容性尚未实机验证。[固定版扩展工厂](https://github.com/microsoft/playwright/blob/8124fc39233c4c349b9dbebd4abc4103738eae81/packages/playwright-core/src/tools/mcp/extensionContextFactory.ts) · [固定版 relay](https://github.com/microsoft/playwright/blob/8124fc39233c4c349b9dbebd4abc4103738eae81/packages/playwright-core/src/tools/mcp/cdpRelay.ts)
+`existing` 中，固定版 `@playwright/mcp@0.0.86` 将 `--executable-path` 传给扩展连接工厂。它通过本机 CDP relay 生成扩展的 `connect.html` URL，并用选定的 exe 打开。显式路径优先于 channel 自带的查找。非 Chrome／Edge 使用 `--browser chromium` 加显式路径。上游会把该参数解析为 `chrome-for-testing` channel，但有显式路径时会跳过该 channel 的可执行文件及默认用户目录查找。`existing` 使用浏览器的默认用户配置。实机能否连通仍取决于浏览器能否安装、启用该扩展，并提供它使用的 Chromium API。特别是 ego lite 的扩展兼容性尚未实机验证。[固定版扩展工厂](https://github.com/microsoft/playwright/blob/8124fc39233c4c349b9dbebd4abc4103738eae81/packages/playwright-core/src/tools/mcp/extensionContextFactory.ts) · [固定版 relay](https://github.com/microsoft/playwright/blob/8124fc39233c4c349b9dbebd4abc4103738eae81/packages/playwright-core/src/tools/mcp/cdpRelay.ts)
+
+`profile` 传入 `--browser`、`--executable-path` 和 `--user-data-dir`，由固定版 MCP 调用 `launchPersistentContext`。显式路径存在时直接启动该程序，路径失效时报告错误。Alter 只安装 MCP 包，使用 `--ignore-scripts` 和 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`。用户数据目录按浏览器 ID 保存在节点数据目录的 `browser-profiles/<浏览器 ID>`，切换模式或重启节点后仍保留。[固定版 MCP 浏览器工厂](https://github.com/microsoft/playwright/blob/8124fc39233c4c349b9dbebd4abc4103738eae81/packages/playwright-core/src/tools/mcp/browserFactory.ts) · [固定版 Playwright 启动实现](https://github.com/microsoft/playwright/blob/8124fc39233c4c349b9dbebd4abc4103738eae81/packages/playwright-core/src/server/browserType.ts)
 
 Chrome 的 macOS External Extensions JSON 和 Windows 外部注册可登记商店扩展，用户仍需确认启用。由管理员配置的 `ExtensionInstallForcelist` 或 `ExtensionSettings` 的 `force_installed` 模式能静默安装。可用性取决于目标浏览器、商店来源和设备管理状态。Edge 对来自 Chrome Web Store 等外部商店的强制安装另有设备管理要求。Alter 的配置流程由用户在商店确认，也单独处理扩展连接授权。[Chrome 外部安装](https://developer.chrome.com/docs/extensions/how-to/distribute/install-extensions) · [Chrome 企业策略](https://support.google.com/chrome/a/answer/7517624) · [Edge 企业策略](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/extensioninstallforcelist)
 

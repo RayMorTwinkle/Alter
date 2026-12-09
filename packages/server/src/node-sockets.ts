@@ -3,7 +3,7 @@ import type { Server, IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { posix, win32 } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
-import { browserToolName, connectPath, isExistingBrowser, isTranscriptItem, validBrowserToolName, protocolVersion, validCliEffects, type HubMessage, type NodeMessage } from "@alter/node-protocol";
+import { browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, validBrowserToolName, protocolVersion, validCliEffects, type HubMessage, type NodeMessage } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
 
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -18,13 +18,13 @@ const validAdapterCliEffects = (value: unknown) => value === undefined || record
     (rules.ghApi === undefined || rules.ghApi === true));
 
 function validBrowser(value: unknown) {
-  if (!record(value) || !oneOf(value.backend, "ego", "existing", "off") || !id(value.revision) || typeof value.available !== "boolean" ||
-      (value.backend === "existing" ? !isExistingBrowser(value.browser) : value.browser !== undefined && (value.backend === "off" || !isExistingBrowser(value.browser))) ||
+  if (!record(value) || !oneOf(value.backend, "ego", "existing", "profile", "off") || !id(value.revision) || typeof value.available !== "boolean" ||
+      (isPlaywrightBackend(value.backend) ? !isExistingBrowser(value.browser) : value.browser !== undefined && (value.backend === "off" || !isExistingBrowser(value.browser))) ||
       (value.override !== undefined && typeof value.override !== "boolean") || value.backend === "off" && value.available ||
       !Array.isArray(value.checks) || value.checks.length > 8 || !value.checks.every(check => record(check) &&
         id(check.id) && string(check.label) && typeof check.ok === "boolean" && (check.detail === undefined || string(check.detail))) ||
       !Array.isArray(value.tools) || value.tools.length > 128 ||
-      (value.backend !== "existing" || !value.available) && value.tools.length !== 0) return false;
+      (!isPlaywrightBackend(value.backend) || !value.available) && value.tools.length !== 0) return false;
   const names = new Set<string>();
   return value.tools.every(tool => {
     if (!record(tool) || !string(tool.name) || !validBrowserToolName(tool.name) || !string(tool.description) ||
@@ -40,6 +40,7 @@ function valid(m: unknown): m is NodeMessage {
   if (!record(m)) return false;
   if (m.type === "hello") return m.protocol === protocolVersion && id(m.nodeId) && id(m.name) && (m.adapters === undefined || validAdapters(m.adapters)) &&
     (m.browser === undefined || validBrowser(m.browser)) &&
+    (m.browserProfile === undefined || m.browserProfile === true && m.browser !== undefined) &&
     (m.browserTokenWrite === undefined || m.browserTokenWrite === true && m.browser !== undefined) && validAdapterCliEffects(m.adapterCliEffects) && (m.ghVersion === undefined || id(m.ghVersion)) &&
     (m.cloud === undefined || typeof m.cloud === "boolean") &&
     (m.capabilities === undefined || Array.isArray(m.capabilities) && m.capabilities.length <= 128 && m.capabilities.every(id)) &&

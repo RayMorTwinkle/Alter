@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverMcp } from "@alter/adapters";
 import { context, type CapabilityTools, type CatalogItem, type PluginView } from "@alter/core";
-import { rootsAddCapability, sessionsReadCapability } from "@alter/node-protocol";
+import { protocolVersion, rootsAddCapability, sessionsReadCapability, type HubMessage } from "@alter/node-protocol";
 import { expect, it, vi } from "vitest";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import type { BrowserRuntime } from "../../node/src/browser.ts";
@@ -420,23 +420,80 @@ it("opens the selected browser's extension page and preserves roots management a
   expect(loadConfig(mac.dir)).toMatchObject({ browser: { backend: "existing", browser: "brave" }, roots: expect.arrayContaining([root]) });
 }, 20_000);
 
+it("configures a profile through PUT and browser_setup, and routes its MCP tools", async () => {
+  const web = await fixture("node", false);
+  const edge = macBrowser("msedge", "Microsoft Edge"), chrome = macBrowser("chrome", "Google Chrome");
+  let installed = false;
+  const mac = await web.connect("MacBook-Air", "ego", undefined, async dir => {
+    await mkdir(join(dir, "tools", "playwright-mcp"), { recursive: true });
+    return { detect: () => [edge, chrome], install: async () => { installed = true; },
+      entry: () => installed ? fileURLToPath(new URL("./fixtures/browser-mcp.mjs", import.meta.url)) : undefined };
+  });
+  const route = "/api/nodes/" + mac.id + "/browser";
+  const put = (body: object) => fetch(web.base + route, { method: "PUT",
+    headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  expect((await put({ backend: "profile" })).status).toBe(400);
+  const response = await put({ backend: "profile", browser: edge.id });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ backend: "profile", browser: edge.id, recommended: "existing", playwrightInstalled: true,
+    checks: [{ id: "playwright", ok: true }, { id: "browser", ok: true }] });
+  expect(web.app.nodes.browserState(mac.id)).toMatchObject({ backend: "profile", available: true, tools: [{ name: "browser_navigate" }] });
+  const plugins = await (await web.read("/api/plugins")).json() as PluginView[];
+  expect(plugins.find(plugin => plugin.id === "browser")?.status).toMatchObject({ state: "ok", checks: [
+    { id: mac.id, label: "MacBook-Air · Microsoft Edge 独立配置", ok: true },
+  ] });
+  const tools = await (await web.read("/api/capabilities/tools")).json() as CapabilityTools[];
+  expect(tools.find(item => item.id === "browser-" + mac.id)?.tools).toMatchObject([{ name: "browser_navigate", effect: "write" }]);
+
+  const pending = async () => (await web.state()).pending[0];
+  async function approve(tool: string) {
+    await expect.poll(pending).toMatchObject({ tool });
+    await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
+    await web.app.main.waitForIdle(context);
+  }
+  await web.message("browser_setup", { action: "use_profile", node: mac.id, browser: chrome.id }, false);
+  await approve("browser_setup");
+  expect(loadConfig(mac.dir).browser).toEqual({ backend: "profile", browser: chrome.id });
+  await web.message("enable_tool", { capability: "browser" });
+  await web.message("browser_navigate", { node: mac.id, url: "https://example.test/" }, false);
+  await approve("browser_navigate");
+  expect(web.inputs.at(-1)).toContain("profile-navigation:https://example.test/");
+}, 20_000);
+
+it("rejects profile switches for older nodes without sending an unsupported request", async () => {
+  const web = await fixture("node", false);
+  const { id } = (await web.app.nodes.create("Legacy"))!;
+  const messages: HubMessage[] = [];
+  const peer = { open: () => true, send(message: HubMessage) { messages.push(message); }, close() {} };
+  await web.app.nodes.hello(id, peer, { type: "hello", protocol: protocolVersion, nodeId: "legacy-device", name: "Legacy",
+    platform: "darwin", nodeVersion: "v24.21.0", roots: [], harnesses: [], tasks: [],
+    browser: { backend: "ego", revision: "legacy-ego", available: true, tools: [], checks: [], override: false } });
+  const response = await fetch(web.base + "/api/nodes/" + id + "/browser", { method: "PUT",
+    headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" },
+    body: JSON.stringify({ backend: "profile", browser: "msedge" }) });
+  expect(response.status).toBe(409);
+  expect(await response.text()).toContain("节点需要更新才能使用独立配置");
+  expect(messages).toMatchObject([{ type: "welcome", browserRpc: true }]);
+  expect(web.app.nodes.browserState(id)?.backend).toBe("ego");
+});
+
 it("turns browsing off through PUT and browser_setup, retains detect, and reconciles YAML after a reconnect", async () => {
   const web = await fixture("node", false);
-  const runtime = { detect: () => [macBrowser("chrome", "Google Chrome")],
+  const runtime = { detect: () => [macBrowser("chrome", "Google Chrome"), macBrowser("msedge", "Microsoft Edge")],
     entry: () => fileURLToPath(new URL("./fixtures/browser-mcp.mjs", import.meta.url)) };
   const mac = await web.connect("Office", "viewport", undefined, async dir => {
     await mkdir(join(dir, "tools", "playwright-mcp"), { recursive: true });
     return runtime;
   });
   const path = "/api/nodes/" + mac.id + "/browser";
-  const put = (backend: string) => fetch(web.base + path, { method: "PUT",
-    headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: JSON.stringify({ backend }) });
+  const put = (backend: string, browser?: string) => fetch(web.base + path, { method: "PUT",
+    headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: JSON.stringify({ backend, browser }) });
   const state = () => web.app.nodes.browserState(mac.id);
   const detect = async () => (await web.read(path)).json();
   const user = join(web.dir, "config/user.yaml");
   const original = await readFile(user, "utf8");
 
-  expect(await (await put("off")).json()).toMatchObject({ backend: "off", checks: [], browsers: [{ id: "chrome" }] });
+  expect(await (await put("off")).json()).toMatchObject({ backend: "off", checks: [], browsers: [{ id: "chrome" }, { id: "msedge" }] });
   const plugins = await (await web.read("/api/plugins")).json() as PluginView[];
   expect(plugins.find(plugin => plugin.id === "browser")?.status).toEqual({
     state: "needs-config", detail: "还没有电脑启用浏览器，在下方选择方式",
@@ -445,7 +502,7 @@ it("turns browsing off through PUT and browser_setup, retains detect, and reconc
   expect(loadConfig(mac.dir)?.browser).toEqual({ backend: "off" });
   expect(await web.locations()).toEqual({ server: false, nodes: [] });
   expect(web.app.capabilities.toolActions.has("browser_snapshot")).toBe(false);
-  expect(await detect()).toMatchObject({ backend: "off", recommended: "existing", browsers: [{ id: "chrome", supported: true }] });
+  expect(await detect()).toMatchObject({ backend: "off", recommended: "existing", browsers: [{ id: "chrome", supported: true }, { id: "msedge", supported: true }] });
   await put("ego");
   await web.message("browser_setup", { node: mac.id, action: "use_off" }, false);
   const pending = async () => (await web.state()).pending[0];
@@ -472,8 +529,11 @@ it("turns browsing off through PUT and browser_setup, retains detect, and reconc
   await writeFile(user, original + "\nnodes:\n  Office: { browser: { backend: existing, browser: chrome } }\n");
   await expect.poll(state, { timeout: 5000 }).toMatchObject({ backend: "existing", browser: "chrome", override: true, available: true });
   await expect(web.app.nodes.manageBrowser(mac.id, { action: "use_off" }, undefined, "tool")).rejects.toMatchObject({ status: 409 });
-  expect(await (await put("off")).json()).toMatchObject({ backend: "off" });
-  expect(web.app.settings.nodeOverrides.Office?.browser).toEqual({ backend: "off" });
+  await writeFile(user, original + "\nnodes:\n  Office: { browser: { backend: profile, browser: chrome } }\n");
+  await expect.poll(state, { timeout: 5000 }).toMatchObject({ backend: "profile", browser: "chrome", override: true, available: true });
+  expect(await (await put("profile", "msedge")).json()).toMatchObject({ backend: "profile", browser: "msedge" });
+  expect(web.app.settings.nodeOverrides.Office?.browser).toEqual({ backend: "profile", browser: "msedge" });
+  expect(loadConfig(mac.dir).browser).toEqual({ backend: "ego" });
   expect(web.app.settings.history()[0]?.source).toBe("api");
   await writeFile(user, original + "\nnodes:\n  Office:\n    browser:\n      # backend: off\n");
   await expect.poll(state, { timeout: 5000 }).toMatchObject({ backend: "ego", override: false, available: true });

@@ -56,7 +56,7 @@ admin_files: [self-dev.md]
 | `skills.disabled` | 停用的技能名列表 |
 | `plugins.<pluginId>.enabled` | 插件开关，例如 `plugins.calendar.enabled` |
 | `plugins.<pluginId>.<字段>` | 内置插件声明的非密钥字段，例如 `plugins.mail.ALTER_MAIL_ADDRESS` |
-| `nodes.<名称或 ID>.browser` | `backend` 为 `existing`、`ego` 或 `off`。选 `existing` 时附 `browser`，使用 `browser_setup` 的 `detect` 返回的 ID |
+| `nodes.<名称或 ID>.browser` | `backend` 为 `existing`、`profile`、`ego` 或 `off`。选 `existing` 或 `profile` 时附 `browser`，使用 `browser_setup` 的 `detect` 返回的 ID。`profile` 在节点本地使用持久的独立配置 |
 
 用 `brain_bash` 执行 `cat config/user.yaml` 查看当前文件，再用单条带引号的 heredoc 整体写回（`cat > config/user.yaml <<'EOF'`）。保留原有注释，只填写有意覆盖的键。想恢复系统默认值（含算法值）时，可以把该键留空（如 `intervalHours:`）、删掉或改回注释，三者等价。父级只剩注释时（如只剩 `heartbeat:`），也视为没有覆盖。调用会显示 YAML diff 卡片并等待用户决定，或等到审批过期。返回里的 `config.status` 就是最终结果，无需再用 `cat` 确认。`applied` 表示已批准、写入并热加载，`unchanged` 表示用户已批准且文件已是目标内容。用户拒绝时如实报告，勿换方式重试。密钥、密码、扩展令牌和 OAuth 授权由用户在设置界面管理。离线节点上线后收到浏览器覆盖。去掉节点覆盖会回到本机选择。
 

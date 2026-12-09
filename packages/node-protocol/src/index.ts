@@ -89,6 +89,7 @@ export type BrowserResult = { type: "browser.result"; callId: string } &
 
 export type Hello = {
   browser?: BrowserState;
+  browserProfile?: true;
   browserTokenWrite?: true;
   adapters?: NodeAdapterReport[];
   adapterCliEffects?: Record<string, CliEffectRules>;
@@ -141,7 +142,7 @@ export type NodeMessage = { type: "browser.state"; browser: BrowserState } | { t
 
 // ---- hub → node ----------------------------------------------------------
 
-export type Welcome = { type: "welcome"; adapterRpc?: boolean; browserRpc?: boolean; protocol: number; userId: string; ackSeq: Record<string, number> };
+export type Welcome = { type: "welcome"; adapterRpc?: boolean; browserRpc?: boolean; browserProfile?: true; protocol: number; userId: string; ackSeq: Record<string, number> };
 
 export type TaskStart = {
   type: "task.start"; taskId: string; harness: HarnessId; brief: string; permission: Permission;
