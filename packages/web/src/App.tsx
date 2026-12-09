@@ -276,7 +276,9 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
           notifications={notices} onBack={() => go(beforeMesh.current)}
           onJump={next => {
             setJump(next);
-            if (next.settings) go("settings", next.settings);
+            if (next.task) openTask(next.task);
+            else if (next.view) go(next.view);
+            else if (next.settings) go("settings", next.settings);
             else if (next.node !== undefined) go("computers");
             else { try { localStorage.setItem("alter.capabilities.tab", next.tab ?? "plugins"); } catch { /* convenience only */ } go("capabilities"); }
           }} />}
