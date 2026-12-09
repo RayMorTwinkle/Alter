@@ -18,12 +18,13 @@ const validAdapterCliEffects = (value: unknown) => value === undefined || record
     (rules.ghApi === undefined || rules.ghApi === true));
 
 function validBrowser(value: unknown) {
-  if (!record(value) || !oneOf(value.backend, "ego", "existing") || !id(value.revision) || typeof value.available !== "boolean" ||
-      (value.backend === "existing" ? !isExistingBrowser(value.browser) : value.browser !== undefined && !isExistingBrowser(value.browser)) ||
+  if (!record(value) || !oneOf(value.backend, "ego", "existing", "off") || !id(value.revision) || typeof value.available !== "boolean" ||
+      (value.backend === "existing" ? !isExistingBrowser(value.browser) : value.browser !== undefined && (value.backend === "off" || !isExistingBrowser(value.browser))) ||
+      (value.override !== undefined && typeof value.override !== "boolean") || value.backend === "off" && value.available ||
       !Array.isArray(value.checks) || value.checks.length > 8 || !value.checks.every(check => record(check) &&
         id(check.id) && string(check.label) && typeof check.ok === "boolean" && (check.detail === undefined || string(check.detail))) ||
       !Array.isArray(value.tools) || value.tools.length > 128 ||
-      (value.backend === "ego" || !value.available) && value.tools.length !== 0) return false;
+      (value.backend !== "existing" || !value.available) && value.tools.length !== 0) return false;
   const names = new Set<string>();
   return value.tools.every(tool => {
     if (!record(tool) || !string(tool.name) || !validBrowserToolName(tool.name) || !string(tool.description) ||

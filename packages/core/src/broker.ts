@@ -6,7 +6,7 @@ import { activeLease, holdsLease, LeaseHistory, Leases } from "./leases.ts";
 import { interacted } from "./feedback-settings.ts";
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import type { ApprovalCall, ApprovalContext, Judgment } from "./approval-model.ts";
-import { AllowedCapabilities, type ApprovalMode } from "./settings.ts";
+import { AllowedCapabilities, type ApprovalMode, type SettingsApproval } from "./settings.ts";
 import { actionEffect, normalizeEffect, permitsBorrow, ToolLocations, type CapabilityRegistry, type Effect, type ToolAction } from "./capabilities.ts";
 import {
   context, conversationDoc, defineExtension, defineSignal, defineTask, hook, reply, ToolTask,
@@ -38,6 +38,7 @@ type Request = {
   reason: string; argumentsJson: string; expiresAt: number; defaultAt?: number; callEffect?: Effect;
   statement?: (PermissionItem & { isNew: boolean })[];
   leaseId?: string; wakeKey?: string; checking?: true; deferred?: true;
+  onceOnly?: true; preview?: SettingsApproval; approvalDigest?: string;
 };
 type AuditEntry = {
   taskId: string; tool: string; capability: string; action: string; effect: Effect;
@@ -50,7 +51,7 @@ export const Audit = conversationDoc<{ entries: AuditEntry[]; last: Record<strin
 );
 export type Review = {
   taskId?: string; tool?: string; ended?: "deferred" | "expired"; itemCount?: number; judgment?: Judgment; user?: ApprovalDecision; note?: string;
-  userAt?: number; judgedAt?: number; judgeAllowedAt?: number; timeoutAt?: number; expiredAt?: number; callEffect?: Effect;
+  approvalDigest?: string; userAt?: number; judgedAt?: number; judgeAllowedAt?: number; timeoutAt?: number; expiredAt?: number; callEffect?: Effect;
 };
 export const Reviews = conversationDoc<{ byId: Record<string, Review> }>("approval-reviews", () => ({ byId: {} }));
 
@@ -103,10 +104,12 @@ export async function withdrawNodeRequests(tx: Tx, mainId: ConversationId, taskI
 
 export function answerUserPermission(main: Conversation, answer: Answer, onDelivered?: (tx: Tx) => Promise<void>) {
   return main.commit(async tx => {
-    const { requestId, decision, note } = answer;
+    const { requestId, note } = answer;
+    let { decision } = answer;
     const { pending } = await tx.doc(Requests, main.id);
     const req = Object.hasOwn(pending, requestId) ? pending[requestId] : undefined;
     if (!req || req.audience !== "user" || req.checking || !isApprovalDecision(decision)) return reply("No pending user decision", true);
+    if (req.onceOnly && decision !== "deny") decision = "once";
     const now = (approvalClocks.get(main) ?? Date.now)();
     if (now >= req.expiresAt) return reply(expiredMessage, true);
     const task = (await tx.doc(Tasks, main.id)).byId[req.taskId];
@@ -117,14 +120,14 @@ export function answerUserPermission(main: Conversation, answer: Answer, onDeliv
     }
     const { byId } = await tx.doc(Reviews, main.id);
     byId[requestId] = { ...byId[requestId], taskId: req.taskId, tool: req.tool, user: decision, userAt: now,
-      ...(req.callEffect && { callEffect: req.callEffect }), ...(note && { note }) };
+      ...(req.callEffect && { callEffect: req.callEffect }), ...(req.approvalDigest && { approvalDigest: req.approvalDigest }), ...(note && { note }) };
     const caller = await currentCaller(tx, main, req.taskId, task);
     if (decision === "always") {
       const grants = await tx.doc(AllowedCapabilities, main.id);
       if (!grants.capabilities.includes(req.capability)) grants.capabilities.push(req.capability);
     }
     let granted = false;
-    if (caller !== undefined) {
+    if (caller !== undefined && !req.onceOnly) {
       if (decision === "once") {
         await rememberOnce(tx, caller, req.tool, now, req.callEffect);
       } else if (decision === "capability") {
@@ -148,7 +151,7 @@ export function answerUserPermission(main: Conversation, answer: Answer, onDeliv
       }
     }
     for (const other of Object.values(pending)) {
-      if (other.id === req.id || now >= other.expiresAt || other.capability !== req.capability) continue;
+      if (req.onceOnly || other.onceOnly || other.id === req.id || now >= other.expiresAt || other.capability !== req.capability) continue;
       if (decision !== "always" && (other.taskId !== req.taskId || caller === undefined)) continue;
       if (decision === "deny" && (!task || other.tool !== req.tool)) continue;
       if (decision === "once" && (other.tool !== req.tool ||
@@ -376,7 +379,10 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       // The main session's own notes, schedules and notifications are bookkeeping, not actions on the outside world.
       const internal = control || (isMain && !leasedCall && (call.name === "stay_silent" || capability === "memory" || capability === "schedule"));
       const setting = mode();
-      const route = approvalRoute(effect, { internal, permission: task?.permission, canReview: setting === "on" });
+      let approval: ReturnType<NonNullable<ToolAction["explicitApproval"]>>;
+      try { approval = req?.onceOnly ? {} : descriptor?.explicitApproval?.(call.arguments); }
+      catch (error) { return block(error instanceof Error ? error.message : "Could not preview this change"); }
+      const route = approval ? "ask" : approvalRoute(effect, { internal, permission: task?.permission, canReview: setting === "on" });
       if (req && at >= req.expiresAt) { await expire(tx, main, req, at); return block(expiredMessage); }
       const scope = await tx.doc(ScopeDoc, api.conversationId);
       const always = await tx.doc(AllowedCapabilities, main.id);
@@ -387,9 +393,9 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
         delete pending[id];
         return block(`The user already declined ${call.name} in this task. Do not retry it; finish and report that the user declined.`);
       }
-      if (route === "allow" || granted || audit.last[id] === "allow" ||
+      if (!approval && (route === "allow" || granted || audit.last[id] === "allow" ||
           !descriptor?.reviewScope && scope.late.some(item => item.tool === call.name && item.expiresAt > at &&
-            (item.effect ? permitsBorrow(item.effect, effect) : !descriptor?.effectFor))) {
+            (item.effect ? permitsBorrow(item.effect, effect) : !descriptor?.effectFor)))) {
         delete pending[id];
         record("allow");
         return;
@@ -406,7 +412,9 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
         pending[id] = { id, toolTask: api.taskId, taskId, audience: "user", capability, tool: call.name, callEffect: effect,
           argumentsJson, ...(key && { leaseId: leaseId ?? key }), reason: (borrower ? "插件 " + borrower + " 借用：" : "") + reason, expiresAt: at + timeout,
           statement: items.map((item, index) => ({ ...item, isNew: scope.shown !== undefined && index >= scope.shown })),
-          defaultAt: at + Math.min(defaultMs, timeout), ...(checking && { checking: true }) };
+          defaultAt: at + (approval ? timeout : Math.min(defaultMs, timeout)), ...(checking && { checking: true }),
+          ...(approval && { onceOnly: true, ...(approval.preview && { preview: approval.preview }),
+            ...(approval.digest && { approvalDigest: approval.digest }) }) };
         req = pending[id]!;
         if (checking) {
           byId[id] = { taskId, tool: call.name, itemCount: items.length };
@@ -414,7 +422,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
             tool: call.name, argumentsJson }, { ownership: { kind: "conversation" }, background: true });
         }
       }
-      if (setting === "on" && req.checking && effect === "write") {
+      if (!approval && setting === "on" && req.checking && effect === "write") {
         if (byId[id]?.itemCount !== undefined && !result?.judgment) {
           req.wakeKey = id + "-review";
           return { sleep: { until: req.expiresAt, signals: [Reviewed.key(id), Decision.key(req.wakeKey)] } };

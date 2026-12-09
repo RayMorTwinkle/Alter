@@ -212,3 +212,42 @@ it.each(["mail", "feishu"] as const)("keeps an active %s watch polling with the 
     { credential: "new", since: start + 120_000, until: start + 240_000 },
   ]);
 });
+
+it("hot-reloads YAML plugin overrides, rejects credential fields, and restores from the settings API", async () => {
+  const opened: string[] = [];
+  const web = await setup(undefined, false, undefined, Date.now, (app, dir) => createPluginManager(app, dir, [
+    { description: mailDescription, open(env) {
+      opened.push(env.ALTER_MAIL_ADDRESS!);
+      return { plugin: { capability: { id: "mail", actions: [] }, tools: [] }, status: () => ({ state: "ok" }) };
+    } },
+  ], { ALTER_MAIL_ADDRESS: "baseline@example.test", ALTER_MAIL_AUTH_CODE: "fixture-credential" }));
+  const user = join(web.dir, "config/user.yaml");
+  const history = "/api/settings/history";
+  expect((await web.read(history)).status).toBe(401);
+  await web.login();
+  const yaml = "# manual\nplugins:\n  mail:\n    enabled: true\n    ALTER_MAIL_ADDRESS: yaml@example.test # selected\n";
+  await writeFile(user, yaml);
+  await expect.poll(() => opened.at(-1), { timeout: 4000 }).toBe("yaml@example.test");
+  const before = (await (await web.read(history)).json()).entries;
+  expect(before[0]).toMatchObject({ source: "manual", diff: expect.stringContaining("yaml@example.test") });
+  const patch = (value: unknown) => fetch(web.base + "/api/plugins/mail",
+    { method: "PATCH", headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: JSON.stringify(value) });
+  expect(await (await patch({ enabled: false, settings: { ALTER_MAIL_AUTH_CODE: "replacement-credential" } })).json())
+    .toMatchObject({ enabled: false, values: { ALTER_MAIL_AUTH_CODE: { set: true } } });
+  const written = await readFile(user, "utf8");
+  expect(written).toContain("yaml@example.test # selected");
+  expect(written).not.toContain("AUTH_CODE");
+  const { entries } = await (await web.read(history)).json();
+  expect(entries[0]).toMatchObject({ source: "api", diff: expect.stringContaining("+    enabled: false") });
+  await writeFile(user, yaml + "    ALTER_MAIL_AUTH_CODE: forbidden-yaml-value\n");
+  expect(await (await web.read("/api/settings")).json()).toMatchObject({ configError: expect.stringContaining("non-secret") });
+  expect(await (await web.read(history)).json()).toEqual({ entries });
+  expect(await (await web.read("/api/plugins")).json()).toMatchObject([{ enabled: false }]);
+  expect((await web.post(history + "/missing/restore", {})).status).toBe(404);
+  expect(await (await web.post(history + "/" + entries[0].id + "/restore", {})).json()).toMatchObject({ configError: null });
+  expect(await readFile(user, "utf8")).toBe(yaml);
+  expect(await (await web.read("/api/plugins")).json()).toMatchObject([{ enabled: true }]);
+  const response = await (await web.read(history)).text();
+  expect(JSON.parse(response).entries[0]).toMatchObject({ source: "restore", path: expect.stringMatching(/^config\/\.history\//) });
+  for (const value of ["fixture-credential", "replacement-credential", "forbidden-yaml-value"]) expect(response).not.toContain(value);
+});

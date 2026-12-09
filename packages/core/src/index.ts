@@ -41,7 +41,7 @@ export { AllowedCapabilities, isCompactAtTokens, isApprovalMode, SettingsError, 
 export { SkillError } from "./skill-files.ts";
 export { stats, type StatsRange } from "./stats.ts";
 export { subscribeHeartbeat, type HeartbeatEvent, type HeartbeatRun } from "./heartbeat-runs.ts";
-export { PluginConfigError, type CapabilityTool, type CapabilityTools, type CatalogItem, type NativePluginDescription, type PluginCheck, type PluginDescription, type PluginField, type PluginStatus, type PluginView } from "./plugin-settings.ts";
+export { isPrivatePluginField, pluginFieldValue, PluginConfigError, type CapabilityTool, type CapabilityTools, type CatalogItem, type NativePluginDescription, type PluginCheck, type PluginDescription, type PluginField, type PluginStatus, type PluginView } from "./plugin-settings.ts";
 export { isHeartbeatSettings, type HeartbeatSettings } from "./settings.ts";
 export { taskWorkingDirectory } from "./task-workspace.ts";
 export { withAbortSignal } from "@earendil-works/chord/context";

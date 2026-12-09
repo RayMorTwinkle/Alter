@@ -156,7 +156,9 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
             if (m.type !== "browser.call" || !browser) throw new Error("无效的浏览器调用");
             const { operation } = m;
             if (operation.command === "manage" && browserRpc) {
-              if (operation.request?.action === "configure" && !secureManagement)
+              const request = operation.request;
+              if (!secureManagement && (request?.action === "configure" ||
+                  request?.action === "set_override" && Object.hasOwn(request, "extensionToken")))
                 throw new Error("扩展令牌只能通过 HTTPS 或本机回环连接写入。");
               return JSON.stringify(await browser.manage(operation.request, signal));
             }

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { contentText } from "@earendil-works/pi-ai";
@@ -7,13 +7,14 @@ import { fauxAssistantMessage as say, fauxProvider, fauxToolCall, type FauxRespo
 import { afterEach, expect, it, vi } from "vitest";
 import { answerUserPermission, Requests } from "../src/broker.ts";
 import { openAlter } from "../src/main.ts";
+import { AllowedCapabilities } from "../src/settings.ts";
 import { context, MemoryStorage } from "../src/runtime.ts";
 import { submitMessage } from "../src/timeline.ts";
 
 const call = (tool: string, args: Parameters<typeof fauxToolCall>[1]) => say(fauxToolCall(tool, args), { stopReason: "toolUse" });
 afterEach(() => vi.unstubAllEnvs());
 
-it("leases Brain shell, reviews literal config writes, and keeps broader commands in the approval broker", async () => {
+it("requires one-time approval with the exact YAML diff and protects the live settings from indirect shell writes", async () => {
   const dir = await mkdtemp(join(await realpath(tmpdir()), "alter-brain-shell-"));
   const skillsDir = join(dir, "skills");
   vi.stubEnv("ALTER_ROLE", "admin");
@@ -25,7 +26,10 @@ it("leases Brain shell, reviews literal config writes, and keeps broader command
     { command: "cat > config/user.yaml <<'YAML'\nheartbeat:\n  intervalHours: 12\nYAML" },
     { command: "printf '%s\\n' 'heartbeat: [' > config/user.yaml" },
     { command: "printf '%s\\n' \"$PWD\" \"$HOME\" \"$ALTER_SKILLS_DIR\" \"${ALTER_TEST_PRIVATE-unset}\"; /usr/bin/yes X", timeoutSec: 0.25 },
-    { command: "cat > config/user.yaml <<'YAML'\nheartbeat: {}\nYAML\n\nprintf '%s' unexpected > other" },
+    { command: "destination=config/user; printf 'compactAtTokens: 123\\n' > \"$destination.yaml\"" },
+    { command: "cat > config/user.yaml <<'YAML'\nheartbeat:\n  intervalHours: 24\nYAML" },
+    { command: "restore placeholder" },
+    { command: "cat > config/user.yaml <<'YAML'\nheartbeat: {}\nYAML" },
   ];
   const outputs: { text: string; error: boolean }[] = [];
   const reviews: { statement: { target: string }[] }[] = [];
@@ -50,27 +54,52 @@ it("leases Brain shell, reviews literal config writes, and keeps broader command
   const app = await openAlter(new MemoryStorage(), models, { provider: "faux", modelId: "faux-1" }, undefined, {}, { dataDir: dir });
   try {
     expect(app.capabilities.toolActions.get("brain_bash")).toMatchObject({ capability: "brain", effect: "write" });
+    await app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, app.main.id)).capabilities.push("brain"); }, context);
+    app.settings.patch({ compactAtTokens: 50_000 });
+    const version = app.settings.history()[0]!;
+    commands[6] = { command: "cp " + version.path + " config/user.yaml" };
     const pending = async (command: string) => Object.values((await app.harness.snapshot(Requests, app.main.id, context))?.pending ?? {})
-      .find(r => !r.checking && r.tool === "brain_bash" && JSON.parse(r.argumentsJson).command === command)?.id;
+      .find(r => !r.checking && r.tool === "brain_bash" && JSON.parse(r.argumentsJson).command === command);
+    async function card(index: number) {
+      const command = commands[index]!.command;
+      await expect.poll(() => pending(command), { timeout: 4000 }).toBeDefined();
+      return (await pending(command))!;
+    }
     await submitMessage(app.main, "检查并修改配置");
-    await expect.poll(() => pending(commands[3]!.command), { timeout: 4000 }).toBeDefined();
+    const edit = await card(1);
+    expect(edit).toMatchObject({ onceOnly: true, preview: { kind: "settings", path: "config/user.yaml",
+      diff: expect.stringContaining("+  intervalHours: 12") } });
+    expect(app.settings.heartbeat.intervalHours).toBeNull();
+    await answerUserPermission(app.main, { requestId: edit.id, decision: "always" });
+    const broad = await card(3);
     expect(JSON.parse(outputs[0]!.text)).toMatchObject({ exitCode: 0, stdout: dir + "\n", timedOut: false });
     expect(JSON.parse(outputs[1]!.text)).toMatchObject({ exitCode: 0 });
-    expect(JSON.parse(outputs[2]!.text)).toMatchObject({ exitCode: 0, configError: expect.stringContaining("Invalid YAML") });
-    expect(outputs[2]!.error).toBe(true);
+    expect(outputs[2]).toMatchObject({ text: expect.stringContaining("Invalid YAML"), error: true });
     expect(app.settings.heartbeat.intervalHours).toBe(12);
-    await answerUserPermission(app.main, { requestId: (await pending(commands[3]!.command))!, decision: "once" });
-    await expect.poll(() => pending(commands[4]!.command), { timeout: 4000 }).toBeDefined();
+    expect(app.settings.history()[0]).toMatchObject({ source: "bash", diff: expect.stringContaining("+  intervalHours: 12") });
+    await answerUserPermission(app.main, { requestId: broad.id, decision: "once" });
+    const indirect = await card(4);
     const result = JSON.parse(outputs[3]!.text);
     expect(result).toMatchObject({ timedOut: true, truncated: true, exitCode: null });
     expect(result.stdout.startsWith(`${dir}\n${dir}\n${skillsDir}\nunset\n`)).toBe(true);
     expect(result.stdout).not.toContain("fixture-private-value");
     expect(Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr)).toBeLessThanOrEqual(16_384);
-    await answerUserPermission(app.main, { requestId: (await pending(commands[4]!.command))!, decision: "deny" });
+    await answerUserPermission(app.main, { requestId: indirect.id, decision: "once" });
+    const stale = await card(5);
+    expect(outputs[4]).toMatchObject({ text: expect.stringContaining("the write was reverted"), error: true });
+    expect(app.settings.heartbeat.intervalHours).toBe(12);
+    await writeFile(join(dir, "config/user.yaml"), "compactAtTokens: 110000\n");
+    await answerUserPermission(app.main, { requestId: stale.id, decision: "once" });
+    const restore = await card(6);
+    expect(outputs[5]).toMatchObject({ text: expect.stringContaining("changed since the approval preview"), error: true });
+    expect(restore.preview?.diff).toContain("-compactAtTokens: 110000");
+    await answerUserPermission(app.main, { requestId: restore.id, decision: "once" });
+    const denied = await card(7);
+    await answerUserPermission(app.main, { requestId: denied.id, decision: "deny" });
     await app.main.waitForIdle(context);
-    await expect(readFile(join(dir, "other"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-    expect(reviews).toHaveLength(2);
-    expect(reviews.every(review => review.statement[0]?.target === "config/user.yaml")).toBe(true);
+    expect(await readFile(join(dir, "config/user.yaml"), "utf8")).toBe(await readFile(join(dir, version.path), "utf8"));
+    expect(app.settings.history().map(row => row.source)).toEqual(["bash", "manual", "bash", "api"]);
+    expect(reviews).toHaveLength(0);
   } finally {
     await app.close();
     await rm(dir, { recursive: true, force: true });

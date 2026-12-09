@@ -9,8 +9,9 @@ export const browserDescription: NativePluginDescription = { id: "browser", name
 
 export function browserInstance(runner = runEgo, routing?: BrowserRouting, changed?: () => void | Promise<void>, pollMs = 15_000) {
   const plugin = createBrowserPlugin({ runner, routing });
-  const browserNodes = async () => routing && routing.mode !== "local" ?
-    (await routing.nodes.all()).filter(node => node.online && (node.browser || node.capabilities?.includes("browser"))) : [];
+  const onlineNodes = async () => routing && routing.mode !== "local" ? (await routing.nodes.all()).filter(node => node.online) : [];
+  const providesBrowser = (node: Awaited<ReturnType<typeof onlineNodes>>[number]) =>
+    node.browser?.backend !== "off" && (node.browser || node.capabilities?.includes("browser"));
   const start = plugin.start;
   if (routing && routing.mode !== "local" && changed && start) plugin.start = async host => {
     const stop = await start(host);
@@ -26,9 +27,11 @@ export function browserInstance(runner = runEgo, routing?: BrowserRouting, chang
   return { plugin,
     async refreshTools() {
       if (!routing || routing.mode === "local") return plugin;
-      const nodes = await browserNodes();
+      const online = await onlineNodes();
+      const nodes = online.filter(providesBrowser);
       const existing = nodes.filter(node => node.browser?.backend === "existing");
-      const ego = !existing.length || nodes.some(node => node.browser?.backend !== "existing" && node.capabilities?.includes("browser")) ||
+      const hasOff = online.some(node => node.browser?.backend === "off");
+      const ego = !existing.length && !hasOff || nodes.some(node => node.browser?.backend !== "existing" && node.capabilities?.includes("browser")) ||
         await plugin.serverAvailable!();
       const reports = existing.flatMap(node => node.browser?.tools ?? []);
       const next = JSON.stringify([ego, reports]);
@@ -39,7 +42,7 @@ export function browserInstance(runner = runEgo, routing?: BrowserRouting, chang
       return registered;
     },
     async status(): Promise<PluginStatus> {
-      const nodes = await browserNodes();
+      const nodes = (await onlineNodes()).filter(providesBrowser);
       const brain = routing ? await plugin.serverAvailable!() : await probeEgo(runner);
       const ego = brain || nodes.some(node => node.browser?.backend !== "existing" && node.capabilities?.includes("browser"));
       const existing = nodes.filter(node => node.browser?.backend === "existing");

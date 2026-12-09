@@ -16,7 +16,7 @@ description: 让 Alter 能用浏览器。用户想让 Alter 上网操作网页�
 
 调用 `browser_setup({"node": "<电脑名或 ID>", "action": "detect"})`（只读）。用户只有一台在线电脑时直接用它；有多台时先问用哪台。电脑离线就请用户打开 Alter 桌面端并登录，在线后再来。
 
-看结果里的：当前 `backend`、`browsers`（已安装、`supported: true` 的才能用）、`recommended`、`egoAvailable` 和 `checks`。如果当前后端的检查项全部通过，告诉用户已经可以用，不必往下做。
+看结果里的：当前 `backend`、`browsers`（已安装、`supported: true` 的才能用）、`recommended`、`egoAvailable` 和 `checks`。`backend` 为 `off` 表示这台电脑还没启用浏览器，照常从第 2 步开始。如果当前后端的检查项全部通过，且用户只是想确认能不能用，告诉用户已经可以用，不必往下做；用户明确想换一种方式（例如从 ego lite 换到自己的浏览器）或想重新设置时，照常往下走，不要因为当前方式可用就停下。
 
 ## 2. 让用户指认浏览器
 
@@ -45,3 +45,7 @@ description: 让 Alter 能用浏览器。用户想让 Alter 上网操作网页�
 - 用现有浏览器时，Alter 操作的是用户正在用的浏览器：建议让它在单独的标签页里干活，用户别同时在那个标签页里操作。同一时间只能有一个任务用这个浏览器。
 - 需要登录、验证码、扫码的网站，由用户本人完成，Alter 不经手密码。现有浏览器直接请用户在那个标签页操作；ego 用 `browser_handoff` 交给用户。
 - 用户在设置页也能自己切换：「节点 → 这台电脑 → 浏览器」。
+
+## 停用
+
+用户要求停用某台电脑的浏览器时，调用 `browser_setup({"node":"...","action":"use_off"})`。该节点会撤下浏览器工具，`detect` 和后端切换仍可用。扩展令牌继续保存在节点原有的私有配置。节点已有 `user.yaml` 浏览器覆盖时，通过用户批准的 YAML diff 切换后端。

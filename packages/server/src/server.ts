@@ -1,4 +1,4 @@
-import { isExistingBrowser, parseBrowserManagement, parseBrowserRequest } from "@alter/node-protocol";
+import { parseBrowserManagement, parseBrowserRequest, parseBrowserSelection } from "@alter/node-protocol";
 import { nodeAdapterRoute } from "./node-adapters.ts";
 import { capabilityTools, catalog } from "./catalog.ts";
 import { RESTRICTED_HOST_CAPABILITIES, hostPolicy } from "./role-policy.ts";
@@ -132,6 +132,9 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
   const stopNodeUpdates = app.nodes.adapters.subscribe(() => {
     if (clients.size) void app.nodes.all().then(nodes => broadcast("nodes", nodes)).catch(() => {});
   });
+  const stopNodeBrowser = app.nodes.subscribeBrowser(() => {
+    if (clients.size) void app.nodes.all().then(nodes => broadcast("nodes", nodes)).catch(() => {});
+  });
   const stopPlugins = plugins?.subscribe(() => {
     bindFeeds();
     if (clients.size) broadcast("plugins", plugins.list());
@@ -218,7 +221,10 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     const modelPoolEndpoint = path === "/api/model-pool" || path.startsWith("/api/model-pool/");
     const nodeBrowser = /^\/api\/nodes\/([^/]+)\/browser(?:\/(install|open-extension))?$/.exec(path);
     const browserPost = method === "POST" && nodeBrowser?.[2];
-    const bodylessBrowser = browserPost && !req.headers["transfer-encoding"] && !Number(req.headers["content-length"]);
+    const settingsRestore = method === "POST" && /^\/api\/settings\/history\/([^/]+)\/restore$/.exec(path);
+    const noBody = !req.headers["transfer-encoding"] && !Number(req.headers["content-length"]);
+    const bodylessBrowser = browserPost && noBody;
+    const bodylessRestore = settingsRestore && noBody;
     const bodylessSkillMutation = skillEndpoint && (method === "DELETE" || method === "POST" && /^\/api\/skills\/[^/]+\/copy$/.test(path));
     const bodylessModelMutation = modelPoolEndpoint && (method === "DELETE" || method === "POST" &&
       /^\/api\/model-pool\/providers\/[^/]+\/(?:refresh|test)$/.test(path) && !req.headers["transfer-encoding"] && !Number(req.headers["content-length"]));
@@ -228,7 +234,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     if (bodylessModelMutation && req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin) {
       throw new HttpError(403, "Cross-origin model pool mutation");
     }
-    if (method !== "GET" && method !== "HEAD" && !bodylessSkillMutation && !bodylessModelMutation && !bodylessBrowser && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+    if (method !== "GET" && method !== "HEAD" && !bodylessSkillMutation && !bodylessModelMutation && !bodylessBrowser && !bodylessRestore && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       throw new HttpError(415, "Content-Type must be application/json");
     }
     if (skillEndpoint) return skillsRoute(app.skills, routeContext);
@@ -267,8 +273,8 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       if (Object.keys(input).some(key => key !== "backend" && key !== "browser" && key !== "extensionToken"))
         throw new HttpError(400, "无效的浏览器设置");
       const { backend, browser: channel } = input;
-      if (!(backend === "ego" && channel === undefined || backend === "existing" && isExistingBrowser(channel)))
-        throw new HttpError(400, "请选择 ego，或为 existing 提供 detect 返回的浏览器 ID");
+      const selection = parseBrowserSelection({ backend, browser: channel });
+      if (!selection) throw new HttpError(400, "请选择 ego、off，或为 existing 提供 detect 返回的浏览器 ID");
       if (Object.hasOwn(input, "extensionToken")) {
         const request = parseBrowserRequest({ ...input, action: "configure" });
         if (!request) throw new HttpError(400, "扩展令牌必须是非空字符串或 null。");
@@ -277,9 +283,9 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
           throw new HttpError(403, "扩展令牌只能通过 HTTPS 或本机回环连接提交。");
         return mutation(200, await app.nodes.manageBrowser(node, request));
       }
-      if (backend === "existing" && isExistingBrowser(channel))
-        return mutation(200, await app.nodes.manageBrowser(node, { action: "use_existing", browser: channel }));
-      return mutation(200, await app.nodes.manageBrowser(node, { action: "use_ego" }));
+      const request = selection.backend === "existing" ? { action: "use_existing" as const, browser: selection.browser }
+        : { action: selection.backend === "off" ? "use_off" as const : "use_ego" as const };
+      return mutation(200, await app.nodes.manageBrowser(node, request));
     } else if (path === "/api/nodes/adapter-presets" || /^\/api\/nodes\/[^/]+\/adapters(\/|$)/.test(path)) {
       const { status, data } = await nodeAdapterRoute(app.nodes, path, req);
       return method === "GET" ? json(res, status, data) : mutation(status, data);
@@ -534,6 +540,15 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
         return [...grants.capabilities];
       }, context);
       return json(res, 200, { capabilities });
+    } else if (method === "GET" && path === "/api/settings/history") {
+      return json(res, 200, { entries: app.settings.history() });
+    } else if (settingsRestore) {
+      if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin)
+        throw new HttpError(403, "Cross-origin settings restore");
+      if (!bodylessRestore && Object.keys(await body(req, true)).length) throw new HttpError(400, "Expected an empty settings restore request");
+      app.settings.restore(settingsRestore[1]!);
+      await app.syncSettings();
+      return mutation(200, app.settings.view());
     } else if ((method === "GET" || method === "PATCH") && path === "/api/settings") {
       if (method === "PATCH") {
         const patch = await body(req);
@@ -577,6 +592,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     stopHeartbeat();
     stopPlugins?.();
     stopNodeUpdates();
+    stopNodeBrowser();
     stopExt?.();
     for (const binding of feeds.values()) binding.stop();
     feeds.clear();

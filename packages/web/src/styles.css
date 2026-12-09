@@ -1391,3 +1391,15 @@ button.list-row:hover { background: var(--fill); }
 .check-wait { color: var(--faint); }
 .check-bad { color: var(--accent); }
 a.btn { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; }
+/* Unified diffs: added lines on a light fill, removed lines muted and struck. */
+.diff-block { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--fill); font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
+.diff-block .add { display: block; color: var(--ink); background: var(--surface); }
+.diff-block .del { display: block; color: var(--muted); text-decoration: line-through; }
+.diff-block .hunk { display: block; color: var(--faint); }
+.config-history-row { display: block; }
+.config-history-head { all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: baseline; gap: 12px; cursor: pointer; }
+.config-history-head .list-title { flex: none; display: inline-flex; gap: 8px; align-items: baseline; }
+.config-history-summary { flex: 1; min-width: 0; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.config-history-body { display: grid; gap: 10px; justify-items: start; margin-top: 10px; }
+.config-history-body .diff-block { width: 100%; box-sizing: border-box; }

@@ -19,6 +19,7 @@
     "@earendil-works/pi-ai": "1.6.0",
     "@earendil-works/pi-durable": "1.6.0",
     "@earendil-works/pi-schema": "1.6.0",
+    "diff": "8.0.4",
     "yaml": "^2.9.1"
   },
   "exports": {

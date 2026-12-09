@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseBrowserSelection, type BrowserSelection } from "@alter/node-protocol";
 import { defaultWorkspaceRoot, isWorkspaceRoot, workspacePath } from "@alter/task-workspace";
 import { Document, isSeq, parseDocument } from "yaml";
 
@@ -8,6 +9,8 @@ import { insideDirectory } from "./attachments.ts";
 import { conversationDoc } from "./runtime.ts";
 import type { FeedbackSettings } from "./feedback-settings.ts";
 import { lockedSkill, validSkillName } from "./skills.ts";
+import { atomicWrite, readRegularFile, settingsDiff, settingsHistory, type SettingsSource } from "./settings-history.ts";
+import { isPrivatePluginField, pluginFieldValue, type NativePluginDescription } from "./plugin-settings.ts";
 
 export const defaultCompactAtTokens = 400_000;
 export const isCompactAtTokens = (value: unknown): value is number =>
@@ -22,7 +25,12 @@ export type HeartbeatSettings = { enabled: boolean; start: string; end: string }
 export type HeartbeatOverrides = { intervalHours: number | null; frequency: keyof typeof heartbeatFrequencies | null };
 export type HeartbeatConfig = HeartbeatSettings & HeartbeatOverrides;
 type Overrides = { approvalModel?: ApprovalMode; compactAtTokens?: number; workspaceRoot?: string; heartbeat?: Partial<HeartbeatConfig>;
-  skills?: { disabled: string[] } };
+  skills?: { disabled: string[] }; plugins?: Record<string, PluginOverrides>; nodes?: NodeOverrides };
+type PluginOverrides = Record<string, string | boolean>;
+export type NodeOverrides = Record<string, { browser: BrowserSelection }>;
+export type SettingsApproval = { kind: "settings"; path: string; diff: string; fromLastValid: boolean };
+type ConfigWrite = { content: string } | { historyId: string };
+const reservedKey = (key: string) => key === "prototype" || Object.hasOwn(Object.prototype, key);
 type Recommendation = { baseHours: number; minHours: number; maxHours: number; intervalHours: number; adoptionRate: number; demand: string };
 export const configPaths = { systemPath: "config/system.yaml", userPath: "config/user.yaml" } as const;
 const userTemplate = `# 在下方取消注释以覆盖 Alter 的默认配置。可只填写需要修改的键。
@@ -36,6 +44,15 @@ const userTemplate = `# 在下方取消注释以覆盖 Alter 的默认配置。�
 # compactAtTokens: 400000 # 主会话触发上下文压缩的 token 阈值。
 # workspaceRoot: "/path/to/workspace" # 任务工作区的根目录。
 # skills: { disabled: [] } # 填写要停用的技能名称，alter 始终启用。
+# plugins:
+#   mail:
+#     enabled: true
+#     ALTER_MAIL_ADDRESS: "me@example.com" # 使用插件声明的普通字段；密钥、令牌和密码在设置界面填写。
+# nodes:
+#   "我的电脑":       # 可以用配对 ID；同一节点同时匹配时，ID 优先。
+#     browser:
+#       backend: existing # existing、ego 或 off。
+#       browser: chrome   # existing 必填，使用 detect 返回的浏览器 ID。
 `;
 
 const isClock = (value: unknown): value is string => typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
@@ -50,9 +67,9 @@ export class SettingsError extends Error {
   readonly status: number;
   constructor(message: string, status = 400) { super(message); this.status = status; }
 }
-function overrides(value: unknown, patch = false): Overrides {
+function overrides(value: unknown, patch = false, pluginFields?: ReadonlyMap<string, NativePluginDescription["settings"]>): Overrides {
   if (!isMapping(value) || (patch && !Object.keys(value).length) ||
-      Object.keys(value).some(key => !["approvalModel", "compactAtTokens", "workspaceRoot", "heartbeat", "skills"].includes(key))) {
+      Object.keys(value).some(key => !["approvalModel", "compactAtTokens", "workspaceRoot", "heartbeat", "skills", ...(!patch ? ["plugins", "nodes"] : [])].includes(key))) {
     throw new SettingsError("Invalid settings keys");
   }
   if ("approvalModel" in value && !isApprovalMode(value.approvalModel)) throw new SettingsError("approvalModel must be on or off");
@@ -79,24 +96,40 @@ function overrides(value: unknown, patch = false): Overrides {
     if ("frequency" in h && !(patch && h.frequency === null) &&
         (typeof h.frequency !== "string" || !Object.hasOwn(heartbeatFrequencies, h.frequency))) throw new SettingsError("Invalid heartbeat.frequency");
   }
+  if ("plugins" in value) {
+    if (!isMapping(value.plugins)) throw new SettingsError("Invalid plugins mapping");
+    for (const [id, entries] of Object.entries(value.plugins)) {
+      if (!/^[a-z][a-z0-9-]{0,47}$/.test(id) || reservedKey(id) || !isMapping(entries)) throw new SettingsError("Invalid plugin override");
+      for (const [key, entry] of Object.entries(entries)) {
+        if (key === "enabled" && typeof entry === "boolean") continue;
+        const field = pluginFields?.get(id)?.find(field => field.key === key);
+        if (!field || isPrivatePluginField(field) || pluginFieldValue(field, entry) === undefined || entry === null)
+          throw new SettingsError("Invalid plugin override: only declared non-secret settings and boolean enabled are allowed");
+      }
+    }
+  }
+  if ("nodes" in value) {
+    if (!isMapping(value.nodes)) throw new SettingsError("Invalid nodes mapping");
+    for (const [key, entry] of Object.entries(value.nodes)) {
+      if (!key.trim() || key.length > 256 || reservedKey(key) || !isMapping(entry) ||
+          Object.keys(entry).some(key => key !== "browser") || !parseBrowserSelection(entry.browser)) {
+        throw new SettingsError("Invalid nodes browser override (expected backend and, for existing, a browser ID)");
+      }
+    }
+  }
   return value as Overrides;
 }
 
-function atomicWrite(path: string, content: string) {
-  const temp = path + "." + randomUUID();
-  try {
-    writeFileSync(temp, content, { flag: "wx", mode: 0o600 });
-    renameSync(temp, path);
-  } finally { rmSync(temp, { force: true }); }
-}
 function stamp(path: string) {
   const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   return stat ? `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : null;
 }
 
-export function openSettings(dir: string | undefined, defaults: HeartbeatSettings, feedback: () => Promise<Readonly<FeedbackSettings>>, workspaceBoundary?: string) {
+export function openSettings(dir: string | undefined, defaults: HeartbeatSettings, feedback: () => Promise<Readonly<FeedbackSettings>>, workspaceBoundary?: string, now = Date.now, plugins: readonly NativePluginDescription[] = []) {
   const userPath = dir && join(dir, configPaths.userPath);
   const systemPath = dir && join(dir, configPaths.systemPath);
+  const history = dir && settingsHistory(dir, now);
+  const pluginFields = new Map(plugins.map(({ id, settings }) => [id, settings]));
   const approval = process.env.ALTER_APPROVAL_MODEL ?? "on";
   const mode = approval === "shadow" || approval === "auto" ? "on" : approval;
   if (!isApprovalMode(mode)) throw new Error("approvalModel must be on or off");
@@ -112,33 +145,98 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
   }
   let current = effective({});
   let document: Document = parseDocument(userTemplate);
+  let content = userTemplate;
+  let initialized = false;
   let seen: string | null | undefined;
   let configError: string | null = null;
   let systemWritten: { content: string; stamp: string | null } | undefined;
+  let shellBaseline: { stamp: string | null; content: string | undefined } | undefined;
+
+  function parse(raw: string) {
+    const doc = parseDocument(raw);
+    if (doc.errors.length) throw new SettingsError("Invalid YAML syntax" + (doc.errors[0]?.linePos?.[0] ? ` (line ${doc.errors[0].linePos[0].line})` : ""));
+    let yaml: unknown;
+    try { yaml = doc.toJS({ maxAliasCount: 0 }); }
+    catch { throw new SettingsError("YAML aliases are unsupported"); }
+    return { doc, resolved: effective(overrides(doc.contents === null ? {} : yaml, false, pluginFields)) };
+  }
+  function activate(raw: string, next: ReturnType<typeof parse>) {
+    document = next.doc;
+    current = next.resolved;
+    content = raw;
+    initialized = true;
+    configError = null;
+  }
+  function checkpoint(raw: string) {
+    if (!history) return;
+    try { history.checkpoint(raw); history.prune(); }
+    catch (error) { console.warn("Could not update settings history checkpoint", error); }
+  }
   function refresh() {
-    if (!userPath) return;
+    if (!userPath || shellBaseline) return;
+    let signature: string | null | undefined;
     try {
-      const signature = stamp(userPath);
+      signature = stamp(userPath);
       if (signature === seen) return;
+      if (!initialized && history) {
+        const saved = history.last();
+        if (saved !== undefined) {
+          try { activate(saved, parse(saved)); }
+          catch (error) { if (!(error instanceof SettingsError)) throw error; }
+        }
+      }
+      const raw = signature === null ? userTemplate : readRegularFile(userPath);
+      if (raw === undefined) throw new SettingsError("Expected a regular YAML file");
+      const next = parse(raw);
+      if (stamp(userPath) !== signature) return;
+      const undo = initialized && raw !== content && history ? history.save(content, raw, "manual") : undefined;
+      if (stamp(userPath) !== signature) { undo?.(); return; }
+      if (!initialized || raw !== content) checkpoint(raw);
+      activate(raw, next);
       seen = signature;
-      if (signature !== null && !lstatSync(userPath).isFile()) throw new SettingsError("Expected a regular YAML file");
-      const next = parseDocument(signature === null ? userTemplate : readFileSync(userPath, "utf8"));
-      if (next.errors.length) throw new SettingsError("Invalid YAML syntax" + (next.errors[0]?.linePos?.[0] ? ` (line ${next.errors[0].linePos[0].line})` : ""));
-      let yaml: unknown;
-      try { yaml = next.toJS({ maxAliasCount: 0 }); }
-      catch { throw new SettingsError("YAML aliases are unsupported"); }
-      current = effective(overrides(next.contents === null ? {} : yaml));
-      document = next;
-      configError = null;
     } catch (error) {
-      if (!(error instanceof SettingsError)) seen = undefined;
-      const next = `${configPaths.userPath}: ${error instanceof SettingsError ? error.message : "Could not read settings"}`;
+      seen = error instanceof SettingsError ? signature : undefined;
+      const next = `${configPaths.userPath}: ${error instanceof SettingsError ? error.message : "Could not read or archive settings"}`;
       if (configError !== next) console.warn(next);
       configError = next;
     }
   }
-  function write(patch: Overrides) {
-    const next = document.clone();
+  function commit(raw: string, source: SettingsSource) {
+    const next = parse(raw);
+    if (userPath) {
+      const signature = stamp(userPath);
+      if (signature !== (shellBaseline ? shellBaseline.stamp : seen)) throw new SettingsError("user.yaml changed while applying the patch; retry", 409);
+      if (signature !== null && readRegularFile(userPath) === undefined) throw new SettingsError("Expected a regular YAML file", 409);
+      if (raw === content && !configError && signature !== null && source !== "restore") return;
+      const undo = initialized && (raw !== content || source === "restore") && history ? history.save(content, raw, source) : undefined;
+      try {
+        atomicWrite(userPath, raw, () => {
+          if (stamp(userPath) !== signature) throw new SettingsError("user.yaml changed while applying the patch; retry", 409);
+        });
+      } catch (error) { undo?.(); throw error; }
+      seen = stamp(userPath);
+      if (shellBaseline) shellBaseline = { stamp: seen, content: raw };
+      checkpoint(raw);
+    }
+    activate(raw, next);
+  }
+  function writableDocument() {
+    refresh();
+    if (configError) throw new SettingsError(configError, 409);
+    return document.clone();
+  }
+  function configProposal(write: ConfigWrite) {
+    refresh();
+    if (!userPath || shellBaseline) throw new SettingsError("Settings are busy; retry", 409);
+    const next = "content" in write ? write.content : history ? history.read(write.historyId) : undefined;
+    if (next === undefined) throw new SettingsError("Settings version not found", 404);
+    parse(next);
+    const digest = createHash("sha256").update(JSON.stringify([seen, content, next])).digest("hex");
+    return { next, digest, approval: { kind: "settings", path: configPaths.userPath,
+      diff: settingsDiff(content, next), fromLastValid: !!configError } satisfies SettingsApproval };
+  }
+  function write(patch: Overrides, source: SettingsSource = "api") {
+    const next = writableDocument();
     for (const [key, value] of Object.entries(patch)) {
       if (key !== "heartbeat" && key !== "skills") next.set(key, value);
     }
@@ -157,20 +255,20 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
         if (next.hasIn(["heartbeat", key])) next.deleteIn(["heartbeat", key]);
       } else next.setIn(["heartbeat", key], value);
     }
-    const resolved = effective(overrides(next.toJS({ maxAliasCount: 0 }) ?? {}));
-    if (userPath) {
-      if (stamp(userPath) !== seen) throw new SettingsError("user.yaml changed while applying the patch; retry", 409);
-      atomicWrite(userPath, next.toString());
-      seen = stamp(userPath);
-    }
-    document = next;
-    current = resolved;
+    commit(next.toString(), source);
   }
   function patch(value: unknown) {
-    const changes = overrides(value, true);
-    refresh();
-    if (configError) throw new SettingsError(configError, 409);
-    write(changes);
+    write(overrides(value, true));
+  }
+  function patchPath(path: string[], changes: Record<string, string | boolean | null>) {
+    const next = writableDocument();
+    for (const [key, value] of Object.entries(changes)) {
+      if (value === null) {
+        if (next.hasIn([...path, key])) next.deleteIn([...path, key]);
+      } else next.setIn([...path, key], value);
+    }
+    const updated = next.toString();
+    if (document.toString() !== updated) commit(updated, "api");
   }
   if (dir && userPath) {
     mkdirSync(join(dir, "config"), { recursive: true, mode: 0o700 });
@@ -180,7 +278,7 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
       const legacy = JSON.parse(readFileSync(legacyPath, "utf8"));
       if (!isMapping(legacy)) throw new SettingsError("Invalid saved settings");
       if (legacy.approvalModel === "shadow" || legacy.approvalModel === "auto") legacy.approvalModel = "on";
-      const old = overrides(legacy);
+      const old = overrides(legacy, false, pluginFields);
       const patch: Overrides = {};
       if (old.approvalModel !== undefined && old.approvalModel !== system.approvalModel && !document.has("approvalModel")) patch.approvalModel = old.approvalModel;
       if (old.compactAtTokens !== undefined && old.compactAtTokens !== system.compactAtTokens && !document.has("compactAtTokens")) patch.compactAtTokens = old.compactAtTokens;
@@ -195,7 +293,7 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
         delete patch.heartbeat.start;
         delete patch.heartbeat.end;
       }
-      if (Object.keys(patch).length) write(patch);
+      if (Object.keys(patch).length) write(patch, "migration");
       renameSync(legacyPath, migrated);
     }
     if (seen === null) {
@@ -205,6 +303,59 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
   }
   return {
     feedback, allowsWorkspaceRoot,
+    declarePluginSettings(descriptions: readonly NativePluginDescription[]) {
+      const added = descriptions.filter(({ id, settings }) => pluginFields.get(id) !== settings);
+      if (!added.length) return;
+      for (const { id, settings } of added) pluginFields.set(id, settings);
+      seen = undefined;
+      refresh();
+    },
+    plugin(id: string): PluginOverrides {
+      refresh();
+      return Object.hasOwn(current.plugins ?? {}, id) ? current.plugins![id]! : {};
+    },
+    get nodeOverrides() { refresh(); return current.nodes ?? {}; },
+    patchPlugin(id: string, changes: Record<string, string | boolean | null>) {
+      patchPath(["plugins", id], changes);
+    },
+    patchNodeBrowser(key: string, selection: BrowserSelection, expected: BrowserSelection) {
+      refresh();
+      if (JSON.stringify(current.nodes?.[key]?.browser) !== JSON.stringify(expected))
+        throw new SettingsError("Node browser override changed while applying the patch; retry", 409);
+      patchPath(["nodes", key, "browser"], { backend: selection.backend, browser: selection.browser ?? null });
+    },
+    history() { refresh(); return history ? history.entries() : []; },
+    restore(id: string) {
+      refresh();
+      const raw = history ? history.read(id) : undefined;
+      if (raw === undefined) throw new SettingsError("Settings version not found", 404);
+      commit(raw, "restore");
+    },
+    configProposal,
+    applyShell(write: ConfigWrite, digest?: string) {
+      const prepared = configProposal(write);
+      if (digest !== prepared.digest) throw new SettingsError("Settings changed since the approval preview; submit the change again", 409);
+      commit(prepared.next, "bash");
+    },
+    async guardShell<T>(run: () => Promise<T>) {
+      if (!userPath) return { result: await run(), changed: false };
+      refresh();
+      const baseline = { stamp: stamp(userPath), content: readRegularFile(userPath) };
+      if (baseline.stamp !== null && baseline.content === undefined) throw new SettingsError("Expected a regular YAML file", 409);
+      shellBaseline = baseline;
+      let changed = false;
+      try {
+        const result = await run().finally(() => {
+          const saved = shellBaseline!;
+          changed = stamp(userPath) !== saved.stamp;
+          if (!changed) return;
+          if (saved.content === undefined) rmSync(userPath, { force: true });
+          else atomicWrite(userPath, saved.content);
+          seen = stamp(userPath);
+        });
+        return { result, changed };
+      } finally { shellBaseline = undefined; }
+    },
     get approvalModel() { refresh(); return current.approvalModel; },
     get heartbeat() { refresh(); return { ...current.heartbeat }; },
     get compactAtTokens() { refresh(); return current.compactAtTokens; },
@@ -212,7 +363,7 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
     get disabledSkills() { refresh(); return [...current.skills.disabled]; },
     view() {
       refresh();
-      const { skills: _, ...rest } = current;
+      const { skills: _, plugins: _plugins, nodes: _nodes, ...rest } = current;
       return { ...rest, heartbeat: { ...current.heartbeat }, config: configPaths, configError };
     },
     fileStamp: () => userPath ? stamp(userPath) : null,

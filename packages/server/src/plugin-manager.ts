@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { PluginConfigError, reply, startSurface, type PluginWebExtensions, type AlterApp, type AlterPlugin, type AlterSurface, type CapabilityTool, type NativePluginDescription, type PluginStatus, type PluginView } from "@alter/core";
+import { isPrivatePluginField, pluginFieldValue, PluginConfigError, reply, startSurface, type PluginWebExtensions, type AlterApp, type AlterPlugin, type AlterSurface, type CapabilityTool, type NativePluginDescription, type PluginStatus, type PluginView } from "@alter/core";
 import { openSecrets } from "./secrets.ts";
 import { HttpError } from "./static.ts";
 import { pluginTools } from "./tools.ts";
@@ -19,26 +19,29 @@ export type PluginDefinition = { description: NativePluginDescription; enabled?:
 function pluginChanges({ id, settings }: NativePluginDescription, input: Record<string, unknown>) {
   if (!Object.keys(input).length || Object.keys(input).some(key => key !== "enabled" && key !== "settings") ||
       ("enabled" in input && typeof input.enabled !== "boolean")) throw new HttpError(400, "Invalid plugin patch");
-  const changes: Record<string, boolean | string | null> = {};
-  if (typeof input.enabled === "boolean") changes[id + ".enabled"] = input.enabled;
+  const overrides: Record<string, boolean | string | null> = {};
+  const secrets: Record<string, boolean | string | null> = {};
+  if (typeof input.enabled === "boolean") overrides.enabled = input.enabled;
   if ("settings" in input) {
     if (!input.settings || typeof input.settings !== "object" || Array.isArray(input.settings)) throw new HttpError(400, "Invalid settings");
     for (const [key, v] of Object.entries(input.settings)) {
       const field = settings.find(f => f.key === key);
       if (!field) throw new HttpError(400, "Unknown plugin setting");
-      if (v === null) changes[id + "." + key] = null;
-      else if (field.type === "toggle" && typeof v === "boolean") changes[id + "." + key] = v;
-      else if (field.type !== "toggle" && typeof v === "string" && v.trim() &&
-          (field.type !== "select" || field.options?.includes(v))) {
-        changes[id + "." + key] = field.type === "secret" ? v : v.trim();
-      } else throw new HttpError(400, "Invalid value for " + field.label);
+      const value = pluginFieldValue(field, v);
+      if (value === undefined) throw new HttpError(400, "Invalid value for " + field.label);
+      if (isPrivatePluginField(field)) secrets[id + "." + key] = value;
+      else {
+        overrides[key] = value;
+        if (value === null) secrets[id + "." + key] = null;
+      }
     }
   }
-  if (!Object.keys(changes).length) throw new HttpError(400, "Empty plugin patch");
-  return changes;
+  if (!Object.keys(overrides).length && !Object.keys(secrets).length) throw new HttpError(400, "Empty plugin patch");
+  return { overrides, secrets };
 }
 
 export function createPluginManager(app: AlterApp, dir: string, definitions: PluginDefinition[], env = process.env, secrets = openSecrets(dir)) {
+  app.settings.declarePluginSettings(definitions.map(definition => definition.description));
   const listeners = new Set<() => void>();
   const notify = () => { for (const listener of listeners) listener(); };
   let closed = false;
@@ -62,9 +65,9 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
       status = next;
       notify();
     }
-    const isEnabled = () => !disabled && (secrets.get(id + ".enabled") ?? enabled) === true;
+    const isEnabled = () => !disabled && (app.settings.plugin(id).enabled ?? secrets.get(id + ".enabled") ?? enabled) === true;
     function value(field: typeof settings[number]) {
-      const saved = secrets.get(id + "." + field.key);
+      const saved = (!isPrivatePluginField(field) ? app.settings.plugin(id)[field.key] : undefined) ?? secrets.get(id + "." + field.key);
       if (saved !== undefined) return saved;
       const raw = env[field.key]?.trim();
       if (!raw) return field.default;
@@ -73,7 +76,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
     function view(): PluginView {
       const values = Object.fromEntries(settings.map(field => {
         const v = value(field);
-        return [field.key, field.type === "secret" ? { set: !!v } : v ?? null];
+        return [field.key, isPrivatePluginField(field) ? { set: !!v } : v ?? null];
       }));
       return { id, name: description.name, settings, provides: { ...description.provides, skills: skillNames },
         enabled: isEnabled(), values, status };
@@ -98,7 +101,10 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
       await stop();
       stop = undefined;
     }
+    const configKey = () => JSON.stringify([isEnabled(), settings.map(value)]);
+    let applied: string | undefined;
     async function reload(backgroundCheck = false) {
+      applied = configKey();
       let stage = "注册技能";
       try {
         if (skills?.length) await app.skills.setPluginSkills(id, isEnabled() ? skills : undefined);
@@ -197,13 +203,22 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
         try { await unload(); }
         finally { if (skills?.length) await app.skills.setPluginSkills(id); }
       }), start: () => ordered(() => reload(true)),
+      sync: () => {
+        if (applied === undefined || applied === configKey()) return;
+        return ordered(async () => {
+          if (closed || applied === configKey()) return;
+          await reload(true);
+          notify();
+        });
+      },
       check: () => ordered(async () => { if (current) await refresh(true); else await reload(); return view(); }),
       patch(input: Record<string, unknown>) {
         if (disabled && input.enabled === true) throw new HttpError(403, "插件已在服务配置中关闭");
         const changes = pluginChanges(description, input);
         return ordered(async () => {
           if (closed) throw new HttpError(503, "Server shutting down");
-          secrets.patch(changes);
+          if (Object.keys(changes.overrides).length) app.settings.patchPlugin(id, changes.overrides);
+          if (Object.keys(changes.secrets).length) secrets.patch(changes.secrets);
           await reload();
           notify();
           return view();
@@ -212,6 +227,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
     };
   }
   const plugins = new Map(definitions.map(def => [def.description.id, manage(def)]));
+  const stopSettings = app.subscribeSettings(async () => { await Promise.all([...plugins.values()].map(p => p.sync())); });
   return {
     web: () => [...plugins.values()].flatMap(p => p.web()),
     active: (id: string) => plugins.get(id)?.current,
@@ -225,7 +241,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
     },
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     start: () => Promise.all([...plugins.values()].map(p => p.start())),
-    async close() { closed = true; await Promise.all([...plugins.values()].map(p => p.close())); },
+    async close() { closed = true; stopSettings(); await Promise.all([...plugins.values()].map(p => p.close())); },
   };
 }
 export type PluginManager = Omit<ReturnType<typeof createPluginManager>, "get"> & {

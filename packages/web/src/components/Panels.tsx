@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 import { clock, pretty, remaining } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import { Inline } from "../markdown.tsx";
+import { DiffBlock } from "./Ui.tsx";
 import type { ApprovalDecision, Lease, LedgerEntry, NodeRunner, PermissionRequest, Task, TaskStage, Watch } from "../types.ts";
 
 // Computer names by node id; runners store the id, which can outlive a removed computer.
@@ -167,10 +168,18 @@ export function ApprovalCard({ request, onAnswer, inline = false }: {
         <span className={mine ? "badge" : "chip"}>{mine ? t.needsYou : t.handledByMain}</span>
       </header>
       <dl>
-        <dt>{t.reason}</dt>
-        <dd>{request.reason}</dd>
-        <dt>{t.arguments}</dt>
-        <dd><pre>{pretty(request.arguments)}</pre></dd>
+        {/* A config edit's diff says what it does; the generic tool-call reason only adds noise. */}
+        {!request.preview && <>
+          <dt>{t.reason}</dt>
+          <dd>{request.reason}</dd>
+        </>}
+        {request.preview?.kind === "settings" ? <>
+          <dt>{t.settingsChange}</dt>
+          <dd><DiffBlock diff={request.preview.diff} label={request.preview.path} /><small className="setting-hint">{t.settingsChangeHint(request.preview.path)}</small></dd>
+        </> : <>
+          <dt>{t.arguments}</dt>
+          <dd><pre>{pretty(request.arguments)}</pre></dd>
+        </>}
         {statement.length > 0 && <>
           <dt>{t.statement}</dt>
           <dd>
@@ -190,9 +199,12 @@ export function ApprovalCard({ request, onAnswer, inline = false }: {
           <input value={note} onChange={event => setNote(event.target.value)} placeholder={t.notePlaceholder} />
           <div className="approval-buttons">
             <button className="btn" disabled={busy} onClick={() => void answer("deny")}>{t.decisions.deny}</button>
-            <button className="btn quiet" disabled={busy} onClick={() => void answer("always")}>{t.decisions.always(request.capability)}</button>
-            <button className="btn quiet" disabled={busy} onClick={() => void answer("capability")}>{t.decisions.capability(request.capability)}</button>
-            <button className="btn primary" disabled={busy} onClick={() => void answer("once")}>{t.decisions.once}</button>
+            {/* Config edits are approved one at a time; a standing grant would let later edits through unread. */}
+            {!request.onceOnly && <>
+              <button className="btn quiet" disabled={busy} onClick={() => void answer("always")}>{t.decisions.always(request.capability)}</button>
+              <button className="btn quiet" disabled={busy} onClick={() => void answer("capability")}>{t.decisions.capability(request.capability)}</button>
+            </>}
+            <button className="btn primary" disabled={busy} onClick={() => void answer("once")}>{request.onceOnly ? t.decisions.applyChange : t.decisions.once}</button>
           </div>
           <span className="approval-expiry">
             {request.deferred ? t.deferred : fallback ? t.defaultIn(fallback.n, fallback.unit) : t.expiresIn(left.n, left.unit)}

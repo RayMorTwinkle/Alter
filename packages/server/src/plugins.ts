@@ -18,6 +18,8 @@ export type WebPluginManager = PluginManager & {
   ext?: ReturnType<typeof externalPlugins>; adapters?: ReturnType<typeof openAdapters>;
 };
 
+export const nativePluginSettings = [browserDescription, calendarDescription, feishuDescription, mailDescription];
+
 export function installedPlugins(app: AlterApp, dataDir: string, env = process.env, options: Parameters<typeof openSources>[2] = {}) {
   const { restricted, allowsPlugin } = hostPolicy(env);
   const mode = restricted || env.ALTER_BROWSER === "node" ? "node" : env.ALTER_BROWSER === "local" ? "local" : "auto";

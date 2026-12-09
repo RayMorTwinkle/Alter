@@ -1,11 +1,12 @@
-import { ArrowSquareOut, Browser, CheckCircle, Circle, WarningCircle } from "@phosphor-icons/react";
+import { ArrowSquareOut, Browser, ChatCircleDots, CheckCircle, Circle, Prohibit, WarningCircle } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { useT } from "../i18n.tsx";
-import type { BrowserDetection, Node } from "../types.ts";
+import type { BrowserDetection, BrowserPatch, Node } from "../types.ts";
 import { Empty, ItemIcon, Section, SettingRow } from "./Ui.tsx";
 
-// Which browser Alter drives on this computer: the user's own Chromium browser through Playwright (preferred), or ego lite.
+// Which browser Alter drives on this computer: the user's own Chromium browser through Playwright (preferred),
+// ego lite, or none. Switching is a rebind: the tools change with the mode, and Playwright needs its extension again.
 export function NodeBrowser({ node }: { node: Node }) {
   const t = useT().browser;
   const [info, setInfo] = useState<BrowserDetection | null>(null);
@@ -27,18 +28,28 @@ export function NodeBrowser({ node }: { node: Node }) {
     try { const next = await work(); setInfo(next); if (next.message) setNotice(next.message); } catch (err) { setError((err as Error).message); }
     finally { setBusy(null); }
   }
+  const use = (label: string, patch: BrowserPatch) => void run(label, () => api.setNodeBrowser(node.id, patch));
+
+  async function guided() {
+    setBusy("guided");
+    setError("");
+    try { await api.send(t.guidedText(node.name)); setNotice(t.guidedSent); } catch (err) { setError((err as Error).message); }
+    finally { setBusy(null); }
+  }
 
   if (!info) return (
     <Section title={t.title} hint={t.hint}>{error ? <p className="form-error">{error}</p> : <Empty title={t.loading} />}</Section>
   );
   const supported = info.browsers.filter(b => b.supported);
-  const existing = info.backend === "existing";
+  const mode = info.backend;
+  const existing = mode === "existing";
   const recommended = info.recommended ?? (supported.length ? "existing" : "ego");
   const extensionOk = info.checks.find(c => c.id === "extension")?.ok;
-  const using = existing ? info.browsers.find(b => b.id === info.browser)?.name ?? info.browser : "ego lite";
+  const using = existing ? info.browsers.find(b => b.id === info.browser)?.name ?? info.browser : mode === "ego" ? "ego lite" : t.offNow;
+  const pill = mode === "off" ? "" : existing ? (extensionOk ? " on" : " alert") : info.egoAvailable ? " on" : " alert";
 
   return (
-    <Section title={t.title} hint={t.hint} action={<span className={`status-pill${existing ? (extensionOk ? " on" : " alert") : info.egoAvailable ? " on" : " alert"}`}>{using}</span>}>
+    <Section title={t.title} hint={t.hint} action={<span className={`status-pill${pill}`}>{using}</span>}>
       <ul className="list">
         <li className={`list-row browser-choice${existing ? " current" : ""}`}>
           <ItemIcon icon={Browser} state={existing ? "on" : "off"} />
@@ -52,29 +63,39 @@ export function NodeBrowser({ node }: { node: Node }) {
                 {supported.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
               </select>
               {(!existing || choice !== info.browser) && (
-                <button className="btn" disabled={!!busy || !choice}
-                  onClick={() => void run("use", () => api.setNodeBrowser(node.id, { backend: "existing", browser: choice }))}>
-                  {busy === "use" ? t.switching : t.use}
+                <button className="btn" disabled={!!busy || !choice} onClick={() => use("existing", { backend: "existing", browser: choice })}>
+                  {busy === "existing" ? t.switching : t.use}
                 </button>
               )}
             </span>
           )}
         </li>
-        <li className={`list-row browser-choice${!existing ? " current" : ""}`}>
-          <ItemIcon icon={Browser} state={!existing ? "on" : "off"} />
+        <li className={`list-row browser-choice${mode === "ego" ? " current" : ""}`}>
+          <ItemIcon icon={Browser} state={mode === "ego" ? "on" : "off"} />
           <span className="list-main">
             <span className="list-title"><b>ego lite</b>{recommended === "ego" && <small className="tag">{t.recommended}</small>}</span>
             <span className="list-meta">{info.egoAvailable ? t.egoReady : t.egoMissing}</span>
           </span>
-          {existing && (
+          {mode !== "ego" && (
             <span className="list-trail">
-              <button className="btn quiet" disabled={!!busy} onClick={() => void run("ego", () => api.setNodeBrowser(node.id, { backend: "ego" }))}>
-                {busy === "ego" ? t.switching : t.use}
-              </button>
+              <button className="btn quiet" disabled={!!busy} onClick={() => use("ego", { backend: "ego" })}>{busy === "ego" ? t.switching : t.use}</button>
+            </span>
+          )}
+        </li>
+        <li className={`list-row browser-choice${mode === "off" ? " current" : ""}`}>
+          <ItemIcon icon={Prohibit} state={mode === "off" ? "on" : "off"} />
+          <span className="list-main">
+            <span className="list-title"><b>{t.off}</b></span>
+            <span className="list-meta">{t.offHint}</span>
+          </span>
+          {mode !== "off" && (
+            <span className="list-trail">
+              <button className="btn quiet" disabled={!!busy} onClick={() => use("off", { backend: "off" })}>{busy === "off" ? t.switching : t.use}</button>
             </span>
           )}
         </li>
       </ul>
+      <p className="group-hint">{t.switchHint}</p>
 
       {existing && <>
         <ul className="list browser-checks">
@@ -104,7 +125,7 @@ export function NodeBrowser({ node }: { node: Node }) {
             </li>
           ))}
         </ul>
-        {!extensionOk && <p className="group-hint">{notice || t.extensionSteps(using ?? "")}</p>}
+        {!extensionOk && !notice && <p className="group-hint">{t.extensionSteps(using ?? "")}</p>}
         <ul className="list">
           <SettingRow title={t.token} hint={info.extensionTokenSet ? t.tokenSet : t.tokenHint}>
             <span className="inline-form">
@@ -117,8 +138,22 @@ export function NodeBrowser({ node }: { node: Node }) {
             </span>
           </SettingRow>
         </ul>
-        <button className="text-btn more" onClick={() => void load()}>{t.recheck}</button>
       </>}
+
+      <ul className="list">
+        <li className="list-row">
+          <ItemIcon icon={ChatCircleDots} state="on" />
+          <span className="list-main">
+            <span className="list-title"><b>{t.guided}</b></span>
+            <span className="list-meta">{t.guidedHint}</span>
+          </span>
+          <span className="list-trail">
+            <button className="btn" disabled={!!busy} onClick={() => void guided()}>{t.guidedGo}</button>
+          </span>
+        </li>
+      </ul>
+      {notice && <p className="group-hint">{notice}</p>}
+      <button className="text-btn more" onClick={() => void load()}>{t.recheck}</button>
       {error && <p className="form-error">{error}</p>}
     </Section>
   );

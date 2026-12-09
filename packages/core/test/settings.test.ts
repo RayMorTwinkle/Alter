@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import { afterEach, expect, it, vi } from "vitest";
 import { openSettings } from "../src/settings.ts";
+import type { NativePluginDescription } from "../src/plugin-settings.ts";
 import type { FeedbackSettings } from "../src/feedback-settings.ts";
 
 const defaults = { enabled: true, start: "08:00", end: "23:00" };
@@ -17,7 +18,8 @@ async function prepare() {
   dir = await mkdtemp(join(tmpdir(), "alter-settings-"));
   vi.stubEnv("ALTER_APPROVAL_MODEL", "on");
   return { user: join(dir, "config/user.yaml"), system: join(dir, "config/system.yaml"), legacy: join(dir, "settings.json"),
-    root: join(dir, "workspace"), open: () => openSettings(dir, defaults, vi.fn<() => Promise<FeedbackSettings>>(), join(dir, "workspace")) };
+    root: join(dir, "workspace"), open: (plugins?: NativePluginDescription[]) =>
+      openSettings(dir, defaults, vi.fn<() => Promise<FeedbackSettings>>(), join(dir, "workspace"), Date.now, plugins) };
 }
 
 it("migrates only non-default values, gives existing YAML precedence, and ignores the archived JSON", async () => {
@@ -95,4 +97,50 @@ it("validates and hot reloads disabled skills while preserving YAML comments", a
   await writeFile(f.user, "skills: { disabled: [alter] }\n");
   expect(settings.disabledSkills).toEqual(["lookup", "report"]);
   expect(settings.validateUserFile()).toContain("Invalid skills.disabled");
+});
+
+it("retains 50 exact versions, recovers the previous valid settings across restart, and records restores", async () => {
+  const f = await prepare();
+  const settings = f.open();
+  const original = "# 保留注释\ncompactAtTokens: 12345\n";
+  await writeFile(f.user, original);
+  expect(settings.compactAtTokens).toBe(12345);
+  settings.patch({ compactAtTokens: 23000 });
+  const version = settings.history()[0]!;
+  expect(version).toMatchObject({ source: "api", diff: expect.stringContaining("-compactAtTokens: 12345") });
+  await writeFile(f.user, "heartbeat: [\n");
+  const reopened = f.open();
+  expect(reopened.compactAtTokens).toBe(23000);
+  expect(reopened.validateUserFile()).toMatch(/Invalid YAML/);
+  reopened.restore(version.id);
+  expect(await readFile(f.user, "utf8")).toBe(original);
+  expect(reopened.history()[0]).toMatchObject({ source: "restore", diff: expect.stringContaining("+compactAtTokens: 12345") });
+  for (let edit = 1; edit <= 50; edit++) reopened.patch({ compactAtTokens: edit });
+  expect(reopened.history()).toHaveLength(50);
+  expect(() => reopened.restore(version.id)).toThrow(/Settings version not found/);
+  expect(() => reopened.restore("../user")).toThrow(/Settings version not found/);
+  await writeFile(f.user, "compactAtTokens: 1000\n");
+  expect(f.open().history()[0]).toMatchObject({ source: "manual", diff: expect.stringContaining("+compactAtTokens: 1000") });
+});
+
+
+it("archives an offline edit against the last valid YAML containing plugin fields", async () => {
+  const f = await prepare();
+  const definitions: NativePluginDescription[] = [{ id: "demo", name: "Demo",
+    provides: { channels: [], capabilities: [], sources: [] }, settings: [
+      { key: "DEMO_ADDRESS", label: "Address", type: "text", required: false, help: "Example address" },
+      { key: "DEMO_TOKEN", label: "Token", type: "text", required: false, help: "Misclassified fixture credential" },
+    ] }];
+  const original = "plugins: { demo: { DEMO_ADDRESS: hello } }\n";
+  await mkdir(join(dir, "config"));
+  await writeFile(f.user, original);
+  expect(f.open(definitions).plugin("demo")).toEqual({ DEMO_ADDRESS: "hello" });
+  await writeFile(f.user, "compactAtTokens: 1000\n");
+  const reopened = f.open(definitions);
+  const entry = reopened.history()[0]!;
+  expect(entry).toMatchObject({ source: "manual", diff: expect.stringContaining("-plugins:") });
+  expect(await readFile(join(dir, entry.path), "utf8")).toBe(original);
+  await writeFile(f.user, "plugins: { demo: { DEMO_TOKEN: rejected } }\n");
+  expect(reopened.validateUserFile()).toMatch(/non-secret/);
+  expect(reopened.history()).toEqual([entry]);
 });

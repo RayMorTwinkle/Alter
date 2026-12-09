@@ -14,7 +14,8 @@ type Dependencies = Record<string, string>;
 export type Version = { installedAt?: number; userApproved?: boolean; dependencies?: Dependencies; manifest: Manifest; sha: string; kv: Record<string, unknown>; sources: Record<string, PollerState>; status: Status; failures: number };
 type Proposal = { manifest: Manifest; sha: string; path: string; staged?: string; dependencies?: Dependencies };
 type Entry = { pending?: Proposal; versions: Version[] };
-export function openStore(data: string, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", onDeactivate?: (id: string) => void) {
+export function openStore(data: string, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", onDeactivate?: (id: string) => void,
+  enabled = (version: Version) => version.status === "enabled") {
   const root = join(data, "plugins"), packages = join(root, "packages"), file = join(root, "registry.json");
   mkdirSync(root, { mode: 0o700, recursive: true });
   let entries: Record<string, Entry> = {};
@@ -79,11 +80,13 @@ export function openStore(data: string, timeZone = Intl.DateTimeFormat().resolve
     const dependencyLabels = (deps: Dependencies = {}) => Object.entries(deps).map(([name, version]) => "npm " + name + "@" + version);
     const previous = v ? [...permissions(v.manifest), ...dependencyLabels(v.dependencies)] : [];
     const requested = p ? [...permissions(p.manifest), ...dependencyLabels(p.dependencies)] : [];
-    return { id, status: v?.status ?? "pending", active: v?.sha ?? null, manifest: v?.manifest ?? p!.manifest,
+    const running = v !== undefined && enabled(v);
+    const status = v?.status === "enabled" || v?.status === "disabled" ? running ? "enabled" as const : "disabled" as const : v?.status ?? "pending";
+    return { id, status, active: v?.sha ?? null, manifest: v?.manifest ?? p!.manifest,
       failures: v?.failures ?? 0, sources: (v?.manifest.sources ?? []).map(({ name }) => {
         const s = v?.sources[name] ?? freshProgress();
         return { name, paused: s.paused, invalid: s.invalid, next: s.nextPollAt, lastPollAt: s.lastPollAt,
-          nextPollAt: s.paused || v?.status !== "enabled" ? null : s.nextPollAt,
+          nextPollAt: s.paused || !running ? null : s.nextPollAt,
           todayCount: s.count && s.day === (today ??= localDay(Date.now(), timeZone)) ? s.count : 0, error: s.error };
       }),
       versions: e.versions.map(x => ({ sha: x.sha, version: x.manifest.version })),

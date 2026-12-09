@@ -7,6 +7,10 @@ const secretKey = (id: string, name: string) => "ext:" + id + ":" + name;
 export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<typeof openSecrets>) {
   const listeners = new Set<() => void>();
   const registered = new Map<string, string>();
+  const pluginEnabled = (version: Version) => version.userApproved === true && (version.status === "enabled" || version.status === "disabled") &&
+    (app.settings.plugin(capability(version.manifest.id)).enabled ?? (version.status === "enabled")) === true;
+  let appliedOverrides = new Map<string, boolean>();
+  let started = false;
   let queue = Promise.resolve(), closed = false;
   function ordered<T>(fn: () => Promise<T>) {
     const result = queue.then(fn);
@@ -18,6 +22,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     if (!closed) void ordered(reconcile).catch(() => console.error("External plugin registration failed"));
   }
   const runtime = openRuntime(dir, {
+    enabled: pluginEnabled,
     secrets(id, names) {
       return Object.fromEntries(names.flatMap(name => {
         const v = secrets.get(secretKey(id, name));
@@ -61,7 +66,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       })) };
   }
   async function reconcile() {
-    const enabled = new Map(store.activeVersions().filter(v => v.status === "enabled" && v.manifest.secrets.every(s => secrets.get(secretKey(v.manifest.id, s.name))))
+    const enabled = new Map(store.activeVersions().filter(v => pluginEnabled(v) && v.manifest.secrets.every(s => secrets.get(secretKey(v.manifest.id, s.name))))
       .map(v => [v.manifest.id, v]));
     for (const [id] of registered) if (!enabled.has(id)) {
       await app.replacePlugin(capability(id)); registered.delete(id);
@@ -74,16 +79,22 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
   function pluginView({ status, manifest: m }: Pick<ReturnType<typeof store.view>, "status" | "manifest">): PluginView {
     const { id } = m;
     const missing = m.secrets.some(s => !secrets.get(secretKey(id, s.name)));
-    return { id: capability(id), name: m.displayName, enabled: status === "enabled",
+    const version = store.active(id);
+    const enabled = !!version && pluginEnabled(version);
+    return { id: capability(id), name: m.displayName, enabled,
       provides: { channels: [], capabilities: m.tools.map(t => capability(id) + "_" + t.name), sources: m.sources.map(s => s.name), skills: [] },
       settings: m.secrets.map(s => ({ key: s.name, label: s.name, type: "secret", required: true, help: s.purpose })),
       values: Object.fromEntries(m.secrets.map(s => [s.name, { set: !!secrets.get(secretKey(id, s.name)) }])),
-      status: { state: status === "enabled" ? missing ? "needs-config" : "ok" : status === "disabled" ? "off" : "error", detail: status } };
+      status: { state: enabled ? missing ? "needs-config" : "ok" : status === "enabled" || status === "disabled" ? "off" : "error", detail: status } };
   }
   const view = (id: string) => pluginView(store.active(id) ?? store.view(id));
   function toggle(id: string, enable: boolean) {
     const v = store.active(id);
     check(v?.userApproved && v.status !== "quarantined", "No approved, non-quarantined version");
+    if (app.settings.plugin(capability(id)).enabled !== undefined) {
+      app.settings.patchPlugin(capability(id), { enabled: enable });
+      if (v.status !== "paused") return;
+    }
     store.update(id, v.sha, x => {
       x.status = enable ? "enabled" : "disabled";
       if (enable) {
@@ -97,13 +108,31 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       }
     });
   }
+  const enabledVersions = () => new Map(store.activeVersions().map(v => [v.manifest.id, pluginEnabled(v)]));
+  const stopSettings = app.subscribeSettings(() => {
+    if (!started || closed) return;
+    const next = enabledVersions();
+    if ([...next].every(([id, enabled]) => appliedOverrides.get(id) === enabled) && appliedOverrides.size === next.size) return;
+    return ordered(async () => {
+      const current = enabledVersions();
+      const changedIds = [...new Set([...appliedOverrides.keys(), ...current.keys()])]
+        .filter(id => appliedOverrides.get(id) !== current.get(id));
+      if (!changedIds.length || closed) return;
+      await Promise.all(changedIds.map(id => runtime.stop(id)));
+      await reconcile();
+      for (const id of changedIds) runtime.schedule(id);
+      appliedOverrides = current;
+      changed();
+    });
+  });
   return {
     list: store.list, views: () => store.activeVersions().map(pluginView),
     subscribe(cb: () => void) { listeners.add(cb); return () => listeners.delete(cb); },
-    start: () => ordered(async () => { await runtime.start(); await reconcile(); }),
+    start: () => ordered(async () => { await runtime.start(); await reconcile(); appliedOverrides = enabledVersions(); started = true; }),
     async close() {
       if (closed) return;
       closed = true;
+      stopSettings();
       await runtime.close(); await queue;
       for (const id of registered.keys()) await app.replacePlugin(capability(id), undefined, true);
       registered.clear();
@@ -143,6 +172,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
         if (action !== "reject") await runtime.stop(id);
         await reconcile();
         if (store.list().some(p => p.id === id)) runtime.schedule(id);
+        appliedOverrides = enabledVersions();
         changed();
       });
     },
@@ -158,7 +188,12 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
           }
           if ("enabled" in input) { check(typeof input.enabled === "boolean", "Invalid enabled flag"); toggle(key, input.enabled); }
           if (record(input.settings)) secrets.patch(Object.fromEntries(Object.entries(input.settings).map(([k, val]) => [secretKey(key, k), val as string | null])));
-          await runtime.stop(key); await reconcile(); runtime.schedule(key); changed(); return view(key);
+          await runtime.stop(key);
+          await reconcile();
+          runtime.schedule(key);
+          appliedOverrides = enabledVersions();
+          changed();
+          return view(key);
         }) };
     },
   };
