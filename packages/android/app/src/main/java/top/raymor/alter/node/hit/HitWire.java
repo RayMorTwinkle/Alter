@@ -10,6 +10,8 @@ public final class HitWire {
     static final String NODE = "top.raymor.alter.node";
     static final String ACTION = NODE + ".BIND_HIT";
     public static final String VERIFIED = "7.55.3";
+    static final String IM_RECONNECT = "imReconnect";
+    static final long IM_RECONNECT_MAX_MS = 45_000L;
     static final String SPACE_NOT_INITIALIZED = "SPACE_NOT_INITIALIZED";
     static final String SPACE_SETUP_GUIDANCE = "请在哈工大 App 里打开一次该群的空间标签，再重试。";
     static final long FILE_LIMIT = 25L * 1024 * 1024;

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Binder
 import android.os.IBinder
 import android.os.Process
+import android.os.SystemClock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
 import top.raymor.alter.node.bridge.IHitBridge
@@ -89,14 +90,23 @@ class HitBridgeService : Service() {
 
 internal class HitFailure(val code: String, override val message: String) : Exception(message)
 
-internal class BinderHit(private val bridge: IHitBridge) : HistoryBridge {
-    override suspend fun call(method: String, args: JSONObject): JSONObject =
+internal class BinderHit(private val bridge: IHitBridge, deadline: Long) : HistoryBridge {
+    private val im = HitImRecovery(HistoryBridge(::rawCall), deadline, SystemClock::elapsedRealtime)
+    val recoveryNotice get() = im.notice
+
+    suspend fun readyAccount(): String = im.readyAccount()
+
+    private suspend fun rawCall(method: String, args: JSONObject): JSONObject =
         request { id -> bridge.call(method, JSONObject(args.toString()).put("_request", id).toString()) }
 
-    suspend fun download(ref: String, target: java.io.File): JSONObject = request { id ->
-        android.os.ParcelFileDescriptor.open(target, android.os.ParcelFileDescriptor.MODE_WRITE_ONLY or
-            android.os.ParcelFileDescriptor.MODE_TRUNCATE).use { sink ->
-            bridge.download(json("ref" to ref, "_request" to id).toString(), sink)
+    override suspend fun call(method: String, args: JSONObject): JSONObject = im.read { rawCall(method, args) }
+
+    suspend fun download(ref: String, target: java.io.File): JSONObject = im.read {
+        request { id ->
+            android.os.ParcelFileDescriptor.open(target, android.os.ParcelFileDescriptor.MODE_WRITE_ONLY or
+                android.os.ParcelFileDescriptor.MODE_TRUNCATE).use { sink ->
+                bridge.download(json("ref" to ref, "_request" to id).toString(), sink)
+            }
         }
     }
 

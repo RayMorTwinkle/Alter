@@ -183,7 +183,8 @@ public final class HitHook implements IXposedHookLoadPackage {
                         return HitWire.json("ok", true).toString();
                     }
                     if (hookError != null) return HitWire.error("HOOK_ERROR", hookError);
-                    return run(request, () -> api.call(method, args).toString(), 42);
+                    int timeout = HitWire.IM_RECONNECT.equals(method) ? 48 : 42;
+                    return run(request, () -> api.call(method, args).toString(), timeout);
                 } catch (Exception e) {
                     return HitWire.error("INVALID_ARGS", "Invalid bridge arguments");
                 }

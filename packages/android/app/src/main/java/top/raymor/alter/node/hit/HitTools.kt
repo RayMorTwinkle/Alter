@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -43,13 +42,18 @@ internal class HitTools(
 
     suspend fun execute(call: HubFrame.Call, pairing: Pairing, enabled: () -> Boolean): ToolOutput =
         withContext(Dispatchers.IO) {
-            try {
+            var connection: BinderHit? = null
+            val result = try {
                 val deadline = SystemClock.elapsedRealtime() + 105_000
                 mutex.withLock {
                     if (call.adapter != HitInventory.ID || !enabled()) return@withLock failure("PLUGIN_OFF", "请在节点设置中启用哈工大插件")
                     if (call.effect != null && call.effect != "read") return@withLock failure("EFFECT_MISMATCH", "请按 read 效果重新调用")
                     val args = call.args as? JSONObject ?: throw HitFailure("INVALID_ARGS", "工具参数必须是对象")
-                    val bridge = connect()
+                    val bridge = connect(deadline)
+                    connection = bridge
+                    val account = bridge.readyAccount()
+                    val hash = MessageDigest.getInstance("SHA-256").digest(account.toByteArray()).joinToString("") { "%02x".format(it) }
+                    mirror.ensureAccount(hash)
                     when (call.tool) {
                         "hit_chats" -> chatList(bridge, args)
                         "hit_messages" -> messages(bridge, args, deadline)
@@ -65,39 +69,22 @@ internal class HitTools(
                 android.util.Log.e("AlterHit", "tool ${call.tool} failed", e)
                 failure("NODE_ERROR", "节点处理失败（${e.javaClass.simpleName}: ${e.message?.take(200) ?: "无详情"}），请在节点设置查看插件状态后重试")
             }
+            connection?.recoveryNotice?.let { result.copy(text = result.text + "\n\n" + it) } ?: result
         }
 
-    private suspend fun connect(): BinderHit {
+    private suspend fun connect(deadline: Long): BinderHit {
         var link = HitConnection.state.value
         if (link.bridge == null) {
             val attempt = wake()
-            link = withTimeoutOrNull(14_000) { HitConnection.state.first { it.bridge != null } } ?: run {
+            val wait = minOf(14_000L, remaining(deadline, 10_000L))
+            link = withTimeoutOrNull(wait) { HitConnection.state.first { it.bridge != null } } ?: run {
                 val description = if (attempt == "running") "哈工大主进程已运行，但 hook 未注册"
                     else "哈工大 App 未运行或未完成后台启动"
-                throw HitFailure("APP_UNAVAILABLE", "$description。后台启动检查结果：${attempt ?: "已尝试启动"}，等待 14 秒后仍未连接。请检查 Vector 模块和作用域，必要时手动打开哈工大 App")
+                throw HitFailure("APP_UNAVAILABLE", "$description。后台启动检查结果：${attempt ?: "已尝试启动"}，等待 ${(wait + 999) / 1_000} 秒后仍未连接。请检查 Vector 模块和作用域，必要时手动打开哈工大 App")
             }
         }
-        fun checkHook(state: HitLink) {
-            if (state.kind == "hook_error") throw HitFailure("HOOK_ERROR", state.detail ?: "哈工大 hook 自检失败")
-        }
-        checkHook(link)
-        val bridge = BinderHit(requireNotNull(link.bridge))
-        var status = bridge.call("status", json())
-        if (!status.optBoolean("ready") && status.optBoolean("loggedIn")) {
-            withTimeoutOrNull(14_000) {
-                do {
-                    delay(1_500)
-                    checkHook(HitConnection.state.value)
-                    status = bridge.call("status", json())
-                } while (!status.optBoolean("ready") && status.optBoolean("loggedIn"))
-            }
-        }
-        if (!status.optBoolean("loggedIn")) throw HitFailure("NOT_LOGGED_IN", "哈工大 App 尚未登录")
-        if (!status.optBoolean("ready")) throw HitFailure("IM_NOT_READY", "等待 14 秒后哈工大 IM 仍未就绪")
-        val account = status.string("account") ?: throw HitFailure("IM_NOT_READY", "哈工大 IM 未返回有效账号")
-        val hash = MessageDigest.getInstance("SHA-256").digest(account.toByteArray()).joinToString("") { "%02x".format(it) }
-        mirror.ensureAccount(hash)
-        return bridge
+        if (link.kind == "hook_error") throw HitFailure("HOOK_ERROR", link.detail ?: "哈工大 hook 自检失败")
+        return BinderHit(requireNotNull(link.bridge), deadline)
     }
 
     private data class Directory(val chats: List<Chat>, val warning: String?)
@@ -169,7 +156,7 @@ internal class HitTools(
         val done = withTimeoutOrNull(budget) { HitHistory(mirror, bridge).sync(chat); true }
         if (done == true) null else "SYNC_IN_PROGRESS"
     } catch (e: HitFailure) {
-        if (e.code in setOf("NOT_LOGGED_IN", "IM_NOT_READY", "HOOK_ERROR", "BRIDGE_LOST")) throw e
+        if (e.code in setOf("NOT_LOGGED_IN", "IM_NOT_READY", "IM_ACCOUNT_CHANGED", "HOOK_ERROR", "BRIDGE_LOST")) throw e
         e.code
     }
 
@@ -190,7 +177,7 @@ internal class HitTools(
                 if (withTimeoutOrNull(minOf(remaining(deadline, 12_000), 25_000)) { syncSpace(bridge, chat); true } == null)
                     warnings += "SPACE_TIMEOUT"
             } catch (e: HitFailure) {
-                if (e.code in setOf("NOT_LOGGED_IN", "IM_NOT_READY", "HOOK_ERROR", "BRIDGE_LOST")) throw e
+                if (e.code in setOf("NOT_LOGGED_IN", "IM_NOT_READY", "IM_ACCOUNT_CHANGED", "HOOK_ERROR", "BRIDGE_LOST")) throw e
                 warnings += e.code
             }
         }
@@ -283,6 +270,7 @@ internal class HitTools(
             val result = try {
                 withTimeoutOrNull(remaining(deadline, 2_000)) { transfer(bridge, file, pairing, budget) }
             } catch (e: HitFailure) {
+                if (e.code == "IM_ACCOUNT_CHANGED") throw e
                 skipped += "${fileLabel(file)} [${e.code}] ${guidance(e)}"
                 continue
             }

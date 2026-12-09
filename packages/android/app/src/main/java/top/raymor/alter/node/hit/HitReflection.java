@@ -1,5 +1,7 @@
 package top.raymor.alter.node.hit;
 
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -38,6 +40,12 @@ final class HitReflection {
 
     Method member(String key) { return methods.get(key); }
     Class<?> returns(String key) { return member(key).getReturnType(); }
+
+    XC_MethodHook.Unhook hook(String key, XC_MethodHook callback) {
+        Method method = member(key);
+        lastMember = method.getDeclaringClass().getName() + "." + method.getName();
+        return XposedBridge.hookMethod(method, callback);
+    }
 
     void field(String key, Class<?> owner, String name) {
         lastMember = owner.getName() + "." + name;

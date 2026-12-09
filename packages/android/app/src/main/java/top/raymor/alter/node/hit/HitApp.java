@@ -48,6 +48,7 @@ final class HitApp {
     private final String version;
     private final HitReflection r;
     private final HitSpaceDownloads spaceDownloads;
+    private final HitImConnection im;
     private final Map<String, Asset> assets = new LinkedHashMap<>(CACHE_SIZE, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Asset> entry) { return size() > CACHE_SIZE; }
     };
@@ -60,6 +61,7 @@ final class HitApp {
         this.version = version;
         r = new HitReflection(context.getClassLoader());
         spaceDownloads = new HitSpaceDownloads(context, r);
+        im = new HitImConnection(r, version);
     }
 
     private void noArgs(Class<?> owner, String prefix, String... names) {
@@ -74,6 +76,7 @@ final class HitApp {
             noArgs(service, "service.", "i", "isRequestAble");
             Class<?> account = r.type(IM + "common.CommonVariables");
             noArgs(account, "account.", "i", "E");
+            im.check(service, account);
             Class<?> query = r.type("com.huawei.espacebundlesdk.process.HighPriorityQueryProxy");
             noArgs(query, "query.", "instance");
             r.method("roam", query, "getRoamingMessage", int.class, String.class, String.class, int.class, long.class, int.class);
@@ -137,6 +140,7 @@ final class HitApp {
             noArgs(retention, "retention.", "b", "c");
             noArgs(r.returns("retention.c"), "retention.", "getDurationTimeInDays", "getDeleteTimeInMillis");
             checkSpace();
+            im.install();
             return null;
         } catch (Throwable e) { return lastMember(); }
     }
@@ -222,6 +226,9 @@ final class HitApp {
 
     JSONObject call(String method, JSONObject args) throws Exception {
         if ("status".equals(method)) return status();
+        if (HitWire.IM_RECONNECT.equals(method)) {
+            return im.reconnect(status(), args.optLong("waitMs", HitWire.IM_RECONNECT_MAX_MS), this::status);
+        }
         ready();
         return switch (method) {
             case "chats" -> chats();
