@@ -35,7 +35,9 @@ admin_files: [self-dev.md]
 
 ## 配置
 
-两份文件都在本实例数据目录下（租用 `brain_bash` 后它就是当前目录）：
+先调用 `enable_tool({"capability":"brain"})`，再调用 `brain_bash`。如果租用失败，先按错误列出的能力 ID 重试一次。只有仍无法租用时，才请用户在网页设置修改，或告诉用户应填写的 YAML。
+
+两份文件都在 `brain_bash` 的当前目录下：
 
 - `config/system.yaml`：系统默认值和算法算出的值（如当前推荐的巡检间隔、采纳率）。只供查看，由 Alter 自动重写，改了也会被覆盖。
 - `config/user.yaml`：用户自定义值，覆盖 system.yaml。这里仅保存用户覆盖项，可直接提出配置改动。
@@ -56,9 +58,9 @@ admin_files: [self-dev.md]
 | `plugins.<pluginId>.<字段>` | 内置插件声明的非密钥字段，例如 `plugins.mail.ALTER_MAIL_ADDRESS` |
 | `nodes.<名称或 ID>.browser` | `backend` 为 `existing`、`ego` 或 `off`。选 `existing` 时附 `browser`，使用 `browser_setup` 的 `detect` 返回的 ID |
 
-改法是用 `enable_tool` 租用 `brain_bash`，先 `cat config/user.yaml` 查看当前文件，再用单条带引号的 heredoc 整体写回（`cat > config/user.yaml <<'EOF'`）。保留原有注释，只填写有意覆盖的键。卡片显示 YAML diff，须等用户批准。密钥、密码、扩展令牌和 OAuth 授权由用户在设置界面管理。配置校验成功后热加载，离线节点上线后收到浏览器覆盖。去掉节点覆盖会回到本机选择。
+用 `brain_bash` 执行 `cat config/user.yaml` 查看当前文件，再用单条带引号的 heredoc 整体写回（`cat > config/user.yaml <<'EOF'`）。保留原有注释，只填写有意覆盖的键。调用会显示 YAML diff 卡片并等待用户决定，或等到审批过期。返回里的 `config.status` 就是最终结果，无需再用 `cat` 确认。`applied` 表示已批准、写入并热加载，`unchanged` 表示用户已批准且文件已是目标内容。用户拒绝时如实报告，勿换方式重试。密钥、密码、扩展令牌和 OAuth 授权由用户在设置界面管理。离线节点上线后收到浏览器覆盖。去掉节点覆盖会回到本机选择。
 
-撤回时先用 `ls config/.history` 与 `diff -u config/user.yaml config/.history/<id>.yaml` 核对版本，再提交单条 `cp config/.history/<id>.yaml config/user.yaml`。恢复也须等用户批准。若文件在卡片等待期间变更，重新读取后再提出修改。无法租用 Brain shell 时，请用户在网页设置修改，或告诉用户应填写的 YAML。
+撤回时先用 `ls config/.history | tail -3` 与 `diff -u config/user.yaml config/.history/<id>.yaml` 核对版本，再提交单条 `cp config/.history/<id>.yaml config/user.yaml`。恢复也须等用户批准。若回执为 `conflict`，重新读取当前配置后再提交提案。
 
 **改不动的底层规则**（写在代码里，配置无效）：连续 7 天没有互动就暂停巡检；每天的主动预算用完就跳过；用户 30 分钟内刚用过就跳过这次；线索没有变化就跳过；只在巡检时段内运行。用户的设置被这些规则挡住时，如实说明原因。
 
@@ -71,4 +73,4 @@ admin_files: [self-dev.md]
 - 启用和停用写在 `config/user.yaml` 的 `skills.disabled` 列表里。
 - 和 Brain 同一位置的云端节点只读一份生效技能的副本，技能只在这里改。
 
-什么时候改：用户说「以后这类事这样做」、纠正了某个技能里的步骤，或同一套流程反复出现、值得记下时。改法：租用 `brain_bash`，`cat` 看现状，用 heredoc 写 `skills/<名字>/SKILL.md`（新建先 `mkdir -p skills/<名字>`）。`description` 写清什么时候用，正文写步骤，短而具体。每次写入系统会自动保留上一版，用户可在网页「设置 → 技能」查看、编辑、停用或恢复。新建或修改技能后，告诉用户改了哪个技能、改了什么。
+用户说「以后这类事这样做」、纠正了某个技能里的步骤，或同一套流程反复出现时，可以把做法记在技能里。调用 `enable_tool({"capability":"brain"})` 后，用 `brain_bash` 执行 `cat` 看现状，用 heredoc 写 `skills/<名字>/SKILL.md`（新建先 `mkdir -p skills/<名字>`）。`description` 写清什么时候用，正文写步骤，短而具体。每次写入系统会自动保留上一版，用户可在网页「设置 → 技能」查看、编辑、停用或恢复。根据写入回执告诉用户改了哪个技能、改了什么。

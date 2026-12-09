@@ -7,6 +7,7 @@ import { Adapters } from "./Adapters.tsx";
 import { Sheet } from "./Sheets.tsx";
 import { SkillsPanel } from "./Skills.tsx";
 import { ExtPlugins } from "./ExtPlugins.tsx";
+import { NodeBrowser } from "./NodeBrowser.tsx";
 import type { CapabilityTool, CapabilityTools, CatalogItem, ExtPluginView, FeishuGuide, FeishuPairing, Node, PluginField, PluginView, ServiceState, SourceCreate, SourceItem, SourceTemplate, SourceView } from "../types.ts";
 import { Empty, ItemIcon, Lead, Section, SettingRow, Switch, Tabs } from "./Ui.tsx";
 
@@ -124,9 +125,10 @@ function PluginSettings({ plugin, onChanged }: { plugin: PluginView; onChanged: 
 type Kind = "channels" | "capabilities" | "sources";
 const tabOf = { channels: "channels", sources: "sources", capabilities: "tools" } as const;
 
-function pluginPlace(catalog: CatalogItem[], s: ReturnType<typeof useT>["shell"]) {
+function pluginPlace(catalog: CatalogItem[], s: ReturnType<typeof useT>["shell"], id?: string) {
   const nodes = catalog.flatMap(item => item.placement.type === "node" ? [item.placement.nodeName] : []);
-  return nodes.length ? s.onComputer(nodes.join("、")) : s.onBrain;
+  // The browser always runs on a computer, even before any computer has it switched on.
+  return nodes.length ? s.onComputer(nodes.join("、")) : id === "browser" ? s.onYourComputers : s.onBrain;
 }
 
 function PluginRow({ plugin, kind, catalog, toolCount, onChanged, onOpen, extra, extraAlways }: {
@@ -154,7 +156,7 @@ function PluginRow({ plugin, kind, catalog, toolCount, onChanged, onOpen, extra,
       <div className="list-row">
         <ItemIcon icon={pluginIcon(plugin.id)} state={state === "error" ? "alert" : plugin.enabled && state === "ok" ? "on" : "off"} />
         <button className="list-main" onClick={onOpen}>
-          <span className="list-title"><b>{all.pluginNames[plugin.id] ?? plugin.name}</b><small>{pluginPlace(catalog, s)}</small></span>
+          <span className="list-title"><b>{all.pluginNames[plugin.id] ?? plugin.name}</b><small>{pluginPlace(catalog, s, plugin.id)}</small></span>
           <span className={`list-meta${state === "error" ? " alert" : ""}`}>{!plugin.enabled ? t.states.off ?? summary : state === "ok" ? summary : t.states[state] ?? state}</span>
         </button>
         <span className="list-trail">
@@ -567,7 +569,7 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
           <Section title={k.status}>
             <ul className="list">
               <SettingRow title={opened.enabled ? all.settings.states[opened.status.state] ?? opened.status.state : all.settings.states.off}
-                hint={[pluginPlace(catalogOf(opened.id), s), opened.status.detail].filter(Boolean).join(" · ")}>
+                hint={[pluginPlace(catalogOf(opened.id), s, opened.id), opened.status.detail].filter(Boolean).join(" · ")}>
                 <Switch checked={opened.enabled} label={opened.enabled ? all.settings.disable : all.settings.enable}
                   onChange={on => void api.updatePlugin(opened.id, { enabled: on }).then(replace, () => {})} />
               </SettingRow>
@@ -586,7 +588,9 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
               )}
             </div>
           </Section>
-          {(opened.settings.length > 0 || opened.id === "feishu" || (opened.status.checks?.length ?? 0) > 0) && (
+          {/* The browser is set up per computer; the same controls as on the node page, one block per computer. */}
+          {opened.id === "browser" && <BrowserComputers nodes={nodes} onOpenComputers={onOpenComputers} />}
+          {opened.id !== "browser" && (opened.settings.length > 0 || opened.id === "feishu" || (opened.status.checks?.length ?? 0) > 0) && (
             <Section title={k.config}><PluginSettings plugin={opened} onChanged={replace} /></Section>
           )}
           {opened.provides.capabilities.length > 0 && (
@@ -598,4 +602,22 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
       )}
     </section>
   );
+}
+
+function BrowserComputers({ nodes, onOpenComputers }: { nodes: Node[]; onOpenComputers?: () => void }) {
+  const all = useT();
+  const t = all.browser;
+  const computers = nodes.filter(n => !n.cloud);
+  const online = computers.filter(n => n.online);
+  const offline = computers.filter(n => !n.online);
+  return <>
+    {online.length === 0 && (
+      <Section title={t.title}>
+        <Empty title={computers.length ? t.allOffline : t.noComputer} hint={t.computerHint}
+          action={onOpenComputers && <button className="btn" onClick={onOpenComputers}>{all.console.openNodes}</button>} />
+      </Section>
+    )}
+    {online.map(node => <NodeBrowser key={node.id} node={node} title={online.length > 1 || offline.length ? t.on(node.name) : t.title} />)}
+    {offline.length > 0 && online.length > 0 && <p className="group-hint">{t.offline(offline.map(n => n.name).join("、"))}</p>}
+  </>;
 }

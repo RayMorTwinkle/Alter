@@ -1386,6 +1386,15 @@ button.list-row:hover { background: var(--fill); }
 }
 .session-head > .btn { flex: none; white-space: nowrap; }
 .browser-choice.current { box-shadow: inset 2px 0 0 var(--ink); }
+/* In the side sheet and on phones the browser picker drops below its description instead of squeezing the title. */
+.sheet .browser-choice, .sheet .browser-choice .list-main { flex-wrap: wrap; }
+.sheet .browser-choice .list-meta { white-space: normal; }
+.sheet .browser-choice:has(select) .list-trail { flex-basis: 100%; justify-content: flex-end; padding-left: 44px; }
+@media (max-width: 640px) {
+  .browser-choice { flex-wrap: wrap; }
+  .browser-choice .list-meta { white-space: normal; }
+  .browser-choice:has(select) .list-trail { flex-basis: 100%; justify-content: flex-end; padding-left: 44px; }
+}
 .browser-checks .list-row > svg { flex: none; font-size: 18px; }
 .check-ok { color: var(--ink); }
 .check-wait { color: var(--faint); }

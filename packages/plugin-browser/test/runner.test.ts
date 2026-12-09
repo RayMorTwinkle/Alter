@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { runEgo } from "../src/ego.ts";
+import type { BrowserRouting } from "../src/index.ts";
 
 vi.mock("node:child_process", async original => ({ ...await original<typeof import("node:child_process")>(), spawn: vi.fn() }));
 afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); });
@@ -73,7 +74,7 @@ it("checks the ego runtime without opening a task space", async () => {
 
 it("reports a change when a browser computer comes online", async () => {
   const { browserInstance } = await import("../src/settings.ts");
-  const list: { id: string; online: boolean; capabilities: string[] }[] = [];
+  const list: { id: string; name: string; online: boolean; capabilities: string[] }[] = [];
   let report: (() => void) | undefined;
   const nodes = { all: async () => list, selectBrowser: vi.fn(), callBrowser: vi.fn(),
     subscribeBrowser(fn: () => void) { report = fn; return () => { report = undefined; }; },
@@ -82,9 +83,38 @@ it("reports a change when a browser computer comes online", async () => {
   const instance = browserInstance(vi.fn(), { mode: "node", nodes }, changed, 10);
   expect(await instance.status()).toMatchObject({ state: "error" });
   const stop = await instance.plugin.start!({} as never);
-  list.push({ id: "mac", online: true, capabilities: ["browser"] });
+  list.push({ id: "mac", name: "Mac", online: true, capabilities: ["browser"] });
   report?.();
   expect(changed).toHaveBeenCalledTimes(1);
-  expect(await instance.status()).toMatchObject({ state: "ok" });
+  expect(await instance.status()).toMatchObject({ state: "ok", checks: [{ id: "mac", label: "Mac · ego-browser", ok: true }] });
   await stop?.();
+});
+
+it("summarizes each online node's actual browser backend and readiness", async () => {
+  const { browserInstance } = await import("../src/settings.ts");
+  type Node = Awaited<ReturnType<BrowserRouting["nodes"]["all"]>>[number];
+  const base: Node = { id: "mac", name: "Mac", online: true, roots: [], harnesses: [], platform: null, createdAt: 0, lastSeen: 0 };
+  const mac: Node = { ...base, browser: { backend: "off", available: false, checks: [], tools: [], revision: "off" } };
+  const list = [mac, { ...mac, id: "offline", online: false }];
+  const runner = vi.fn(async () => "ALTER_EGO_READY true\n");
+  const instance = browserInstance(runner, { mode: "node", nodes: { all: async () => list } as BrowserRouting["nodes"] });
+  const off = { id: "mac", label: "Mac · 已关闭", ok: false };
+  expect(await instance.status()).toMatchObject({ state: "needs-config",
+    detail: "还没有电脑启用浏览器，在下方选择方式", checks: [off] });
+
+  const edge: NonNullable<Node["browser"]> = { backend: "existing", browser: "msedge", available: true,
+    tools: [], revision: "edge", checks: [{ id: "extension", label: "扩展已连接", ok: false, detail: "请连接扩展" }] };
+  mac.browser = edge;
+  const edgeCheck = { id: "mac", label: "Mac · Playwright (Microsoft Edge)" };
+  expect(await instance.status()).toMatchObject({ state: "needs-config", detail: "Mac：请连接扩展", checks: [{ ...edgeCheck, ok: false }] });
+
+  edge.checks[0]!.ok = true;
+  list.push({ ...base, id: "pc", name: "PC", browser: {
+    backend: "ego", available: false, revision: "ego", tools: [],
+    checks: [{ id: "ego", label: "ego-browser 可用", ok: false, detail: "请启动 ego-browser" }],
+  } });
+  expect(await instance.status()).toMatchObject({ state: "ok", detail: "Mac 上用 Microsoft Edge", checks: [
+    { ...edgeCheck, ok: true }, { id: "pc", label: "PC · ego-browser", ok: false, detail: "请启动 ego-browser" },
+  ] });
+  expect(runner).not.toHaveBeenCalled();
 });

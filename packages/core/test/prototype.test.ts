@@ -904,7 +904,8 @@ it("leases a declared plugin only in the harness where it is installed", async (
   await input(installed, "time");
   await input(plain, "clock please");
   await input(plain, "read clock");
-  expect(results).toEqual(["Enabled clock", "noon", "Capability is not leasable", expect.stringContaining("not available")]);
+  expect(results).toEqual(["Enabled clock", "noon", "Capability is not leasable. 可租用：calendar, notes, outbox",
+    expect.stringContaining("not available")]);
 });
 
 it("unescapes newlines only when a summary has none", () => {

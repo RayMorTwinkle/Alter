@@ -82,6 +82,22 @@ it("exports system values and never loads system.yaml as input", async () => {
   expect(await readFile(f.system, "utf8")).toBe(sample);
 });
 
+it("requires the approval digest and reports an unchanged approved write without a snapshot", async () => {
+  const f = await prepare();
+  const settings = f.open();
+  const original = await readFile(f.user, "utf8");
+  const edit = { content: "heartbeat: { intervalHours: 12 }\n" };
+  expect(() => settings.applyShell(edit)).toThrow("Missing approval digest");
+  expect(() => settings.applyShell(edit, "wrong-digest")).toThrow("changed since the approval preview");
+  expect(await readFile(f.user, "utf8")).toBe(original);
+
+  const applied = settings.applyShell(edit, settings.configProposal(edit).digest);
+  expect(applied).toEqual({ status: "applied", historyId: settings.history()[0]!.id, changed: ["heartbeat.intervalHours"] });
+  expect(await readFile(join(dir, settings.history()[0]!.path), "utf8")).toBe(original);
+  expect(settings.applyShell(edit, settings.configProposal(edit).digest)).toEqual({ status: "unchanged", historyId: null, changed: [] });
+  expect(settings.history()).toHaveLength(1);
+});
+
 it("validates and hot reloads disabled skills while preserving YAML comments", async () => {
   const f = await prepare();
   const settings = f.open();

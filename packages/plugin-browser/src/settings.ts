@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import type { NativePluginDescription, PluginStatus } from "@alter/core";
+import { browserDisplayName } from "@alter/node-protocol";
 import { probeEgo, runEgo } from "./ego.ts";
 import { createBrowserPlugin, type BrowserRouting } from "./index.ts";
 
@@ -42,21 +43,32 @@ export function browserInstance(runner = runEgo, routing?: BrowserRouting, chang
       return registered;
     },
     async status(): Promise<PluginStatus> {
-      const nodes = (await onlineNodes()).filter(providesBrowser);
-      const brain = routing ? await plugin.serverAvailable!() : await probeEgo(runner);
-      const ego = brain || nodes.some(node => node.browser?.backend !== "existing" && node.capabilities?.includes("browser"));
-      const existing = nodes.filter(node => node.browser?.backend === "existing");
-      if (existing.length) {
-        const checks = existing.flatMap(node => (node.browser?.checks ?? []).map(check => existing.length === 1 && !ego ? check :
-          { ...check, id: node.id + ":" + check.id, label: node.name + " · " + check.label }));
-        if (ego) checks.unshift({ id: "ego", label: "ego-browser 可用", ok: true });
-        const ready = ego || existing.some(node => node.browser?.checks.every(check => check.ok));
-        return { state: ready ? "ok" : "needs-config", checks,
-          ...(!ready && { detail: checks.find(check => !check.ok)?.detail }) };
+      const online = await onlineNodes();
+      if (online.length) {
+        const reports = online.map(node => {
+          const state = node.browser;
+          const legacyEgo = !state && node.capabilities?.includes("browser");
+          const backend = state?.backend ?? (legacyEgo ? "ego" : undefined);
+          const browser = backend === "existing" ? (state?.browser ? browserDisplayName(state.browser) : "现有浏览器") : "ego-browser";
+          const mode = backend === "existing" ? "Playwright (" + browser + ")" :
+            backend === "ego" ? browser : backend === "off" ? "已关闭" : "未配置";
+          const enabled = backend === "existing" || backend === "ego";
+          const failed = state?.checks.find(check => !check.ok);
+          const ok = enabled && (state ? state.available && !failed : !!legacyEgo);
+          const issue = enabled && !ok ? failed?.detail ?? failed?.label ?? "浏览器尚未就绪，请检查这台电脑的浏览器设置" : undefined;
+          const check = { id: node.id, label: node.name + " · " + mode, ok, ...(issue && { detail: issue }) };
+          return { check, enabled, detail: ok ? node.name + " 上用 " + browser : issue && node.name + "：" + issue };
+        });
+        const checks = reports.map(report => report.check);
+        const ready = reports.filter(report => report.check.ok);
+        if (ready.length) return { state: "ok", detail: ready.map(report => report.detail).join("；"), checks };
+        return { state: "needs-config", detail: reports.find(report => report.enabled)?.detail ??
+          "还没有电脑启用浏览器，在下方选择方式", checks };
       }
-      return { state: ego ? "ok" : "error", ...(!ego && { detail: routing?.mode === "node" ? "没有在线的电脑提供浏览器" :
-        "无法连接 ego-browser，请检查安装和运行状态。" }),
-        checks: [{ id: "ego", label: "ego-browser 可用", ok: ego }] };
+      if (routing?.mode === "node") return { state: "error", detail: "没有在线的电脑提供浏览器", checks: [] };
+      const ego = routing ? await plugin.serverAvailable!() : await probeEgo(runner);
+      return { state: ego ? "ok" : "error", detail: ego ? "Brain 上用 ego-browser" : "无法连接 ego-browser，请检查安装和运行状态。",
+        checks: [{ id: "ego", label: "Brain · ego-browser", ok: ego }] };
     },
   };
 }
