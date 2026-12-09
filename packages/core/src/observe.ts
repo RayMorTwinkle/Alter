@@ -15,7 +15,7 @@ import { nativeSessionManagement, SessionManagement } from "./session-management
 import { nativeSessionForTask } from "./task-messages.ts";
 import { historicalTaskHeadlines } from "./task-lifecycle.ts";
 import { heartbeatKind } from "./heartbeat-state.ts";
-import { startsTurn } from "./wake.ts";
+import { brainUpdateKind, startsTurn } from "./wake.ts";
 import { assistantId, queuedItem, timelineEntries, type TimelineItem } from "./timeline.ts";
 
 export type AlterApp = Awaited<ReturnType<typeof openAlter>>;
@@ -216,7 +216,7 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
     });
     await watch(InboxDoc, value => {
       for (const item of value.items) {
-        if (item.mode === "write" || item.entry?.kind === heartbeatKind || shownQueued.has(item.id)) continue;
+        if (item.mode === "write" || item.entry?.kind === heartbeatKind || item.entry?.kind === brainUpdateKind || shownQueued.has(item.id)) continue;
         shownQueued.add(item.id);
         add(queuedItem(item));
       }

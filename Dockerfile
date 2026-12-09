@@ -6,6 +6,8 @@ RUN npm install --global pnpm@11.3.0
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm fetch
 ARG ALTER_COMMIT
+ARG ALTER_BUILD_FROM
+ARG ALTER_BUILD_SUBJECTS
 COPY . .
 RUN pnpm --filter '@alter/gateway...' --filter '@alter/web...' --filter '@alter/node...' install --frozen-lockfile --offline \
     && pnpm -C packages/web build \
@@ -25,6 +27,10 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=build /app /app
 COPY --from=build /opt/alter/brain-runtime /opt/alter/brain-runtime
+ARG ALTER_COMMIT
+ARG ALTER_BUILD_FROM
+ARG ALTER_BUILD_SUBJECTS
+ENV ALTER_COMMIT=${ALTER_COMMIT} ALTER_BUILD_FROM=${ALTER_BUILD_FROM} ALTER_BUILD_SUBJECTS=${ALTER_BUILD_SUBJECTS}
 ENV NODE_ENV=production ALTER_RUNTIME=container ALTER_DATA_DIR=/data ALTER_GATEWAY_DATA=/data/gateway \
     ALTER_DEPLOY_LOG=/data/deploy.log ALTER_BROWSER=node ALTER_AUTH=gateway ALTER_ROLE=admin \
     ALTER_BRAIN_RUNTIME=/opt/alter/brain-runtime ALTER_GATEWAY_HOST=0.0.0.0 ALTER_WEB_HOST=127.0.0.1 ALTER_NODE_HOME=/node

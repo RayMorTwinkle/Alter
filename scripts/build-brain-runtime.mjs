@@ -77,12 +77,15 @@ try {
   // (image builds have no .git and pass ALTER_COMMIT), otherwise the archive digest.
   let version = process.env.ALTER_COMMIT?.trim().slice(0, 12);
   if (!version) {
-    try { version = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" }).trim(); }
+    try { version = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" }).trim().slice(0, 12); }
     catch { version = sha256.slice(0, 12); }
   }
   await chmod(archive, 0o644);
   const { size } = await stat(archive);
-  await writeFile(join(temp, "runtime.json"), JSON.stringify({ version, sha256, size, entry }, null, 2) + "\n");
+  const changesFrom = process.env.ALTER_BUILD_FROM;
+  const changeSubjects = process.env.ALTER_BUILD_SUBJECTS;
+  const changes = changesFrom && changeSubjects ? { changesFrom, changeSubjects } : {};
+  await writeFile(join(temp, "runtime.json"), JSON.stringify({ version, sha256, size, entry, ...changes }, null, 2) + "\n");
   await rename(archive, join(output, "runtime.tgz"));
   await rename(join(temp, "runtime.json"), join(output, "runtime.json"));
   console.log(`Brain runtime ${version}: ${size} bytes (${(size / 1024 / 1024).toFixed(2)} MiB)`);

@@ -4,7 +4,7 @@ import { isUserChannel, userChannelLabel } from "./user-channels.ts";
 import { copyJson } from "@earendil-works/chord/json";
 import { mainInterruptions } from "./main-interruption.ts";
 import type { NodeRunner } from "./node-state.ts";
-import { deployLabels, deployReportKind, isInlineTaskReport, sessionTakeoverKind } from "./wake.ts";
+import { brainUpdateKind, deployLabels, deployReportKind, isInlineTaskReport, keepsQueuedOnAbort, sessionTakeoverKind } from "./wake.ts";
 import { interacted } from "./feedback-settings.ts";
 import { randomUUID } from "node:crypto";
 import { contentText } from "@earendil-works/pi-ai";
@@ -40,7 +40,7 @@ export type { TranscriptItem } from "@alter/node-protocol";
 const inputKind = "alter.user-input";
 const wakeLabels: Record<string, string> = { "alter.task-report": "任务报告", "alter.heartbeat": "巡检",
   "alter.received-attachments": "邮件附件", "alter.schedule": "定时安排", "alter.report-due": "近况报告", "alter.triage": "消息分诊",
-  [deployReportKind]: "部署结果", [sessionTakeoverKind]: "会话接管" };
+  [deployReportKind]: "部署结果", [brainUpdateKind]: "Brain 更新", [sessionTakeoverKind]: "会话接管" };
 const defaultClock = inputClock();
 // Keep the public submitMessage(main, text) API while each open host supplies the clock for input headers.
 export const mainInputContext = new Map<ConversationId, typeof defaultClock>();
@@ -67,7 +67,7 @@ export async function submitWake(tx: Tx, main: ConversationHandle, input: {
   }
   content = header + "\n" + content;
   const state = await tx.doc(Heartbeat, main.id);
-  state.lastActivity = input.at;
+  if (input.kind !== brainUpdateKind) state.lastActivity = input.at;
   if (input.user) {
     await interacted(tx, input.at);
     await userActivity(tx, state, input.at);
@@ -79,7 +79,7 @@ export async function submitWake(tx: Tx, main: ConversationHandle, input: {
   const interrupt = input.user ? await mainInterruptions.get(main)?.(tx, main) : undefined;
   if (interrupt) content = header + "\n[系统消息 · 回合打断] " + interrupt.note + "\n\n" + content.slice(header.length + 1);
   const submission = await main.submit(tx, { type: "input", requestId: input.id, content, whenBusy: "followUp",
-    onAbort: input.kind === "alter.task-report" || input.kind === deployReportKind || input.kind === sessionTakeoverKind ? "keep" : undefined,
+    onAbort: keepsQueuedOnAbort(input.kind) ? "keep" : undefined,
     entry: { kind: input.kind, data: input.data } });
   if (input.user) {
     const items = (await tx.doc(InboxDoc, main.id)).items;
@@ -280,7 +280,7 @@ export function timelineEntries(entry: EntryRecord, turn: Turn): TimelineItem[] 
         turn.source = item.source;
         turn.heartbeat = entry.kind === heartbeatKind;
       }
-      if (entry.kind !== heartbeatKind) items.push(item);
+      if (entry.kind !== heartbeatKind && entry.kind !== brainUpdateKind) items.push(item);
     }
     if (msg.role === "toolResult") {
       const call = turn.calls?.get(msg.toolCallId);

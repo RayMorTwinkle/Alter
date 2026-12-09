@@ -2,9 +2,10 @@ import { once } from "node:events";
 import type { Server } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { createGatewayModels, gatewayConfig, loadRepoEnv, openAlter, openNodeSqliteStorage } from "@alter/core";
+import { createGatewayModels, gatewayConfig, loadRepoEnv, openAlter, openNodeSqliteStorage, recordBrainRevision } from "@alter/core";
 import { mkdir } from "node:fs/promises";
 import { initializeLoginPath } from "@alter/task-workspace/login-path";
+import { brainBuild } from "./brain-build.ts";
 import { installedPlugins } from "./plugins.ts";
 import { modelProviderFetch } from "./model-pool.ts";
 import { createWebServer } from "./server.ts";
@@ -56,6 +57,7 @@ async function start() {
     try {
       await listen(web.server, port, host);
       await plugins.start();
+      await recordBrainRevision(app.main, brainBuild(), app.now());
       app.harness.resume();
       console.log("Alter web listening on", web.server.address());
       if (managed && process.connected) process.send?.("ready");
