@@ -7,7 +7,7 @@ import { Empty, ItemIcon, Section, SettingRow } from "./Ui.tsx";
 
 // Which browser Alter drives on this computer: the user's own Chromium browser through Playwright (preferred),
 // ego lite, or none. Switching is a rebind: the tools change with the mode, and Playwright needs its extension again.
-export function NodeBrowser({ node }: { node: Node }) {
+export function NodeBrowser({ node, title }: { node: Node; title?: string }) {
   const t = useT().browser;
   const [info, setInfo] = useState<BrowserDetection | null>(null);
   const [choice, setChoice] = useState<string>("");
@@ -38,7 +38,7 @@ export function NodeBrowser({ node }: { node: Node }) {
   }
 
   if (!info) return (
-    <Section title={t.title} hint={t.hint}>{error ? <p className="form-error">{error}</p> : <Empty title={t.loading} />}</Section>
+    <Section title={title ?? t.title} hint={title ? undefined : t.hint}>{error ? <p className="form-error">{error}</p> : <Empty title={t.loading} />}</Section>
   );
   const supported = info.browsers.filter(b => b.supported);
   const mode = info.backend;
@@ -49,7 +49,7 @@ export function NodeBrowser({ node }: { node: Node }) {
   const pill = mode === "off" ? "" : existing ? (extensionOk ? " on" : " alert") : info.egoAvailable ? " on" : " alert";
 
   return (
-    <Section title={t.title} hint={t.hint} action={<span className={`status-pill${pill}`}>{using}</span>}>
+    <Section title={title ?? t.title} hint={title ? undefined : t.hint} action={<span className={`status-pill${pill}`}>{using}</span>}>
       <ul className="list">
         <li className={`list-row browser-choice${existing ? " current" : ""}`}>
           <ItemIcon icon={Browser} state={existing ? "on" : "off"} />
