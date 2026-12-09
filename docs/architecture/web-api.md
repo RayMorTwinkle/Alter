@@ -351,6 +351,7 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 | `heartbeat` | `{ type: "start" 或 "end", id }`、`{ type: "feedback", id, feedback }` 或 `{ type: "schedule", nextAt }` | 巡检开始、结束（含跳过或顺延）、反馈或下次时间变化。收到事件及重连后读取 `GET /api/heartbeat` |
 | `memory` | `MemoryItem[]` 或 `MemoryView` | 工具、网页、整理、撤销或目标过期后推送全量列表。`/api/events?memory=entries` 的同名事件返回 `MemoryView`。连接或重连后 GET 同格式列表初始化 |
 | `calendar` | `Agenda` | v1.3：日程变化时整体替换。不包含在 `snapshot` 中，重连后前端重新请求 `/api/calendar` |
+| `nodes` | 同 `GET /api/nodes` | 节点连接或上报设置等变化时整体替换。前端通过 GET 初始化，并在重连时刷新 |
 
 每 20 秒发一次注释行 `: ping` 保活。前端断线后用 `EventSource` 自动重连，并以收到的 `snapshot` 为准重建状态。
 
@@ -851,7 +852,7 @@ type NodeSourceView = {
 
 | 方法 | 路径 | 请求与响应 |
 |---|---|---|
-| GET | `/api/nodes` | 配对记录数组，每项含 `id, name, createdAt, online, platform, harnesses, roots, lastSeen`，云端节点还包含 `cloud: true`。首次连接前平台及最近在线时间为 `null`，两个列表为空。代理项沿用节点协议的 `Harness`，用 `available` 判断可用性。 |
+| GET | `/api/nodes` | 配对记录数组，每项含 `id, name, createdAt, online, platform, harnesses, roots, lastSeen`，云端节点还包含 `cloud: true`。已上报设置的节点附加 `settings` 和 `settingsAt`。首次连接前平台及最近在线时间为 `null`，两个列表为空。代理项沿用节点协议的 `Harness`，用 `available` 判断可用性。 |
 | POST | `/api/nodes` | 提交 `{name}`，成功返回 201 和 `{id, token, installCommand, pairCommand, pairCommandPowerShell, rootCommand, runCommand}`。名称重复返回 409。token 只在这次响应中提供。 |
 | DELETE | `/api/nodes/:id` | 204，立即吊销 token 并关闭连接，未结束的任务生成失败报告。未知 ID 返回 404。 |
 | WS | `/api/node/connect` | 使用 `Authorization: Bearer <userId>.<secret>`，校验通过后通过 hello / welcome 建立会话。无效 token 收到 rejected 后断开。 |
@@ -864,6 +865,23 @@ type NodeSourceView = {
 `runner.node` 保存配对记录 ID，`runner.harness` 保存实际选定的代理。新派发的节点任务在 `runner.reason` 写入选择理由。支持能力上报的在线电脑可在 `GET /api/nodes` 和 `nodes` SSE 事件的 `capabilities` 中标出，例如 `["browser"]`。节点成功探测 GitHub CLI 时，节点资料中的 `ghVersion` 记录最近上报的版本。
 
 安卓节点报告 `platform: "android"` 和空 `harnesses`，不会收到任务。节点的 `nativeAdapters` 可在离线后读取，工具调用会返回上次在线时间。
+
+### 节点设置（ADR-0042）
+
+`GET /api/nodes` 和 `nodes` SSE 事件中的节点视图带可选字段 `settings?: NodeSettings` 和 `settingsAt?: number`。`settingsAt` 是 Brain 接收最新快照的 Unix 毫秒时间。离线时仍返回该快照。Brain 重启后，这两个字段会在收到新的上报时恢复。形状及长度限制见[节点设置协议](node-protocol.md#节点设置adr-0042协议-1-扩展)。
+
+`POST /api/nodes/:id/settings` 接受 JSON `{ "item": "设置项 ID", "value": false }` 或 `{ "item": "设置项 ID", "action": "动作 ID" }`。`value` 对开关使用布尔值，对文本框使用字符串，允许空字符串。只有节点所属用户可修改。成功响应为 `200` 和 `{ "ok": true }`。新的显示状态来自节点随后上报的快照，通过 `nodes` SSE 推送，也可用 `GET /api/nodes` 读取。
+
+| 状态 | 响应 `{error: string}` 的情形 |
+| --- | --- |
+| `400` | 请求形状无效、设置项或动作 ID 未上报、值与控件类型不符，或动作标为 `local: true` |
+| `401` | 网页会话未认证 |
+| `404` | 当前用户的节点列表中没有该 ID |
+| `409` | 节点离线、连接在等待期间断开或被替换，或节点尚未上报设置 |
+| `422` | 节点返回 `ok: false`，响应携带节点给出的错误文案，省略时由 Brain 提供通用文案 |
+| `504` | Brain 转发后 10 秒内未收到有效结果。请求可能已在节点上执行，使用最新快照确认状态 |
+
+按节点提供的原文显示设置。带 `confirm` 的动作应先请求用户确认。`local: true` 的动作仅在 `window.AlterNode.nodeId` 等于当前卡片节点 ID 时可通过 `window.AlterNode.run(item, action)` 执行。桥返回 `null` 表示成功，返回字符串表示失败。
 
 ### 节点浏览器
 

@@ -1,4 +1,4 @@
-import { attachmentUploadPath, nodeBearer, parseBrowserManagement, parseBrowserRequest, parseBrowserSelection } from "@alter/node-protocol";
+import { attachmentUploadPath, nodeBearer, parseBrowserManagement, parseBrowserRequest, parseBrowserSelection, validSettingsChange } from "@alter/node-protocol";
 import { nodeAdapterRoute } from "./node-adapters.ts";
 import { capabilityTools, catalog } from "./catalog.ts";
 import { RESTRICTED_HOST_CAPABILITIES, hostPolicy } from "./role-policy.ts";
@@ -140,12 +140,12 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     }
   }
   bindFeeds();
-  const stopNodeUpdates = app.nodes.adapters.subscribe(() => {
+  const publishNodes = () => {
     if (clients.size) void app.nodes.all().then(nodes => broadcast("nodes", nodes)).catch(() => {});
-  });
-  const stopNodeBrowser = app.nodes.subscribeBrowser(() => {
-    if (clients.size) void app.nodes.all().then(nodes => broadcast("nodes", nodes)).catch(() => {});
-  });
+  };
+  const stopNodeUpdates = app.nodes.adapters.subscribe(publishNodes);
+  const stopNodeBrowser = app.nodes.subscribeBrowser(publishNodes);
+  const stopNodeSettings = app.nodes.subscribeSettings(publishNodes);
   const stopPlugins = plugins?.subscribe(() => {
     bindFeeds();
     if (clients.size) broadcast("plugins", plugins.list());
@@ -238,6 +238,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     const skillEndpoint = path === "/api/skills" || path.startsWith("/api/skills/");
     const modelPoolEndpoint = path === "/api/model-pool" || path.startsWith("/api/model-pool/");
     const nodeBrowser = /^\/api\/nodes\/([^/]+)\/browser(?:\/(install|open-extension))?$/.exec(path);
+    const nodeSettings = method === "POST" && /^\/api\/nodes\/([^/]+)\/settings$/.exec(path);
     const browserPost = method === "POST" && nodeBrowser?.[2];
     const settingsRestore = method === "POST" && /^\/api\/settings\/history\/([^/]+)\/restore$/.exec(path);
     const noBody = !req.headers["transfer-encoding"] && !Number(req.headers["content-length"]);
@@ -279,6 +280,12 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       res.setHeader("Set-Cookie", `${cookieName}=; Max-Age=0; ${cookieOptions}`);
     } else if (method === "GET" && path === "/api/nodes") {
       return json(res, 200, await app.nodes.all());
+    } else if (nodeSettings) {
+      const input = await body(req);
+      if (!validSettingsChange(input) || Object.keys(input).length !== 2)
+        throw new HttpError(400, "请提供 item 和 value 或 action 其中之一");
+      await app.nodes.applySettings(nodeSettings[1]!, input);
+      return mutation(200, { ok: true });
     } else if (nodeBrowser && (browserPost || !nodeBrowser[2] && (method === "GET" || method === "PUT"))) {
       const browser = app.capabilities.manifests.find(cap => cap.id === "browser");
       if (!browser || browser.runsOn === "server") throw new HttpError(403, "节点浏览器配置已停用");
@@ -621,6 +628,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     stopPlugins?.();
     stopNodeUpdates();
     stopNodeBrowser();
+    stopNodeSettings();
     stopNodeSources();
     stopBrainSources?.();
     stopExt?.();

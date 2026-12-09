@@ -9,9 +9,14 @@ interface NodeController {
     /** Pair with a code from the web page 設置 → 我的電腦. Returns the error message on failure. */
     suspend fun pair(server: String, code: String, name: String): String?
     suspend fun unpair()
+    /** Drops the current connection and dials again now instead of waiting for the backoff. */
+    fun reconnect()
 
     /** Cookie for the embedded web app (from pairing), applied to the WebView before loading [NodeState.server]. */
     fun webSession(): String?
+    fun webNodeSettingsUrl(): String?
+
+    suspend fun runLocalSetting(sourceOrigin: String, nodeId: String, item: String, action: String): String?
 
     suspend fun runKeepAliveChecks(): List<KeepAliveCheck>
     /** Applies a fix that needs no user action (root whitelists), or returns an Intent-able settings action id. */
@@ -31,6 +36,7 @@ data class NodeState(
     val outages: List<Outage> = emptyList(),
     val onlineRatio24h: Double? = null,
     val plugins: List<PluginState> = emptyList(),
+    val nodeId: String? = null,
 )
 
 enum class Connection { Offline, Connecting, Online }

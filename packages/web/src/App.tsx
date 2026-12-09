@@ -97,10 +97,16 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
   const [navOpen, setNavOpen] = useState(false);
   // Links from Feishu cards open a task directly: /app?task=<id>.
   const [linked] = useState(() => new URLSearchParams(location.search).get("task"));
+  // The Android app opens a node's settings card directly: /?settings=nodes&node=<id>.
+  const [linkedNode] = useState(() => {
+    const params = new URLSearchParams(location.search);
+    return params.get("settings") === "nodes" ? params.get("node") ?? "" : null;
+  });
+  const [focusNode, setFocusNode] = useState<string | undefined>(linkedNode || undefined);
   const [focus, setFocus] = useState<SessionFocus | null>(() => linked ? { taskId: linked, at: Date.now() } : null);
-  const [view, setView] = useState<View>(linked ? "tasks" : "chat");
-  useEffect(() => { if (linked) history.replaceState(null, "", location.pathname); }, [linked]);
-  const [section, setSection] = useState<SettingsSection>("models");
+  const [view, setView] = useState<View>(linked ? "tasks" : linkedNode !== null ? "settings" : "chat");
+  useEffect(() => { if (linked || linkedNode !== null) history.replaceState(null, "", location.pathname); }, [linked, linkedNode]);
+  const [section, setSection] = useState<SettingsSection>(linkedNode !== null ? "nodes" : "models");
   useEffect(() => desktop?.onNavigate?.(next => setView(next === "local" || next === "nodes" ? "computers" : next)), []);
   useEffect(() => { try { localStorage.setItem("alter.side", sideOpen ? "open" : "closed"); } catch { /* storage unavailable */ } }, [sideOpen]);
   const nodeInfo = {
@@ -150,6 +156,8 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
   };
   const onFeedback = (id: string, feedback: "useful" | "useless") => void guard(() => api.updateNotification(id, { feedback })).catch(() => {});
   const openTask = (taskId: string) => { setFocus({ taskId, at: Date.now() }); go("tasks"); };
+  const openNodeSettings = (nodeId: string) => { setFocusNode(nodeId); go("settings", "nodes"); };
+  const refreshNodes = () => void api.nodes().then(nodes => dispatch({ type: "nodes", nodes }), () => {});
   const [jump, setJump] = useState<MeshJump | null>(null);
   // The map is a detour: its entry button and back button both return to wherever the user came from.
   const beforeMesh = useRef<View>("chat");
@@ -269,8 +277,8 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
         {view === "tasks" && <TasksPage tasks={state.tasks} pending={state.pending} focus={focus} onAnswer={onAnswer} onOpenComputers={() => go("computers")} />}
         {view === "computers" && <ComputersPage liveNodes={state.nodes} onNodesChanged={nodes => dispatch({ type: "nodes", nodes })} gateway={!!user}
           onOpenTasks={() => { try { localStorage.setItem("alter.tasks.tab", "local"); } catch { /* convenience only */ } go("tasks"); }}
-          running={runningByNode} openNode={jump?.node || undefined} />}
-        {view === "capabilities" && <CapabilitiesPage extPlugins={state.extPlugins} nodes={state.nodes ?? []} onOpenComputers={() => go("computers")} openPlugin={jump?.plugin} />}
+          running={runningByNode} openNode={jump?.node || undefined} onOpenSettings={openNodeSettings} />}
+        {view === "capabilities" && <CapabilitiesPage extPlugins={state.extPlugins} nodes={state.nodes ?? []} onOpenComputers={() => go("computers")} onOpenNodeSettings={openNodeSettings} openPlugin={jump?.plugin} />}
         {view === "mesh" && <MeshPage liveNodes={state.nodes} extPlugins={state.extPlugins} brain={user?.brain} hub={!!user}
           tasks={state.tasks} timeline={state.timeline} schedules={state.schedules ?? []} watches={state.watches ?? []}
           notifications={notices} onBack={() => go(beforeMesh.current)}
@@ -283,6 +291,7 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
             else { try { localStorage.setItem("alter.capabilities.tab", next.tab ?? "plugins"); } catch { /* convenience only */ } go("capabilities"); }
           }} />}
         {view === "settings" && <SettingsPage section={section} onToggleLocale={onToggleLocale} user={user}
+          nodes={state.nodes} focusNode={focusNode} onNodesRefresh={refreshNodes}
           heartbeat={heartbeat} onHeartbeatChange={() => setHeartbeatTick(n => n + 1)} />}
         {view === "admin" && user?.role === "admin" && (
           <section className="page wide">

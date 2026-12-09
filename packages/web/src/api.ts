@@ -1,5 +1,5 @@
 import type { GatewayAdminUser, GatewayInvite, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage, BrowserDetection, BrowserPatch } from "./types.ts";
-import type { Node, NodeAdapterSummary, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery } from "./types.ts";
+import type { Node, NodeAdapterSummary, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery, SettingsChange } from "./types.ts";
 import type { Action } from "./store.ts";
 import type { CapabilityTools, CatalogItem, ModelPool, ModelProvider, HistoryKind, HistoryPage, SkillDetail, SkillHistoryEntry, SkillSummary } from "./types.ts";
 import type { AdapterCreate, AdapterPatch, AdapterPreset, AdapterPresetCreate, AdapterView, Agenda, AlwaysAllowedCapabilities, ApprovalDecision, ApprovalStats, ExtPluginView, FeedbackAnswer, FeedbackQuestion, FeedbackStats, FeedbackView, FeishuGuide, FeishuPairing, Funnel, HeartbeatView, ModelCapabilities, ModelOverrides, MemoryChange, MemoryPatch, MemoryView, PluginPatch, PluginView, ServiceFlag, ServiceState, Settings, SettingsHistoryEntry, SettingsPatch, Snapshot, SourceCreate, SourceCreateResult, SourcePatch, SourcePreview, SourcePreviewResult, SourceTemplate, SourceView, Stats, StatsRange, TranscriptItem, UsageRow, SessionsOverview, SessionTranscript } from "./types.ts";
@@ -50,6 +50,7 @@ export const gatewayApi = {
 
 export const api = {
   nodes: () => request<Node[]>("/api/nodes"),
+  nodeSettings: (id: string, body: SettingsChange) => request<{ ok: true }>(`/api/nodes/${encodeURIComponent(id)}/settings`, { body }),
   nodeBrowser: (id: string) => request<BrowserDetection>(`/api/nodes/${encodeURIComponent(id)}/browser`),
   setNodeBrowser: (id: string, patch: BrowserPatch) => request<BrowserDetection>(`/api/nodes/${encodeURIComponent(id)}/browser`, { method: "PUT", body: patch }),
   installNodeBrowser: (id: string) => request<BrowserDetection>(`/api/nodes/${encodeURIComponent(id)}/browser/install`, { body: {} }),

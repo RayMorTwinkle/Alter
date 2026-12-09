@@ -11,13 +11,14 @@ internal fun JSONObject.string(key: String): String? = (opt(key) as? String)?.ta
 internal fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
 
 internal sealed interface HubFrame {
-    data class Welcome(val userId: String, val sourceAck: Long) : HubFrame
+    data class Welcome(val userId: String, val sourceAck: Long, val nodeId: String? = null) : HubFrame
     data class Ping(val at: Number) : HubFrame
     data class Call(val id: String, val adapter: String, val tool: String, val args: Any?, val effect: String?) : HubFrame
     data class Cancel(val id: String) : HubFrame
     data class SourceAck(val seq: Long) : HubFrame
     data class SourceGap(val expected: Long) : HubFrame
     data class Manage(val id: String) : HubFrame
+    data class SettingsApply(val seq: Long, val item: String, val value: Any?, val action: Any?) : HubFrame
     data object Rejected : HubFrame
     data object Ignored : HubFrame
 }
@@ -34,7 +35,7 @@ internal object NodeProtocol {
         return when (required("type")) {
             "welcome" -> {
                 require(number("protocol").toDouble() == VERSION.toDouble() && m.optJSONObject("ackSeq") != null)
-                HubFrame.Welcome(required("userId"), m.optLong("sourceAckSeq", 0))
+                HubFrame.Welcome(required("userId"), m.optLong("sourceAckSeq", 0), m.string("nodeId"))
             }
             "ping" -> HubFrame.Ping(number("at"))
             "tool.call" -> HubFrame.Call(required("callId"), required("adapterId"), required("toolName"), m.opt("args"), m.string("expectedEffect"))
@@ -42,6 +43,12 @@ internal object NodeProtocol {
             "source.ack" -> HubFrame.SourceAck(number("seq").toLong())
             "source.error" -> HubFrame.SourceGap(number("expectedSeq").toLong())
             "adapters.manage" -> HubFrame.Manage(required("requestId"))
+            "settings.apply" -> {
+                val seq = number("seq")
+                val integer = seq.toLong()
+                require(integer in 1L..9_007_199_254_740_991L && seq.toDouble() == integer.toDouble())
+                HubFrame.SettingsApply(integer, m.string("item").orEmpty(), m.opt("value"), m.opt("action"))
+            }
             "rejected" -> HubFrame.Rejected
             else -> HubFrame.Ignored
         }
@@ -54,6 +61,11 @@ internal object NodeProtocol {
     )
 
     fun pong(at: Number) = json("type" to "pong", "at" to at)
+
+    fun settingsState(settings: NodeSettings) = json("type" to "settings.state", "settings" to settings.toJson())
+
+    fun settingsResult(seq: Long, error: String?) = json("type" to "settings.result", "seq" to seq,
+        "ok" to (error == null), "error" to error)
 
     fun result(id: String, output: ToolOutput) = json(
         "type" to "tool.result", "callId" to id, "ok" to true,

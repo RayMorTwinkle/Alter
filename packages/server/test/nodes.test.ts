@@ -5,7 +5,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import { attachmentUploadPath, connectPath, protocolVersion, rootsAddCapability, type Hello, type HubMessage, type NodeAdapterSummary, type NodeMessage, type TaskEnd } from "@alter/node-protocol";
+import { attachmentUploadPath, connectPath, protocolVersion, rootsAddCapability, type Hello, type HubMessage, type NodeAdapterSummary, type NodeMessage, type NodeSettings, type TaskEnd } from "@alter/node-protocol";
 import { context, Events, maxAttachmentBytes, nodeCapability, Notifications, Tasks } from "@alter/core";
 import { defaultWorkspaceRoot } from "@alter/task-workspace";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
@@ -20,6 +20,12 @@ const native: NodeAdapterSummary<"native"> = { id: "reader", name: "消息插件
   enabled: true, state: "ok", effects: {}, tools: [{ name: "download", description: "Download an image", effect: "read", defaultEffect: "read" }] };
 const android: Partial<Hello> = { platform: "android", roots: [], harnesses: [], adapters: [native],
   sources: [{ id: "inbox", name: "校内消息", adapterId: native.id }] };
+const phoneSettings = (enabled = true): NodeSettings => ({ groups: [{ id: "reader", title: "消息插件", pluginId: "reader", items: [
+  { id: "enabled", title: "启用", control: { type: "toggle", value: enabled } },
+  { id: "storage", title: "本地记录", actions: [
+    { id: "open", label: "打开系统设置", local: true }, { id: "clear", label: "清空", style: "danger", confirm: "清空记录？" },
+  ] },
+] }] });
 
 async function socket(web: Pick<Web, "base">, token: string) {
   const ws = new WebSocket(web.base.replace("http:", "ws:") + connectPath, { headers: { Authorization: "Bearer " + token } });
@@ -217,6 +223,145 @@ it("rejects Android task inventories and ambiguous source declarations at the so
     expect((await phone.closed)[0]).toBe(1002);
   }
   expect((await web.app.nodes.all()).every(node => node.platform === null)).toBe(true);
+});
+
+it("returns the pairing ID and persists an authenticated node rename on reconnect", async () => {
+  const web = await setup();
+  await web.login();
+  const pairing = (await web.app.nodes.create("配对名称"))!;
+  const phone = await socket(web, pairing.token);
+  expect(await phone.hello([], { ...android, name: "设备初始名称" })).toMatchObject({ nodeId: pairing.id });
+  expect(pairing.id).not.toBe(device.nodeId);
+  expect(await (await web.read("/api/nodes")).json()).toMatchObject([{ id: pairing.id, name: "配对名称", online: true }]);
+  await phone.close();
+
+  const feed = await stream<never, { event: "nodes"; data: Awaited<ReturnType<typeof web.app.nodes.all>> }>(web.read);
+  const reconnected = await socket(web, pairing.token);
+  const renamed = { id: pairing.id, name: "新的设备名称" };
+  expect(await reconnected.hello([], { ...android, name: renamed.name })).toMatchObject({ nodeId: pairing.id });
+  await feed.seen(e => e.event === "nodes" && e.data.some(node => node.id === renamed.id && node.name === renamed.name && node.online));
+  expect(await (await web.read("/api/nodes")).json()).toMatchObject([{ ...renamed, online: true }]);
+
+  await web.close();
+  const restarted = await web.reopen();
+  await restarted.login();
+  expect(await (await restarted.read("/api/nodes")).json()).toMatchObject([{ ...renamed, online: false }]);
+});
+
+it("relays node settings, publishes fresh snapshots and surfaces node errors", async () => {
+  let now = Date.now();
+  const web = await setup(undefined, false, undefined, () => now);
+  await web.login();
+  const pairing = (await web.app.nodes.create("Android"))!;
+  const phone = await socket(web, pairing.token);
+  await phone.hello([], android);
+  const feed = await stream<never, { event: "nodes"; data: Awaited<ReturnType<typeof web.app.nodes.all>> }>(web.read);
+  const path = `/api/nodes/${pairing.id}/settings`;
+  const list = async () => (await (await web.read("/api/nodes")).json())[0];
+  expect(await list()).not.toHaveProperty("settings");
+  expect((await web.post(path, { item: "enabled", value: false })).status).toBe(409);
+  phone.send({ type: "settings.state", settings: phoneSettings() });
+  await feed.seen(e => e.event === "nodes" && e.data.some(node => node.id === pairing.id && node.settingsAt === now));
+  expect(await list()).toMatchObject({ settings: phoneSettings(), settingsAt: now });
+
+  const change = web.post(path, { item: "enabled", value: false });
+  const apply = await phone.take("settings.apply");
+  expect(apply).toEqual({ type: "settings.apply", seq: 1, item: "enabled", value: false });
+  phone.send({ type: "settings.result", seq: apply.seq, ok: true });
+  const response = await change;
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ ok: true });
+  expect(await list()).toMatchObject({ settings: phoneSettings() });
+  now += 1000;
+  phone.send({ type: "settings.state", settings: phoneSettings(false) });
+  await feed.seen(e => e.event === "nodes" && e.data.some(node => node.id === pairing.id && node.settingsAt === now));
+  expect(await list()).toMatchObject({ settings: phoneSettings(false), settingsAt: now });
+
+  const clear = web.post(path, { item: "storage", action: "clear" });
+  const action = await phone.take("settings.apply");
+  expect(action).toEqual({ type: "settings.apply", seq: 2, item: "storage", action: "clear" });
+  phone.send({ type: "settings.result", seq: action.seq, ok: false, error: "记录正在使用" });
+  const failed = await clear;
+  expect(failed.status).toBe(422);
+  expect(await failed.json()).toEqual({ error: "记录正在使用" });
+});
+
+it("keeps node settings private to the owner, rejects local actions and retains the offline snapshot", async () => {
+  const web = await setup();
+  const pairing = (await web.app.nodes.create("Android"))!;
+  const path = `/api/nodes/${pairing.id}/settings`;
+  const change = { item: "enabled", value: false };
+  expect((await web.post(path, change)).status).toBe(401);
+  const phone = await socket(web, pairing.token);
+  await phone.hello([], android);
+  phone.send({ type: "settings.state", settings: phoneSettings() });
+  await expect.poll(async () => (await web.app.nodes.all())[0]?.settings).toEqual(phoneSettings());
+
+  vi.stubEnv("ALTER_USER_ID", "other-user");
+  cleanup.push(() => { vi.unstubAllEnvs(); });
+  const foreign = await setup();
+  await foreign.login();
+  expect((await foreign.post(path, change)).status).toBe(404);
+  expect(await (await foreign.read("/api/nodes")).json()).toEqual([]);
+
+  await web.login();
+  const local = await web.post(path, { item: "storage", action: "open" });
+  expect(local.status).toBe(400);
+  expect(await local.json()).toEqual({ error: "此动作只能在节点本机执行" });
+  for (const invalid of [{ item: "missing", value: true }, { item: "storage", action: "missing" },
+    { item: "enabled", value: "true" }, { ...change, action: "clear" }, { ...change, seq: 5 }]) {
+    expect((await web.post(path, invalid)).status).toBe(400);
+  }
+  expect(phone.frames.some(frame => frame.type === "settings.apply")).toBe(false);
+
+  const pending = web.post(path, change);
+  await phone.take("settings.apply");
+  await phone.close();
+  expect((await pending).status).toBe(409);
+  expect((await web.post(path, change)).status).toBe(409);
+  expect(await (await web.read("/api/nodes")).json()).toMatchObject([{ online: false, settings: phoneSettings(), settingsAt: expect.any(Number) }]);
+});
+
+it("times out a node settings request after ten seconds and ignores late replies", async () => {
+  const web = await setup();
+  await web.login();
+  const pairing = (await web.app.nodes.create("Android"))!;
+  const path = `/api/nodes/${pairing.id}/settings`;
+  const phone = await socket(web, pairing.token);
+  await phone.hello([], android);
+  phone.send({ type: "settings.state", settings: phoneSettings() });
+  await expect.poll(async () => (await web.app.nodes.all())[0]?.settings).toEqual(phoneSettings());
+  let expiredSeq: number;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const pending = web.post(path, { item: "enabled", value: false });
+    expiredSeq = (await phone.take("settings.apply")).seq;
+    await vi.advanceTimersByTimeAsync(10_000);
+    const response = await pending;
+    expect(response.status).toBe(504);
+    expect(await response.json()).toEqual({ error: "等待节点设置结果超时" });
+  } finally { vi.useRealTimers(); }
+
+  const retry = web.post(path, { item: "enabled", value: false });
+  const { seq } = await phone.take("settings.apply");
+  expect(seq).toBeGreaterThan(expiredSeq);
+  phone.send({ type: "settings.result", seq: expiredSeq, ok: true });
+  phone.send({ type: "settings.result", seq, ok: false, error: "应用失败" });
+  expect((await retry).status).toBe(422);
+});
+
+it("rejects malformed settings frames at the socket boundary", async () => {
+  const web = await setup();
+  for (const message of [
+    { type: "settings.result", seq: 0, ok: true },
+    { type: "settings.state", settings: { groups: [{ id: "test", title: "x".repeat(501), items: [] }] } },
+  ] satisfies NodeMessage[]) {
+    const pairing = (await web.app.nodes.create(randomUUID()))!;
+    const phone = await socket(web, pairing.token);
+    await phone.hello([], android);
+    phone.send(message);
+    expect((await phone.closed)[0]).toBe(1002);
+  }
 });
 
 it("acknowledges Android sources durably, reports duplicates and gaps, and sends each new item through triage", async () => {

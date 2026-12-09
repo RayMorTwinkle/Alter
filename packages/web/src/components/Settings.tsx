@@ -4,18 +4,22 @@ import { useT } from "../i18n.tsx";
 import { DebugPanel } from "./Debug.tsx";
 import { HeartbeatPanel } from "./Heartbeat.tsx";
 import { Models } from "./Models.tsx";
+import { NodeSettingsPanel } from "./NodeSettings.tsx";
 import { ModelAccount } from "./ModelAccount.tsx";
 import { AlwaysAllowed } from "./AlwaysAllowed.tsx";
 import { Service } from "./Service.tsx";
 import { StatsPanel } from "./Stats.tsx";
 import { clock } from "../format.ts";
-import type { ApprovalStats, GatewayUser, HeartbeatView, ServiceState, Settings, SettingsHistoryEntry, SettingsPatch } from "../types.ts";
+import type { ApprovalStats, GatewayUser, HeartbeatView, Node, ServiceState, Settings, SettingsHistoryEntry, SettingsPatch } from "../types.ts";
 import { DiffBlock, Section, SettingRow, Switch } from "./Ui.tsx";
 
-export type SettingsSection = "models" | "safety" | "proactive" | "usage" | "advanced" | "general";
+export type SettingsSection = "models" | "safety" | "proactive" | "nodes" | "usage" | "advanced" | "general";
 
-export function SettingsPage({ section: initial = "models", onToggleLocale, user = null, heartbeat = null, onHeartbeatChange }: {
+export function SettingsPage({ section: initial = "models", onToggleLocale, user = null, heartbeat = null, onHeartbeatChange, nodes = null, focusNode, onNodesRefresh }: {
   section?: SettingsSection;
+  nodes?: Node[] | null;
+  focusNode?: string;
+  onNodesRefresh?: () => void;
   onToggleLocale: () => void;
   user?: GatewayUser | null;
   heartbeat?: HeartbeatView | null;
@@ -40,7 +44,7 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
   }
   // A cloud-managed instance is restricted: its owner neither runs host services nor chooses models, the gateway does.
   const managed = restricted.includes("service");
-  const sections: SettingsSection[] = ["models", "safety", "proactive", "usage", "advanced", "general"];
+  const sections: SettingsSection[] = ["models", "safety", "proactive", "nodes", "usage", "advanced", "general"];
 
   return (
     <section className="page wide">
@@ -91,6 +95,7 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
             )}
             <HeartbeatPanel view={heartbeat} onChange={onHeartbeatChange ?? (() => {})} />
           </>}
+          {section === "nodes" && <NodeSettingsPanel nodes={nodes} focus={focusNode} onRefresh={() => onNodesRefresh?.()} />}
           {section === "usage" && <StatsPanel />}
           {section === "advanced" && <>
             {!managed && <Service />}

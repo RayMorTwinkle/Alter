@@ -4,7 +4,8 @@ import type { Duplex } from "node:stream";
 import { posix, win32 } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeBearer,
-  validBrowserToolName, protocolVersion, validCliEffects, validNodeAdapterId, validNodeAttachmentId, type HubMessage, type NodeMessage } from "@alter/node-protocol";
+  validBrowserToolName, protocolVersion, validCliEffects, validNodeAdapterId, validNodeAttachmentId, validNodeId, validSettingsResult, validSettingsState,
+  type HubMessage, type NodeMessage } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
 
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -45,7 +46,7 @@ function validBrowser(value: unknown) {
 
 function valid(m: unknown): m is NodeMessage {
   if (!record(m)) return false;
-  if (m.type === "hello") return m.protocol === protocolVersion && id(m.nodeId) && id(m.name) && (m.adapters === undefined || validAdapters(m.adapters)) &&
+  if (m.type === "hello") return m.protocol === protocolVersion && validNodeId(m.nodeId) && id(m.name) && (m.adapters === undefined || validAdapters(m.adapters)) &&
     (m.browser === undefined || validBrowser(m.browser)) &&
     (m.browserProfile === undefined || m.browserProfile === true && m.browser !== undefined) &&
     (m.browserTokenWrite === undefined || m.browserTokenWrite === true && m.browser !== undefined) && validAdapterCliEffects(m.adapterCliEffects) && (m.ghVersion === undefined || id(m.ghVersion)) &&
@@ -80,6 +81,8 @@ function valid(m: unknown): m is NodeMessage {
     (m.attachmentIds === undefined || m.ok && Array.isArray(m.attachmentIds) &&
       m.attachmentIds.length <= maxToolAttachments && m.attachmentIds.every(validNodeAttachmentId));
   if (m.type === "browser.state") return validBrowser(m.browser);
+  if (m.type === "settings.state") return validSettingsState(m);
+  if (m.type === "settings.result") return validSettingsResult(m);
   if (m.type === "browser.result") return id(m.callId) && (string(m.error)
     ? m.output === undefined && m.more === undefined
     : m.error === undefined && string(m.output) && (m.more === undefined || m.more === true && m.output.length > 0));

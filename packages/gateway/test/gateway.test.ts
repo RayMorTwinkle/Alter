@@ -421,7 +421,7 @@ test("token pairing and both device credential flows connect to the external Bra
   }
   const response = await call("/api/nodes", "POST", { name: "Laptop" }, cookie);
   expect(response.status).toBe(201);
-  const { token } = await response.json();
+  const { id, token } = await response.json();
   expect(token).toMatch(/^admin\./);
   expect((await call("/gateway/llm/v1/models", "GET", undefined, "", { Authorization: "Bearer " + token })).status).toBe(200);
   expect((await call("/api/internal/node-token", "POST", {}, cookie, { Authorization: "Bearer " + token })).status).toBe(404);
@@ -443,7 +443,7 @@ test("token pairing and both device credential flows connect to the external Bra
       return JSON.parse(frame);
     } finally { ws.close(); }
   }
-  expect(await handshake(token)).toMatchObject({ type: "welcome", protocol: protocolVersion, userId: "admin", ackSeq: {} });
+  expect(await handshake(token)).toMatchObject({ type: "welcome", protocol: protocolVersion, userId: "admin", nodeId: id, ackSeq: {} });
   expect(await handshake("admin.invalid")).toMatchObject({ type: "rejected", reason: "Invalid node token" });
   const bytes = Buffer.from([0, 255, 65, 0, 197]);
   function upload(bearer?: string) {
@@ -481,7 +481,7 @@ test("token pairing and both device credential flows connect to the external Bra
   expect(deviceCookie).toBe(cookie.split("=")[0] + "=" + credentials.sessionToken);
   expect(cookieHeader).toContain("; Secure");
   expect(await (await call("/gateway/me", "GET", undefined, deviceCookie)).json()).toEqual({ ...owner, brain: { location: "cloud", online: true } });
-  expect(await handshake(credentials.nodeToken)).toMatchObject({ type: "welcome" });
+  expect(await handshake(credentials.nodeToken)).toMatchObject({ type: "welcome", nodeId: credentials.nodeId });
 
   expect((await call("/gateway/pairing-codes", "POST", {})).status).toBe(401);
   async function issueCode() {
@@ -513,6 +513,11 @@ test("token pairing and both device credential flows connect to the external Bra
   expect(await (await call("/api/nodes", "GET", undefined, cookie)).json()).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: credentials.nodeId, name: "Laptop (2)" }),
     expect.objectContaining({ id: byCode.nodeId, name: "Laptop (3)" }),
+  ]));
+  const name = "Renamed Laptop";
+  expect(await handshake(token, undefined, { name })).toMatchObject({ type: "welcome", nodeId: id });
+  expect(await (await call("/api/nodes", "GET", undefined, cookie)).json()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id, name }),
   ]));
   expect(await handshake(byCode.nodeToken, async ws => {
     const closed = new Promise<void>(resolve => ws.addEventListener("close", () => resolve(), { once: true }));
