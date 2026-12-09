@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
 import android.os.UserManager
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
@@ -57,17 +58,27 @@ internal class Controller(private val app: Context) : NodeController {
     private val keepAlive = KeepAlive(app)
     private val tools = HitTools(app, keepAlive::wakeHit)
     private val pairingLock = Mutex()
+    private val keepAliveLock = Mutex()
+    private val pluginRefreshLock = Mutex()
     @Volatile private var pairing = storage.pairing()
     @Volatile private var enabled = storage.hitEnabled
     private val mutable = MutableStateFlow(NodeState(pairing != null, pairing?.server, pairing?.name,
-        plugins = listOf(plugin())))
+        plugins = listOf(plugin()), nodeId = pairing?.brainId))
     override val state: StateFlow<NodeState> = mutable.asStateFlow()
     private var lifecycle: Job? = null
     private val network = app.getSystemService(ConnectivityManager::class.java)
     private var currentNetwork: Network? = null
     private var observingNetwork = false
-    private val socket = NodeSocket(scope, storage, { HitInventory.report(enabled, plugin().detail) }, ::connection) { call, pair ->
-        tools.execute(call, pair) { enabled }.also { refreshPlugin() }
+    private var stopVivoObservation: (() -> Unit)? = null
+    private var keepAliveChecks: List<KeepAliveCheck>? = null
+    private val socket: NodeSocket = NodeSocket(scope, storage, { HitInventory.report(enabled, plugin().detail) },
+        ::connection, ::settings, ::applySettings, ::learnBrainId) { call, pair ->
+        try {
+            tools.execute(call, pair) { enabled }
+        } finally {
+            // A cancelled HIT read can have already written part of a sync to disk.
+            if (lifecycle != null) scope.launch { refreshPlugin() }
+        }
     }
 
     private val networkMonitor = object : ConnectivityManager.NetworkCallback() {
@@ -93,6 +104,7 @@ internal class Controller(private val app: Context) : NodeController {
         if (lifecycle != null) return
         currentNetwork = network.activeNetwork
         observingNetwork = runCatching { network.registerDefaultNetworkCallback(networkMonitor) }.isSuccess
+        stopVivoObservation = storage.observeVivoConfirmations { socket.settingsChanged() }
         lifecycle = scope.launch {
             launch {
                 HitConnection.state.collect {
@@ -117,7 +129,8 @@ internal class Controller(private val app: Context) : NodeController {
         val pair = pairing
         if (pair != null) {
             val lastHeartbeat = storage.wasOnlineAt()
-            if (lastHeartbeat > 0) storage.updateOutages(false, "节点进程重启", lastHeartbeat)
+            if (lastHeartbeat > 0) storage.updateOutages(false, SettingsText().text("节点进程重启", "節點進程重啟"), lastHeartbeat)
+            lifecycle?.let { scope.launch(it) { runKeepAliveChecks() } }
             socket.configure(pair)
         }
     }
@@ -127,36 +140,45 @@ internal class Controller(private val app: Context) : NodeController {
         lifecycle = null
         if (observingNetwork) runCatching { network.unregisterNetworkCallback(networkMonitor) }
         observingNetwork = false
+        stopVivoObservation?.invoke()
+        stopVivoObservation = null
         socket.configure(null)
-        connection(Connection.Offline, "节点服务停止")
+        connection(Connection.Offline, SettingsText().text("节点服务停止", "節點服務停止"))
     }
 
+    // Sub-second blips (a rename reconnect, a network handover) are not outages worth listing.
     private fun connection(connection: Connection, reason: String?) {
         val outage = if (pairing != null) storage.updateOutages(connection == Connection.Online, reason)
             else emptyList<Outage>() to null
         mutable.value = mutable.value.copy(connection = connection, lastError = reason ?: if (connection == Connection.Connecting)
-            mutable.value.lastError else null, outages = outage.first, onlineRatio24h = outage.second)
+            mutable.value.lastError else null, outages = outage.first.filter { it.to == null || it.to - it.from >= 1_000 }, onlineRatio24h = outage.second)
+        socket.settingsChanged()
     }
 
     private fun plugin(stats: MirrorStats? = null): PluginState {
         val link = HitConnection.state.value
+        val s = SettingsText()
         val summary = if (link.version != null && link.version != HitWire.VERIFIED) {
-            "当前 App ${link.version}，已验证版本 ${HitWire.VERIFIED}。"
+            s.text("当前 App ${link.version}，已验证版本 ${HitWire.VERIFIED}。",
+                "當前 App ${link.version}，已驗證版本 ${HitWire.VERIFIED}。")
         } else ""
         val (status, detail) = when {
-            !enabled -> "off" to "哈工大插件已关闭。"
-            link.kind == "hook_error" -> "error" to (summary + (link.detail ?: "hook 自检失败。"))
-            link.bridge == null -> "needs_setup" to "等待哈工大桥接。请确认 Vector 已启用，作用域勾选哈工大 App，并重启它。"
-            link.kind == "not_logged_in" -> "needs_setup" to (summary + "请登录哈工大 App。")
-            link.kind == "im_ready" -> "ok" to (summary + "IM 已就绪。")
-            else -> "ok" to (summary + "桥接已注册，等待 IM 就绪。")
+            !enabled -> "off" to s.text("哈工大插件已关闭。", "哈工大插件已關閉。")
+            link.kind == "hook_error" -> "error" to (summary + (link.detail ?: s.text("hook 自检失败。", "hook 自檢失敗。")))
+            link.bridge == null -> "needs_setup" to s.text(
+                "等待哈工大桥接。请确认 Vector 已启用，作用域勾选哈工大 App，并重启它。",
+                "等待哈工大橋接。請確認 Vector 已啟用，作用域勾選哈工大 App，並重啟它。")
+            link.kind == "not_logged_in" -> "needs_setup" to (summary + s.text("请登录哈工大 App。", "請登入哈工大 App。"))
+            link.kind == "im_ready" -> "ok" to (summary + s.text("IM 已就绪。", "IM 已就緒。"))
+            else -> "ok" to (summary + s.text("桥接已注册，等待 IM 就绪。", "橋接已註冊，等待 IM 就緒。"))
         }
         return PluginState(HitInventory.ID, "哈工大", enabled, status, detail, stats)
     }
 
-    private suspend fun refreshPlugin() {
-        val stats = runCatching { tools.stats() }.getOrNull()
+    private suspend fun refreshPlugin(): Unit = pluginRefreshLock.withLock {
+        val stats = try { tools.stats() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         mutable.value = mutable.value.copy(plugins = listOf(plugin(stats)))
+        socket.settingsChanged()
     }
 
     override suspend fun pair(server: String, code: String, name: String): String? = pairingLock.withLock {
@@ -171,11 +193,20 @@ internal class Controller(private val app: Context) : NodeController {
             withContext(Dispatchers.IO) { storage.save(paired) }
             socket.configure(null)
             pairing = paired
-            mutable.value = mutable.value.copy(paired = true, server = paired.server, name = paired.name,
+            mutable.value = mutable.value.copy(paired = true, server = paired.server, name = paired.name, nodeId = paired.brainId,
                 connection = Connection.Offline, lastError = null, outages = emptyList(), onlineRatio24h = null)
-            if (lifecycle == null) Node.start(app) else socket.configure(paired)
+            val running = lifecycle
+            if (running == null) Node.start(app) else {
+                scope.launch(running) { runKeepAliveChecks() }
+                socket.configure(paired)
+            }
         }
         null
+    }
+
+    override fun reconnect() {
+        val pair = pairing ?: return
+        scope.launch(Dispatchers.Main.immediate) { socket.configure(pair) }
     }
 
     override suspend fun unpair() {
@@ -184,7 +215,7 @@ internal class Controller(private val app: Context) : NodeController {
                 withContext(Dispatchers.IO) { storage.save(null) }
                 socket.configure(null)
                 pairing = null
-                mutable.value = mutable.value.copy(paired = false, server = null, name = null,
+                mutable.value = mutable.value.copy(paired = false, server = null, name = null, nodeId = null,
                     connection = Connection.Offline, lastError = null, outages = emptyList(), onlineRatio24h = null)
             }
         }
@@ -192,7 +223,80 @@ internal class Controller(private val app: Context) : NodeController {
 
     override fun webSession(): String? = pairing?.cookie
 
-    override suspend fun runKeepAliveChecks(): List<KeepAliveCheck> = keepAlive.checks()
+    override fun webNodeSettingsUrl(): String? = pairing?.let { pair ->
+        pair.brainId?.let { "${pair.server}/?settings=nodes&node=${Uri.encode(it)}" }
+    }
+
+    override suspend fun runKeepAliveChecks(): List<KeepAliveCheck> = withContext(Dispatchers.Main.immediate) {
+        keepAliveLock.withLock { recheckKeepAlive() }
+    }
+
+    private suspend fun recheckKeepAlive(forceReport: Boolean = false) = keepAlive.checks().also {
+        keepAliveChecks = it
+        socket.settingsChanged(force = forceReport)
+    }
+
+    override suspend fun runLocalSetting(sourceOrigin: String, nodeId: String, item: String, action: String): String? =
+        withContext(Dispatchers.Main.immediate) {
+            keepAliveLock.withLock {
+                val s = SettingsText()
+                val pair = pairing
+                if (pair == null || pair.brainId != nodeId || !isNodeWebSource(pair.server, sourceOrigin, true)) {
+                    return@withLock s.text("页面与已配对节点不匹配", "頁面與已配對節點不匹配")
+                }
+                if (settings().item(item)?.actions?.any { it.local && it.id == action } != true) {
+                    return@withLock s.text("此动作当前不可用", "此動作目前不可用")
+                }
+                try {
+                    when (action) {
+                        FIX -> if (keepAlive.fixAppLimits(item.substringBefore('.'), keepAliveChecks.orEmpty())) null
+                            else s.text("修复失败，请检查 root 权限", "修復失敗，請檢查 root 權限")
+                        OPEN_SETTINGS -> if (keepAlive.openSettings(item)) null
+                            else s.text("无法打开系统设置", "無法打開系統設置")
+                        else -> s.text("此动作当前不可用", "此動作目前不可用")
+                    }
+                } finally {
+                    withContext(NonCancellable) { recheckKeepAlive(forceReport = true) }
+                }
+            }
+        }
+
+    private fun settings() = SettingsText().describe(mutable.value, keepAliveChecks, storage.confirmedVivo)
+
+    private suspend fun applySettings(request: HubFrame.SettingsApply, session: Pairing): SettingsApplyResult =
+        pairingLock.withLock {
+            val current = pairing
+            val s = SettingsText()
+            if (current == null || current.token != session.token) {
+                return@withLock SettingsApplyResult(s.text("节点配对已更改", "節點配對已更改"))
+            }
+            applyNodeSetting(request, settings(), s,
+                setToggle = { item, on ->
+                    if (item == HIT_ENABLED) setPluginEnabled(HitInventory.ID, on) else storage.setVivoConfirmed(item, on)
+                },
+                rename = { name ->
+                    if (name == current.name) null else current.withMetadata(name = name).also {
+                        storage.saveMetadata(it)
+                        pairing = it
+                        mutable.value = mutable.value.copy(name = name)
+                    }
+                },
+                clearMirror = ::clearHitMirror,
+            )
+        }
+
+    private fun learnBrainId(session: Pairing, id: String) {
+        scope.launch {
+            pairingLock.withLock {
+                val current = pairing ?: return@withLock
+                if (current.token != session.token || current.brainId != null) return@withLock
+                val updated = current.withMetadata(brainId = id)
+                if (runCatching { storage.saveMetadata(updated) }.isFailure) return@withLock
+                pairing = updated
+                mutable.value = mutable.value.copy(nodeId = id)
+            }
+        }
+    }
 
     override suspend fun fixKeepAlive(id: String): String? = keepAlive.fix(id)
 

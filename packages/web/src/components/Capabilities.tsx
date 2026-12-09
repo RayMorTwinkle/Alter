@@ -418,7 +418,9 @@ type Tab = "plugins" | "channels" | "sources" | "tools" | "skills";
 
 // Capabilities: the plugins Alter has, then each kind of capability they register — where you talk to it,
 // what flows in, the tools it can use — and the skills that tell it how.
-export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers, openPlugin }: { extPlugins?: ExtPluginView[]; nodes?: Node[]; onOpenComputers?: () => void; openPlugin?: string }) {
+export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers, onOpenNodeSettings, openPlugin }: {
+  extPlugins?: ExtPluginView[]; nodes?: Node[]; onOpenComputers?: () => void; onOpenNodeSettings?: (nodeId: string) => void; openPlugin?: string;
+}) {
   const all = useT();
   const s = all.shell;
   const c = all.console;
@@ -500,7 +502,8 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
                       <span className="list-title"><b>{item.name}</b>{item.placement.type === "node" && <small>{s.onComputer(item.placement.nodeName)}</small>}</span>
                       <span className="list-meta">{[status, s.counts.tools(item.registers.mainTools), !offline && item.detail].filter(Boolean).join(" · ")}</span>
                     </span>
-                    {onOpenComputers && <span className="list-trail"><button className="text-btn" onClick={onOpenComputers}>{s.manage}</button></span>}
+                    {(onOpenNodeSettings || onOpenComputers) && <span className="list-trail"><button className="text-btn"
+                      onClick={() => item.placement.type === "node" && onOpenNodeSettings ? onOpenNodeSettings(item.placement.nodeId) : onOpenComputers?.()}>{s.manage}</button></span>}
                   </li>
                 );
               })}</ul>

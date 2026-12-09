@@ -3,7 +3,7 @@ import { NodeBrowser } from "./node-browser.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { defineDocFamily } from "@earendil-works/pi-durable";
-import type { NodeAdapterReport, NodeAdapterToolReport, NodeAttachment } from "@alter/node-protocol";
+import type { NodeAdapterReport, NodeAdapterToolReport, NodeAttachment, NodeSettings, SettingsChange, SettingsResult } from "@alter/node-protocol";
 import { harnessState, isPlaywrightBackend, isTranscriptItem, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, browserSelection, browserToolName, type BrowserDetection, type BrowserRequest, type BrowserOperation, type BrowserState, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { harnessOrder, harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
@@ -58,6 +58,10 @@ export class NodeHub {
   private pendingReads = new Map<string, { peer: NodePeer; harness: HarnessId; chunks: string[]; size: number;
     resolve: (result: SessionsReadResult) => void; reject: (error: Error) => void }>();
   private pendingRoots = new Map<string, { peer: NodePeer; resolve: () => void; reject: (error: Error) => void }>();
+  private settingsReports = new Map<string, { settings: NodeSettings; settingsAt: number }>();
+  private settingsListeners = new Set<() => void>();
+  private settingsSeq = 0;
+  private pendingSettings = new Map<number, { peer: NodePeer; resolve: (result: SettingsResult) => void; reject: (error: Error) => void }>();
   private sentStops = new WeakMap<NodePeer, Set<string>>();
   private tail = Promise.resolve();
   private main: () => Conversation;
@@ -132,6 +136,7 @@ export class NodeHub {
         return { ...h, state, available: state === "ready", ...(h.models && { models: [...h.models] }) };
       });
       return { ...node, online, roots: [...node.roots], harnesses,
+        ...this.settingsReports.get(node.id),
         ...(capabilities?.length && { capabilities: [...capabilities] }),
         ...(online && this.browserStates.has(node.id) && { browser: this.browserStates.get(node.id)! }),
         ...(online && adapters.length ? { adapters } : {}),
@@ -429,12 +434,52 @@ export class NodeHub {
     }
   }
 
-  private disconnectSessionRequests(peer: NodePeer) {
+  subscribeSettings(listener: () => void) {
+    this.settingsListeners.add(listener);
+    return () => { this.settingsListeners.delete(listener); };
+  }
+
+  async applySettings(id: string, change: SettingsChange) {
+    const exists = await this.main().commit(async tx => (await tx.doc(Nodes, this.main().id)).records.some(node => node.id === id), context);
+    if (!exists) throw new NodeRpcError(404, "找不到这台节点");
+    const peer = this.peers.get(id);
+    if (!peer?.open()) throw new NodeRpcError(409, "节点离线");
+    const report = this.settingsReports.get(id);
+    if (!report) throw new NodeRpcError(409, "节点尚未上报设置");
+    const item = report.settings.groups.flatMap(group => group.items).find(item => item.id === change.item);
+    if (!item) throw new NodeRpcError(400, "找不到此设置项");
+    if (change.action !== undefined) {
+      const action = item.actions?.find(action => action.id === change.action);
+      if (!action) throw new NodeRpcError(400, "找不到此设置动作");
+      if (action.local) throw new NodeRpcError(400, "此动作只能在节点本机执行");
+    } else if (item.control?.type !== (typeof change.value === "boolean" ? "toggle" : "text")) {
+      throw new NodeRpcError(400, "设置值与控件类型不匹配");
+    }
+
+    const seq = ++this.settingsSeq;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const result = await new Promise<SettingsResult>((resolve, reject) => {
+        timer = setTimeout(() => reject(new NodeRpcError(504, "等待节点设置结果超时")), 10_000);
+        this.pendingSettings.set(seq, { peer, resolve, reject });
+        peer.send({ ...change, type: "settings.apply", seq });
+      });
+      if (!result.ok) throw new NodeRpcError(422, result.error ?? "节点未能应用设置");
+    } finally {
+      clearTimeout(timer);
+      this.pendingSettings.delete(seq);
+    }
+  }
+
+  private disconnectRequests(peer: NodePeer) {
     for (const read of this.pendingReads.values()) {
       if (read.peer === peer) read.reject(new NodeRpcError(503, "电脑已断线"));
     }
     for (const pending of this.pendingRoots.values()) {
       if (pending.peer === peer) pending.reject(new NodeRpcError(409, "电脑已断线，无法确认允许的文件夹"));
+    }
+    for (const pending of this.pendingSettings.values()) {
+      if (pending.peer === peer) pending.reject(new NodeRpcError(409, "节点连接已断开，无法确认设置结果"));
     }
   }
   async prompt(tx: Tx) {
@@ -478,6 +523,7 @@ export class NodeHub {
         }
         return true;
       }, context);
+      this.settingsReports.delete(id);
       const peer = this.peers.get(id);
       if (peer) { peer.close(); await this.detach(id, peer, true); }
       else if (removed) {
@@ -490,7 +536,7 @@ export class NodeHub {
   private async detach(id: string, peer: NodePeer, revoked = false) {
     this.adapters.disconnect(peer);
     this.browser.disconnect(peer);
-    this.disconnectSessionRequests(peer);
+    this.disconnectRequests(peer);
     this.advertised.delete(id);
     this.browserStates.delete(id);
     this.browserRetry.delete(id);
@@ -525,6 +571,7 @@ export class NodeHub {
       const { label, cloud, replies } = await main.commit(async tx => {
         const node = (await tx.doc(Nodes, main.id)).records.find(n => n.id === id);
         if (!node || (node.deviceId && node.deviceId !== hello.nodeId)) throw new PairingError("Invalid pairing");
+        if (node.deviceId && node.name !== hello.name) node.name = hello.name;
         Object.assign(node, { deviceId: hello.nodeId, platform: hello.platform, harnesses: hello.harnesses, roots: hello.roots, lastSeen: this.now() });
         node.nativeAdapters = nativeAdapters(hello.adapters);
         node.adapterIds = hello.adapters?.map(adapter => adapter.id) ?? [];
@@ -565,12 +612,12 @@ export class NodeHub {
         return { label: node.name, cloud: node.cloud,
           replies: [{ type: "welcome", ...(hello.adapters && { adapterRpc: true }), ...(!node.cloud && hello.browser && {
             browserRpc: true, ...(hello.browserProfile && { browserProfile: true }),
-          }), userId: this.userId, protocol: protocolVersion, ackSeq,
+          }), userId: this.userId, nodeId: node.id, protocol: protocolVersion, ackSeq,
           ...(hello.sources && { sourceAckSeq: node.sourceAckSeq ?? 0 }) }, ...answers] satisfies HubMessage[] };
       }, context);
       if (!peer.open()) return;
       const previous = this.peers.get(id);
-      if (previous) { this.adapters.disconnect(previous); this.browser.disconnect(previous); this.disconnectSessionRequests(previous); previous.close(); }
+      if (previous) { this.adapters.disconnect(previous); this.browser.disconnect(previous); this.disconnectRequests(previous); previous.close(); }
       this.peers.set(id, peer);
       this.advertised.set(id, [...new Set(hello.capabilities)].filter(cap => !cloud || cap !== "browser"));
       this.browserStates.delete(id);
@@ -635,6 +682,16 @@ export class NodeHub {
   receive(id: string, peer: NodePeer, msg: Exclude<NodeMessage, Hello>) {
     return this.serial(async () => {
       if (this.peers.get(id) !== peer) throw new Error("Stale connection");
+      if (msg.type === "settings.state") {
+        this.settingsReports.set(id, { settings: msg.settings, settingsAt: this.now() });
+        for (const listener of this.settingsListeners) listener();
+        return;
+      }
+      if (msg.type === "settings.result") {
+        const pending = this.pendingSettings.get(msg.seq);
+        if (pending?.peer === peer) pending.resolve(msg);
+        return;
+      }
       const main = this.main();
       if (msg.type === "adapters.state") {
         await main.commit(async tx => {

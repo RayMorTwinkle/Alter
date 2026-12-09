@@ -1,4 +1,4 @@
-import { CaretLeft, FolderSimple, Plus, TerminalWindow, X } from "@phosphor-icons/react";
+import { CaretLeft, FolderSimple, GearSix, Plus, TerminalWindow, X } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { gatewayApi } from "../api.ts";
 import { desktop, desktopError, type DesktopBrainStatus, type DesktopNodeStatus, type DesktopOptions, type HarnessInfo, type UpdateState } from "../desktop.ts";
@@ -235,13 +235,46 @@ function LocalBrain({ setup }: { setup?: BrainSetup }) {
   );
 }
 
+// This Mac's folders and background behaviour, shown in Settings → Nodes; only the Mac app can change them.
+export function LocalNodeSettings() {
+  const t = useT().local;
+  const { status, setStatus, error, setError, refresh } = useNodeStatus();
+  const [busy, setBusy] = useState(false);
+  async function setOption(key: keyof DesktopOptions, value: boolean) {
+    setBusy(true);
+    setError("");
+    try { await bridge().node.setOptions({ [key]: value }); await refresh(); }
+    catch (err) { setError(desktopError(err)); }
+    finally { setBusy(false); }
+  }
+  if (!status) return null;
+  return <>
+    {error && <p className="form-error">{error}</p>}
+    {status.paired && (
+      <Section title={t.roots} count={status.roots.length} hint={t.foldersHint}>
+        <Folders roots={status.roots} onChange={roots => setStatus({ ...status, roots })} />
+      </Section>
+    )}
+    <Section title={t.background}>
+      <ul className="list">
+        <SettingRow title={t.autostart} hint={t.autostartHelp}>
+          <Switch checked={status.options.autostart} disabled={busy} label={t.autostart} onChange={value => void setOption("autostart", value)} />
+        </SettingRow>
+        <SettingRow title={t.keepAlive} hint={t.keepAliveHelp}>
+          <Switch checked={status.options.keepAlive} disabled={busy} label={t.keepAlive} onChange={value => void setOption("keepAlive", value)} />
+        </SettingRow>
+      </ul>
+    </Section>
+  </>;
+}
+
 // The Mac app's "This Mac" page: what Alter can do on this computer, then the controls behind it.
-export function LocalPage({ onBack, children, brainSetup, onLogout, harnesses }: {
-  onBack?: () => void; children?: ReactNode; brainSetup?: BrainSetup; onLogout?: () => void; harnesses?: NodeHarness[];
+export function LocalPage({ onBack, children, brainSetup, onLogout, harnesses, onOpenSettings }: {
+  onBack?: () => void; children?: ReactNode; brainSetup?: BrainSetup; onLogout?: () => void; harnesses?: NodeHarness[]; onOpenSettings?: () => void;
 }) {
   const all = useT();
   const t = all.local;
-  const { status, setStatus, error, setError, refresh } = useNodeStatus();
+  const { status, error, setError, refresh } = useNodeStatus();
   const [busy, setBusy] = useState(false);
   const node = bridge().node;
 
@@ -252,7 +285,6 @@ export function LocalPage({ onBack, children, brainSetup, onLogout, harnesses }:
     catch (err) { setError(desktopError(err)); }
     finally { setBusy(false); }
   }
-  const setOption = (key: keyof DesktopOptions, value: boolean) => act(() => node.setOptions({ [key]: value }));
   const state = nodeState(status);
   const line = {
     online: status ? t.connectedTo(new URL(status.server).host) : "",
@@ -272,6 +304,7 @@ export function LocalPage({ onBack, children, brainSetup, onLogout, harnesses }:
               ? <button className="btn quiet head-action" disabled={busy} onClick={() => void act(() => node.stop())}>{t.stop}</button>
               : <button className="btn primary head-action" disabled={busy} onClick={() => void act(() => node.start())}>{t.start}</button>
           )}
+          {onOpenSettings && <button className="btn quiet head-action" onClick={onOpenSettings}><GearSix />{all.nodeSettings.open}</button>}
         </h1>
         <p className="page-lead">{state === "rejected" ? t.rejected : line}</p>
       </header>
@@ -279,24 +312,7 @@ export function LocalPage({ onBack, children, brainSetup, onLogout, harnesses }:
       <div className="page-body">
         {brainSetup && <LocalBrain setup={brainSetup} />}
         <Section title={t.harnesses} hint={t.harnessesHint}><Agents states={harnesses} /></Section>
-        {status?.paired && (
-          <Section title={t.roots} count={status.roots.length} hint={t.foldersHint}>
-            <Folders roots={status.roots} onChange={roots => setStatus({ ...status, roots })} />
-          </Section>
-        )}
         {!brainSetup && bridge().brain && <LocalBrain />}
-        {status && (
-          <Section title={t.background}>
-            <ul className="list">
-              <SettingRow title={t.autostart} hint={t.autostartHelp}>
-                <Switch checked={status.options.autostart} disabled={busy} label={t.autostart} onChange={value => void setOption("autostart", value)} />
-              </SettingRow>
-              <SettingRow title={t.keepAlive} hint={t.keepAliveHelp}>
-                <Switch checked={status.options.keepAlive} disabled={busy} label={t.keepAlive} onChange={value => void setOption("keepAlive", value)} />
-              </SettingRow>
-            </ul>
-          </Section>
-        )}
         {children}
         <Updates />
         {onLogout && <div className="form-actions start"><button className="btn" disabled={brainSetup?.busy} onClick={onLogout}>{all.gw.logout}</button></div>}

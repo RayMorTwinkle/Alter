@@ -5,7 +5,7 @@ import { runEgo, screenshotView, type EgoRunner } from "@alter/plugin-browser/eg
 import { serveAdapterCli } from "./adapter-cli.ts";
 import path from "node:path";
 import WebSocket from "ws";
-import { browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, type BrowserCall, type BrowserState, type HubMessage, type NodeMessage } from "@alter/node-protocol";
+import { browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, validNodeId, type BrowserCall, type BrowserState, type HubMessage, type NodeMessage } from "@alter/node-protocol";
 import { loadBrain } from "./brain.ts";
 import { addRoot, atomicWrite, loadRunConfig, lock, Unpaired, type Platform } from "./config.ts";
 import { detectHarnesses, type Detected } from "./spawn.ts";
@@ -133,8 +133,9 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
       if (m.type === "ping") { send({ type: "pong", at: m.at }); return; }
       if (m.type === "welcome" && !online) {
         if (m.protocol !== protocolVersion || m.userId !== parseNodeToken(config.token)?.userId ||
+          (m.nodeId !== undefined && !validNodeId(m.nodeId)) ||
           !m.ackSeq || typeof m.ackSeq !== "object" || Array.isArray(m.ackSeq)) {
-          void stop(new Error("welcome 的协议、用户或确认序号无效")).catch(() => {}); return;
+          void stop(new Error("welcome 的协议、用户、节点 ID 或确认序号无效")).catch(() => {}); return;
         }
         online = true; delay = initial; status("在线"); tasks.replay(m.ackSeq);
         reportAdapters = secureManagement && m.adapterRpc === true; report();

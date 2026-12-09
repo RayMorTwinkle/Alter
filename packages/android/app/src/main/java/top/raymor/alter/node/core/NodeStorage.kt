@@ -18,8 +18,20 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
-internal class Pairing(val id: String, val server: String, val name: String, val token: String, val cookie: String) {
+internal class Pairing(
+    val id: String,
+    val server: String,
+    val name: String,
+    val token: String,
+    val cookie: String,
+    val brainId: String? = null,
+) {
     val userId get() = token.substringBefore('.')
+
+    fun withMetadata(name: String = this.name, brainId: String? = this.brainId) =
+        Pairing(id, server, name, token, cookie, brainId)
+
+    fun toJson() = json("server" to server, "name" to name, "token" to token, "cookie" to cookie, "brainId" to brainId)
 }
 
 internal val nodeHttp = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
@@ -55,6 +67,8 @@ internal fun origin(input: String): String {
 
 internal class NodeStorage(context: Context) {
     private val prefs = context.getSharedPreferences("node", Context.MODE_PRIVATE)
+    // Reuse the confirmations saved by the native settings page.
+    private val uiPrefs = context.getSharedPreferences("ui", Context.MODE_PRIVATE)
     private val identity = prefs.getString("id", null) ?: UUID.randomUUID().toString().also {
         check(prefs.edit().putString("id", it).commit())
     }
@@ -65,7 +79,8 @@ internal class NodeStorage(context: Context) {
 
     fun pairing(): Pairing? = prefs.getString("pairing", null)?.let {
         val data = JSONObject(it)
-        Pairing(identity, data.getString("server"), data.getString("name"), data.getString("token"), data.getString("cookie"))
+        Pairing(identity, data.getString("server"), data.getString("name"), data.getString("token"),
+            data.getString("cookie"), data.string("brainId"))
     }
 
     suspend fun exchange(server: String, code: String, name: String): Pairing {
@@ -91,16 +106,34 @@ internal class NodeStorage(context: Context) {
             } ?: error("网关未返回网页会话 Cookie")
             val responseOrigin = origin(result.getString("server"))
             require(!base.startsWith("https://") || responseOrigin.startsWith("https://")) { "网关返回了降级的协议" }
-            Pairing(identity, responseOrigin, device, token, cookie)
+            Pairing(identity, responseOrigin, device, token, cookie, result.string("nodeId"))
         }
     }
 
     fun save(pairing: Pairing?) {
         val edit = prefs.edit().remove("source_outbox").remove("outages").remove("tracked_at").remove("heartbeat_at")
         if (pairing == null) edit.remove("pairing")
-        else edit.putString("pairing", json("server" to pairing.server, "name" to pairing.name,
-            "token" to pairing.token, "cookie" to pairing.cookie).toString())
+        else edit.putString("pairing", pairing.toJson().toString())
         check(edit.commit())
+    }
+
+    fun saveMetadata(pairing: Pairing) {
+        check(prefs.edit().putString("pairing", pairing.toJson().toString()).commit())
+    }
+
+    val confirmedVivo: Set<String> get() = uiPrefs.getStringSet(VIVO_CONFIRMED, emptySet()).orEmpty()
+
+    fun setVivoConfirmed(id: String, confirmed: Boolean) {
+        val next = if (confirmed) confirmedVivo + id else confirmedVivo - id
+        check(uiPrefs.edit().putStringSet(VIVO_CONFIRMED, next).commit())
+    }
+
+    fun observeVivoConfirmations(onChange: () -> Unit): () -> Unit {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == VIVO_CONFIRMED) onChange()
+        }
+        uiPrefs.registerOnSharedPreferenceChangeListener(listener)
+        return { uiPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
     var hitEnabled: Boolean
@@ -131,4 +164,8 @@ internal class NodeStorage(context: Context) {
 
     fun wasOnlineAt(): Long = prefs.getLong("heartbeat_at", 0)
     fun heartbeat(at: Long) { prefs.edit().putLong("heartbeat_at", at).apply() }
+
+    private companion object {
+        const val VIVO_CONFIRMED = "vivo_confirmed"
+    }
 }

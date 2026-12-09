@@ -1,8 +1,8 @@
 // Mirrors docs/architecture/web-api.md (v1.30).
 
-import type { Hello, HarnessId, NodeAdapterSummary, NodeAdapterToolSummary, TaskEnd } from "../../node-protocol/src/index.ts";
+import type { Hello, HarnessId, NodeAdapterSummary, NodeAdapterToolSummary, NodeSettings, TaskEnd } from "../../node-protocol/src/index.ts";
 
-export type { HarnessId, NativeSession, NodeAdapterSummary, NodeAdapterToolSummary } from "../../node-protocol/src/index.ts";
+export type { HarnessId, NativeSession, NodeAdapterSummary, NodeAdapterToolSummary, NodeSettings, SettingGroup, SettingItem, SettingAction, SettingsChange } from "../../node-protocol/src/index.ts";
 import type { BrowserDetection as NodeBrowserDetection } from "../../node-protocol/src/browser.ts";
 // `recommended` arrives with newer Brains.
 export type BrowserDetection = NodeBrowserDetection & { recommended?: "existing" | "ego" };
@@ -12,6 +12,8 @@ export type NodeRunner = { node: string; harness: HarnessId; session?: string; r
 export type Node = Pick<Hello, "name" | "roots" | "harnesses" | "cloud" | "ghVersion" | "capabilities"> & {
   id: string; platform: Hello["platform"] | null; online: boolean; createdAt: number; lastSeen: number | null;
   adapters?: NodeAdapterSummary[];
+  settings?: NodeSettings;
+  settingsAt?: number;
 };
 export type CreatedNode = {
   id: string; token: string; installCommandPowerShell: string; installCommandUnix: string;

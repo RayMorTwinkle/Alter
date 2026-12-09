@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -23,6 +24,9 @@ internal class NodeSocket(
     private val database: NodeStorage,
     private val inventory: () -> JSONArray,
     private val status: (Connection, String?) -> Unit,
+    private val settings: () -> NodeSettings,
+    private val applySettings: suspend (HubFrame.SettingsApply, Pairing) -> SettingsApplyResult,
+    private val onNodeId: (Pairing, String) -> Unit,
     private val runTool: suspend (HubFrame.Call, Pairing) -> ToolOutput,
 ) {
     private val http = nodeHttp.newBuilder().callTimeout(0, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS).build()
@@ -38,6 +42,13 @@ internal class NodeSocket(
         var lastFrame = SystemClock.elapsedRealtime()
         var watchdog: Job? = null
         val calls = mutableMapOf<String, Job>()
+        var lastSettings: NodeSettings? = null
+        var settingsReport: Job? = null
+        var forceSettingsReport = false
+        var settingsWorker: Job? = null
+        var applyingSettings = false
+        var renaming = false
+        val settingsRequests = Channel<HubFrame.SettingsApply>(16)
     }
 
     fun configure(pairing: Pairing?) {
@@ -53,17 +64,40 @@ internal class NodeSocket(
         if (rejected) return
         clear()
         backoff.reset()
-        status(Connection.Offline, "网络切换")
+        status(Connection.Offline, text("网络切换", "網絡切換"))
         connect(pairing)
     }
 
     fun networkLost() {
         val active = session ?: return
-        disconnect(active, "网络连接已断开")
+        disconnect(active, text("网络连接已断开", "網絡連接已斷開"))
     }
 
     fun report() {
         session?.takeIf { it.online }?.let { send(it, json("type" to "adapters.state", "adapters" to inventory())) }
+    }
+
+    fun settingsChanged(force: Boolean = false) {
+        val active = session?.takeIf { it.online } ?: return
+        if (active.applyingSettings) return // Its result is followed by a fresh snapshot.
+        active.forceSettingsReport = active.forceSettingsReport || force
+        active.settingsReport?.cancel()
+        active.settingsReport = scope.launch {
+            delay(1_000)
+            active.settingsReport = null
+            val forceReport = active.forceSettingsReport
+            active.forceSettingsReport = false
+            reportSettings(active, force = forceReport)
+        }
+    }
+
+    private fun reportSettings(active: Session, force: Boolean = false) {
+        if (session !== active) return
+        val snapshot = settings()
+        if (force || snapshot != active.lastSettings) {
+            active.lastSettings = snapshot
+            send(active, NodeProtocol.settingsState(snapshot))
+        }
     }
 
     fun cancelTools() { session?.calls?.values?.toList()?.forEach { it.cancel() } }
@@ -75,7 +109,10 @@ internal class NodeSocket(
         session = null
         prior?.let {
             it.watchdog?.cancel()
-            it.calls.values.forEach(Job::cancel)
+            it.calls.values.toList().forEach(Job::cancel)
+            it.settingsReport?.cancel()
+            it.settingsWorker?.cancel()
+            it.settingsRequests.cancel()
             it.wire.cancel()
         }
     }
@@ -98,15 +135,17 @@ internal class NodeSocket(
                 scope.launch { if (session === active) receive(active, text) }
             }
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                scope.launch { disconnect(active, "网关发送了无效的二进制节点消息") }
+                scope.launch { disconnect(active, text("网关发送了无效的二进制节点消息", "網關發送了無效的二進制節點消息")) }
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                scope.launch { disconnect(active, "网关关闭节点连接（$code）") }
+                scope.launch { disconnect(active, text("网关关闭节点连接（$code）", "網關關閉節點連接（$code）")) }
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 scope.launch {
                     val code = response?.code
-                    disconnect(active, if (code == null) "无法连接网关" else "节点连接失败（HTTP $code）", code in listOf(401, 403))
+                    val reason = if (code == null) text("无法连接网关", "無法連接網關")
+                        else text("节点连接失败（HTTP $code）", "節點連接失敗（HTTP $code）")
+                    disconnect(active, reason, code in listOf(401, 403))
                 }
             }
         })
@@ -114,7 +153,7 @@ internal class NodeSocket(
             while (session === active) {
                 val remaining = 60_000 - (SystemClock.elapsedRealtime() - active.lastFrame)
                 if (remaining <= 0) {
-                    disconnect(active, "60 秒未收到网关消息")
+                    disconnect(active, text("60 秒未收到网关消息", "60 秒未收到網關消息"))
                     return@launch
                 }
                 delay(remaining)
@@ -124,41 +163,58 @@ internal class NodeSocket(
 
     private fun disconnect(active: Session, reason: String, permanent: Boolean = false) {
         if (session !== active) return
+        if (active.renaming) {
+            finishRename(active)
+            return
+        }
         clear()
         status(Connection.Offline, reason)
         rejected = permanent
+        val pairing = credentials ?: return
         if (!permanent) retry = scope.launch {
             delay(backoff.take())
-            if (credentials === active.pairing) connect(active.pairing)
+            if (credentials === pairing) connect(pairing)
         }
     }
 
     private fun send(active: Session, message: org.json.JSONObject) {
-        if (session === active && !active.wire.send(message.toString())) disconnect(active, "无法发送节点消息")
+        if (session === active && !active.renaming && !active.wire.send(message.toString())) {
+            disconnect(active, text("无法发送节点消息", "無法發送節點消息"))
+        }
     }
 
     private fun receive(active: Session, raw: String) {
+        if (active.renaming) return
         val frame = try { NodeProtocol.decode(raw) } catch (_: Exception) {
-            disconnect(active, "网关发送了无效的节点协议消息")
+            disconnect(active, text("网关发送了无效的节点协议消息", "網關發送了無效的節點協議消息"))
             return
         }
         active.lastFrame = SystemClock.elapsedRealtime()
         if (active.online) database.heartbeat(System.currentTimeMillis())
         when (frame) {
-            HubFrame.Rejected -> disconnect(active, "网关拒绝配对，请重新配对", true)
+            HubFrame.Rejected -> disconnect(active, text("网关拒绝配对，请重新配对", "網關拒絕配對，請重新配對"), true)
             is HubFrame.Ping -> send(active, NodeProtocol.pong(frame.at))
             is HubFrame.Welcome -> {
                 if (active.online) return
                 if (frame.userId != active.pairing.userId) {
-                    disconnect(active, "网关返回的用户与节点凭证不符", true)
+                    disconnect(active, text("网关返回的用户与节点凭证不符", "網關返回的用戶與節點憑證不符"), true)
                     return
                 }
                 active.online = true
                 backoff.reset()
                 database.heartbeat(System.currentTimeMillis())
                 status(Connection.Online, null)
+                frame.nodeId?.let { onNodeId(active.pairing, it) }
                 // A fresh state report also covers changes while the handshake was in flight.
                 report()
+                reportSettings(active, force = true)
+                if (session !== active) return
+                active.settingsWorker = scope.launch {
+                    for (request in active.settingsRequests) {
+                        handleSettings(active, request)
+                        if (active.renaming) break
+                    }
+                }
                 database.outbox.acknowledge(frame.sourceAck)
                 database.outbox.replay(frame.sourceAck).forEach { send(active, it) }
             }
@@ -167,12 +223,50 @@ internal class NodeSocket(
                 is HubFrame.Cancel -> active.calls[frame.id]?.cancel()
                 is HubFrame.SourceAck -> database.outbox.acknowledge(frame.seq)
                 is HubFrame.SourceGap -> database.outbox.replay((frame.expected - 1).coerceAtLeast(0)).forEach { send(active, it) }
+                is HubFrame.SettingsApply -> if (!active.settingsRequests.trySend(frame).isSuccess) {
+                    send(active, NodeProtocol.settingsResult(frame.seq, text("节点忙，请重试", "節點忙，請重試")))
+                    reportSettings(active, force = true)
+                }
                 is HubFrame.Manage -> send(active, json("type" to "adapters.manage.result", "requestId" to frame.id,
                     "ok" to false, "status" to 409, "error" to "Manage the native HIT plugin in the Android node app"))
                 else -> Unit
             }
         }
     }
+
+    private suspend fun handleSettings(active: Session, request: HubFrame.SettingsApply) {
+        active.settingsReport?.cancel()
+        active.settingsReport = null
+        active.forceSettingsReport = false
+        active.applyingSettings = true
+        val result = try { applySettings(request, active.pairing) } finally { active.applyingSettings = false }
+        if (session !== active) return
+        val reconnect = result.reconnect
+        if (reconnect != null) credentials = reconnect
+        send(active, NodeProtocol.settingsResult(request.seq, result.error))
+        reportSettings(active, force = true)
+        if (reconnect != null && session === active) {
+            // Wait for the peer's close so the result and state reach it before the new hello.
+            active.renaming = true
+            active.online = false
+            if (active.wire.close(1000, null)) {
+                retry = scope.launch {
+                    delay(2_000)
+                    finishRename(active)
+                }
+            } else finishRename(active)
+        }
+    }
+
+    private fun finishRename(active: Session) {
+        val pairing = credentials ?: return
+        if (session !== active) return
+        clear()
+        backoff.reset()
+        connect(pairing)
+    }
+
+    private fun text(hans: String, hant: String) = SettingsText().text(hans, hant)
 
     private fun startTool(active: Session, call: HubFrame.Call) {
         if (call.id in active.calls) return

@@ -7,6 +7,9 @@ export * from "./browser.ts";
 import type { CliEffectRules } from "./cli-effects.ts";
 export { cliEffectFor, validCliEffects, type CliEffectRules, type CliEffects } from "./cli-effects.ts";
 
+import type { SettingsApply, SettingsResult, SettingsState } from "./settings.ts";
+export * from "./settings.ts";
+
 export const protocolVersion = 1;
 export const sessionsReadCapability = "sessions.read";
 export const rootsAddCapability = "roots.add";
@@ -16,6 +19,7 @@ export const sessionTranscriptMaxBytes = 64 * 1024 * 1024;
 export const connectPath = "/api/node/connect";
 export const attachmentUploadPath = "/api/node/attachments";
 export const maxToolAttachments = 32;
+export const validNodeId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 256;
 export const validNodeAdapterId = (value: unknown): value is string => typeof value === "string" && /^[a-z0-9-]{1,48}$/.test(value);
 export const validNodeAttachmentId = (value: unknown): value is string =>
   typeof value === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value);
@@ -156,11 +160,13 @@ export type SessionsReadChunk = { type: "sessions.read.chunk"; requestId: string
 export type RootsAddResult = { type: "roots.add.result"; requestId: string } &
   ({ roots: string[]; error?: never } | { roots?: never; error: string });
 
-export type NodeMessage = { type: "browser.state"; browser: BrowserState } | { type: "adapters.state"; adapters: NodeAdapterReport[]; adapterCliEffects?: Hello["adapterCliEffects"] } | AdapterManagementResult | ToolResult | BrowserResult | Hello | SourceEvent | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk | RootsAddResult;
+export type NodeMessage = { type: "browser.state"; browser: BrowserState } | { type: "adapters.state"; adapters: NodeAdapterReport[]; adapterCliEffects?: Hello["adapterCliEffects"] } | AdapterManagementResult | ToolResult | BrowserResult | Hello | SourceEvent | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk | RootsAddResult | SettingsState | SettingsResult;
 
 // ---- hub → node ----------------------------------------------------------
 
 export type Welcome = { type: "welcome"; adapterRpc?: boolean; browserRpc?: boolean; browserProfile?: true; protocol: number; userId: string;
+  /** Brain pairing record ID, also used by /api/nodes. */
+  nodeId?: string;
   ackSeq: Record<string, number>; sourceAckSeq?: number };
 
 export type TaskStart = {
@@ -188,7 +194,7 @@ export type SessionsRead = { type: "sessions.read"; requestId: string; harness: 
 export type RootsAdd = { type: "roots.add"; requestId: string; cwd: string };
 
 export type ToolCall = { type: "tool.call"; callId: string; adapterId: string; toolName: string; args: unknown; expectedEffect?: Effect };
-export type HubMessage = ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | (AdapterManagement & { type: "adapters.manage"; requestId: string }) | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | SourceAck | SourceSequenceError | Ping | Rejected | SessionsList | SessionsRead | RootsAdd;
+export type HubMessage = ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | (AdapterManagement & { type: "adapters.manage"; requestId: string }) | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | SourceAck | SourceSequenceError | Ping | Rejected | SessionsList | SessionsRead | RootsAdd | SettingsApply;
 
 /** Node tokens are `<userId>.<secret>`; the gateway routes by userId, the instance verifies the secret. */
 export function parseNodeToken(token: string): { userId: string; secret: string } | undefined {

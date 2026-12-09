@@ -19,6 +19,11 @@ import top.raymor.alter.node.hit.HitWire
 import java.io.File
 import java.util.concurrent.TimeUnit
 
+private val limitKeys = setOf("doze", "RUN_ANY_IN_BACKGROUND", "RUN_IN_BACKGROUND", "bucket", "battery")
+
+internal fun keepAliveLimitChecks(app: String, checks: List<KeepAliveCheck>): List<KeepAliveCheck> =
+    checks.filter { it.id.substringBefore('.') == app && it.id.substringAfter('.') in limitKeys }
+
 internal class KeepAlive(private val context: Context) {
     private val user = android.os.Process.myUserHandle().hashCode()
     private val packages = linkedMapOf("node" to context.packageName, "hit" to HitWire.HIT)
@@ -129,6 +134,14 @@ internal class KeepAlive(private val context: Context) {
         else -> false
     }
 
+    suspend fun fixAppLimits(app: String, checks: List<KeepAliveCheck>): Boolean = withContext(Dispatchers.IO) {
+        val pkg = packages.getValue(app)
+        if (!available() || !installed(pkg)) return@withContext false
+        keepAliveLimitChecks(app, checks).filterNot { it.ok }.map { it.id.substringAfter('.') }
+            .map { if (it == "battery") "doze" else it }.distinct()
+            .map { apply(pkg, it) }.all { it }
+    }
+
     private fun vivoPages(check: String): List<ComponentName> = if (check == "vivo_autostart") listOf(
         ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
         ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
@@ -140,17 +153,29 @@ internal class KeepAlive(private val context: Context) {
     fun settings(id: String): Intent? {
         if (id == "all") return Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val pkg = packages[id.substringBefore('.')] ?: return null
-        fun appDetails() = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", pkg, null))
         val intent = when (id.substringAfter('.')) {
+            "limits" -> appDetails(pkg)
             "notifications" -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg)
             "doze", "battery" -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
             "vivo_background", "vivo_autostart" -> {
                 vivoPages(id.substringAfter('.')).map { Intent().setComponent(it) }.firstOrNull { it.resolveActivity(context.packageManager) != null }
-                    ?: appDetails()
+                    ?: appDetails(pkg)
             }
             else -> return null
         }
         return intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    private fun appDetails(pkg: String) =
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", pkg, null))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    suspend fun openSettings(id: String): Boolean {
+        val vivo = id.substringAfter('.') in vivoSettingKeys
+        if (vivo && fix(id) == null) return true
+        val intent = settings(id) ?: return false
+        if (runCatching { context.startActivity(intent) }.isSuccess) return true
+        return vivo && runCatching { context.startActivity(appDetails(packages.getValue(id.substringBefore('.')))) }.isSuccess
     }
 
     suspend fun wakeHit(): String? = withContext(Dispatchers.IO) {

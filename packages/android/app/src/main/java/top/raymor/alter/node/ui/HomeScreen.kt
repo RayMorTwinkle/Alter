@@ -6,6 +6,8 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -28,39 +30,62 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import top.raymor.alter.node.core.Connection
 import top.raymor.alter.node.core.NodeController
+import top.raymor.alter.node.core.installNodeBridge
 
-/** Paired home: a slim native bar (connection + 節點) over the web app. */
+/**
+ * Paired home: a slim native bar over the web app. The pill opens the web 設置 → 節點 card for this device;
+ * the native diagnostics page only appears when the web app can't be reached (or on demand while offline).
+ */
 @Composable
 fun HomeScreen(node: NodeController, s: Strings) {
     val t = LocalTokens.current
     val state by node.state.collectAsState()
-    var showNode by remember { mutableStateOf(false) }
+    var manual by remember { mutableStateOf(false) }
+    var stale by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
     var web by remember { mutableStateOf<WebView?>(null) }
+    val online = state.connection == Connection.Online
 
-    BackHandler(enabled = showNode || web?.canGoBack() == true) {
-        if (showNode) showNode = false else web?.goBack()
+    // A short blip shouldn't cover the page; only a connection that stays down does.
+    LaunchedEffect(online) {
+        if (online) {
+            stale = false
+            if (loadError != null) web?.reload()
+        } else {
+            delay(15_000)
+            stale = true
+        }
+    }
+    val showNode = manual || stale || loadError != null
+
+    BackHandler(enabled = manual || web?.canGoBack() == true) {
+        if (manual) manual = false else web?.goBack()
     }
 
     Column(Modifier.fillMaxSize().background(t.paper).systemBarsPadding()) {
         Row(Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (showNode) {
-                Btn("‹ " + s.back, BtnKind.Text) { showNode = false }
+            if (manual) {
+                Btn("‹ " + s.back, BtnKind.Text) { manual = false }
                 Spacer(Modifier.weight(1f))
-                Text(s.node, style = Type.strong, color = t.ink)
-                Spacer(Modifier.weight(1f))
-                Spacer(Modifier.width(64.dp))
             } else {
                 // The web app already shows "Alter"; the bar names this device instead.
                 Text(state.name ?: s.appName, style = Type.small, color = t.muted)
@@ -68,11 +93,14 @@ fun HomeScreen(node: NodeController, s: Strings) {
                 val label = when (state.connection) { Connection.Online -> s.online; Connection.Connecting -> s.connecting; Connection.Offline -> s.offline }
                 val stuck = state.plugins.firstOrNull { it.enabled && it.status != "ok" }
                 val attention = state.connection == Connection.Offline || stuck != null
-                val text = if (state.connection == Connection.Online && stuck != null)
+                val text = if (online && stuck != null)
                     s.needsAttention(if (stuck.id == "hit") s.hitName else stuck.name) else s.node + " · " + label
                 Row(
                     Modifier.clip(RoundedCornerShape(Dims.radiusS)).background(if (attention) t.accentSoft else t.fill)
-                        .clickable { showNode = true }.padding(horizontal = 10.dp, vertical = 6.dp),
+                        .clickable {
+                            val url = node.webNodeSettingsUrl()
+                            if (online && loadError == null && url != null) web?.loadUrl(url) else manual = true
+                        }.padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(7.dp).clip(CircleShape).background(connectionColor(state.connection)))
@@ -83,15 +111,23 @@ fun HomeScreen(node: NodeController, s: Strings) {
         }
         Box(Modifier.fillMaxSize()) {
             val server = state.server
-            if (server != null) WebApp(server, node.webSession()) { web = it }
-            if (showNode) Box(Modifier.fillMaxSize().background(t.paper)) { NodeScreen(node, s) }
+            if (server != null) key(server, state.nodeId) {
+                WebApp(server, node.webSession(), state.nodeId, node, onLoad = { loadError = it }) { web = it }
+            }
+            if (showNode) Box(Modifier.fillMaxSize().background(t.paper)) {
+                NodeScreen(node, s, loadError) { manual = false; if (loadError != null) web?.reload() }
+            }
         }
     }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun WebApp(server: String, cookie: String?, onReady: (WebView) -> Unit) {
+private fun WebApp(server: String, cookie: String?, nodeId: String?, node: NodeController, onLoad: (String?) -> Unit, onReady: (WebView) -> Unit) {
+    val scope = rememberCoroutineScope()
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        scope.launch { node.runKeepAliveChecks() }
+    }
     var pending by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         pending?.onReceiveValue(uris.toTypedArray()); pending = null
@@ -109,7 +145,14 @@ private fun WebApp(server: String, cookie: String?, onReady: (WebView) -> Unit) 
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
-                webViewClient = WebViewClient()
+                webViewClient = object : WebViewClient() {
+                    private var failed: String? = null
+                    override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) { failed = null }
+                    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                        if (request.isForMainFrame) failed = "${error.description} (${error.errorCode})"
+                    }
+                    override fun onPageFinished(view: WebView, url: String?) { onLoad(failed) }
+                }
                 webChromeClient = object : WebChromeClient() {
                     override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
                         pending?.onReceiveValue(null)
@@ -119,9 +162,11 @@ private fun WebApp(server: String, cookie: String?, onReady: (WebView) -> Unit) 
                     }
                 }
                 cookies.setAcceptThirdPartyCookies(this, true)
+                if (nodeId != null) installNodeBridge(server, nodeId, node, scope)
                 loadUrl(server)
                 onReady(this)
             }
         },
+        onRelease = { it.destroy() },
     )
 }

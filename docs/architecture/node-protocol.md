@@ -1,6 +1,6 @@
 # 节点协议（v1）
 
-类型定义：`packages/node-protocol/src/index.ts`（唯一权威）。决策背景见 [ADR-0026](../adr/0026-gateway-and-nodes.md) 和 [ADR-0041](../adr/0041-android-node.md)。
+类型定义由 `packages/node-protocol/src/index.ts` 导出。决策背景见 [ADR-0026](../adr/0026-gateway-and-nodes.md)、[ADR-0041](../adr/0041-android-node.md) 和 [ADR-0042](../adr/0042-node-settings.md)。
 
 ## 角色
 
@@ -21,8 +21,12 @@
 配置目录在 macOS 为 `~/Library/Application Support/alter-node/`，Windows 为 `%APPDATA%\alter-node\`，Linux 为 `~/.config/alter-node/`。`config.json` 保存节点令牌和稳定的本机 UUID，用作 `hello.nodeId`。网关返回的 `nodeId` 标识 Brain 的节点记录。网页会话令牌单独写入同目录的 `session`，POSIX 权限为 `0600`。
 
 1. `alter-node run` 打开 `wss://<域名>/api/node/connect`，请求头 `Authorization: Bearer <token>`。网关按 `userId` 转发（含 WebSocket upgrade），hub 校验 secret，失败回 `rejected` 并关闭。
-2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务以及可选的 `capabilities`、`browser`、`adapters`、`sources`、`adapterCliEffects` 和 `ghVersion`），hub 回 `welcome`（含各任务已确认的 `ackSeq`，声明来源时另有 `sourceAckSeq`）。设置 `ALTER_NODE_CLOUD=1` 的节点上报 `cloud: true`，仅使用 `/work` 作为任务根目录，也不探测浏览器。
+2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务以及可选的 `capabilities`、`browser`、`adapters`、`sources`、`adapterCliEffects` 和 `ghVersion`），hub 回 `welcome`（含配对记录 `nodeId`、各任务已确认的 `ackSeq`，声明来源时另有 `sourceAckSeq`）。设置 `ALTER_NODE_CLOUD=1` 的节点上报 `cloud: true`，仅使用 `/work` 作为任务根目录，也不探测浏览器。
 3. hub 每 20 秒发送 `ping`，节点回 `pong`。60 秒无消息视为离线。节点断线后指数退避重连（1 秒起，上限 60 秒）。
+
+`welcome.nodeId` 对应 `GET /api/nodes` 中的 `id`，用于补全已有配对的 Brain 节点 ID。旧 Brain 可以省略此字段。`hello.nodeId` 是节点本机设备 ID。两个字段都使用 1–256 个 UTF-16 代码单元的字符串。
+
+首次握手绑定本机设备 ID，沿用创建配对时分配的节点名。已绑定的节点重连时，Brain 用新的 `hello.name` 更新配对记录，并通过 `nodes` SSE 事件推送最新节点列表。独立 Brain 和经 Gateway 访问的 Brain 均使用各自的配对记录。
 
 `hello.platform` 接受 `darwin`、`linux`、`win32` 和 `android`。安卓节点用 `nodeVersion` 上报 App 版本，发送 `harnesses: []`、`tasks: []`，没有工作目录时发送 `roots: []`。自动派发忽略没有代理的节点，在线安卓节点不会挡住云端回退或向其他节点离线排队。显式指派给安卓节点时，Brain 返回没有可用代理的错误。
 
@@ -136,6 +140,20 @@ alter-node adapter remove git
 ```
 
 所有子命令接受 `--dir DIR`。运行中的守护进程通过私有本地套接字处理命令。守护进程停止时，CLI 获取同一写锁保存更改，下次启动自动加载。离线 list 展示已保存的工具，启用项的 connecting 状态表示尚未在当前进程建立连接。
+
+## 节点设置（ADR-0042，协议 1 扩展）
+
+| 方向 | 消息 | 语义 |
+|---|---|---|
+| 节点 → Brain | `settings.state {settings: NodeSettings}` | 握手完成后发送完整快照，内容变化时去抖 1 秒再发送。`{groups: []}` 也表示节点支持设置。 |
+| Brain → 节点 | `settings.apply {seq, item, value}` 或 `settings.apply {seq, item, action}` | `item` 和 `action` 使用上报的 ID。`value` 随控件类型取布尔值或字符串。 |
+| 节点 → Brain | `settings.result {seq, ok, error?}` | 原样返回请求的 `seq`，`ok` 为布尔值，失败时可附错误文案。随后发送新的 `settings.state`。 |
+
+`NodeSettings` 由 `groups` 数组组成，最多 20 组。每个 `SettingGroup` 含 `id`、`title`、`hint?`、`pluginId?` 和最多 40 项的 `items`。`pluginId` 使用插件目录中的 ID。每个 `SettingItem` 含 `id`、`title`、`titleSmall?`、`detail?`、`state?`、`control?` 和 `actions?`。`state` 可取 `ok`、`warn`、`error` 或 `unknown`。`control` 为 `{type: "toggle", value: boolean}` 或 `{type: "text", value: string, placeholder?: string}`。
+
+每个设置项最多有 4 个 `SettingAction`。动作含 `id`、`label`、`style?`、`confirm?` 和 `local?`。`style` 可取 `primary`、`plain` 或 `danger`。`confirm` 提供确认文案，`local: true` 的动作由设备上的原生桥执行，Brain 拒绝转发。分组 ID 和设置项 ID 各自在节点快照内唯一，动作 ID 在所属设置项内唯一。所有 ID 长 1–256 个 UTF-16 代码单元，所有文本长至多 500 个 UTF-16 代码单元。WebSocket 帧沿用 1 MiB 的传输上限。
+
+Brain 在内存中保存最新快照及接收时间 `settingsAt`，断线期间可读，重启后由节点重新上报。`seq` 是 Brain 分配的正安全整数，只关联原连接上的请求和结果，独立于任务或来源序列。Brain 等待最多 10 秒，连接断开或被替换时结束等待。设置请求即发即用，过期的回执会被忽略。网页接口见[节点设置](web-api.md#节点设置adr-0042)。
 
 ## 节点消息来源（ADR-0041）
 
