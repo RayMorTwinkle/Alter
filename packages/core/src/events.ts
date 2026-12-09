@@ -14,24 +14,26 @@ const Seen = defineDocFamily<{ seen: boolean }, null>({ kind: "alter.event-ref",
   initial: () => ({ seen: false }), checkpointWhen: () => false });
 
 export function emitEvent(main: Conversation, event: ExternalEvent, receive?: (tx: Tx, event: ExternalEvent) => Promise<void>) {
-  return main.commit(async tx => {
-    await receive?.(tx, event);
-    await recordOwnEvent(tx, event);
-    const log = await tx.doc(Events, main.id);
-    const { text, ...summary } = event;
-    if (text && text !== event.summary) {
-      const progress = await tx.doc(Progress, main.id);
-      progress.excerpts ??= {};
-      progress.excerpts[(log.trimmed ?? 0) + log.entries.length] = text.slice(0, 2000);
-    }
-    log.entries.push({ ...summary, untrusted: true });
-    if (log.entries.length <= 500) return;
+  return main.commit(tx => appendEvent(tx, main, event, receive), context);
+}
+
+export async function appendEvent(tx: Tx, main: Conversation, event: ExternalEvent, receive?: (tx: Tx, event: ExternalEvent) => Promise<void>) {
+  await receive?.(tx, event);
+  await recordOwnEvent(tx, event);
+  const log = await tx.doc(Events, main.id);
+  const { text, ...summary } = event;
+  if (text && text !== event.summary) {
     const progress = await tx.doc(Progress, main.id);
-    const index = log.trimmed ?? 0;
-    const oldest = log.entries.shift()!;
-    if (index >= progress.cursor) progress.overflow[index] = oldest;
-    log.trimmed = index + 1;
-  }, context);
+    progress.excerpts ??= {};
+    progress.excerpts[(log.trimmed ?? 0) + log.entries.length] = text.slice(0, 2000);
+  }
+  log.entries.push({ ...summary, untrusted: true });
+  if (log.entries.length <= 500) return;
+  const progress = await tx.doc(Progress, main.id);
+  const index = log.trimmed ?? 0;
+  const oldest = log.entries.shift()!;
+  if (index >= progress.cursor) progress.overflow[index] = oldest;
+  log.trimmed = index + 1;
 }
 
 export function prefilter(event: ExternalEvent, seen: boolean, mute: readonly string[]): Decision | undefined {

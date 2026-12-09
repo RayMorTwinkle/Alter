@@ -14,6 +14,12 @@ export const sessionTranscriptMaxBytes = 64 * 1024 * 1024;
 
 /** Path the node opens a WebSocket to, relative to the gateway origin. */
 export const connectPath = "/api/node/connect";
+export const attachmentUploadPath = "/api/node/attachments";
+export const maxToolAttachments = 32;
+export const validNodeAdapterId = (value: unknown): value is string => typeof value === "string" && /^[a-z0-9-]{1,48}$/.test(value);
+export const validNodeAttachmentId = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value);
+export const nodeBearer = (authorization?: string) => /^Bearer ([^\s]+)$/i.exec(authorization ?? "")?.[1];
 
 export type HarnessId = "claude-code" | "codex" | "opencode" | "dsh" | "pi";
 export type HarnessState = "ready" | "needs_setup" | "missing";
@@ -63,18 +69,29 @@ export type Usage = { inputTokens?: number; outputTokens?: number; cacheReadToke
 // ---- node → hub ----------------------------------------------------------
 
 export type NodeAdapterToolSummary = { name: string; description: string; effect: Effect; defaultEffect: Effect; inputSchema?: Record<string, unknown> };
-export type NodeAdapterSummary = {
-  id: string; name: string; kind: "mcp" | "cli" | "http"; capabilityId: string; enabled: boolean;
+export type NodeAdapterKind = "mcp" | "cli" | "http" | "native";
+/** The default covers the adapters managed by the desktop editor. Native plugins are declared by the node. */
+export type NodeAdapterSummary<Kind extends NodeAdapterKind = Exclude<NodeAdapterKind, "native">> = {
+  id: string; name: string; kind: Kind; capabilityId: string; enabled: boolean;
   state: "off" | "connecting" | "ok" | "error"; detail?: string; tools: NodeAdapterToolSummary[]; effects: Record<string, Effect>;
 };
 export type NodeAdapterToolReport = Pick<NodeAdapterToolSummary, "name"> & Partial<Omit<NodeAdapterToolSummary, "name">>;
-export type NodeAdapterReport = Omit<NodeAdapterSummary, "tools"> & { tools: NodeAdapterToolReport[] };
+export type NodeAdapterReport = Omit<NodeAdapterSummary<NodeAdapterKind>, "tools"> & { tools: NodeAdapterToolReport[] };
 export type AdapterManagement = {
   action: "list" | "presets" | "create" | "preset.create" | "patch" | "refresh" | "remove";
   adapterId?: string; presetId?: string; payload?: Record<string, unknown>;
 };
 export type AdapterManagementResult = { type: "adapters.manage.result"; requestId: string; ok: boolean; data?: unknown; error?: string; status?: number };
-export type ToolResult = { type: "tool.result"; callId: string; ok: boolean; content?: string; isError?: boolean; error?: string };
+export type ToolResult = { type: "tool.result"; callId: string; ok: boolean; content?: string; isError?: boolean; error?: string; attachmentIds?: string[] };
+export type NodeAttachment = { id: string; name: string; type: string; size: number; sha256: string; source: string };
+
+export type NodeSource = { id: string; name: string; adapterId: string };
+export type SourceItem = { id: string; title: string; body?: string; url?: string; ref?: string; publishedAt?: string; repo?: string; type?: string };
+export type SourceEvent = { type: "source.event"; seq: number; sourceId: string; at: number; item: SourceItem };
+export type SourceAck = { type: "source.ack"; seq: number; error?: {
+  code: "duplicate_sequence" | "duplicate_item" | "unknown_source" | "source_disabled"; message: string;
+} };
+export type SourceSequenceError = { type: "source.error"; seq: number; expectedSeq: number; code: "sequence_gap"; message: string };
 
 export const browserTimeoutMs = 1_890_000;
 export const browserOutputLimit = 10 * 1024 * 1024;
@@ -92,12 +109,13 @@ export type Hello = {
   browserProfile?: true;
   browserTokenWrite?: true;
   adapters?: NodeAdapterReport[];
+  sources?: NodeSource[];
   adapterCliEffects?: Record<string, CliEffectRules>;
   capabilities?: string[];
   ghVersion?: string;
   cloud?: boolean;
   type: "hello"; protocol: number; nodeId: string; name: string;
-  platform: "darwin" | "win32" | "linux"; nodeVersion: string; harnesses: Harness[];
+  platform: "darwin" | "win32" | "linux" | "android"; nodeVersion: string; harnesses: Harness[];
   /** Workspace roots the user allowed this node to work in. */
   roots: string[];
   /** Tasks still running or finished while disconnected, so the hub can reconcile. */
@@ -138,11 +156,12 @@ export type SessionsReadChunk = { type: "sessions.read.chunk"; requestId: string
 export type RootsAddResult = { type: "roots.add.result"; requestId: string } &
   ({ roots: string[]; error?: never } | { roots?: never; error: string });
 
-export type NodeMessage = { type: "browser.state"; browser: BrowserState } | { type: "adapters.state"; adapters: NodeAdapterReport[]; adapterCliEffects?: Hello["adapterCliEffects"] } | AdapterManagementResult | ToolResult | BrowserResult | Hello | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk | RootsAddResult;
+export type NodeMessage = { type: "browser.state"; browser: BrowserState } | { type: "adapters.state"; adapters: NodeAdapterReport[]; adapterCliEffects?: Hello["adapterCliEffects"] } | AdapterManagementResult | ToolResult | BrowserResult | Hello | SourceEvent | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk | RootsAddResult;
 
 // ---- hub → node ----------------------------------------------------------
 
-export type Welcome = { type: "welcome"; adapterRpc?: boolean; browserRpc?: boolean; browserProfile?: true; protocol: number; userId: string; ackSeq: Record<string, number> };
+export type Welcome = { type: "welcome"; adapterRpc?: boolean; browserRpc?: boolean; browserProfile?: true; protocol: number; userId: string;
+  ackSeq: Record<string, number>; sourceAckSeq?: number };
 
 export type TaskStart = {
   type: "task.start"; taskId: string; harness: HarnessId; brief: string; permission: Permission;
@@ -169,7 +188,7 @@ export type SessionsRead = { type: "sessions.read"; requestId: string; harness: 
 export type RootsAdd = { type: "roots.add"; requestId: string; cwd: string };
 
 export type ToolCall = { type: "tool.call"; callId: string; adapterId: string; toolName: string; args: unknown; expectedEffect?: Effect };
-export type HubMessage = ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | (AdapterManagement & { type: "adapters.manage"; requestId: string }) | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | Ping | Rejected | SessionsList | SessionsRead | RootsAdd;
+export type HubMessage = ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | (AdapterManagement & { type: "adapters.manage"; requestId: string }) | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | SourceAck | SourceSequenceError | Ping | Rejected | SessionsList | SessionsRead | RootsAdd;
 
 /** Node tokens are `<userId>.<secret>`; the gateway routes by userId, the instance verifies the secret. */
 export function parseNodeToken(token: string): { userId: string; secret: string } | undefined {

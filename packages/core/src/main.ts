@@ -192,7 +192,9 @@ export async function openAlter(
       const preferences = await harness.snapshot(Preferences, main.id, context);
       return judge(auxiliaryModels(currentModels(), dir, now, "judge", owner), taskModel, statement, call, metadata, preferences?.permissionNotes[call.tool]);
     }, (id, answer) => nodes.send(id, answer), tx => nodes.list(tx));
-  const nodes: NodeHub = new NodeHub(() => main, now, request, replacePlugin, settings);
+  const nodes: NodeHub = new NodeHub(() => main, now, request, replacePlugin, settings, {
+    date: at => clock(at).date, receiveEvent: (tx, event) => watches.receive(tx, event), attachments,
+  });
   const taskExtensions = [extension, TaskTools, broker];
   const dispatch = createDispatcher(taskExtensions, taskModel, clock, (requested = thinking.task ?? "high") => {
     const model = currentModels().getModel(taskModel.provider, taskModel.modelId);
@@ -506,6 +508,8 @@ export async function openAlter(
     replacing = work.catch(() => {});
     return work;
   }
+  try { await nodes.restoreAdapters(); }
+  catch (error) { await shutdown(); throw error; }
   const borrowSource = async (plugin: string, name: string, args: JsonObject, signal: AbortSignal) => {
     const tool = tools().find(t => t.name === name && !forMainOnly(t));
     if (!tool) throw new Error("Source borrow requires an enabled capability");

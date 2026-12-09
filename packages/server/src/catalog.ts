@@ -11,7 +11,6 @@ const stateFor = (state: CatalogItem["state"] | "connecting") => state === "conn
 
 async function catalogEntries(app: AlterApp, plugins?: WebPluginManager) {
   const nodes = await app.nodes.all();
-  const nodeAdapters = new Map(nodes.filter(node => node.online).map(node => [node.id, app.nodes.adapters.inventory(node.id)]));
   const entries: { item: CatalogItem; listTools?: () => CapabilityTools["tools"] }[] = [];
   const add = (item: CatalogItem, listTools?: () => CapabilityTools["tools"]) => entries.push({ item, listTools });
   const builtin = plugins?.builtin?.() ?? plugins?.list() ?? [];
@@ -58,13 +57,20 @@ async function catalogEntries(app: AlterApp, plugins?: WebPluginManager) {
     add({ id, name, kind: "source", placement: brain, enabled: active, state,
       registers: registers(0, ready ? 1 : 0), ...(detail && { detail }) });
   }
+  for (const node of nodes) for (const source of node.sources ?? []) {
+    add({ id: source.id, name: source.name, kind: "source", placement: source.placement, enabled: source.enabled,
+      online: source.online, adapterId: source.adapterId,
+      state: !source.enabled ? "off" : source.online ? "ok" : "error",
+      registers: registers(0, source.enabled && source.online ? 1 : 0), ...(source.status.error && { detail: source.status.error }) });
+  }
   for (const { capabilityId: id, name, kind, enabled, status, tools } of plugins?.adapters?.list() ?? []) {
     add({ id, name, kind, placement: brain, enabled, state: stateFor(status.state),
       registers: registers(enabled && status.state === "ok" ? tools.length : 0), ...(status.detail && { detail: status.detail }) },
       () => declaredTools(id, tools));
   }
-  for (const node of nodes) for (const { capabilityId: id, name, kind, enabled, state, tools, detail } of nodeAdapters.get(node.id) ?? []) {
-    add({ id, name, kind, placement: placementFor(node), enabled, state: stateFor(state),
+  for (const node of nodes) for (const { capabilityId: id, name, kind, enabled, state, tools, detail } of app.nodes.adapters.inventory(node.id)) {
+    if (!node.online && kind !== "native") continue;
+    add({ id, name, kind, placement: placementFor(node), enabled, online: node.online, state: !node.online && enabled ? "error" : stateFor(state),
       registers: registers(enabled && state === "ok" ? tools.filter(tool => tool.effect !== undefined).length : 0), ...(detail && { detail }) },
       () => declaredTools(id, tools, name => nodeAdapterActionName(id, name)));
   }

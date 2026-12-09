@@ -3,7 +3,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { join } from "node:path";
-import { connectPath } from "@alter/node-protocol";
+import { attachmentUploadPath, connectPath, nodeBearer } from "@alter/node-protocol";
 import { body, json, readCookie, requestOrigin } from "../../server/src/http.ts";
 import { gatewayDirectory, repoRoot, trustedGateway } from "../../server/src/gateway-trust.ts";
 import { HttpError, requestPath, serveStatic } from "../../server/src/static.ts";
@@ -113,11 +113,11 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
 
   function route(req: IncomingMessage, path: string) {
     if (path === "/api/internal" || path.startsWith("/api/internal/")) throw new HttpError(404, "Unknown endpoint");
-    if (path !== connectPath) {
+    if (path !== connectPath && path !== attachmentUploadPath) {
       const token = session(req);
       return { user: current(token), token };
     }
-    const bearer = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization ?? "")?.[1];
+    const bearer = nodeBearer(req.headers.authorization);
     const user = bearer && nodeUser(bearer, accounts);
     if (!user) throw new HttpError(401, "Unauthorized node");
     return { user, token: "" };
@@ -300,6 +300,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     if (req.method !== "GET" || req.headers.upgrade?.toLowerCase() !== "websocket") throw new HttpError(400, "Expected WebSocket upgrade");
     const path = requestPath(req.url ?? "/");
     if (path === brainConnectPath) return brain.upgrade(req, socket, head);
+    if (path === attachmentUploadPath) throw new HttpError(405, "Method not allowed");
     if (path === "/gateway" || path.startsWith("/gateway/")) throw new HttpError(404, "Unknown endpoint");
     if (path !== connectPath && req.headers.origin && (!URL.canParse(req.headers.origin) ||
         new URL(req.headers.origin).host !== req.headers.host)) throw new HttpError(403, "Cross-origin upgrade");

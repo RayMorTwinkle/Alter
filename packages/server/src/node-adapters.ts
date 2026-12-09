@@ -1,7 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import { adapterPresets, record } from "@alter/adapters";
 import { nodeCapability, type AlterApp } from "@alter/core";
-import type { AdapterManagement, NodeAdapterReport, NodeAdapterSummary } from "@alter/node-protocol";
+import { validNodeAdapterId, type AdapterManagement, type NodeAdapterReport, type NodeAdapterSummary } from "@alter/node-protocol";
 import { body } from "./http.ts";
 import { HttpError } from "./static.ts";
 
@@ -13,8 +13,8 @@ const only = (obj: Record<string, unknown>, fields: string[]) => Object.keys(obj
 // (e.g. a peer accidentally returning its full AdapterView or a create payload).
 function validAdapterReport(a: unknown): a is NodeAdapterReport {
   return record(a) && only(a, ["id", "name", "kind", "capabilityId", "enabled", "state", "detail", "tools", "effects"]) &&
-    typeof a.id === "string" && /^[a-z0-9-]{1,48}$/.test(a.id) && typeof a.name === "string" && !!a.name.trim() &&
-    typeof a.kind === "string" && ["mcp", "cli", "http"].includes(a.kind) && typeof a.capabilityId === "string" && typeof a.enabled === "boolean" &&
+    validNodeAdapterId(a.id) && typeof a.name === "string" && !!a.name.trim() &&
+    typeof a.kind === "string" && ["mcp", "cli", "http", "native"].includes(a.kind) && typeof a.capabilityId === "string" && typeof a.enabled === "boolean" &&
     typeof a.state === "string" && ["off", "connecting", "ok", "error"].includes(a.state) && (a.detail === undefined || typeof a.detail === "string") &&
     record(a.effects) && Object.entries(a.effects).every(([k, v]) => toolName(k) && effect(v)) &&
     Array.isArray(a.tools) && a.tools.every(t => record(t) && only(t, ["name", "description", "effect", "defaultEffect", "inputSchema"]) &&
@@ -23,7 +23,8 @@ function validAdapterReport(a: unknown): a is NodeAdapterReport {
       (t.inputSchema === undefined || record(t.inputSchema))) && new Set(a.tools.map(t => t.name)).size === a.tools.length;
 }
 export function validAdapter(a: unknown): a is NodeAdapterSummary {
-  return validAdapterReport(a) && a.tools.every(t => t.description !== undefined && t.effect !== undefined && t.defaultEffect !== undefined);
+  return validAdapterReport(a) && a.kind !== "native" &&
+    a.tools.every(t => t.description !== undefined && t.effect !== undefined && t.defaultEffect !== undefined);
 }
 export function validAdapters(value: unknown): value is NodeAdapterReport[] {
   return Array.isArray(value) && value.every(validAdapterReport) && new Set(value.map(a => a.id)).size === value.length;
@@ -37,7 +38,8 @@ export async function nodeAdapterRoute(nodes: AlterApp["nodes"], path: string, r
   if (!item && method === "GET") {
     const known = (await nodes.all()).find(n => n.id === node);
     if (!known) throw new HttpError(404, "Unknown node");
-    return { status: 200, data: { online: known.online, adapters: known.adapters ?? [] } };
+    return { status: 200, data: { online: known.online, adapters: known.adapters ?? [],
+      ...(known.nativeAdapters && { nativeAdapters: known.nativeAdapters }) } };
   }
   let command: AdapterManagement;
   if (!item && method === "POST") command = { action: "create", payload: await body(req) };

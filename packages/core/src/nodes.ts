@@ -2,6 +2,8 @@ import { NodeAdapters, NodeRpcError } from "./node-adapters.ts";
 import { NodeBrowser } from "./node-browser.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { defineDocFamily } from "@earendil-works/pi-durable";
+import type { NodeAdapterReport, NodeAdapterToolReport, NodeAttachment } from "@alter/node-protocol";
 import { harnessState, isPlaywrightBackend, isTranscriptItem, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, browserSelection, browserToolName, type BrowserDetection, type BrowserRequest, type BrowserOperation, type BrowserState, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { harnessOrder, harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
@@ -9,16 +11,29 @@ import { context, conversationDoc, defineTask, defineTool, reply, type Conversat
 import { Tasks, type TaskRecord } from "./state.ts";
 import { endNodeTask } from "./tasks.ts";
 import type { openSettings } from "./settings.ts";
+import { acceptSourceEvent, nodeSources, offlineMessage, type NodeSourceState } from "./node-sources.ts";
+import type { Attachment, AttachmentStore } from "./attachments.ts";
+import type { ExternalEvent } from "./capabilities.ts";
 
-type NodeRecord = Pick<Hello, "name" | "harnesses" | "roots" | "cloud" | "ghVersion"> & {
-  id: string; hash: string; deviceId?: string; platform: Hello["platform"] | null; createdAt: number; lastSeen: number | null;
+type StoredAdapter = Omit<NodeAdapterReport, "tools"> & {
+  tools: (Omit<NodeAdapterToolReport, "inputSchema"> & { inputSchema?: JsonObject })[];
 };
+type NodeRecord = NodeSourceState & Pick<Hello, "name" | "harnesses" | "roots" | "cloud" | "ghVersion"> & {
+  id: string; hash: string; deviceId?: string; platform: Hello["platform"] | null; createdAt: number; lastSeen: number | null;
+  nativeAdapters?: StoredAdapter[]; adapterIds?: string[];
+};
+// The socket validated these reports after decoding the JSON frame.
+const nativeAdapters = (reports: NodeAdapterReport[] = []) => reports.filter(adapter => adapter.kind === "native") as StoredAdapter[];
 const Nodes = conversationDoc<{ records: NodeRecord[] }>("paired-nodes", () => ({ records: [] }));
+const NodeAttachments = defineDocFamily<{ file?: Attachment }, null>({ kind: "alter.node-attachment", version: 1,
+  family: true, scope: "session", initial: () => ({}), checkpointWhen: () => false });
+const attachmentKey = (node: string, adapter: string, id: string) => JSON.stringify([node, adapter, id]);
 const hash = (secret: string) => createHash("sha256").update(secret).digest();
 export class PairingError extends Error {}
 export { NodeRpcError as NodeSessionsError };
 export type NodePeer = { send(message: HubMessage): void; close(): void; open(): boolean };
 type RequestApproval = (tx: Tx, task: TaskRecord, message: ApprovalRequest) => Promise<void>;
+type NodeServices = { date: (at?: number) => string; receiveEvent: (tx: Tx, event: ExternalEvent) => Promise<void>; attachments: AttachmentStore };
 
 const usageWindow = 30 * 24 * 60 * 60 * 1000;
 type Use = { count: number; recent: number };
@@ -73,13 +88,26 @@ export class NodeHub {
   }
   private advertised = new Map<string, string[]>();
   private labels = new Map<string, string>();
+  private sourceListeners = new Set<() => void>();
+  private readonly services: NodeServices;
   constructor(main: () => Conversation, now: () => number, requestApproval: RequestApproval, replace: ConstructorParameters<typeof NodeAdapters>[0],
-    settings?: Pick<ReturnType<typeof openSettings>, "nodeOverrides" | "patchNodeBrowser">) {
-    this.adapters = new NodeAdapters(replace);
+    settings: Pick<ReturnType<typeof openSettings>, "nodeOverrides" | "patchNodeBrowser">, services: NodeServices) {
+    this.adapters = new NodeAdapters(replace, undefined, {
+      offline: async (id, tx) => {
+        const read = async (tx: Tx) => offlineMessage((await tx.doc(Nodes, this.main().id)).records.find(node => node.id === id)?.lastSeen);
+        return tx ? read(tx) : this.main().commit(read, context);
+      },
+      attachments: (id, adapter, ids) => this.main().commit(tx => Promise.all([...new Set(ids)].map(async attachmentId => {
+        const { file } = await tx.doc(NodeAttachments, attachmentKey(id, adapter, attachmentId), null);
+        if (!file) throw new Error("找不到此节点和插件上传的附件 " + attachmentId);
+        return { ...file };
+      })), context),
+    });
     this.main = main;
     this.now = now;
     this.requestApproval = requestApproval;
     this.settings = settings;
+    this.services = services;
   }
 
   // Order socket replacement, queue draining and incoming frames on one line for this instance.
@@ -91,9 +119,13 @@ export class NodeHub {
 
   async list(tx: Tx) {
     const { records } = await tx.doc(Nodes, this.main().id);
-    return records.map(({ hash, deviceId, ...node }) => {
-      const online = !!this.peers.get(node.id)?.open();
-      const adapters = this.adapters.list(node.id);
+    const day = this.services.date();
+    return records.map(record => {
+      const { hash, deviceId, nativeAdapters, adapterIds, sourceAckSeq, disabledSources, sourceStats, sources, ...node } = record;
+      const online = this.online(node.id);
+      const inventory = this.adapters.list(node.id);
+      const adapters = inventory.filter(adapter => adapter.kind !== "native");
+      const native = inventory.filter(adapter => adapter.kind === "native");
       const capabilities = online ? this.advertised.get(node.id) : undefined;
       const harnesses = node.harnesses.map(h => {
         const state = harnessState(h);
@@ -102,10 +134,56 @@ export class NodeHub {
       return { ...node, online, roots: [...node.roots], harnesses,
         ...(capabilities?.length && { capabilities: [...capabilities] }),
         ...(online && this.browserStates.has(node.id) && { browser: this.browserStates.get(node.id)! }),
-        ...(online && adapters.length ? { adapters } : {}) };
+        ...(online && adapters.length ? { adapters } : {}),
+        ...(native.length && { nativeAdapters: native }),
+        ...(sources !== undefined && { sources: nodeSources(record, online, day) }) };
     });
   }
   all() { return this.main().commit(tx => this.list(tx), context); }
+  private online(id: string) { return this.peers.get(id)?.open() === true; }
+  async restoreAdapters() {
+    const records = await this.main().commit(async tx => (await tx.doc(Nodes, this.main().id)).records
+      .filter(node => node.nativeAdapters?.length)
+      .map(node => ({ id: node.id, name: node.name, adapters: JSON.stringify(node.nativeAdapters) })), context);
+    for (const { id, name, adapters } of records) await this.adapters.update(id, name, undefined, JSON.parse(adapters));
+  }
+  subscribeSources(listener: () => void) {
+    this.sourceListeners.add(listener);
+    return () => { this.sourceListeners.delete(listener); };
+  }
+  private reportSources() { for (const listener of this.sourceListeners) listener(); }
+  async setSourceEnabled(id: string, enabled: boolean) {
+    const source = await this.main().commit(async tx => {
+      for (const node of (await tx.doc(Nodes, this.main().id)).records) {
+        const online = this.online(node.id), day = this.services.date();
+        const existing = nodeSources(node, online, day).find(source => source.id === id);
+        if (!existing) continue;
+        const disabled = new Set(node.disabledSources);
+        if (enabled) disabled.delete(existing.sourceId);
+        else disabled.add(existing.sourceId);
+        node.disabledSources = [...disabled];
+        return { ...existing, enabled };
+      }
+    }, context);
+    if (source) this.reportSources();
+    return source;
+  }
+  async uploadAttachment(id: string, input: Parameters<AttachmentStore["receive"]>[0]): Promise<NodeAttachment> {
+    await this.main().commit(async tx => {
+      const node = (await tx.doc(Nodes, this.main().id)).records.find(node => node.id === id);
+      if (!node) throw new NodeRpcError(401, "Unauthorized node");
+      if (!node.adapterIds?.includes(input.source)) throw new NodeRpcError(404, "节点未声明此插件或转接器");
+    }, context);
+    const attachmentId = randomUUID();
+    const file = await this.services.attachments.receive(input, file => this.main().commit(async tx => {
+      if (!(await tx.doc(Nodes, this.main().id)).records.some(node => node.id === id))
+        throw new NodeRpcError(401, "Unauthorized node");
+      const doc = await tx.doc(NodeAttachments, attachmentKey(id, input.source, attachmentId), null);
+      doc.file = file;
+    }, context));
+    const { path, ...metadata } = file;
+    return { id: attachmentId, ...metadata };
+  }
   private async recentTasks(tx: Tx) {
     const at = this.now();
     return Object.values((await tx.doc(Tasks, this.main().id)).byId)
@@ -132,14 +210,14 @@ export class NodeHub {
       reason = "按指定电脑选择";
     } else {
       const computers = nodes.filter(n => !n.cloud);
-      const online = computers.filter(n => n.online);
+      const online = computers.filter(n => n.online && n.harnesses.length > 0);
       node = this.mostUsed(online.filter(eligible), history);
       reason = "按最常用在线电脑选择";
       if (!node && online.length) return { error: needsSetup(online) ?? (requested.harness
         ? "没有在线的电脑提供 " + requested.harness : "没有在线的电脑提供可用的编程代理") };
       if (!node) {
         node = this.mostUsed(nodes.filter(n => n.cloud && n.online && eligible(n)), history);
-        reason = "落到云端节点（你的电脑都不在线）";
+        reason = computers.some(n => n.online) ? "落到云端节点（在线个人节点未提供编程代理）" : "落到云端节点（你的电脑都不在线）";
       }
       if (!node) {
         const cloud = nodes.filter(n => n.cloud && n.online);
@@ -272,7 +350,10 @@ export class NodeHub {
     }
   }
   async manageAdapters(id: string, command: AdapterManagement) {
-    if (!(await this.all()).some(node => node.id === id)) throw new NodeRpcError(404, "Unknown node");
+    const node = (await this.all()).find(node => node.id === id);
+    if (!node) throw new NodeRpcError(404, "Unknown node");
+    if (node.platform === "android" || node.nativeAdapters?.some(adapter => adapter.id === command.adapterId))
+      throw new NodeRpcError(409, "原生插件由节点管理");
     const peer = this.peers.get(id);
     if (!peer?.open()) throw new NodeRpcError(409, "Node is offline");
     return this.adapters.manage(id, peer, command);
@@ -398,11 +479,15 @@ export class NodeHub {
         return true;
       }, context);
       const peer = this.peers.get(id);
-      if (peer) { peer.close(); await this.detach(id, peer); }
+      if (peer) { peer.close(); await this.detach(id, peer, true); }
+      else if (removed) {
+        await this.adapters.update(id, "");
+        this.reportSources();
+      }
       return removed;
     });
   }
-  private async detach(id: string, peer: NodePeer) {
+  private async detach(id: string, peer: NodePeer, revoked = false) {
     this.adapters.disconnect(peer);
     this.browser.disconnect(peer);
     this.disconnectSessionRequests(peer);
@@ -410,8 +495,11 @@ export class NodeHub {
     this.browserStates.delete(id);
     this.browserRetry.delete(id);
     this.peers.delete(id);
+    const label = this.labels.get(id) ?? "";
     this.labels.delete(id);
-    await this.adapters.update(id, "", peer);
+    const native = revoked ? [] : this.adapters.inventory(id).filter(adapter => adapter.kind === "native");
+    await this.adapters.update(id, label, undefined, native.length ? native : undefined);
+    this.reportSources();
     await this.reportBrowser();
   }
   disconnect(id: string, peer: NodePeer) {
@@ -438,6 +526,10 @@ export class NodeHub {
         const node = (await tx.doc(Nodes, main.id)).records.find(n => n.id === id);
         if (!node || (node.deviceId && node.deviceId !== hello.nodeId)) throw new PairingError("Invalid pairing");
         Object.assign(node, { deviceId: hello.nodeId, platform: hello.platform, harnesses: hello.harnesses, roots: hello.roots, lastSeen: this.now() });
+        node.nativeAdapters = nativeAdapters(hello.adapters);
+        node.adapterIds = hello.adapters?.map(adapter => adapter.id) ?? [];
+        if (hello.sources) node.sources = hello.sources.map(({ id, name, adapterId }) => ({ id, name, adapterId }));
+        else delete node.sources;
         if (hello.ghVersion) node.ghVersion = hello.ghVersion;
         else delete node.ghVersion;
         if (hello.cloud) node.cloud = true;
@@ -445,6 +537,11 @@ export class NodeHub {
         const answers: HubMessage[] = [];
         for (const [taskId, task] of Object.entries((await tx.doc(Tasks, main.id)).byId)) {
           if (task.runner?.node !== id) continue;
+          if (hello.platform === "android") {
+            if (task.status === "running" || task.status === "queued")
+              await endNodeTask(tx, main, taskId, task, this.now(), "failed", { summary: "安卓节点没有编程代理，无法执行任务", refs: [] }, "failure");
+            continue;
+          }
           const run = (await tx.doc(NodeRuns, task.conversationId)).byId[taskId]!;
           const announced = remote.get(taskId);
           if (announced) {
@@ -468,7 +565,8 @@ export class NodeHub {
         return { label: node.name, cloud: node.cloud,
           replies: [{ type: "welcome", ...(hello.adapters && { adapterRpc: true }), ...(!node.cloud && hello.browser && {
             browserRpc: true, ...(hello.browserProfile && { browserProfile: true }),
-          }), userId: this.userId, protocol: protocolVersion, ackSeq }, ...answers] satisfies HubMessage[] };
+          }), userId: this.userId, protocol: protocolVersion, ackSeq,
+          ...(hello.sources && { sourceAckSeq: node.sourceAckSeq ?? 0 }) }, ...answers] satisfies HubMessage[] };
       }, context);
       if (!peer.open()) return;
       const previous = this.peers.get(id);
@@ -487,8 +585,9 @@ export class NodeHub {
       for (const msg of replies) peer.send(msg);
       this.reconcileBrowserOverrides();
       await this.adapters.update(id, label, peer, hello.adapters, hello.adapterCliEffects);
+      this.reportSources();
       await this.reportBrowser();
-      await this.drain(id, ended);
+      if (hello.platform !== "android") await this.drain(id, ended);
     });
   }
 
@@ -499,6 +598,7 @@ export class NodeHub {
     const main = this.main();
     const messages = await main.commit(async tx => {
       const out: { message: HubMessage; steeringId?: string }[] = [];
+      if ((await tx.doc(Nodes, main.id)).records.find(node => node.id === id)?.platform === "android") return out;
       const tasks = Object.entries((await tx.doc(Tasks, main.id)).byId).sort((a, b) => a[1].createdAt - b[1].createdAt);
       for (const [taskId, task] of tasks) {
         if (ended?.has(taskId) || task.runner?.node !== id || (task.status !== "queued" && task.status !== "running")) continue;
@@ -535,8 +635,27 @@ export class NodeHub {
   receive(id: string, peer: NodePeer, msg: Exclude<NodeMessage, Hello>) {
     return this.serial(async () => {
       if (this.peers.get(id) !== peer) throw new Error("Stale connection");
-      if (msg.type === "adapters.state") return this.adapters.update(id, this.labels.get(id)!, peer, msg.adapters, msg.adapterCliEffects);
+      const main = this.main();
+      if (msg.type === "adapters.state") {
+        await main.commit(async tx => {
+          const node = (await tx.doc(Nodes, main.id)).records.find(node => node.id === id)!;
+          node.nativeAdapters = nativeAdapters(msg.adapters);
+          node.adapterIds = msg.adapters.map(adapter => adapter.id);
+          node.lastSeen = this.now();
+        }, context);
+        return this.adapters.update(id, this.labels.get(id)!, peer, msg.adapters, msg.adapterCliEffects);
+      }
       if (msg.type === "adapters.manage.result" || msg.type === "tool.result") return this.adapters.receive(peer, msg);
+      if (msg.type === "source.event") {
+        const reply = await main.commit(async tx => {
+          const node = (await tx.doc(Nodes, main.id)).records.find(node => node.id === id)!;
+          const at = node.lastSeen = this.now();
+          return acceptSourceEvent(tx, main, node, msg, at, this.services.date(at), this.services.receiveEvent);
+        }, context);
+        if (peer.open()) peer.send(reply);
+        if (reply.type === "source.ack" && !reply.error) this.reportSources();
+        return;
+      }
       if (msg.type === "browser.state") {
         if (this.browserStates.has(id)) {
           this.setBrowserState(id, msg.browser);
@@ -567,7 +686,6 @@ export class NodeHub {
         }
         return;
       }
-      const main = this.main();
       if (msg.type === "roots.add.result") {
         const pending = this.pendingRoots.get(msg.requestId);
         if (pending?.peer !== peer) return;

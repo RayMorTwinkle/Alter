@@ -89,7 +89,7 @@ export function openAttachments(options: { root: () => string; dataDir?: string;
   }
 
   async function receive(input: { name: string; type?: string; source: string; at?: number;
-    bytes: AsyncIterable<Buffer | Uint8Array> }) {
+    bytes: AsyncIterable<Buffer | Uint8Array> }, register?: (file: Attachment) => Promise<void>) {
     const root = await workspace(true);
     const dir = await childDirectory(await childDirectory(root, "inbox"), clock(input.at).date);
     const staging = join(dir, "." + randomUUID() + ".partial");
@@ -117,7 +117,10 @@ export function openAttachments(options: { root: () => string; dataDir?: string;
         const path = join(dir, name);
         try { await link(staging, path); }
         catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") continue; throw error; }
-        return { path, name, type, size, sha256: digest.digest("hex"), source: input.source } satisfies Attachment;
+        const attachment = { path, name, type, size, sha256: digest.digest("hex"), source: input.source } satisfies Attachment;
+        try { await register?.(attachment); }
+        catch (error) { await rm(path, { force: true }); throw error; }
+        return attachment;
       }
     } finally { await rm(staging, { force: true }); }
   }
