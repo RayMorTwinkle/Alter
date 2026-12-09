@@ -1,7 +1,7 @@
 import { ArrowClockwise, ArrowLeft, CaretDown, CaretRight, ChatsCircle, MagnifyingGlass, Wrench } from "@phosphor-icons/react";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, peek } from "../api.ts";
-import { clock, pretty } from "../format.ts";
+import { clock, pretty, toolName } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import { desktop, desktopError } from "../desktop.ts";
 import { Markdown } from "../markdown.tsx";
@@ -468,7 +468,7 @@ function ToolFold({ items }: { items: TranscriptItem[] }) {
   const failed = items.some(x => x.kind === "tool_result" && x.isError);
   const [open, setOpen] = useState(failed);
   const calls = items.filter(x => x.kind === "tool_call") as Extract<TranscriptItem, { kind: "tool_call" }>[];
-  const names = [...new Set(calls.map(x => x.tool))];
+  const names = [...new Set(calls.map(x => toolName(x.tool)))];
   return (
     <div className={`tool-fold${failed ? " failed" : ""}`}>
       <button className="tool-fold-head" onClick={() => setOpen(!open)} aria-expanded={open}>

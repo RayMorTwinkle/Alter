@@ -12,9 +12,10 @@
         <package android:name="com.vivo.permissionmanager" />
         <package android:name="com.iqoo.secure" />
         <package android:name="com.vivo.abe" />
+        <package android:name="com.iqoo.powersaving" />
     </queries>
 
-    <application android:theme="@style/Theme.Alter" android:label="Alter" android:allowBackup="false" android:usesCleartextTraffic="true">
+    <application android:theme="@style/Theme.Alter" android:label="Alter" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:allowBackup="false" android:usesCleartextTraffic="true">
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription" android:value="Alter 節點：接入哈工大 App" />
         <meta-data android:name="xposedminversion" android:value="82" />

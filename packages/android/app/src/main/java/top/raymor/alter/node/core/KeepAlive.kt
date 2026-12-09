@@ -74,7 +74,7 @@ internal class KeepAlive(private val context: Context) {
                     if (root) "auto" else "none")
             }
             val bucket = if (root) shell("am get-standby-bucket --user $user $pkg") else null
-            val active = bucket?.ok == true && bucket.output.trim().lineSequence().last().trim() in setOf("10", "active", "ACTIVE")
+            val active = bucket?.ok == true && bucket.output.trim().lineSequence().last().trim() in setOf("5", "10", "exempted", "EXEMPTED", "active", "ACTIVE")
             list += KeepAliveCheck("$key.bucket", "$label 待机分组", active, if (root) null else "需要 root 查询和修改待机分组",
                 if (root) "auto" else "none")
             val notificationPermission = Build.VERSION.SDK_INT < 33 ||
@@ -107,7 +107,11 @@ internal class KeepAlive(private val context: Context) {
         val check = id.substringAfter('.', "")
         when (check) {
             "notifications" -> Settings.ACTION_APP_NOTIFICATION_SETTINGS
-            "vivo_background", "vivo_autostart" -> Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+            "vivo_background", "vivo_autostart" -> {
+                // vivo's pages need a vivo signature permission; a root shell can open them directly.
+                val opened = available() && vivoPages(check).any { shell("am start --user $user -n ${it.flattenToShortString()}").ok }
+                if (opened) null else Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+            }
             "doze", "battery", "bucket", in operations -> {
                 if (available() && installed(pkg) && apply(pkg, check)) null
                 else if (check == "doze" || check == "battery") Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
@@ -125,6 +129,14 @@ internal class KeepAlive(private val context: Context) {
         else -> false
     }
 
+    private fun vivoPages(check: String): List<ComponentName> = if (check == "vivo_autostart") listOf(
+        ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+        ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
+    ) else listOf(
+        ComponentName("com.iqoo.powersaving", "com.iqoo.powersaving.BackgroundHighUsageActivity"),
+        ComponentName("com.vivo.abe", "com.vivo.applicationbehaviorengine.ui.ExcessivePowerManagerActivity"),
+    ).filter { runCatching { context.packageManager.getPackageInfo(it.packageName, 0) }.isSuccess }
+
     fun settings(id: String): Intent? {
         if (id == "all") return Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val pkg = packages[id.substringBefore('.')] ?: return null
@@ -133,13 +145,7 @@ internal class KeepAlive(private val context: Context) {
             "notifications" -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg)
             "doze", "battery" -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
             "vivo_background", "vivo_autostart" -> {
-                val manager = if (id.endsWith("autostart")) listOf(
-                    ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
-                    ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
-                ) else listOf(
-                    ComponentName("com.vivo.abe", "com.vivo.applicationbehaviorengine.ui.ExcessivePowerManagerActivity"),
-                )
-                manager.map { Intent().setComponent(it) }.firstOrNull { it.resolveActivity(context.packageManager) != null }
+                vivoPages(id.substringAfter('.')).map { Intent().setComponent(it) }.firstOrNull { it.resolveActivity(context.packageManager) != null }
                     ?: appDetails()
             }
             else -> return null

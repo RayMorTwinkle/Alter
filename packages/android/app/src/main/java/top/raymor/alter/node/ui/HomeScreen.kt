@@ -62,7 +62,8 @@ fun HomeScreen(node: NodeController, s: Strings) {
                 Spacer(Modifier.weight(1f))
                 Spacer(Modifier.width(64.dp))
             } else {
-                Text(s.appName, style = Type.strong, color = t.ink)
+                // The web app already shows "Alter"; the bar names this device instead.
+                Text(state.name ?: s.appName, style = Type.small, color = t.muted)
                 Spacer(Modifier.weight(1f))
                 val label = when (state.connection) { Connection.Online -> s.online; Connection.Connecting -> s.connecting; Connection.Offline -> s.offline }
                 val stuck = state.plugins.firstOrNull { it.enabled && it.status != "ok" }

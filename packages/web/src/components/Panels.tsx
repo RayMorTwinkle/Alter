@@ -4,7 +4,8 @@ import { clock, pretty, remaining } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import { Inline } from "../markdown.tsx";
 import { DiffBlock } from "./Ui.tsx";
-import type { ApprovalDecision, Lease, LedgerEntry, NodeRunner, PermissionRequest, Task, TaskStage, Watch } from "../types.ts";
+import { api, peek } from "../api.ts";
+import type { ApprovalDecision, CatalogItem, Lease, LedgerEntry, NodeRunner, PermissionRequest, Task, TaskStage, Watch } from "../types.ts";
 
 // Computer names by node id; runners store the id, which can outlive a removed computer.
 export const NodeNames = createContext<Record<string, string>>({});
@@ -86,12 +87,24 @@ export function LoadOlder({ onLoad }: { onLoad?: () => Promise<void> }) {
 // A failure keeps its red chip but sorts by age; old failures would otherwise sit above today's work forever.
 const panelRank: Record<TaskStage, number> = { "needs-you": 0, running: 1, queued: 2, failed: 3, done: 3, stopped: 3 };
 
+// Leases carry the capability id; node plugins have hashed ids, so show the catalog name and where it runs.
+function useLeaseNames(active: boolean) {
+  const [catalog, setCatalog] = useState<CatalogItem[]>(() => peek<CatalogItem[]>("/api/catalog") ?? []);
+  useEffect(() => { if (active) api.catalog().then(setCatalog, () => {}); }, [active]);
+  return (id: string) => {
+    const item = catalog.find(entry => entry.id === id);
+    if (!item) return id;
+    return item.placement?.type === "node" && item.placement.nodeName ? `${item.name} @ ${item.placement.nodeName}` : item.name;
+  };
+}
+
 export function TasksPanel({ tasks, pending, leases, watches, onOpen, onAnswer, onCancelWatch, onOlder }: {
   tasks: Task[]; pending: PermissionRequest[]; leases: Lease[]; watches: Watch[]; onOpen: (taskId: string) => void;
   onAnswer: (id: string, decision: ApprovalDecision, note?: string) => Promise<void>; onCancelWatch: (id: string) => void;
   onOlder?: () => Promise<void>;
 }) {
   const t = useT();
+  const leaseName = useLeaseNames(leases.length > 0);
   // Approvals live with the tasks that raised them; what waits on you leads, then running work, then the rest by age.
   const asks = pending.filter(request => request.audience === "user");
   const ordered = [...tasks].sort((a, b) => panelRank[stageOf(a)] - panelRank[stageOf(b)] || b.createdAt - a.createdAt);
@@ -101,7 +114,7 @@ export function TasksPanel({ tasks, pending, leases, watches, onOpen, onAnswer, 
         <div className="leases">
           {leases.map(lease => (
             <span key={lease.capability} className="chip">
-              {t.leased} · {lease.capability} · {t.idleTurns(lease.idleTurns, lease.window)}
+              {t.leased} · {leaseName(lease.capability)} · {t.idleTurns(lease.idleTurns, lease.window)}
             </span>
           ))}
         </div>

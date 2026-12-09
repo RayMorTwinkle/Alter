@@ -1,6 +1,6 @@
 import { ArrowUp, CaretDown, CaretRight, CheckCircle, ListChecks, DownloadSimple, File as FileIcon, Paperclip, Stop, WarningCircle, HandPalm, Wrench, X } from "@phosphor-icons/react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { clock, pretty } from "../format.ts";
+import { clock, pretty, toolName } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import { Markdown } from "../markdown.tsx";
 import type { State } from "../store.ts";
@@ -76,7 +76,7 @@ export function ToolCall({ item, onOpenTask }: { item: TimelineItem; onOpenTask:
   return (
     <div className={`tool-call-block ${item.isError ? "failed" : ""}`}>
       <p className={`tool-call ${item.isError ? "failed" : ""}`}>
-        <Wrench /> <code>{item.tool}</code>
+        <Wrench /> <code>{toolName(item.tool!)}</code>
         {hasArgs && <span className="tool-args">{item.args}</span>}
         {item.isError && <span className="tool-error">{t.steps.failed}</span>}
         {hasArgs && (
@@ -108,7 +108,7 @@ function ToolRun({ items, onOpenTask }: { items: TimelineItem[]; onOpenTask: Pro
   const t = useT();
   const failed = items.some(item => item.isError);
   const [open, setOpen] = useState(failed);
-  const names = [...new Set(items.map(item => item.tool!))];
+  const names = [...new Set(items.map(item => toolName(item.tool!)))];
   return (
     <div className={`tool-fold${failed ? " failed" : ""}`}>
       <button className="tool-fold-head" onClick={() => setOpen(!open)} aria-expanded={open}>
