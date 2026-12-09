@@ -30,3 +30,15 @@ export type CapabilityTools = { id: string; tools: CapabilityTool[] };
 
 /** A configuration error whose message is safe to display in settings. */
 export class PluginConfigError extends Error {}
+
+export function isPrivatePluginField(field: PluginField) {
+  return field.type === "secret" ||
+    /(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|AUTH_?CODE|CREDENTIAL)/i.test(field.key);
+}
+
+export function pluginFieldValue(field: PluginField, value: unknown) {
+  if (value === null) return null;
+  if (field.type === "toggle") return typeof value === "boolean" ? value : undefined;
+  if (typeof value !== "string" || !value.trim() || field.type === "select" && !field.options?.includes(value)) return;
+  return isPrivatePluginField(field) ? value : value.trim();
+}

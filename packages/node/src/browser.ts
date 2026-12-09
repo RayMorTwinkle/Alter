@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { discoverMcp, type Connection, type McpConfig } from "@alter/adapters";
 import {
-  browserToolName, existingBrowserChannels, parseBrowserRequest, validBrowserToolName, type BrowserConfig, type BrowserDetection,
-  type BrowserOperation, type BrowserState,
+  browserSelection, browserToolName, existingBrowserChannels, parseBrowserRequest, validBrowserToolName, type BrowserConfig, type BrowserDetection,
+  type BrowserOperation, type BrowserSelection, type BrowserState,
 } from "@alter/node-protocol";
 import { probeEgo, type EgoRunner } from "@alter/plugin-browser/ego";
 import { detectBrowsers, type BrowserInstallation } from "./browser-detect.ts";
@@ -33,6 +33,7 @@ export type BrowserRuntime = {
 
 export class NodeBrowserRuntime {
   private config?: BrowserConfig;
+  private override: BrowserSelection | null = null;
   private connection?: Connection;
   private executable?: string;
   private state?: BrowserState;
@@ -74,9 +75,14 @@ export class NodeBrowserRuntime {
     await connection?.close?.().catch(() => {});
   }
 
+  private activeConfig(): BrowserConfig {
+    const saved = loadRunConfig(this.dir).browser ?? defaultConfig;
+    return this.override ? { ...this.override, ...(saved.extensionToken && { extensionToken: saved.extensionToken }) } : saved;
+  }
+
   refresh() {
     return this.serial(async () => {
-      const config = loadRunConfig(this.dir).browser ?? defaultConfig;
+      const config = this.activeConfig();
       if (JSON.stringify(config) !== JSON.stringify(this.config) || config.backend === "existing" && !this.connection)
         await this.refreshNow(config, this.signal);
     });
@@ -143,8 +149,8 @@ export class NodeBrowserRuntime {
       tools.push(report);
     }
     this.update({ backend: config.backend, ...(config.browser && { browser: config.browser }),
-      revision, available: config.backend === "ego" ? egoAvailable : !!this.connection,
-      tools, checks: config.backend === "ego" ? [{ id: "ego", label: "ego-browser 可用", ok: egoAvailable,
+      revision, override: !!this.override, available: config.backend === "ego" ? egoAvailable : config.backend === "existing" && !!this.connection,
+      tools, checks: config.backend === "off" ? [] : config.backend === "ego" ? [{ id: "ego", label: "ego-browser 可用", ok: egoAvailable,
         ...(!egoAvailable && { detail: "无法连接 ego-browser，请检查安装和运行状态。" }) }] : this.existingChecks(!!entry, browserInstalled, selected?.supported === false ? selected.reason : undefined) });
     return this.state!;
   }
@@ -165,9 +171,7 @@ export class NodeBrowserRuntime {
       const request = parseBrowserRequest(input);
       if (!request) throw new Error("无效的浏览器配置。请使用 detect 返回的浏览器 ID。");
       signal.throwIfAborted();
-      const selection = request.action === "configure" ? request
-        : request.action === "use_existing" ? { backend: "existing" as const, browser: request.browser }
-        : request.action === "use_ego" ? { backend: "ego" as const } : undefined;
+      const selection = request.action === "set_override" ? request.selection : browserSelection(request);
       const browsers = this.runtime.detect().toSorted((a, b) => Number(b.supported) - Number(a.supported));
       if (selection?.backend === "existing") supportedBrowser(browsers, selection.browser);
       let message: string | undefined;
@@ -190,19 +194,23 @@ export class NodeBrowserRuntime {
           throw new Error("无法完成 Playwright MCP 安装。" + detail);
         }
       }
-      if (selection) {
+      const token = "extensionToken" in request ? request.extensionToken : undefined;
+      if (token !== undefined || selection && request.action !== "set_override") {
         signal.throwIfAborted();
         const release = lock(this.dir, "config");
         try {
           const config = loadRunConfig(this.dir);
-          const browser: BrowserConfig = selection.backend === "existing" ? { backend: "existing", browser: selection.browser }
-            : { backend: "ego" };
-          const token = request.action === "configure" ? request.extensionToken : config.browser?.extensionToken;
-          if (token) browser.extensionToken = token;
+          const browser: BrowserConfig = request.action === "set_override" ? { ...config.browser ?? defaultConfig } : { ...selection! };
+          if (token === null) delete browser.extensionToken;
+          else {
+            const savedToken = token ?? config.browser?.extensionToken;
+            if (savedToken) browser.extensionToken = savedToken;
+          }
           saveConfig(this.dir, { ...config, browser });
         } finally { release(); }
       }
-      const config = loadRunConfig(this.dir).browser ?? defaultConfig;
+      if (request.action === "set_override") this.override = request.selection;
+      const config = this.activeConfig();
       const recommended = browsers.some(browser => browser.supported) ? "existing" : "ego";
       const entry = this.runtime.entry(this.dir);
       // Detection may start stdio to list tools. It never invokes a browser action or requests a tab.

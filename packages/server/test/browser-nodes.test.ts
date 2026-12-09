@@ -1,6 +1,6 @@
 /// <reference lib="es2024.promise" />
 import "../../task-workspace/test/fixtures/mock-home.ts";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -419,3 +419,58 @@ it("opens the selected browser's extension page and preserves roots management a
   expect(web.inputs.at(-1)).toContain("已在 ego lite 中打开扩展页");
   expect(loadConfig(mac.dir)).toMatchObject({ browser: { backend: "existing", browser: "brave" }, roots: expect.arrayContaining([root]) });
 }, 20_000);
+
+it("turns browsing off through PUT and browser_setup, retains detect, and reconciles YAML after a reconnect", async () => {
+  const web = await fixture("node", false);
+  const runtime = { detect: () => [macBrowser("chrome", "Google Chrome")],
+    entry: () => fileURLToPath(new URL("./fixtures/browser-mcp.mjs", import.meta.url)) };
+  const mac = await web.connect("Office", "viewport", undefined, async dir => {
+    await mkdir(join(dir, "tools", "playwright-mcp"), { recursive: true });
+    return runtime;
+  });
+  const path = "/api/nodes/" + mac.id + "/browser";
+  const put = (backend: string) => fetch(web.base + path, { method: "PUT",
+    headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: JSON.stringify({ backend }) });
+  const state = () => web.app.nodes.browserState(mac.id);
+  const detect = async () => (await web.read(path)).json();
+  const user = join(web.dir, "config/user.yaml");
+  const original = await readFile(user, "utf8");
+
+  expect(await (await put("off")).json()).toMatchObject({ backend: "off", checks: [], browsers: [{ id: "chrome" }] });
+  expect(loadConfig(mac.dir)?.browser).toEqual({ backend: "off" });
+  expect(await web.locations()).toEqual({ server: false, nodes: [] });
+  expect(web.app.capabilities.toolActions.has("browser_snapshot")).toBe(false);
+  expect(await detect()).toMatchObject({ backend: "off", recommended: "existing", browsers: [{ id: "chrome", supported: true }] });
+  await put("ego");
+  await web.message("browser_setup", { node: mac.id, action: "use_off" }, false);
+  const pending = async () => (await web.state()).pending[0];
+  await expect.poll(pending).toMatchObject({ tool: "browser_setup" });
+  await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
+  await web.app.main.waitForIdle(context);
+  expect(state()).toMatchObject({ backend: "off", available: false, tools: [] });
+  await put("ego");
+
+  await mac.stop();
+  await expect.poll(state).toBeUndefined();
+  await writeFile(user, original + "\nnodes:\n  Office: { browser: { backend: ego } }\n  " + mac.id + ": { browser: { backend: off } }\n");
+  await web.app.syncSettings();
+  const restarted = runNode(mac.dir, [{ id: "codex", executable: "codex", available: true }], { egoRunner: mac.fake.runner, browserRuntime: runtime });
+  cleanup.push(restarted.stop);
+  await expect.poll(state, { timeout: 5000 }).toMatchObject({ backend: "off", override: true, available: false, tools: [] });
+  expect(loadConfig(mac.dir)?.browser).toEqual({ backend: "ego" });
+  const version = web.app.settings.history()[0]!;
+  expect(version.source).toBe("manual");
+  await writeFile(user, original + "\nnodes:\n  Office: { browser: { backend: off, extensionToken: rejected } }\n");
+  expect(await (await web.read("/api/settings")).json()).toMatchObject({ configError: expect.stringContaining("nodes browser") });
+  expect(state()).toMatchObject({ backend: "off", override: true });
+
+  await writeFile(user, original + "\nnodes:\n  Office: { browser: { backend: existing, browser: chrome } }\n");
+  await expect.poll(state, { timeout: 5000 }).toMatchObject({ backend: "existing", browser: "chrome", override: true, available: true });
+  await expect(web.app.nodes.manageBrowser(mac.id, { action: "use_off" }, undefined, "tool")).rejects.toMatchObject({ status: 409 });
+  expect(await (await put("off")).json()).toMatchObject({ backend: "off" });
+  expect(web.app.settings.nodeOverrides.Office?.browser).toEqual({ backend: "off" });
+  expect(web.app.settings.history()[0]?.source).toBe("api");
+  const restored = await web.post("/api/settings/history/" + version.id + "/restore", {});
+  expect(restored.status).toBe(200);
+  await expect.poll(state, { timeout: 5000 }).toMatchObject({ backend: "ego", override: false, available: true });
+}, 15_000);

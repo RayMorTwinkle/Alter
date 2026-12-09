@@ -2,7 +2,7 @@ import type { GatewayAdminUser, GatewayInvite, GatewayUser, GatewayUserPatch, Ga
 import type { Node, NodeAdapterSummary, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery } from "./types.ts";
 import type { Action } from "./store.ts";
 import type { CapabilityTools, CatalogItem, ModelPool, ModelProvider, HistoryKind, HistoryPage, SkillDetail, SkillHistoryEntry, SkillSummary } from "./types.ts";
-import type { AdapterCreate, AdapterPatch, AdapterPreset, AdapterPresetCreate, AdapterView, Agenda, AlwaysAllowedCapabilities, ApprovalDecision, ApprovalStats, ExtPluginView, FeedbackAnswer, FeedbackQuestion, FeedbackStats, FeedbackView, FeishuGuide, FeishuPairing, Funnel, HeartbeatView, ModelCapabilities, ModelOverrides, MemoryChange, MemoryPatch, MemoryView, PluginPatch, PluginView, ServiceFlag, ServiceState, Settings, SettingsPatch, Snapshot, SourceCreate, SourceCreateResult, SourcePatch, SourcePreview, SourcePreviewResult, SourceTemplate, SourceView, Stats, StatsRange, TranscriptItem, UsageRow, SessionsOverview, SessionTranscript } from "./types.ts";
+import type { AdapterCreate, AdapterPatch, AdapterPreset, AdapterPresetCreate, AdapterView, Agenda, AlwaysAllowedCapabilities, ApprovalDecision, ApprovalStats, ExtPluginView, FeedbackAnswer, FeedbackQuestion, FeedbackStats, FeedbackView, FeishuGuide, FeishuPairing, Funnel, HeartbeatView, ModelCapabilities, ModelOverrides, MemoryChange, MemoryPatch, MemoryView, PluginPatch, PluginView, ServiceFlag, ServiceState, Settings, SettingsHistoryEntry, SettingsPatch, Snapshot, SourceCreate, SourceCreateResult, SourcePatch, SourcePreview, SourcePreviewResult, SourceTemplate, SourceView, Stats, StatsRange, TranscriptItem, UsageRow, SessionsOverview, SessionTranscript } from "./types.ts";
 
 export class Unauthorized extends Error {}
 
@@ -161,6 +161,8 @@ export const api = {
     request<{ ok: true }>("/api/model-pool/providers/" + encodeURIComponent(provider) + "/test", { body: model ? { model } : {} }),
   saveChains: (chains: ModelPool["chains"]) => request<ModelPool["chains"]>("/api/model-pool/chains", { method: "PUT", body: chains }),
   settings: () => request<Settings>("/api/settings"),
+  settingsHistory: () => request<{ entries: SettingsHistoryEntry[] }>("/api/settings/history"),
+  restoreSettings: (id: string) => request<Settings>(`/api/settings/history/${encodeURIComponent(id)}/restore`, { body: {} }),
   skills: () => request<{ dir: string; skills: SkillSummary[] }>("/api/skills"),
   skill: (name: string) => request<SkillDetail>(`/api/skills/${encodeURIComponent(name)}`),
   skillFile: (name: string, path: string) => request<{ path: string; content: string }>(`/api/skills/${encodeURIComponent(name)}/files/${path.split("/").map(encodeURIComponent).join("/")}`),

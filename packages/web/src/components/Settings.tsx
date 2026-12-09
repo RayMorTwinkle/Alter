@@ -8,8 +8,9 @@ import { ModelAccount } from "./ModelAccount.tsx";
 import { AlwaysAllowed } from "./AlwaysAllowed.tsx";
 import { Service } from "./Service.tsx";
 import { StatsPanel } from "./Stats.tsx";
-import type { ApprovalStats, GatewayUser, HeartbeatView, ServiceState, Settings, SettingsPatch } from "../types.ts";
-import { Section, SettingRow, Switch } from "./Ui.tsx";
+import { clock } from "../format.ts";
+import type { ApprovalStats, GatewayUser, HeartbeatView, ServiceState, Settings, SettingsHistoryEntry, SettingsPatch } from "../types.ts";
+import { DiffBlock, Section, SettingRow, Switch } from "./Ui.tsx";
 
 export type SettingsSection = "models" | "safety" | "proactive" | "usage" | "advanced" | "general";
 
@@ -111,6 +112,7 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
               </ul>
             </Section>
           )}
+          {section === "general" && settings?.config && <ConfigHistory onRestored={setSettings} />}
         </div>
       </div>
     </section>
@@ -168,4 +170,57 @@ function WorkspaceRoot({ value, onSave }: { value: string; onSave: (next: string
       </ul>
     </Section>
   );
+}
+
+// Every version of user.yaml before a change, newest first; restoring is itself recorded, so it can be undone too.
+function ConfigHistory({ onRestored }: { onRestored: (settings: Settings) => void }) {
+  const t = useT().settings.history;
+  const [entries, setEntries] = useState<SettingsHistoryEntry[] | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [message, setMessage] = useState("");
+  const load = () => api.settingsHistory().then(r => setEntries(r.entries), err => setMessage((err as Error).message));
+  useEffect(() => { void load(); }, []);
+  async function restore(id: string) {
+    if (!window.confirm(t.confirm)) return;
+    setBusy(id);
+    setMessage("");
+    try { onRestored(await api.restoreSettings(id)); setMessage(t.restored); await load(); }
+    catch (err) { setMessage((err as Error).message); }
+    finally { setBusy(null); }
+  }
+  return (
+    <Section title={t.title} hint={t.hint}>
+      <ul className="list">
+        {entries?.length === 0 && <li className="list-row"><span className="list-meta">{t.empty}</span></li>}
+        {entries?.map(entry => (
+          <li key={entry.id} className="list-row config-history-row">
+            <button className="config-history-head" aria-expanded={open === entry.id} onClick={() => setOpen(open === entry.id ? null : entry.id)}>
+              <span className="list-title"><b>{t.sources[entry.source] ?? entry.source}</b><small className="list-meta">{clock(entry.at)}</small></span>
+              <span className="list-meta config-history-summary">{summary(entry.diff)}</span>
+            </button>
+            {open === entry.id && (
+              <div className="config-history-body">
+                <DiffBlock diff={entry.diff} label={entry.path} />
+                {entry.truncated && <small className="setting-hint">{t.truncated}</small>}
+                <button className="btn" disabled={!!busy} onClick={() => void restore(entry.id)}>{busy === entry.id ? t.restoring : t.restore}</button>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      {message && <p className="group-hint">{message}</p>}
+    </Section>
+  );
+}
+
+// The changed keys, read off the diff's added and removed lines.
+function summary(diff: string) {
+  const keys = new Set<string>();
+  for (const line of diff.split("\n")) {
+    if (!/^[+-](?![+-])/.test(line)) continue;
+    const key = /^[+-]\s*([A-Za-z][\w.-]*)\s*:/.exec(line)?.[1];
+    if (key) keys.add(key);
+  }
+  return [...keys].slice(0, 4).join("、");
 }

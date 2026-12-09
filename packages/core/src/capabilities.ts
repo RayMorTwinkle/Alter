@@ -1,3 +1,4 @@
+import type { SettingsApproval } from "./settings.ts";
 import type { Attachment, AttachmentStore, FileDelivery } from "./attachments.ts";
 import { obj, str } from "@earendil-works/pi-schema";
 import type { ApprovalCall, ApprovalContext } from "./approval-model.ts";
@@ -15,7 +16,8 @@ export function permitsBorrow(ceiling: string, effect: Effect) {
   const limit = ceiling === "write-local" || ceiling === "external-send" ? "write" : ceiling;
   return effects.indexOf(normalizeEffect(effect)) <= effects.findIndex(e => e === limit);
 }
-type ActionPolicy = { effect: Effect; mainOnly?: true; effectFor?(args: unknown): Effect; reviewScope?(args: unknown): PermissionItem | undefined };
+type ActionPolicy = { effect: Effect; mainOnly?: true; effectFor?(args: unknown): Effect; reviewScope?(args: unknown): PermissionItem | undefined;
+  explicitApproval?(args: unknown): { preview?: SettingsApproval; digest?: string } | undefined };
 export function actionEffect(policy: ActionPolicy | undefined, args: unknown): Effect {
   return normalizeEffect(policy?.effectFor?.(args) ?? policy?.effect);
 }

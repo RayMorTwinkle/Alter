@@ -19,7 +19,7 @@ import { alterOriginFromRedirect } from "../src/config.ts";
 import { dispatcher, sdkTransport } from "../src/transport.ts";
 
 const cleanup: (() => Promise<void> | void)[] = [];
-afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); vi.restoreAllMocks(); });
+afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 function notificationCards(transport: Awaited<ReturnType<typeof setup>>["transport"]) {
   return transport.sendCard.mock.calls.flatMap(([chatId, card, uuid]) => {
@@ -282,6 +282,30 @@ it.each(["once", "capability", "always", "deny", "web", "cancel"] as const)("res
   await expect.poll(() => g.feed.snapshot().ledger.filter(row => row.taskId !== "main").length).toBe(1);
   expect(g.app.demo.outbox).toHaveLength(via === "deny" || via === "cancel" ? 0 : 1);
   expect(g.transport.sendCard.mock.calls.some(([, card]) => JSON.stringify(card).includes(req.id))).toBe(false);
+});
+
+it("shows the YAML diff and only one-time approval controls on a settings card", async () => {
+  vi.stubEnv("ALTER_ROLE", "admin");
+  const f = await setup(({ messages }, res) => {
+    const last = messages.at(-1)!;
+    if (last.role === "user" && last.content.endsWith("\nconfig")) return toolCall(res, "enable_tool", { capability: "brain" });
+    if (last.content === "Enabled brain") return toolCall(res, "brain_bash", {
+      command: "cat > config/user.yaml <<'YAML'\ncompactAtTokens: 9000\nYAML",
+    });
+    say(res, "收到");
+  });
+  await f.pair();
+  await f.send("config", "config");
+  await expect.poll(() => f.transport.sendCard.mock.calls.length).toBe(1);
+  const req = f.feed.snapshot().pending[0]!;
+  const [, card, uuid] = f.transport.sendCard.mock.calls[0]!;
+  expect(card).toMatchObject({ elements: [
+    { text: { tag: "plain_text", content: expect.stringContaining("+compactAtTokens: 9000") } },
+    { actions: [{ value: { decision: "once" } }, { value: { decision: "deny" } }] },
+  ] });
+  expect(f.app.settings.compactAtTokens).toBe(400_000);
+  expect((await f.handlers.action({ openId: "owner", messageId: "om_" + uuid, requestId: req.id, decision: "once" })).toast.type).toBe("success");
+  await expect.poll(() => f.app.settings.compactAtTokens).toBe(9000);
 });
 
 it("routes an approval card quote straight to the pending task", async () => {

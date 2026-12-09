@@ -86,3 +86,15 @@ export function Empty({ title, hint, action }: { title: string; hint?: string; a
     </div>
   );
 }
+
+// A unified diff as plain text, with added and removed lines marked; headers are dropped.
+export function DiffBlock({ diff, label }: { diff: string; label?: string }) {
+  const lines = diff.split("\n").filter(line => !line.startsWith("+++") && !line.startsWith("---") && !line.startsWith("Index:") && !/^=+$/.test(line));
+  return (
+    <pre className="diff-block" aria-label={label}>
+      {lines.map((line, i) => (
+        <span key={i} className={line.startsWith("@@") ? "hunk" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : undefined}>{line || " "}{"\n"}</span>
+      ))}
+    </pre>
+  );
+}

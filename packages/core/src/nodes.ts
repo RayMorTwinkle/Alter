@@ -2,12 +2,13 @@ import { NodeAdapters, NodeRpcError } from "./node-adapters.ts";
 import { NodeBrowser } from "./node-browser.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { harnessState, isTranscriptItem, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, browserToolName, type BrowserDetection, type BrowserRequest, type BrowserOperation, type BrowserState, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
+import { harnessState, isTranscriptItem, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, browserSelection, browserToolName, type BrowserDetection, type BrowserRequest, type BrowserOperation, type BrowserState, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { harnessOrder, harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
 import { context, conversationDoc, defineTask, defineTool, reply, type Conversation, type JsonObject, type Tx } from "./runtime.ts";
 import { Tasks, type TaskRecord } from "./state.ts";
 import { endNodeTask } from "./tasks.ts";
+import type { openSettings } from "./settings.ts";
 
 type NodeRecord = Pick<Hello, "name" | "harnesses" | "roots" | "cloud" | "ghVersion"> & {
   id: string; hash: string; deviceId?: string; platform: Hello["platform"] | null; createdAt: number; lastSeen: number | null;
@@ -47,10 +48,13 @@ export class NodeHub {
   private main: () => Conversation;
   private now: () => number;
   private requestApproval: RequestApproval;
+  private settings?: Pick<ReturnType<typeof openSettings>, "nodeOverrides" | "patchNodeBrowser">;
   readonly adapters: NodeAdapters;
   private browser = new NodeBrowser();
   private browserTokenWriters = new WeakSet<NodePeer>();
   private browserStates = new Map<string, BrowserState>();
+  private browserUpdates = new Map<string, Promise<unknown>>();
+  private browserRetry = new Map<string, { key: string; after: number }>();
   private browserListeners = new Set<() => void | Promise<void>>();
   browserState(id: string) { return this.browserStates.get(id); }
   subscribeBrowser(fn: () => void | Promise<void>) {
@@ -63,16 +67,18 @@ export class NodeHub {
   private setBrowserState(id: string, state: BrowserState) {
     this.browserStates.set(id, state);
     const caps = (this.advertised.get(id) ?? []).filter(cap => cap !== "browser");
-    if (state.available) caps.push("browser");
+    if (state.available && state.backend !== "off") caps.push("browser");
     this.advertised.set(id, caps);
   }
   private advertised = new Map<string, string[]>();
   private labels = new Map<string, string>();
-  constructor(main: () => Conversation, now: () => number, requestApproval: RequestApproval, replace: ConstructorParameters<typeof NodeAdapters>[0]) {
+  constructor(main: () => Conversation, now: () => number, requestApproval: RequestApproval, replace: ConstructorParameters<typeof NodeAdapters>[0],
+    settings?: Pick<ReturnType<typeof openSettings>, "nodeOverrides" | "patchNodeBrowser">) {
     this.adapters = new NodeAdapters(replace);
     this.main = main;
     this.now = now;
     this.requestApproval = requestApproval;
+    this.settings = settings;
   }
 
   // Order socket replacement, queue draining and incoming frames on one line for this instance.
@@ -189,14 +195,69 @@ export class NodeHub {
     if (!node.online || node.cloud || !node.browser) throw new NodeRpcError(409, "电脑不在线，或节点不支持浏览器配置");
     return node;
   }
-  async manageBrowser(target: string, request: BrowserRequest, signal?: AbortSignal) {
+  private browserOverride(node: { id: string; name: string }) {
+    const values = this.settings?.nodeOverrides ?? {};
+    return [node.id, node.name].find(key => Object.hasOwn(values, key) && values[key]?.browser);
+  }
+
+  reconcileBrowserOverrides() {
+    if (!this.settings || !this.browserStates.size ||
+        !Object.keys(this.settings.nodeOverrides).length && ![...this.browserStates.values()].some(state => state.override)) return;
+    void this.all().then(nodes => {
+      for (const node of nodes) {
+        const state = this.browserStates.get(node.id);
+        if (!node.online || state?.override === undefined || this.browserUpdates.has(node.id)) continue;
+        const key = this.browserOverride(node);
+        const selection = key ? this.settings!.nodeOverrides[key]?.browser ?? null : null;
+        if (selection ? state.override && state.backend === selection.backend && state.browser === selection.browser : !state.override)
+          continue;
+        const desired = JSON.stringify(selection);
+        const previous = this.browserRetry.get(node.id);
+        if (previous?.key === desired && previous.after > Date.now()) continue;
+        const work = this.sendBrowserRequest(node.id, { action: "set_override", selection }).then(() => {
+          this.browserRetry.delete(node.id);
+        }, error => {
+          this.browserRetry.set(node.id, { key: desired, after: Date.now() + 15_000 });
+          console.warn("Could not apply browser override for node " + node.id, error.message);
+        }).finally(() => { if (this.browserUpdates.get(node.id) === work) this.browserUpdates.delete(node.id); });
+        this.browserUpdates.set(node.id, work);
+      }
+    }).catch(error => console.warn("Could not reconcile browser overrides", error));
+  }
+
+  async manageBrowser(target: string, request: BrowserRequest, signal?: AbortSignal, origin: "api" | "tool" = "api") {
     const node = this.browserSetupNode(await this.all(), target);
-    const peer = this.peers.get(node.id);
+    const selection = browserSelection(request);
+    if (!selection || !this.settings) return this.sendBrowserRequest(node.id, request, signal);
+    const previous = this.browserUpdates.get(node.id);
+    const work = (async () => {
+      await previous?.catch(() => {});
+      const key = this.browserOverride(node);
+      const expected = key && this.settings!.nodeOverrides[key]?.browser;
+      if (!key || !expected) return this.sendBrowserRequest(node.id, request, signal);
+      if (origin === "tool") throw new NodeRpcError(409, "此节点由 user.yaml 覆盖，请通过设置页或用户审批后的 YAML 修改来切换后端。");
+      if (this.browserStates.get(node.id)?.override === undefined)
+        throw new NodeRpcError(409, "节点需要更新才能应用 YAML 浏览器覆盖。");
+      const result = await this.sendBrowserRequest(node.id, { action: "set_override", selection,
+        ...(request.action === "configure" && { extensionToken: request.extensionToken }) }, signal);
+      this.settings!.patchNodeBrowser(key, selection, expected);
+      return result;
+    })();
+    this.browserUpdates.set(node.id, work);
+    try { return await work; }
+    finally {
+      if (this.browserUpdates.get(node.id) === work) this.browserUpdates.delete(node.id);
+      this.reconcileBrowserOverrides();
+    }
+  }
+
+  private async sendBrowserRequest(id: string, request: BrowserRequest, signal?: AbortSignal) {
+    const peer = this.peers.get(id);
     if (!peer?.open()) throw new NodeRpcError(409, "电脑不在线");
-    if (request.action === "configure" && !this.browserTokenWriters.has(peer))
+    if ("extensionToken" in request && request.extensionToken !== undefined && !this.browserTokenWriters.has(peer))
       throw new NodeRpcError(409, "节点不支持写入扩展令牌，请更新节点并使用 HTTPS 或本机回环连接。");
-    const mayInstall = request.action === "install" || request.action === "use_existing" ||
-      request.action === "configure" && request.backend === "existing";
+    const mayInstall = request.action === "install" || browserSelection(request)?.backend === "existing" ||
+      request.action === "set_override" && request.selection?.backend === "existing";
     try {
       const raw = await this.browser.call(peer, { command: "manage", request }, mayInstall ? 300_000 : 60_000, signal);
       return JSON.parse(raw) as BrowserDetection;
@@ -342,6 +403,7 @@ export class NodeHub {
     this.disconnectSessionRequests(peer);
     this.advertised.delete(id);
     this.browserStates.delete(id);
+    this.browserRetry.delete(id);
     this.peers.delete(id);
     this.labels.delete(id);
     await this.adapters.update(id, "", peer);
@@ -407,6 +469,7 @@ export class NodeHub {
       this.peers.set(id, peer);
       this.advertised.set(id, [...new Set(hello.capabilities)].filter(cap => !cloud || cap !== "browser"));
       this.browserStates.delete(id);
+      this.browserRetry.delete(id);
       if (hello.browser && !cloud) {
         this.setBrowserState(id, hello.browser);
         if (hello.browserTokenWrite) this.browserTokenWriters.add(peer);
@@ -414,6 +477,7 @@ export class NodeHub {
       this.labels.set(id, label);
       this.sentStops.set(peer, new Set());
       for (const msg of replies) peer.send(msg);
+      this.reconcileBrowserOverrides();
       await this.adapters.update(id, label, peer, hello.adapters, hello.adapterCliEffects);
       await this.reportBrowser();
       await this.drain(id, ended);

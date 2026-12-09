@@ -11,6 +11,7 @@ import { openStore, freshProgress, type Version } from "./store.ts";
 export { PluginError, check, fields, record, type Effect, type Manifest } from "./manifest.ts";
 export type { Version } from "./store.ts";
 type Host = {
+  enabled?(version: Version): boolean;
   secrets(id: string, names: string[]): Record<string, string>;
   emit(event: { source: string; kind: string; at: number; untrusted: true; author: "external"; ref: string; summary: string }): Promise<void>;
   borrowSource?(id: string, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
@@ -38,7 +39,8 @@ type Session = {
 };
 export function openRuntime(data: string, host: Host, adapters: { run?: typeof run; proxy?: typeof createProxy; timeZone?: string } = {}) {
   const timeZone = adapters.timeZone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
-  const store = openStore(data, timeZone, id => { void stop(id); });
+  const enabled = (version: Version) => host.enabled?.(version) ?? version.status === "enabled";
+  const store = openStore(data, timeZone, id => { void stop(id); }, enabled);
   const writeAudit = (e: object) => appendFileSync(join(store.root, "audit.jsonl"), JSON.stringify(e) + "\n", { mode: 0o600 });
   const audit = (e: object) => writeAudit({ at: Date.now(), ...e });
   const proxy = (adapters.proxy ?? createProxy)(audit);
@@ -63,7 +65,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
     clearTimeout(timers.get(id)); timers.delete(id);
     if (closed) return;
     const version = store.active(id);
-    if (version?.status !== "enabled") return;
+    if (!version || !enabled(version)) return;
     const names = version.manifest.secrets.map(s => s.name);
     const configured = host.secrets(id, names);
     if (!names.every(n => Object.hasOwn(configured, n))) return;
@@ -231,7 +233,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
     if (previous) await previous;
     check(!closed, "Runtime closed");
     const version = store.active(id);
-    check(version && version.sha === sha && version.status === "enabled", "Plugin is not enabled");
+    check(version && version.sha === sha && enabled(version), "Plugin is not enabled");
     const names = version.manifest.secrets.map(s => s.name);
     const configured = host.secrets(id, names);
     let session = sessions.get(id);
@@ -251,7 +253,8 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
   return { store, invoke, schedule, stop,
     async start() {
       for (const p of store.list()) {
-        if (p.status !== "enabled" || !p.active) continue;
+        const version = store.active(p.id);
+        if (!p.active || !version || !enabled(version)) continue;
         try { store.directory(p.active); }
         catch {
           store.update(p.id, p.active, v => { v.status = "quarantined"; });

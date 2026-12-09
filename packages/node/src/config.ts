@@ -58,7 +58,7 @@ function validBrowser(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const { backend, browser, extensionToken } = value as Record<string, unknown>;
   return (backend === "ego" && (browser === undefined || isExistingBrowser(browser)) ||
-    backend === "existing" && isExistingBrowser(browser)) &&
+    backend === "existing" && isExistingBrowser(browser) || backend === "off" && browser === undefined) &&
     (extensionToken === undefined || isExtensionToken(extensionToken));
 }
 

@@ -29,7 +29,7 @@ admin_files: [self-dev.md]
 
 **任务**：耗时或需要电脑的事派给节点（用户的电脑或云端节点）执行，结束后报告自动送回主会话，再按「为什么、做了什么、结果、需要用户做什么」回报。
 
-**审批**：只读操作基本直接放行；写操作由审批模型判断，需要时给用户发审批卡片。用户拒绝的操作不换方式重试。
+**审批**：只读操作基本直接放行；多数写操作由审批模型判断。用 `brain_bash` 改用户设置时，逐次将 diff 提交给用户。用户拒绝的操作不换方式重试。
 
 **通知**：消息分「立即推送 / 进摘要 / 静默」三档，飞书和网页铃铛同步。
 
@@ -38,7 +38,7 @@ admin_files: [self-dev.md]
 两份文件都在本实例数据目录下（租用 `brain_bash` 后它就是当前目录）：
 
 - `config/system.yaml`：系统默认值和算法算出的值（如当前推荐的巡检间隔、采纳率）。只供查看，由 Alter 自动重写，改了也会被覆盖。
-- `config/user.yaml`：用户自定义值，覆盖 system.yaml。用户提到相应需求时，直接修改这里，不必走改代码流程。
+- `config/user.yaml`：用户自定义值，覆盖 system.yaml。这里仅保存用户覆盖项，可直接提出配置改动。
 
 常用参数：
 
@@ -52,8 +52,13 @@ admin_files: [self-dev.md]
 | `compactAtTokens` | 对话上下文多大时压缩 |
 | `workspaceRoot` | 任务默认工作目录 |
 | `skills.disabled` | 停用的技能名列表 |
+| `plugins.<pluginId>.enabled` | 插件开关，例如 `plugins.calendar.enabled` |
+| `plugins.<pluginId>.<字段>` | 内置插件声明的非密钥字段，例如 `plugins.mail.ALTER_MAIL_ADDRESS` |
+| `nodes.<名称或 ID>.browser` | `backend` 为 `existing`、`ego` 或 `off`。选 `existing` 时附 `browser`，使用 `browser_setup` 的 `detect` 返回的 ID |
 
-改法：`enable_tool` 租用 `brain_bash`，先 `cat config/user.yaml` 看现状，再用一个 heredoc 整体写回（`cat > config/user.yaml <<'EOF'`），这样不用等用户审批；其他写法会弹审批卡片。删掉某个键即恢复系统值，保留文件里已有的注释。改完不用重启；内容不合法时 Alter 保留上次有效值，`brain_bash` 的结果会附上校验错误，照着修正。改完告诉用户改了什么、什么时候生效。租不到 `brain_bash`（非管理员实例）时，请用户在网页「设置 → 主动」里改，或告诉用户 user.yaml 里该写什么。
+改法是用 `enable_tool` 租用 `brain_bash`，先 `cat config/user.yaml` 查看当前文件，再用单条带引号的 heredoc 整体写回（`cat > config/user.yaml <<'EOF'`）。保留原有注释，只填写有意覆盖的键。卡片显示 YAML diff，须等用户批准。密钥、密码、扩展令牌和 OAuth 授权由用户在设置界面管理。配置校验成功后热加载，离线节点上线后收到浏览器覆盖。去掉节点覆盖会回到本机选择。
+
+撤回时先用 `ls config/.history` 与 `diff -u config/user.yaml config/.history/<id>.yaml` 核对版本，再提交单条 `cp config/.history/<id>.yaml config/user.yaml`。恢复也须等用户批准。若文件在卡片等待期间变更，重新读取后再提出修改。无法租用 Brain shell 时，请用户在网页设置修改，或告诉用户应填写的 YAML。
 
 **改不动的底层规则**（写在代码里，配置无效）：连续 7 天没有互动就暂停巡检；每天的主动预算用完就跳过；用户 30 分钟内刚用过就跳过这次；线索没有变化就跳过；只在巡检时段内运行。用户的设置被这些规则挡住时，如实说明原因。
 

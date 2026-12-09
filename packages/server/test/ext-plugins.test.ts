@@ -27,12 +27,24 @@ it("approves the proposed bytes only via authenticated plugin management and pre
   await events.seen(e => e.event === "ext-plugins" && e.data.some(p => p.pending?.sha === sha));
   expect((await web.post("/api/permissions/" + sha, { decision: "task-full" })).status).toBe(409);
   expect((await web.post(endpoint + "/enable", {})).status).toBe(400);
+  const user = join(web.dir, "config/user.yaml");
+  const original = readFileSync(user, "utf8");
+  const override = (enabled: boolean) => writeFileSync(user, original + "\nplugins: { ext-demo: { enabled: " + enabled + " } }\n");
+  override(true);
+  await web.app.syncSettings();
   expect((await web.post(endpoint + "/approve", { sha: "wrong" })).status).toBe(400);
   expect(web.app.capabilities.toolActions.has("ext-demo_get")).toBe(false);
   expect((await web.post(endpoint + "/approve", { sha })).status).toBe(204);
   expect(await (await web.read("/api/plugins")).json()).toContainEqual(expect.objectContaining({
     id: "ext-demo", provides: { channels: [], capabilities: ["ext-demo_get"], sources: [], skills: [] } }));
   expect(web.app.capabilities.toolActions.get("ext-demo_get")?.effect).toBe("read");
+  override(false);
+  await web.app.syncSettings();
+  expect(web.app.capabilities.toolActions.has("ext-demo_get")).toBe(false);
+  expect(await (await web.read(base)).json()).toMatchObject([{ status: "disabled" }]);
+  writeFileSync(user, original);
+  await web.app.syncSettings();
+  expect(web.app.capabilities.toolActions.has("ext-demo_get")).toBe(true);
   const feedback = async () => (await web.app.feedback.more()).filter(q => q.multi);
   expect(await feedback()).toEqual([]);
   await web.app.borrowSource("example", "ext-demo_get", {}, AbortSignal.timeout(5000));

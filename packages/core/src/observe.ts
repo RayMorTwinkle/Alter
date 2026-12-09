@@ -28,7 +28,7 @@ export async function startSurface(app: AlterApp, surface: AlterSurface) {
   } catch (error) { unregister(); throw error; }
 }
 
-export type PermissionRequest = Omit<PermissionState["pending"][string], "argumentsJson" | "toolTask" | "wakeKey" | "leaseId" | "checking" | "callEffect"> & { arguments: unknown };
+export type PermissionRequest = Omit<PermissionState["pending"][string], "argumentsJson" | "toolTask" | "wakeKey" | "leaseId" | "checking" | "callEffect" | "approvalDigest"> & { arguments: unknown };
 type Task = Omit<TaskRecord, "watch" | "conversationId" | "worker" | "heartbeatReview" | "lastEntry" | "messages" | "wakeId" | "status"> & {
   status: Exclude<TaskRecord["status"], "cancelled">;
   taskId: string; conversationId: string; source: TaskSource; allow: string[]; pending: PermissionRequest[];
@@ -197,7 +197,7 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
     seeding = false;
     if (timelineHistory) state.timeline = fullTimeline().slice(-limit);
     await watch(Requests, value => {
-      state.pending = Object.values(value.pending).filter(req => !req.checking && req.audience === "user").map(({ toolTask, wakeKey, checking, leaseId, callEffect, argumentsJson, ...req }) => ({
+      state.pending = Object.values(value.pending).filter(req => !req.checking && req.audience === "user").map(({ toolTask, wakeKey, checking, leaseId, callEffect, approvalDigest, argumentsJson, ...req }) => ({
         ...req, arguments: JSON.parse(argumentsJson),
       }));
       emit({ event: "pending", data: state.pending });

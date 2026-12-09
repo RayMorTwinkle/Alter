@@ -5,7 +5,8 @@ import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import type { AlterPlugin } from "./capabilities.ts";
 import { defineTool, reply } from "./runtime.ts";
 import { withStrictToolArguments } from "./tool-validation.ts";
-import { configPaths } from "./settings.ts";
+import { configPaths, type openSettings } from "./settings.ts";
+import { Reviews } from "./broker.ts";
 import { lockedSkill, validSkillName, validSkillPath } from "./skills.ts";
 import type { openSkills } from "./skill-store.ts";
 
@@ -15,7 +16,7 @@ const maxTimeout = 300;
 const commandFrom = (args: unknown) => args && typeof args === "object" && "command" in args && typeof args.command === "string" ? args.command : "";
 
 type Scope = { effect: "read"; paths: string[]; filesOnly?: boolean } |
-  { effect: "write"; file: string; skill?: string; directory?: boolean };
+  { effect: "write"; file: string; skill?: string; directory?: boolean; config?: { content: string } | { historyId: string } };
 
 const safePath = (path: string) => path !== "" && !path.startsWith("/") && !path.startsWith("-") &&
   !path.includes("..") && !/[\\:\x00-\x1f\x7f]/.test(path);
@@ -62,14 +63,17 @@ function readCommand(command: string): Scope | undefined {
 }
 
 function scopedCommand(command: string): Scope | undefined {
-  if (/^printf '%s(?:\\n)?' '[^'\x00]*' > config\/user\.yaml$/.test(command)) return { effect: "write", file: configPaths.userPath };
+  const printf = /^printf '%s(\\n)?' '([^'\x00]*)' > config\/user\.yaml$/.exec(command);
+  if (printf) return { effect: "write", file: configPaths.userPath, config: { content: printf[2]! + (printf[1] ? "\n" : "") } };
+  const copy = /^cp (?:-- )?config\/\.history\/([a-zA-Z0-9-]+)\.yaml config\/user\.yaml$/.exec(command);
+  if (copy) return { effect: "write", file: configPaths.userPath, config: { historyId: copy[1]! } };
   const heredoc = /^cat > (config\/user\.yaml|skills\/[a-z0-9-]+\/[a-zA-Z0-9_./-]+) <<'([A-Za-z_][A-Za-z_0-9]*)'\n([\s\S]*)$/.exec(command);
   if (heredoc) {
     const file = heredoc[1]!, delimiter = heredoc[2]!;
     const lines = heredoc[3]!.split("\n");
     if (lines.at(-1) === "") lines.pop();
     if (lines.pop() === delimiter && !lines.includes(delimiter)) {
-      if (file === configPaths.userPath) return { effect: "write", file };
+      if (file === configPaths.userPath) return { effect: "write", file, config: { content: lines.length ? lines.join("\n") + "\n" : "" } };
       return skillWrite(file, false);
     }
     return;
@@ -142,25 +146,30 @@ function runShell(command: string, cwd: string, skillsDir: string, timeZone: str
   });
 }
 
-export function createBrainShell(dir: string, skillsDir: string, timeZone: string, settings: {
-  fileStamp(): string | null; validateUserFile(): string | null;
-}, skills: Pick<ReturnType<typeof openSkills>, "shell" | "writable">): AlterPlugin {
+export function createBrainShell(dir: string, skillsDir: string, timeZone: string, settings: Pick<ReturnType<typeof openSettings>, "configProposal" | "applyShell" | "guardShell">, skills: Pick<ReturnType<typeof openSkills>, "shell" | "writable">): AlterPlugin {
   const effect = (args: unknown) => scopedCommand(commandFrom(args))?.effect ?? "write";
   return {
     capability: { id: "brain", summary: "Brain 本机命令行（读实例文件，修改用户配置与技能）", runsOn: "server", actions: [{
       name: "bash", effect: "write", effectFor: effect,
+      explicitApproval(args) {
+        const scope = scopedCommand(commandFrom(args));
+        if (scope?.effect === "read" || scope?.effect === "write" && scope.skill) return;
+        if (scope?.effect === "write" && scope.config) {
+          const { approval, digest } = settings.configProposal(scope.config);
+          return { preview: approval, digest };
+        }
+        return {};
+      },
       reviewScope(args) {
         const scope = scopedCommand(commandFrom(args));
-        if (scope?.effect !== "write" || scope.skill === lockedSkill || (scope.skill && !skills.writable)) return;
-        return { tool: "brain_bash", target: scope.file, purpose: scope.skill
-          ? "在实例的 skills/ 下以单一命令维护我的技能文件或目录。"
-          : "在实例目录以单个字面量重定向写入 config/user.yaml。" };
+        if (scope?.effect !== "write" || !scope.skill || scope.skill === lockedSkill || !skills.writable) return;
+        return { tool: "brain_bash", target: scope.file, purpose: "在实例的 skills/ 下以单一命令维护我的技能文件或目录。" };
       },
     }] },
     tools: [withStrictToolArguments(defineTool({
-      name: "brain_bash", description: "在实例目录运行 Bash。pwd、cat、ls、head、tail、grep、find、wc、diff、stat 可直接读安全相对路径。单个带引号的 heredoc 可修改 config/user.yaml 或 skills/<name>/<file>，也可用 mkdir -p、rm、rm -r 维护技能。技能 alter 与 skills/.history 受保护。其他命令走用户审批。",
+      name: "brain_bash", description: "在实例目录运行 Bash。pwd、cat、ls、head、tail、grep、find、wc、diff、stat 可直接读安全相对路径。单个带引号的 heredoc 可修改 config/user.yaml 或 skills/<name>/<file>，也可用 cp config/.history/<id>.yaml config/user.yaml 撤回配置；配置改动逐次展示 diff 并由用户批准，也可用 mkdir -p、rm、rm -r 维护技能。技能 alter 与 skills/.history 受保护。其他命令走用户审批。",
       parameters: obj({ command: str({ minLength: 1, maxLength: 32_768 }), timeoutSec: opt(num({ exclusiveMinimum: 0 })) }), replay: "unsafe",
-      async execute({ command, timeoutSec }, _api, ctx) {
+      async execute({ command, timeoutSec }, api, ctx) {
         const scoped = scopedCommand(command);
         if (scoped?.effect === "read" && scoped.paths.some(path => !regularPath(dir, path, scoped.filesOnly ? "file" : "any", true))) {
           return reply("只读路径不可用。", true);
@@ -170,11 +179,21 @@ export function createBrainShell(dir: string, skillsDir: string, timeZone: strin
           if (scoped.skill && !skills.writable) return reply("我的技能目录不可用。", true);
           if (!regularPath(dir, scoped.file, scoped.directory ? "directory" : "file", true)) return reply("写入路径不可用。", true);
         }
+        const run = () => runShell(command, dir, skillsDir, timeZone, Math.min(timeoutSec ?? defaultTimeout, maxTimeout), ctx.abortSignal);
         const execute = async () => {
-          const before = settings.fileStamp();
-          const result = await runShell(command, dir, skillsDir, timeZone, Math.min(timeoutSec ?? defaultTimeout, maxTimeout), ctx.abortSignal);
-          const configError = before !== settings.fileStamp() ? settings.validateUserFile() : null;
-          return { ...result, ...(configError && { configError }) };
+          if (scoped?.effect === "write" && scoped.config) {
+            const reviews = await api.snapshot(Reviews, api.conversationId, ctx);
+            try {
+              ctx.abortSignal?.throwIfAborted();
+              settings.applyShell(scoped.config, reviews?.byId[`permission-${api.taskId}`]?.approvalDigest);
+              return { exitCode: 0, stdout: "", stderr: "", truncated: false, timedOut: false, signal: null };
+            } catch (error) {
+              return { exitCode: 1, configError: error instanceof Error ? error.message : "Could not apply user.yaml" };
+            }
+          }
+          if (scoped) return run();
+          const { result, changed } = await settings.guardShell(run);
+          return { ...result, ...(changed && { configError: "Use a standalone heredoc or history copy to edit config/user.yaml; the write was reverted." }) };
         };
         const { result, changedSkills, skillErrors } = scoped?.effect === "read" || scoped?.effect === "write" && !scoped.skill
           ? { result: await execute(), changedSkills: [], skillErrors: {} } : await skills.shell(execute, scoped?.skill);
@@ -188,6 +207,8 @@ export function createBrainShell(dir: string, skillsDir: string, timeZone: strin
         const scope = scopedCommand(command);
         if (scope?.effect === "read") return;
         const names = (scope ? scope.file : command).replace(/['"\\]/g, "");
+        if (!scope && /\bconfig\/+(?:\.\/+)*(?:user\.yaml|\.history)(?=[/\s;&|<>]|$)/i.test(names))
+          return "Use a standalone heredoc or history copy to edit config/user.yaml";
         if (/\bskills\/+(?:\.\/+)*(?:\.history|alter)(?=[/\s;&|<>]|$)|\.skill-history-staging/i.test(names)) {
           return "The skill path is protected";
         }

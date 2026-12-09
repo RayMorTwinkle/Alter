@@ -133,6 +133,8 @@ type PermissionRequest = {
   statement?: { tool: string; target: string; purpose: string; isNew: boolean }[];
   defaultAt?: number;         // 任务的默认决定时间
   deferred?: true;            // 调用已返回“暂未获批”，卡片仍可处理
+  onceOnly?: true;            // 仅允许本次调用或拒绝
+  preview?: { kind: "settings"; path: "config/user.yaml"; diff: string; fromLastValid: boolean };
   expiresAt: number;          // v1.1 新增，截止时间（Unix 毫秒）
 };
 
@@ -459,10 +461,27 @@ type ModelPoolProvider = {
 | POST | `/api/plugins/:id/check` | 使用 JSON 请求头，重新检查并返回完整 `PluginView` |
 | GET | `/api/plugins/feishu/guide` | `{ permissionsJson, redirectUri, eventsMode: "long-connection", steps }`，权限 JSON 字符串可直接粘贴至开放平台 |
 | GET / PATCH | `/api/settings` | 返回 `{ approvalModel, heartbeat: { enabled, start, end, intervalHours, frequency }, compactAtTokens, workspaceRoot, config: { systemPath, userPath }, configError }`。PATCH 至少提交一个字段，`heartbeat` 支持部分修改 |
+| GET | `/api/settings/history` | `200 { entries: SettingsHistoryEntry[] }`，按记录顺序由新到旧，最多 50 笔 |
+| POST | `/api/settings/history/:id/restore` | 可省略请求体或发送 JSON `{}`，恢复成功返回 `200 Settings`。未知 ID 返回 404，目标内容校验失败返回 400，写入冲突返回 409 |
 
 `heartbeat.intervalHours` 接受有限数值。响应保留用户设置的原值，实际间隔限制为 1–72 小时。`heartbeat.frequency` 接受 `more`、`default`、`less`，分别将自适应间隔乘以 `0.5`、`1`、`2`。固定间隔优先。两项未设置时返回 `null`，PATCH 传 `null` 即清除相应覆盖。
 
 `config` 中的相对路径以实例数据目录为基准。PATCH 保存到 `config/user.yaml`。手动保存 YAML 后，Brain 在读取时重新加载，也会主动检查并重新排程。`configError` 正常为 `null`，文件无效时为错误字符串，其余字段继续显示最后一次有效设置。文件错误未修复时，PATCH 返回 `409` 以保留用户正在编辑的内容。无效补丁返回 `400`。系统默认值和算法推荐值由 Brain 写入 `config/system.yaml`。见 [ADR-0036](../adr/0036-instance-configuration.md)。
+
+设置历史记录中，`path` 是实例目录下上一份有效 YAML 的相对路径，`diff` 是当次变更从旧版到新版的 unified diff 摘要。单条摘要最多 8192 个 UTF-16 码元，超出时 `truncated` 为 true。恢复会新建记录。
+
+```ts
+type SettingsHistoryEntry = {
+  id: string;
+  at: number; // Unix 毫秒
+  source: "api" | "bash" | "manual" | "restore" | "migration";
+  path: string; // config/.history/<id>.yaml
+  diff: string;
+  truncated: boolean;
+};
+```
+
+`brain_bash` 的设置写入和历史复制通过原有 `GET /api/state` 的 `pending` 与 `pending` SSE 事件发送审批请求。卡片渲染 `preview.diff` 为纯文本 unified diff；`preview.fromLastValid: true` 表示当前文件无效，diff 的旧侧使用上一份有效版本。`onceOnly: true` 时显示「仅本次允许」和「拒绝」，向 `POST /api/permissions/:id` 发送 `{"decision":"once"}` 或 `{"decision":"deny"}`。旧客户端提交的宽范围允许会按本次允许处理。校验失败的提案直接返回工具错误，等待期间文件变更则需要重新提案。网页设置和恢复按钮直接使用各自的写入 API。
 
 `workspaceRoot` 默认是 `~/AlterWorkspace` 对应的绝对路径，可设置为绝对路径或以 `~/` 开头的路径。本地新任务首次使用时创建根目录和独立任务目录，本地 CLI 转接器在任务目录中启动命令。派单可指定既有目录作为 `cwd`，续接沿用原任务的目录。任务报告和账本文件引用最多添加 50 条新增或修改的文件绝对路径，报告正文标明余下数量。
 
@@ -474,7 +493,7 @@ type ModelPoolProvider = {
 {"enabled":true,"settings":{"ALTER_FEISHU_APP_ID":"cli_example","ALTER_FEISHU_APP_SECRET":"example-only"}}
 ```
 
-`values` 按字段 key 返回实际使用值。secret 只返回 `{"set":true}` 或 `{"set":false}`。App ID 等普通文本完整返回，未填且无默认值时为 `null`。PATCH 的 `null` 清除本地覆盖，回退到环境变量，再回退到字段默认值。保存的插件字段和开关逐值加密到数据目录的 `secrets.json`，与 32 字节的 `secret.key` 均为 0600。未知插件返回 404，未知字段、非法类型及空补丁返回 400。连接失败时配置仍保存，响应为 200，原因见 `status.detail`。
+`values` 按字段 key 返回实际使用值。secret 只返回 `{"set":true}` 或 `{"set":false}`。App ID 等普通文本完整返回，未填且无默认值时为 `null`。PATCH 的 `null` 清除本地覆盖，回退到环境变量，再回退到字段默认值。内置插件开关和一般字段用 `plugins.<id>.enabled`、`plugins.<id>.<settings[].key>` 写入 `config/user.yaml`，同名旧值继续作为回退。密钥通过既有 PATCH 按值加密到实例的 `secrets.json`，并从 YAML 与其历史中排除。已审批的社区插件可在 `plugins.ext-<id>.enabled` 覆盖开关，社区 manifest 当前只声明密钥字段。未知插件返回 404，未知字段、非法类型及空补丁返回 400。连接失败时配置仍保存，响应为 200，原因见 `status.detail`。
 
 `status.state` 为 `off | needs-config | connecting | ok | error`，可带 `detail` 和 `checks: { id, label, ok, detail? }[]`。缺少必填项时进入 needs-config。配置就绪后飞书报告凭证、WebSocket、机器人配对和用户授权，邮件分别验证 IMAP 登录与 SMTP，浏览器根据节点后端检查 ego-browser，或分别检查 Playwright MCP、所选浏览器和扩展连接。飞书引导优先使用配置的回调地址，否则从当前 HTTP(S) 请求的访问地址推导；OAuth 授权和换取令牌使用同一地址。
 
@@ -830,7 +849,7 @@ type AdapterView = Definition & {
 | POST | `/api/nodes/:id/browser/install` | 无需请求体。安装节点本地固定版本的 Playwright MCP，返回更新后的 `BrowserDetection` |
 | POST | `/api/nodes/:id/browser/open-extension` | 在节点的所选浏览器打开 `extensionUrl`，返回 `BrowserDetection` 和用户提示 `message` |
 
-PUT 请求为 `{"backend":"ego"}` 或 `{"backend":"existing","browser":"brave"}`。`browser` 使用节点检测返回的浏览器 ID，最长 64 字符。可用 ID 包括 `chrome`、`msedge` 及各自的 `-beta`、`-dev`、`-canary`，以及 `brave`、`arc`、`vivaldi`、`opera`、`chromium`、`dia` 和用于兼容性测试的 `ego-lite`。选择 `existing` 时，节点若缺少固定版本的 Playwright MCP 会先自动安装。安装失败返回中文详情，之前的后端与令牌保持原值。POST 可用于预先安装或重试安装。
+PUT 请求接受 `{"backend":"ego"}`、`{"backend":"off"}`、`{"backend":"existing","browser":"brave"}`。`browser` 使用节点检测返回的浏览器 ID，最长 64 字符。可用 ID 包括 `chrome`、`msedge` 及各自的 `-beta`、`-dev`、`-canary`，以及 `brave`、`arc`、`vivaldi`、`opera`、`chromium`、`dia` 和用于兼容性测试的 `ego-lite`。选择 `existing` 时，节点若缺少固定版本的 Playwright MCP 会先自动安装。安装失败返回中文详情，之前的后端与令牌保持原值。POST 可用于预先安装或重试安装。
 
 打开扩展页可传 JSON `{"browser":"brave"}`，也可省略请求体来使用节点当前选择的浏览器。打开页面不会切换后端或安装 MCP。成功时可直接展示 `message`，例如「已在 Brave Browser 中打开扩展页，请点『添加至 Brave Browser』或商店显示的安装按钮」。节点未找到指定浏览器、该浏览器不支持扩展模式或启动失败时返回 502 和中文详情。
 
@@ -838,7 +857,7 @@ PUT 可附带 `extensionToken`。非空字符串写入节点的私有配置，�
 
 请求使用现有会话鉴权和同源规则。无效参数返回 400，节点浏览器功能停用或提交不符合同源或 HTTPS 要求时返回 403，节点不存在返回 404，离线、云节点、节点版本过旧或当前节点连接不支持写入令牌时返回 409，节点调用失败或超时分别返回 502、504。
 
-`recommended` 在检测到任一可选浏览器时为 `existing`，其余为 `ego`。Firefox 和 Safari 若被检测到，返回 `supported: false` 及 `reason`。列表只包含检测到的浏览器，受支持的条目排在前面，组内保留检测顺序。推荐值独立于当前 `backend`，未配置的节点继续使用 `ego`。
+`recommended` 在检测到任一可选浏览器时为 `existing`，其余为 `ego`。Firefox 和 Safari 若被检测到，返回 `supported: false` 及 `reason`。列表只包含检测到的浏览器，受支持的条目排在前面，组内保留检测顺序。推荐值独立于当前 `backend`，未配置的节点继续使用 `ego`。`backend:"off"` 时 `checks` 为空，仍返回浏览器检测清单；节点摘要的 `browser` 保留管理状态，`available:false`、`tools:[]`，`capabilities` 不含 `browser`。
 
 以下是已选择 Chrome、尚未完成扩展连接的响应示例。
 
@@ -866,7 +885,9 @@ PUT 可附带 `extensionToken`。非空字符串写入节点的私有配置，�
 }
 ```
 
-`browser_setup({ node, action, browser? })` 支持按节点 ID 或名称操作。`detect` 为只读，`install` 安装节点本地固定版本 MCP，`use_ego` 和 `use_existing` 写入节点配置。`open_extension` 打开所选浏览器的扩展页，和安装、切换操作一样按写入审批。`use_existing` 要求提供 `browser`，并与 PUT 一样自动补装 MCP。配置时先用 `detect` 让用户指认浏览器。检测到受支持的浏览器时优先推荐 `existing`。`detect` 不会弹出扩展确认窗口，连接状态以最近一次实际调用的结果为准。首次调用 Playwright 浏览器工具时，扩展可要求用户确认和选择标签页。完成连接后可再次 GET 刷新检查项。扩展令牌由用户通过 PUT 或在节点本地配置，不进入 `browser_setup` 的参数。
+`browser_setup({ node, action, browser? })` 支持按节点 ID 或名称操作。`detect` 为只读，`install` 安装节点本地固定版本 MCP，`use_ego` 、`use_existing` 和 `use_off` 切换后端。`open_extension` 打开所选浏览器的扩展页，和安装、切换操作一样按写入审批。`use_existing` 要求提供 `browser`，并与 PUT 一样自动补装 MCP。配置时先用 `detect` 让用户指认浏览器。检测到受支持的浏览器时优先推荐 `existing`。`detect` 不会弹出扩展确认窗口，连接状态以最近一次实际调用的结果为准。首次调用 Playwright 浏览器工具时，扩展可要求用户确认和选择标签页。完成连接后可再次 GET 刷新检查项。扩展令牌由用户通过 PUT 或在节点本地配置，不进入 `browser_setup` 的参数。
+
+用户可在 YAML 用 `nodes.<节点 ID 或名称>.browser` 提供同形的后端选择，只接受 `backend` 与可选的 `browser`。节点 ID 匹配优先；支持设置覆盖的节点会上报 `browser.override: boolean`。Brain 在后台下发，离线节点重连后应用。移除覆盖会回到本机保存的后端。在线节点已有 YAML 覆盖时，PUT 切换也会更新该覆盖并记历史；有无覆盖都可通过原接口提交节点扩展令牌。已有覆盖时，AI 通过带 diff 审批的 YAML 修改来切换后端，`browser_setup` 仍可检测及完成扩展设置。覆盖的应用状态通过 `nodes` SSE 或 GET 节点列表观察。
 
 前端可用 GET 填充当前后端和浏览器下拉框，按 `recommended` 提示用户，并让 `supported: true` 的条目作为可选渠道。切换后重新获取 `/api/catalog` 和 `/api/capabilities/tools`，以 `browser-<nodeId>` 查到该节点工具、参数和审批效果。MCP 进程就绪后会先注册工具，扩展连接检查可能仍为 `ok: false`。前端可用 POST 提供单独的 MCP 安装入口和打开扩展页入口。扩展由用户在浏览器商店确认安装。
 

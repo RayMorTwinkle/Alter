@@ -19,7 +19,7 @@ import { compactionSettings, mainCompaction } from "./compaction.ts";
 import { blockedMainTool, createMainInterruption, interruptibleMainTool, interruptingMain, mainInterruptions, waitForMainAbort } from "./main-interruption.ts";
 import { openSettings } from "./settings.ts";
 import { createCapabilityRegistry, createDemoCapabilities, type AlterPlugin, type PluginHost } from "./capabilities.ts";
-import type { CapabilityTool } from "./plugin-settings.ts";
+import type { CapabilityTool, NativePluginDescription } from "./plugin-settings.ts";
 import {
   AgentDoc, configure, context, createRegistry, defineExtension, defineTask, defineTool,
   GenerationTask, Harness, hook, hookTask, LiveDoc, ProviderDoc, reply, storageDirectories, ToolTask, type Conversation,
@@ -61,7 +61,7 @@ export { Leases, leaseWindow } from "./leases.ts";
 export async function openAlter(
   storage: Storage, models: HarnessOptions["models"], mainModel: ModelRef, taskModel: ModelRef = mainModel,
   thinking: { main?: ModelThinkingLevel; task?: ModelThinkingLevel } = {},
-  options: { isolateWorkspace?: boolean; memoryConsolidationTurns?: number; dataDir?: string; leasing?: boolean; demos?: boolean; plugins?: AlterPlugin[]; userChannels?: readonly UserChannel[]; surfaces?: readonly AlterSurface[]; deferredLeases?: string[] | true; approvalTimeoutMs?: number; approvalDefaultMs?: number; timeZone?: string; now?: () => number; setTimer?: HarnessOptions["setTimer"] } = {},
+  options: { isolateWorkspace?: boolean; memoryConsolidationTurns?: number; dataDir?: string; pluginSettings?: readonly NativePluginDescription[]; leasing?: boolean; demos?: boolean; plugins?: AlterPlugin[]; userChannels?: readonly UserChannel[]; surfaces?: readonly AlterSurface[]; deferredLeases?: string[] | true; approvalTimeoutMs?: number; approvalDefaultMs?: number; timeZone?: string; now?: () => number; setTimer?: HarnessOptions["setTimer"] } = {},
 ) {
   const leasing = options.leasing ?? true;
   const proactive = proactiveConfig();
@@ -90,7 +90,7 @@ export async function openAlter(
   const settingsDir = options.dataDir ?? storageDirectories.get(storage) ?? dir;
   if (options.isolateWorkspace && !settingsDir) throw new Error("Isolated workspace requires an instance data directory");
   const workspaceBoundary = options.isolateWorkspace ? join(settingsDir!, "workspace") : undefined;
-  const settings = openSettings(settingsDir, proactive.heartbeat, feedback.settings, workspaceBoundary);
+  const settings = openSettings(settingsDir, proactive.heartbeat, feedback.settings, workspaceBoundary, now, options.pluginSettings);
   const skills = openSkills(skillsDir, settingsDir, admin, settings, now);
   await skills.refresh();
   if (plugins.some(plugin => plugin.capability.id === "brain")) throw new Error("Reserved capability: brain");
@@ -103,7 +103,8 @@ export async function openAlter(
       .map(cap => cap.summary ?? cap.id),
     ...plugins.filter(p => p.capability.id !== "brain" && p.capability.actions.length).map(describe)];
   const leaseDescription = (capability: AlterPlugin["capability"]) => {
-    const label = capability.summary ?? capability.id;
+    // Lead with the id: it is what enable_tool takes, and action names (e.g. bash) are easy to mistake for it.
+    const label = capability.summary ? capability.id + "：" + capability.summary : capability.id;
     return capability.id === "memory" ? label : label + " [" + capability.actions.map(a => a.name).join(", ") + "]";
   };
   const explorationSources = () => available(({ capability, tools }) => {
@@ -189,7 +190,7 @@ export async function openAlter(
       const preferences = await harness.snapshot(Preferences, main.id, context);
       return judge(auxiliaryModels(currentModels(), dir, now, "judge", owner), taskModel, statement, call, metadata, preferences?.permissionNotes[call.tool]);
     }, (id, answer) => nodes.send(id, answer), tx => nodes.list(tx));
-  const nodes: NodeHub = new NodeHub(() => main, now, request, replacePlugin);
+  const nodes: NodeHub = new NodeHub(() => main, now, request, replacePlugin, settings);
   const taskExtensions = [extension, TaskTools, broker];
   const dispatch = createDispatcher(taskExtensions, taskModel, clock, (requested = thinking.task ?? "high") => {
     const model = currentModels().getModel(taskModel.provider, taskModel.modelId);
@@ -207,13 +208,21 @@ export async function openAlter(
     explorationSources, budget, timeZone, () => settings.heartbeat, now, dispatch, cancellation.cancel);
   let appliedHeartbeat = JSON.stringify(settings.heartbeat);
   let syncingSettings = Promise.resolve();
+  const settingsListeners = new Set<() => void | Promise<void>>();
+  function subscribeSettings(listener: () => void | Promise<void>) {
+    settingsListeners.add(listener);
+    return () => { settingsListeners.delete(listener); };
+  }
   function syncSettings() {
     const sync = syncingSettings.then(async () => {
       const config = JSON.stringify(settings.heartbeat);
-      if (config === appliedHeartbeat) return;
-      await heartbeat.start(now(), true);
-      await reports.sync();
-      appliedHeartbeat = config;
+      nodes.reconcileBrowserOverrides();
+      if (config !== appliedHeartbeat) {
+        await heartbeat.start(now(), true);
+        await reports.sync();
+        appliedHeartbeat = config;
+      }
+      await Promise.all([...settingsListeners].map(listener => listener()));
     });
     syncingSettings = sync.catch(() => {});
     return sync;
@@ -444,8 +453,12 @@ export async function openAlter(
       const notices = await harness.observeDoc(WakeNotifications, main.id, observer, context);
       const unwatchMemory = memory.subscribe(exportSystem);
       let refreshingSkills = false;
+      let refreshingSettings = false;
       const timer = setInterval(() => {
-        void syncSettings().catch(error => console.warn("Could not apply config/user.yaml", error));
+        if (!refreshingSettings) {
+          refreshingSettings = true;
+          void syncSettings().catch(error => console.warn("Could not apply config/user.yaml", error)).finally(() => { refreshingSettings = false; });
+        }
         if (refreshingSkills) return;
         refreshingSkills = true;
         void skills.refresh().catch(error => console.warn("Could not reload skills", error)).finally(() => { refreshingSkills = false; });
@@ -525,7 +538,7 @@ export async function openAlter(
     }
     return [...byName.values()];
   }
-  const app = { attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, skills, syncSettings, traces, debugSchedule, nodes, coreTools,
+  const app = { attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, skills, syncSettings, subscribeSettings, traces, debugSchedule, nodes, coreTools,
     get modelCapabilities() { return gatewayCapabilities.get(currentModels()); },
     get modelPool() { return gatewayPools.get(currentModels()); },
     feedback, replacePlugin, finishPluginRegistration, borrowSource, demo, memory, scheduler, schedules, watches, capabilities, now, timeZone, events: host, reports,

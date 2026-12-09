@@ -284,15 +284,15 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
     description: "配置指定电脑的浏览器后端。先用只读的 detect 列出已安装的浏览器，让用户指认要用哪一个。" +
       "优先推荐 existing，通过 Playwright 连接用户现有的受支持 Chromium 浏览器。use_existing 接受 detect 返回的浏览器 ID，并在缺少 MCP 时自动安装。" +
       "open_extension 在指定浏览器或节点当前选定的浏览器中打开扩展商店页，由用户点击安装。" +
-      "仅当没有受支持的浏览器或用户明确要求时才用 use_ego。install 可单独安装 Playwright MCP。",
-    parameters: obj({ node: str({ minLength: 1 }), action: oneOf(["detect", "use_ego", "use_existing", "install", "open_extension"]),
+      "仅当没有受支持的浏览器或用户明确要求时才用 use_ego。install 可单独安装 Playwright MCP，use_off 停用这台电脑的浏览器能力。",
+    parameters: obj({ node: str({ minLength: 1 }), action: oneOf(["detect", "use_ego", "use_existing", "use_off", "install", "open_extension"]),
       browser: opt(str({ pattern: browserIdPattern.source, maxLength: 64, description: "Browser ID returned by detect." })) }),
     async execute(args, api, ctx) {
       const request = parseBrowserManagement(args);
       if (!request) return reply("use_existing 必须提供浏览器 ID。open_extension 可指定浏览器 ID，或使用节点当前选择。", true);
       try {
         const { location } = await locationFor(api, ctx, "browser_setup", args);
-        return reply(JSON.stringify(await routing!.nodes.manageBrowser(location, request, ctx.abortSignal)));
+        return reply(JSON.stringify(await routing!.nodes.manageBrowser(location, request, ctx.abortSignal, "tool")));
       } catch (error) { return reply(error instanceof Error ? error.message : String(error), true); }
     },
   });

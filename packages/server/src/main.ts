@@ -6,7 +6,7 @@ import { createGatewayModels, gatewayConfig, loadRepoEnv, openAlter, openNodeSql
 import { mkdir } from "node:fs/promises";
 import { initializeLoginPath } from "@alter/task-workspace/login-path";
 import { brainBuild } from "./brain-build.ts";
-import { installedPlugins } from "./plugins.ts";
+import { installedPlugins, nativePluginSettings } from "./plugins.ts";
 import { modelProviderFetch } from "./model-pool.ts";
 import { createWebServer } from "./server.ts";
 
@@ -41,7 +41,7 @@ async function start() {
   await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
   const app = await openAlter(
     await openNodeSqliteStorage(join(config.dataDir, "main.sqlite")), models, mainModel, taskModel, thinking,
-    { demos: false, isolateWorkspace: process.env.ALTER_ROLE === "user" || development, deferredLeases: true, timeZone: config.timeZone, approvalTimeoutMs: config.approvalTimeoutMs },
+    { demos: false, isolateWorkspace: process.env.ALTER_ROLE === "user" || development, deferredLeases: true, pluginSettings: nativePluginSettings, timeZone: config.timeZone, approvalTimeoutMs: config.approvalTimeoutMs },
   );
   try {
     const plugins = installedPlugins(app, config.dataDir);
