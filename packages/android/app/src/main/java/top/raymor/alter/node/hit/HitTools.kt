@@ -1,0 +1,382 @@
+package top.raymor.alter.node.hit
+
+import android.content.Context
+import android.os.SystemClock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import top.raymor.alter.node.core.HubFrame
+import top.raymor.alter.node.core.Pairing
+import top.raymor.alter.node.core.ToolOutput
+import top.raymor.alter.node.core.await
+import top.raymor.alter.node.core.json
+import top.raymor.alter.node.core.nodeHttp
+import top.raymor.alter.node.core.NodeProtocol
+import top.raymor.alter.node.core.objects
+import top.raymor.alter.node.core.string
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.UUID
+
+internal class HitTools(
+    context: Context,
+    private val wake: suspend () -> String?,
+) {
+    private val mirror = HitMirror(context)
+    private val mutex = Mutex()
+    private val transferDir = File(context.cacheDir, "hit-transfer")
+    private var cleaned = false
+
+    suspend fun clear() = withContext(Dispatchers.IO) { mutex.withLock { mirror.clear() } }
+    suspend fun stats() = withContext(Dispatchers.IO) { mirror.stats() }
+
+    suspend fun execute(call: HubFrame.Call, pairing: Pairing, enabled: () -> Boolean): ToolOutput =
+        withContext(Dispatchers.IO) {
+            try {
+                val deadline = SystemClock.elapsedRealtime() + 105_000
+                mutex.withLock {
+                    if (call.adapter != HitInventory.ID || !enabled()) return@withLock failure("PLUGIN_OFF", "请在节点设置中启用哈工大插件")
+                    if (call.effect != null && call.effect != "read") return@withLock failure("EFFECT_MISMATCH", "请按 read 效果重新调用")
+                    val args = call.args as? JSONObject ?: throw HitFailure("INVALID_ARGS", "工具参数必须是对象")
+                    val bridge = connect()
+                    when (call.tool) {
+                        "hit_chats" -> chatList(bridge, args)
+                        "hit_messages" -> messages(bridge, args, deadline)
+                        "hit_files" -> files(bridge, args, deadline)
+                        "hit_download" -> download(bridge, args, pairing, deadline)
+                        else -> failure("UNKNOWN_TOOL", "请使用 hit_chats、hit_messages、hit_files 或 hit_download")
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: HitFailure) { failure(e.code, guidance(e)) }
+            catch (_: org.json.JSONException) { failure("INVALID_ARGS", "请按工具说明检查参数") }
+            catch (e: Exception) {
+                android.util.Log.e("AlterHit", "tool ${call.tool} failed", e)
+                failure("NODE_ERROR", "节点处理失败（${e.javaClass.simpleName}: ${e.message?.take(200) ?: "无详情"}），请在节点设置查看插件状态后重试")
+            }
+        }
+
+    private suspend fun connect(): BinderHit {
+        var link = HitConnection.state.value
+        if (link.bridge == null) {
+            val attempt = wake()
+            link = withTimeoutOrNull(14_000) { HitConnection.state.first { it.bridge != null } } ?: run {
+                val description = if (attempt == "running") "哈工大主进程已运行，但 hook 未注册"
+                    else "哈工大 App 未运行或未完成后台启动"
+                throw HitFailure("APP_UNAVAILABLE", "$description。后台启动检查结果：${attempt ?: "已尝试启动"}，等待 14 秒后仍未连接。请检查 Vector 模块和作用域，必要时手动打开哈工大 App")
+            }
+        }
+        fun checkHook(state: HitLink) {
+            if (state.kind == "hook_error") throw HitFailure("HOOK_ERROR", state.detail ?: "哈工大 hook 自检失败")
+        }
+        checkHook(link)
+        val bridge = BinderHit(requireNotNull(link.bridge))
+        var status = bridge.call("status", json())
+        if (!status.optBoolean("ready") && status.optBoolean("loggedIn")) {
+            withTimeoutOrNull(14_000) {
+                do {
+                    delay(1_500)
+                    checkHook(HitConnection.state.value)
+                    status = bridge.call("status", json())
+                } while (!status.optBoolean("ready") && status.optBoolean("loggedIn"))
+            }
+        }
+        if (!status.optBoolean("loggedIn")) throw HitFailure("NOT_LOGGED_IN", "哈工大 App 尚未登录")
+        if (!status.optBoolean("ready")) throw HitFailure("IM_NOT_READY", "等待 14 秒后哈工大 IM 仍未就绪")
+        val account = status.string("account") ?: throw HitFailure("IM_NOT_READY", "哈工大 IM 未返回有效账号")
+        val hash = MessageDigest.getInstance("SHA-256").digest(account.toByteArray()).joinToString("") { "%02x".format(it) }
+        mirror.ensureAccount(hash)
+        return bridge
+    }
+
+    private data class Directory(val chats: List<Chat>, val warning: String?)
+
+    private suspend fun directory(bridge: BinderHit): Directory {
+        val payload = bridge.call("chats", json())
+        val chats = linkedMapOf<String, Chat>()
+        for (item in payload.getJSONArray("groups").objects() + payload.getJSONArray("recent").objects()) {
+            val id = item.getString("id")
+            val type = item.getInt("type")
+            val key = "$type:$id"
+            val previous = chats[key]
+            chats[key] = Chat(id, type, previous?.name ?: item.string("name") ?: id,
+                item.optBoolean("team") || previous?.team == true, item.string("groupSpaceId") ?: previous?.spaceId,
+                if (item.has("unread")) item.getInt("unread") else previous?.unread,
+                if (item.has("mention")) item.getBoolean("mention") else previous?.mention,
+                item.optLong("lastTime").takeIf { it > 0 } ?: previous?.lastTime,
+                item.string("summary") ?: previous?.summary,
+            )
+        }
+        val list = chats.values.toList()
+        mirror.saveChats(list)
+        return Directory(list, payload.string("warning"))
+    }
+
+    private suspend fun chatList(bridge: BinderHit, args: JSONObject): ToolOutput {
+        val directory = directory(bridge)
+        val query = text(args, "query")
+        val unread = flag(args, "unread_only")
+        val mentions = flag(args, "mentions_only")
+        val chats = directory.chats.filter {
+            (query == null || it.id.contains(query, true) || it.name.contains(query, true)) &&
+                (!unread || (it.unread ?: 0) > 0) && (!mentions || it.mention == true)
+        }.sortedWith(compareByDescending<Chat> { it.lastTime ?: 0L }.thenBy { it.name })
+        val notes = buildList {
+            if (directory.warning != null) add("远程最近会话暂不可用，展示群目录和本机最近会话。")
+            if (directory.chats.any { it.unread == null || (it.type == 2 && it.mention == null) }) {
+                add("部分会话的未读数或 @我状态未知，对应筛选只纳入已知满足条件的会话。")
+            }
+            if (chats.size > 200) add("本次列出前 200 个会话，请用 query 缩小范围。")
+        }
+        val rows = chats.take(200).joinToString("\n", transform = ::chatListRow)
+        return output(if (chats.isEmpty()) "空结果。可放宽 query 或筛选后重试。" else "成功。找到 ${chats.size} 个会话。",
+            (notes + rows).filter { it.isNotBlank() }.joinToString("\n"))
+    }
+
+    private fun resolve(directory: Directory, input: String): Chat = when (val match = matchChat(directory.chats, input)) {
+        is ChatMatch.Found -> match.chat
+        is ChatMatch.Multiple -> throw HitFailure("AMBIGUOUS_CHAT", "请从候选中选一个会话 ID\n" + candidates(match.chats))
+        is ChatMatch.Missing -> throw HitFailure("CHAT_NOT_FOUND", "请尝试相近会话的 ID 或运行 hit_chats\n" + candidates(match.suggestions))
+    }
+
+    private fun candidates(chats: List<Chat>) = chats.take(12).joinToString("\n") { "${it.name} · ${it.key}" }
+
+    private suspend fun messages(bridge: BinderHit, args: JSONObject, deadline: Long): ToolOutput {
+        val requested = text(args, "chat", true)!!
+        val filter = MessageFilter(time(args, "since"), time(args, "before"), limit(args), text(args, "query"))
+        val chat = resolve(directory(bridge), requested)
+        val warning = sync(bridge, chat, minOf(remaining(deadline, 5_000), 80_000))
+        val window = mirror.messages(chat, filter)
+        val formatted = messageText(chat, boundedMessages(window, filter.since != null && filter.before == null), mirror.count(chat))
+        return ToolOutput(if (warning == null) formatted else
+            formatted.replaceFirst("状态：成功。", "状态：部分同步。").replaceFirst("状态：空结果。", "状态：本地暂时无匹配。") +
+                "\n\n状态：同步未完成（$warning）。已保存进度，重试同一请求可继续。",
+            warning != null && window.rows.isEmpty())
+    }
+
+    private suspend fun sync(bridge: BinderHit, chat: Chat, budget: Long): String? = try {
+        val done = withTimeoutOrNull(budget) { HitHistory(mirror, bridge).sync(chat); true }
+        if (done == true) null else "SYNC_IN_PROGRESS"
+    } catch (e: HitFailure) {
+        if (e.code in setOf("NOT_LOGGED_IN", "IM_NOT_READY", "HOOK_ERROR", "BRIDGE_LOST")) throw e
+        e.code
+    }
+
+    private data class FileSelection(val files: List<HitFile>, val warning: String?)
+    private data class FileFilter(val type: String?, val since: Long?, val query: String?)
+
+    private fun fileFilter(args: JSONObject): FileFilter {
+        val type = text(args, "type")
+        if (type != null && type !in HitInventory.types) throw HitFailure("INVALID_ARGS", "请使用工具说明中的文件类型")
+        return FileFilter(type, time(args, "since")?.time, text(args, "query"))
+    }
+
+    private suspend fun selected(bridge: BinderHit, chat: Chat, filter: FileFilter, deadline: Long): FileSelection {
+        val warnings = mutableListOf<String>()
+        sync(bridge, chat, minOf(remaining(deadline, 27_000), 65_000))?.let { warnings += it }
+        if (chat.type == 2 && chat.spaceId != null) {
+            try {
+                if (withTimeoutOrNull(minOf(remaining(deadline, 12_000), 25_000)) { syncSpace(bridge, chat); true } == null)
+                    warnings += "SPACE_TIMEOUT"
+            } catch (e: HitFailure) {
+                if (e.code in setOf("NOT_LOGGED_IN", "IM_NOT_READY", "HOOK_ERROR", "BRIDGE_LOST")) throw e
+                warnings += e.code
+            }
+        }
+        val files = deduplicateFiles(mirror.files(chat)) {
+            (filter.type == null || filter.type == it.category) &&
+                (filter.since == null || it.time >= filter.since) &&
+                (filter.query == null || it.name.contains(filter.query, true))
+        }
+        val warning = warnings.takeIf { it.isNotEmpty() }?.let {
+            val advice = if (HitWire.SPACE_NOT_INITIALIZED in it) HitWire.SPACE_SETUP_GUIDANCE else "重试可继续同步。"
+            "文件同步未完成（${it.joinToString("、")}）。$advice"
+        }
+        return FileSelection(files, warning)
+    }
+
+    private suspend fun syncSpace(bridge: BinderHit, chat: Chat) {
+        mirror.beginSpace(chat)
+        while (true) {
+            val folder = mirror.nextFolder(chat) ?: break
+            val page = bridge.call("space", json("groupId" to chat.id, "folderId" to folder.id, "limit" to 100, "offset" to folder.offset))
+            val entries = page.getJSONArray("entries").objects().filter { it.string("id") != null }
+            val children = entries.filter { it.getBoolean("folder") }.map { it.getString("id") }
+            val files = entries.filterNot { it.getBoolean("folder") }.map { it.hitFile(it.optLong("time")) }
+            val signature = (children.map { "folder:$it" } + files.map { it.ref }).sorted().joinToString("|")
+            val next = if (page.has("nextOffset")) page.getInt("nextOffset") else null
+            if (next != null && (next <= folder.offset || signature == folder.signature)) {
+                throw HitFailure("SPACE_STALLED", "群空间分页游标未推进")
+            }
+            mirror.saveSpacePage(chat, folder, files, children, next, signature)
+        }
+        mirror.finishSpace(chat)
+    }
+
+    private suspend fun files(bridge: BinderHit, args: JSONObject, deadline: Long): ToolOutput {
+        val chat = resolve(directory(bridge), text(args, "chat", true)!!)
+        val result = selected(bridge, chat, fileFilter(args), deadline)
+        val rows = result.files.map(::fileListRow)
+        val display = fitRows(rows)
+        val guide = if (display.size < rows.size) "\n本次显示前 ${display.size} 个。用 type、since、query 缩小结果，或用筛选条件直接调用 hit_download。" else ""
+        val status = when {
+            result.warning != null -> "部分同步。${result.warning}"
+            result.files.isEmpty() -> "空结果。可以调整 type、since 或 query。"
+            else -> "成功。"
+        }
+        return output(status, "${chat.name} · 本地匹配 ${result.files.size} 个文件\n${display.joinToString("\n")}$guide")
+    }
+
+    private suspend fun download(bridge: BinderHit, args: JSONObject, pairing: Pairing, deadline: Long): ToolOutput {
+        val explicit = args.optJSONArray("files")
+        val requested = mutableListOf<String>()
+        val skipped = mutableListOf<String>()
+        var syncWarning: String? = null
+        if (args.has("files") && explicit == null) throw HitFailure("INVALID_ARGS", "files 必须是文件编号或 fileRef 的数组")
+        val files = if (explicit != null) {
+            if (explicit.length() == 0) throw HitFailure("INVALID_ARGS", "files 至少需要一个文件编号或 fileRef")
+            for (i in 0 until explicit.length()) {
+                val ref = explicit.opt(i) as? String ?: throw HitFailure("INVALID_ARGS", "files 中每项必须是字符串")
+                requested += ref.trim().take(4096)
+            }
+            requested.distinct().mapNotNull { ref ->
+                mirror.file(ref) ?: run { skipped += "${ref.take(80)} [FILE_NOT_FOUND] 请先用 hit_files 或 hit_messages 刷新清单"; null }
+            }.distinctBy { it.ref }
+        } else {
+            val chat = resolve(directory(bridge), text(args, "chat", true)!!)
+            val selected = selected(bridge, chat, fileFilter(args), deadline)
+            syncWarning = selected.warning
+            selected.files
+        }
+        if (!cleaned) {
+            transferDir.listFiles()?.forEach { it.delete() }
+            cleaned = true
+        }
+        check(transferDir.isDirectory || transferDir.mkdirs())
+        val budget = BatchBudget()
+        val candidates = files.filter { file ->
+            if (file.size <= MAX_FILE_BYTES) true else {
+                skipped += "${fileLabel(file)} [FILE_TOO_LARGE] 超过 25 MiB"
+                false
+            }
+        }
+        val uploaded = mutableListOf<String>()
+        val receipts = mutableListOf<String>()
+        var pending = emptyList<HitFile>()
+        for ((i, file) in candidates.withIndex()) {
+            val decision = budget.decide(file.size)
+            if (decision == BatchBudget.Decision.NEXT_BATCH || remaining(deadline, 2_000) < 2_000) {
+                pending = candidates.drop(i)
+                break
+            }
+            val result = try {
+                withTimeoutOrNull(remaining(deadline, 2_000)) { transfer(bridge, file, pairing, budget) }
+            } catch (e: HitFailure) {
+                skipped += "${fileLabel(file)} [${e.code}] ${guidance(e)}"
+                continue
+            }
+            if (result == null) {
+                pending = candidates.drop(i)
+                break
+            }
+            budget.uploaded(result.bytes)
+            uploaded += result.id
+            receipts += "${fileLabel(file)} · 已上传 ${sizeLabel(result.bytes)}"
+        }
+        val status = when {
+            pending.isNotEmpty() || syncWarning != null -> "部分完成。"
+            uploaded.isNotEmpty() && skipped.isNotEmpty() -> "部分成功。"
+            uploaded.isNotEmpty() -> "成功。"
+            skipped.isNotEmpty() -> "下载失败。见下方原因码。"
+            else -> "空结果。请调整筛选或用 hit_files 查找文件。"
+        }
+        val body = buildList {
+            add("已上传 ${uploaded.size} 个，未上传 ${skipped.size} 个，待续 ${pending.size} 个。")
+            addAll(receipts)
+            addAll(skipped.take(48))
+            if (skipped.size > 48) add("另有 ${skipped.size - 48} 个失败，缩小筛选后重试。")
+            if (syncWarning != null) add(syncWarning)
+            if (pending.isNotEmpty()) {
+                add("下一批调用 hit_download，files 传入余下编号 ${JSONArray(pending.take(100).map { "#${it.number}" })}。")
+                if (pending.size > 100) add("回执列出接下来 100 个编号。可在 hit_files 中按相同条件找出其余编号，按原顺序继续。")
+            }
+        }.joinToString("\n")
+        return output(status, body, uploaded.isEmpty() && skipped.isNotEmpty(), uploaded)
+    }
+
+    private data class Upload(val id: String, val bytes: Long)
+
+    private suspend fun transfer(bridge: BinderHit, file: HitFile, pairing: Pairing, budget: BatchBudget): Upload? {
+        val cache = File.createTempFile("part-", ".bin", transferDir)
+        try {
+            val response = bridge.download(file.ref, cache)
+            val size = cache.length()
+            if (size != response.optLong("size", -1)) throw HitFailure("SIZE_MISMATCH", "缓存大小与桥接回执不一致，请重试")
+            when (budget.decide(size)) {
+                BatchBudget.Decision.NEXT_BATCH -> return null
+                BatchBudget.Decision.TOO_LARGE -> throw HitFailure("FILE_TOO_LARGE", "超过 25 MiB")
+                BatchBudget.Decision.INCLUDE -> Unit
+            }
+            val name = response.string("name") ?: file.name
+            val mime = response.string("mime")?.toMediaTypeOrNull()
+            val request = Request.Builder().url(pairing.server + NodeProtocol.ATTACHMENTS)
+                .header("Authorization", "Bearer ${pairing.token}").header("X-Alter-Adapter-Id", HitInventory.ID)
+                .header("X-Alter-Filename", android.net.Uri.encode(name.take(512)))
+                .post(cache.asRequestBody(mime)).build()
+            return try {
+                nodeHttp.newCall(request).await {
+                    if (it.code != 201) throw HitFailure("UPLOAD_HTTP_${it.code}", "Brain 上传失败，请检查节点连接后重试")
+                    val id = JSONObject(it.body?.string().orEmpty()).getString("id")
+                    UUID.fromString(id)
+                    Upload(id, size)
+                }
+            } catch (_: IOException) { throw HitFailure("UPLOAD_IO", "无法连到 Brain，请检查网络后重试") }
+            catch (_: org.json.JSONException) { throw HitFailure("UPLOAD_REPLY", "Brain 未返回有效附件 ID") }
+            catch (_: IllegalArgumentException) { throw HitFailure("UPLOAD_REPLY", "Brain 未返回有效附件 ID") }
+        } finally { cache.delete() }
+    }
+
+    private fun remaining(deadline: Long, reserve: Long) = (deadline - SystemClock.elapsedRealtime() - reserve).coerceAtLeast(1)
+    private fun flag(args: JSONObject, name: String): Boolean =
+        if (args.has(name)) (args.opt(name) as? Boolean ?: throw HitFailure("INVALID_ARGS", "$name 必须是布尔值")) else false
+    private fun time(args: JSONObject, name: String) = text(args, name)?.let(::parseTime)
+    private fun text(args: JSONObject, name: String, required: Boolean = false): String? {
+        if (!args.has(name) && !required) return null
+        return (args.opt(name) as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 512 }
+            ?: throw HitFailure("INVALID_ARGS", "$name 需要 1–512 个字符")
+    }
+    private fun limit(args: JSONObject): Int {
+        if (!args.has("limit")) return 30
+        val value = args.opt("limit") as? Number
+        val n = value?.toInt()
+        if (n == null || n !in 1..200 || n.toDouble() != value.toDouble()) throw HitFailure("INVALID_ARGS", "limit 必须为 1–200 的整数")
+        return n
+    }
+    private fun output(status: String, body: String, error: Boolean = false, attachments: List<String> = emptyList()) =
+        ToolOutput("状态：$status" + if (body.isBlank()) "" else "\n$body", error, attachments)
+    private fun failure(code: String, message: String) = output("失败 [$code]。$message", "", true)
+
+    private fun guidance(error: HitFailure): String = when (error.code) {
+        "NOT_LOGGED_IN" -> "请打开哈工大 App 完成登录后重试。"
+        "IM_NOT_READY" -> "${error.message}。请在哈工大 App 确认网络和会话列表已加载，再重试。"
+        "HOOK_ERROR" -> "${error.message}。请检查 Vector 作用域和当前 App 版本（已验证 ${HitWire.VERIFIED}），重启 App 后重试。"
+        "BRIDGE_LOST" -> "哈工大 App 的桥接已断开，等它重启后重试。"
+        "TIMEOUT" -> "哈工大 App 响应超时，请确认网络后重试。"
+        "SPACE_PERMISSION_DENIED" -> "哈工大 App 未确认下载权限。请在群空间确认文件访问权限。"
+        "SPACE_PERMISSION_TIMEOUT", "SPACE_DOWNLOAD_TIMEOUT" -> "${error.message}。请检查网络和群空间后重试。"
+        "DOWNLOAD_PENDING", "SPACE_DOWNLOAD_PENDING" -> "App 中已有待确认的下载，请等待完成或重启哈工大 App 后重试。"
+        "NO_LOCAL_FILE", "DECRYPT_FAILED", "DOWNLOAD_IO" -> "${error.message}。请在哈工大 App 中确认文件仍可打开后重试。"
+        else -> error.message
+    }
+}
