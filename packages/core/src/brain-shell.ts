@@ -48,14 +48,14 @@ function readCommand(command: string, pipedInput: boolean): ReadCommand | undefi
 
   const shortFlags: Record<string, RegExp> = {
     cat: /^-[benstuv]+$/, ls: /^-[1aAdFhlortS]+$/, head: /^-(?:n\d+|c\d+|\d+)$/,
-    tail: /^-(?:n\d+|c\d+|\d+)$/, grep: /^-[EFGivnclwoqx]+$/,
+    tail: /^-(?:n\d+|c\d+|\d+)$/, grep: /^-(?:[EFGivnclwoqx]+|[ABC]\d+)$/,
     wc: /^-[clmw]+$/, diff: /^-[uqibwB]+$/, stat: /^-[L]$/,
   };
   if (!cmd || !Object.hasOwn(shortFlags, cmd)) return;
   while (args[0]?.startsWith("-")) {
     const flag = args.shift()!;
     if (flag === "--") break;
-    if ((cmd === "head" || cmd === "tail") && (flag === "-n" || flag === "-c")) {
+    if ((cmd === "head" || cmd === "tail") && (flag === "-n" || flag === "-c") || cmd === "grep" && /^-[ABC]$/.test(flag)) {
       if (!/^\d+$/.test(args.shift() ?? "")) return;
     } else if (!shortFlags[cmd]!.test(flag)) return;
   }

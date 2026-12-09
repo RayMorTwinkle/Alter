@@ -246,10 +246,10 @@ it("reviews skill edits, captures the pre-command versions, and reports validati
   const app = await openAlter(new MemoryStorage(), models, { provider: "faux", modelId: "faux-1" }, undefined, {}, { dataDir: dir });
   try {
     const action = app.capabilities.toolActions.get("brain_bash")!;
-    for (const command of ["ls -la skills", "cat skills/demo/SKILL.md", "tail -n 1 skills/demo/SKILL.md", "diff -u a b", "ls; pwd"]) {
+    for (const command of ["ls -la skills", "cat skills/demo/SKILL.md", "tail -n 1 skills/demo/SKILL.md", "diff -u a b", "ls; pwd", "cat a | grep -i -A3 heartbeat", "grep -n -C 2 x a"]) {
       expect(action.effectFor?.({ command })).toBe("read");
     }
-    for (const command of ["cat ../outside", "cat /outside", "find skills -delete", "cat $(pwd)", "ls > file", "grep -f x y"]) {
+    for (const command of ["cat ../outside", "cat /outside", "find skills -delete", "cat $(pwd)", "ls > file", "grep -f x y", "grep -R x skills", "grep -A x a"]) {
       expect(action.effectFor?.({ command })).toBe("write");
       expect(action.reviewScope?.({ command })).toBeUndefined();
     }
