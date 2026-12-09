@@ -1,8 +1,8 @@
-import { Brain, Browser, CalendarBlank, CaretDown, ChatsCircle, Check, Copy, Desktop, EnvelopeSimple, GithubLogo, Globe, Plus, PuzzlePiece, RssSimple, Trash, X as Cross } from "@phosphor-icons/react";
+import { Brain, Browser, CalendarBlank, CaretDown, ChatsCircle, Check, Copy, Desktop, DeviceTabletCamera, EnvelopeSimple, GithubLogo, Globe, Plus, PuzzlePiece, RssSimple, Trash, X as Cross } from "@phosphor-icons/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { api, peek } from "../api.ts";
 import { useT } from "../i18n.tsx";
-import { clock } from "../format.ts";
+import { clock, toolName } from "../format.ts";
 import { Adapters } from "./Adapters.tsx";
 import { Sheet } from "./Sheets.tsx";
 import { SkillsPanel } from "./Skills.tsx";
@@ -464,6 +464,9 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
   const sourcesEngine = list.find(p => p.id === "sources");
   const external = catalog.filter(item => item.kind === "mcp" || item.kind === "cli" || item.kind === "http");
   const community = catalog.filter(item => item.kind === "community");
+  // Plugins hosted by a node app (e.g. the Android node); they are switched and configured on the device itself.
+  const native = catalog.filter(item => item.kind === "native");
+  const nativeTools = (id: string) => toolsOf(id).map(tool => ({ ...tool, name: toolName(tool.name) }));
 
   return (
     <section className="page wide">
@@ -483,6 +486,26 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
           <Section title={k.builtin} count={list.length} hint={k.builtinHint}>
             <ul className="list">{list.map(p => row(p))}</ul>
           </Section>
+          {native.length > 0 && (
+            <Section title={s.groups.native} count={native.length} hint={s.groupHints.native}>
+              <ul className="list">{native.map(item => {
+                const offline = item.placement.type === "node" && item.online === false;
+                const state = offline ? "off" : item.state === "error" || item.state === "needs-config" ? "alert" : item.enabled && item.state === "ok" ? "on" : "off";
+                const states: Record<string, string> = all.settings.states;
+                const status = offline ? k.offline : states[item.state] ?? item.state;
+                return (
+                  <li key={item.id} className="list-row">
+                    <ItemIcon icon={DeviceTabletCamera} state={state} />
+                    <span className="list-main">
+                      <span className="list-title"><b>{item.name}</b>{item.placement.type === "node" && <small>{s.onComputer(item.placement.nodeName)}</small>}</span>
+                      <span className="list-meta">{[status, s.counts.tools(item.registers.mainTools), !offline && item.detail].filter(Boolean).join(" · ")}</span>
+                    </span>
+                    {onOpenComputers && <span className="list-trail"><button className="text-btn" onClick={onOpenComputers}>{s.manage}</button></span>}
+                  </li>
+                );
+              })}</ul>
+            </Section>
+          )}
           <Section title={s.groups.external} count={external.length || undefined} hint={s.groupHints.external}>
             {restricted.includes("adapters") ? (
               <div className="empty-card">
@@ -549,8 +572,8 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
               </Section>
             );
           })}
-          {[...external, ...community].map(item => {
-            const own = toolsOf(item.id);
+          {[...native, ...external, ...community].map(item => {
+            const own = item.kind === "native" ? nativeTools(item.id) : toolsOf(item.id);
             return (
               <Section key={item.id} title={item.name} count={own.length || undefined}
                 className={item.enabled && item.state === "ok" ? "" : "dim"}
