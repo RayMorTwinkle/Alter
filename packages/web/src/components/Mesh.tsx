@@ -11,12 +11,12 @@ import type { CapabilityTools, CatalogItem, ExtPluginView, ModelPool, Node, Noti
 // 萬物互聯: everything the Brain is wired to, as one living map. Nodes here are drawing nodes, not computers.
 // Layout is a small spring simulation: children hang off their parent like balloons and push each other aside.
 
-export type MeshJump = { tab?: "plugins" | "channels" | "sources" | "tools" | "skills"; plugin?: string; node?: string; settings?: "models" | "safety" | "proactive" | "usage" };
+export type MeshJump = { tab?: "plugins" | "channels" | "sources" | "tools" | "skills"; plugin?: string; node?: string; settings?: "models" | "safety" | "proactive" | "usage" | "general"; task?: string; view?: "tasks" };
 type State = "on" | "off" | "alert";
 type Fact = [string, ReactNode];
 type MNode = {
   id: string; label: string; sub?: string; level: number; icon?: Icon; state: State; count?: number;
-  children: MNode[]; kind: string; facts: Fact[]; text?: string; jump?: MeshJump; jumpLabel?: string; busy?: boolean;
+  children: MNode[]; kind: string; facts: Fact[]; text?: string; jump?: MeshJump; jumpLabel?: string; busy?: boolean; cat?: string;
 };
 type Vis = { node: MNode; parent?: MNode; open: boolean };
 type Body = { x: number; y: number; vx: number; vy: number; held?: boolean };
@@ -38,44 +38,80 @@ function visibleOf(root: MNode, opened: Set<string>) {
   return out;
 }
 
-function step(all: Vis[], bodies: Map<string, Body>) {
+// Built-in tools sorted into what they act on; the key order is the display order.
+const coreCat = (name: string) =>
+  /^(dispatch_task|task_|finish$|sleep$)/.test(name) ? "1task" : /^node_/.test(name) ? "2node" : /^memory_/.test(name) ? "3memory"
+    : /^(schedule_|watch)/.test(name) ? "4time" : /^(enable_tool|read_skill|brain_bash)/.test(name) ? "5ability" : "6talk";
+const isLeaf = (v: Vis) => v.node.level >= 3 && !v.open;
+const catOf = (n: MNode) => n.cat ?? n.kind;
+
+// Leaves don't float: they sit in order on an arc that faces away from their parent's own parent,
+// grouped by category with a small gap between groups, so a long list reads like a list.
+function leafSlots(vis: Vis[], bodies: Map<string, Body>, parentOf: Map<string, MNode | undefined>) {
+  const slots = new Map<string, { x: number; y: number }>();
+  const fans = new Map<string, number>();
+  const byParent = new Map<string, MNode[]>();
+  for (const v of vis) if (v.parent && isLeaf(v)) byParent.set(v.parent.id, [...(byParent.get(v.parent.id) ?? []), v.node]);
+  for (const [pid, leaves] of byParent) {
+    const p = bodies.get(pid)!, g = parentOf.get(pid);
+    const o = g ? bodies.get(g.id)! : { x: 0, y: 0 };
+    const base = Math.atan2(p.y - o.y, p.x - o.x) || 0;
+    const sorted = [...leaves].sort((x, y) => catOf(x).localeCompare(catOf(y)) || x.label.localeCompare(y.label));
+    const units: number[] = [];
+    let u = 0;
+    sorted.forEach((leaf, i) => { if (i && catOf(leaf) !== catOf(sorted[i - 1]!)) u += 0.8; units.push(u); u += 1; });
+    const total = Math.max(1, u - 1);
+    const span = Math.min(Math.PI * 1.4, Math.max(0.5, total * 0.2));
+    const radius = Math.max(REST[3]! + 12, (total * 15) / span);
+    // The fan's labels reach further out than its dots.
+    fans.set(pid, radius + 70);
+    sorted.forEach((leaf, i) => {
+      const t = total ? units[i]! / total - 0.5 : 0;
+      const angle = base + t * span;
+      slots.set(leaf.id, { x: p.x + Math.cos(angle) * radius, y: p.y + Math.sin(angle) * radius });
+    });
+  }
+  return { slots, fans };
+}
+
+function step(all: Vis[], bodies: Map<string, Body>, heat = 1) {
   // A frame can land between a render and the effect that creates new bodies; skip those nodes for one tick.
   const vis = all.filter(v => bodies.has(v.node.id) && (!v.parent || bodies.has(v.parent.id)));
   const parentOf = new Map(vis.map(v => [v.node.id, v.parent]));
   const force = new Map(vis.map(v => [v.node.id, { x: 0, y: 0 }]));
-  // Springs to the parent, plus a gentle pull outward so a branch keeps pointing away from its grandparent.
+  const { slots, fans } = leafSlots(vis, bodies, parentOf);
+  const leaves = new Set(vis.filter(isLeaf).map(v => v.node.id));
   for (const v of vis) {
     if (!v.parent) continue;
     const a = bodies.get(v.parent.id)!, b = bodies.get(v.node.id)!;
+    const slot = slots.get(v.node.id);
+    if (slot) {
+      // Leaves are pulled firmly into their slot; the branch carries them along when it moves.
+      force.get(v.node.id)!.x += (slot.x - b.x) * 0.14; force.get(v.node.id)!.y += (slot.y - b.y) * 0.14;
+      continue;
+    }
+    // A spring to the parent, equal and opposite on both ends so no force pair can set the map turning.
     const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 0.01;
     const rest = REST[Math.min(v.node.level, 3)]! + (v.node.level === 1 ? 0 : roomOf(v.node) * 0.4);
     const f = (d - rest) * 0.045;
     const fx = (dx / d) * f, fy = (dy / d) * f;
     force.get(v.node.id)!.x -= fx; force.get(v.node.id)!.y -= fy;
-    if (v.parent.level > 0) { force.get(v.parent.id)!.x += fx * 0.35; force.get(v.parent.id)!.y += fy * 0.35; }
-    const grand = parentOf.get(v.parent.id);
-    if (grand) {
-      const g = bodies.get(grand.id)!;
-      const ox = a.x - g.x, oy = a.y - g.y, od = Math.hypot(ox, oy) || 1;
-      const tx = a.x + (ox / od) * rest, ty = a.y + (oy / od) * rest;
-      const px = (tx - b.x) * 0.006, py = (ty - b.y) * 0.006;
-      // Equal and opposite on the parent, so the bias bends branches without spinning the whole map.
-      force.get(v.node.id)!.x += px; force.get(v.node.id)!.y += py;
-      force.get(v.parent.id)!.x -= px; force.get(v.parent.id)!.y -= py;
-    }
+    force.get(v.parent.id)!.x += fx; force.get(v.parent.id)!.y += fy;
   }
-  // Everyone repels everyone a little; overlapping balloons push apart hard.
-  for (let i = 0; i < vis.length; i++) {
-    const ni = vis[i]!.node, a = bodies.get(ni.id)!;
-    for (let j = i + 1; j < vis.length; j++) {
-      const nj = vis[j]!.node, b = bodies.get(nj.id)!;
+  // Nodes repel each other; overlapping balloons push apart hard. Leaves stay out of it: a parent with a fan
+  // counts as one balloon as wide as the fan, which keeps every force central and the map from spinning.
+  const solid = vis.filter(v => !leaves.has(v.node.id));
+  const room = (n: MNode) => Math.max(roomOf(n), fans.get(n.id) ?? 0);
+  for (let i = 0; i < solid.length; i++) {
+    const ni = solid[i]!.node, a = bodies.get(ni.id)!;
+    for (let j = i + 1; j < solid.length; j++) {
+      const nj = solid[j]!.node, b = bodies.get(nj.id)!;
       let dx = b.x - a.x, dy = b.y - a.y, d2 = dx * dx + dy * dy;
       if (d2 < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = 0.5; }
-      // Leaves of one branch may huddle closer than whole nodes do.
-      const d = Math.sqrt(d2), room = (roomOf(ni) + roomOf(nj)) * (ni.level >= 3 && nj.level >= 3 ? 0.72 : 1);
-      if (d > room * 3.2) continue;
-      let f = Math.min(4, (room * room * 0.35) / d2);
-      if (d < room) f += (room - d) * 0.25;
+      const d = Math.sqrt(d2), r = room(ni) + room(nj);
+      if (d > r * 3.2) continue;
+      let f = Math.min(4, (r * r * 0.35) / d2);
+      if (d < r) f += (r - d) * 0.25;
       const fx = (dx / d) * f, fy = (dy / d) * f;
       force.get(ni.id)!.x -= fx; force.get(ni.id)!.y -= fy;
       force.get(nj.id)!.x += fx; force.get(nj.id)!.y += fy;
@@ -87,10 +123,10 @@ function step(all: Vis[], bodies: Map<string, Body>) {
     if (v.node.level === 0) { b.x = 0; b.y = 0; b.vx = 0; b.vy = 0; continue; }
     if (b.held) { b.vx = 0; b.vy = 0; continue; }
     const f = force.get(v.node.id)!;
-    // Light damping keeps a little bounce when things move.
-    b.vx = (b.vx + f.x) * 0.84; b.vy = (b.vy + f.y) * 0.84;
+    // Damped enough for one soft overshoot, then still.
+    b.vx = (b.vx + f.x * heat) * 0.72; b.vy = (b.vy + f.y * heat) * 0.72;
     const speed = Math.hypot(b.vx, b.vy);
-    if (speed > 28) { b.vx *= 28 / speed; b.vy *= 28 / speed; }
+    if (speed > 22) { b.vx *= 22 / speed; b.vy *= 22 / speed; }
     b.x += b.vx; b.y += b.vy;
     energy = Math.max(energy, speed);
   }
@@ -105,14 +141,18 @@ function useSimulation(vis: Vis[]) {
   const visRef = useRef(vis);
   visRef.current = vis;
   const settled = useRef<(() => void) | null>(null);
-  const kick = () => {
+  // Heat scales every force and cools each frame, so motion lands quickly and then stops instead of creeping.
+  const heat = useRef(0);
+  const kick = (warmth = 1) => {
+    heat.current = Math.max(heat.current, warmth);
     if (frame.current) return;
-    let calm = 0;
     const tick = () => {
-      const energy = step(visRef.current, bodies.current);
+      const held = [...bodies.current.values()].some(b => b.held);
+      if (held) heat.current = Math.max(heat.current, 0.6);
+      const energy = step(visRef.current, bodies.current, heat.current);
+      heat.current *= 0.965;
       redraw();
-      calm = energy < 0.06 && ![...bodies.current.values()].some(b => b.held) ? calm + 1 : 0;
-      if (calm > 20) { frame.current = 0; settled.current?.(); return; }
+      if (!held && (heat.current < 0.02 || energy < 0.03)) { frame.current = 0; heat.current = 0; settled.current?.(); return; }
       frame.current = requestAnimationFrame(tick);
     };
     frame.current = requestAnimationFrame(tick);
@@ -133,7 +173,7 @@ function useSimulation(vis: Vis[]) {
         : base + ((k + 0.5) / siblings.length - 0.5) * Math.min(Math.PI * 1.4, siblings.length * 0.5);
       const out = first ? REST[Math.min(v.node.level, 3)]! * 0.9 : 6;
       map.set(v.node.id, { x: p.x + Math.cos(angle) * out, y: p.y + Math.sin(angle) * out,
-        vx: Math.cos(angle) * (first ? 0 : 9 + (i % 3)), vy: Math.sin(angle) * (first ? 0 : 9 + (i % 3)) });
+        vx: Math.cos(angle) * (first ? 0 : 4 + (i % 3)), vy: Math.sin(angle) * (first ? 0 : 4 + (i % 3)) });
     });
     // The first layout settles before it is drawn; later changes animate.
     if (first) for (let i = 0; i < 600 && step(vis, map) > 0.05; i++) { /* settle */ }
@@ -239,7 +279,8 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
       id: `tools:${group.id}`, label: group.id === "core" ? m.more.core : name(group.id), level: 2, icon: Wrench, text: group.id === "core" ? m.coreText : undefined, kind: m.kinds.toolGroup, state: "on", count: group.tools.length,
       children: group.tools.map(tool => ({
         id: `tool:${group.id}:${tool.name}`, label: tool.name, level: 3, kind: m.kinds.tool, state: "on" as State, children: [],
-        text: tool.description, facts: [[m.f.effect, tool.effect === "write" ? m.write : tool.effect === "read" ? m.read : (tool.effect ?? "—")],
+        cat: group.id === "core" ? coreCat(tool.name) : tool.name.split(/[_.]/)[0],
+        text: tool.description, facts: [...(group.id === "core" ? [[m.f.category, m.toolCats[coreCat(tool.name)]] as Fact] : []),[m.f.effect, tool.effect === "write" ? m.write : tool.effect === "read" ? m.read : (tool.effect ?? "—")],
           [m.f.usedBy, tool.usedBy.map(u => m.usedBy[u]).join("、") || "—"],
           [m.f.params, Object.keys((tool.parameters as { properties?: Record<string, unknown> }).properties ?? {}).join(", ") || "—"]],
         jump: { tab: "tools" as const }, jumpLabel: m.openTab,
@@ -300,12 +341,12 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
     const hb = settings?.heartbeat;
     const scheduleItems: MNode[] = schedules.map(item => ({
       id: `schedule:${item.id}`, label: item.brief.length > 28 ? item.brief.slice(0, 27) + "…" : item.brief, level: 3, kind: m.moreKinds.schedule,
-      state: item.paused ? "off" : "on", children: [], text: item.brief,
+      state: item.paused ? "off" : "on", children: [], text: item.brief, jump: { view: "tasks" }, jumpLabel: m.openTasks,
       facts: [[m.mf.next, item.nextAt ? clock(item.nextAt) : m.none], [m.f.type, item.action]],
     }));
     const watchItems: MNode[] = watches.filter(w => w.status === "running").map(w => ({
       id: `watch:${w.id}`, label: w.brief.length > 28 ? w.brief.slice(0, 27) + "…" : w.brief, level: 3, kind: m.moreKinds.watch,
-      state: w.pollError ? "alert" : "on", children: [], text: w.brief,
+      state: w.pollError ? "alert" : "on", children: [], text: w.brief, jump: { view: "tasks" }, jumpLabel: m.openTasks,
       facts: [[m.f.from, w.where.contact ?? w.where.chatId ?? w.where.channel], [m.mf.until, clock(w.until)], [m.mf.wakes, String(w.wakes)]],
     }));
     const mechanisms: MNode[] = [
@@ -315,11 +356,11 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
       { id: "mech:approval", label: m.mech.approval, level: 2, icon: ShieldCheck, kind: m.moreKinds.mechanism, state: settings?.approvalModel === "on" ? "on" : "off",
         children: [], text: m.approvalText, jump: { settings: "safety" }, jumpLabel: m.openTab, facts: [[m.mf.status, settings?.approvalModel === "on" ? m.on : m.off]] },
       { id: "mech:schedules", label: m.mech.schedules, level: 2, icon: Clock, kind: m.moreKinds.mechanism, state: scheduleItems.some(i => i.state === "on") ? "on" : "off",
-        count: scheduleItems.length, children: scheduleItems, facts: [[m.f.count, String(scheduleItems.length)]] },
+        count: scheduleItems.length, children: scheduleItems, facts: [[m.f.count, String(scheduleItems.length)]], jump: { view: "tasks" }, jumpLabel: m.openTasks },
       { id: "mech:watches", label: m.mech.watches, level: 2, icon: Eye, kind: m.moreKinds.mechanism, state: watchItems.length ? "on" : "off",
-        count: watchItems.length, children: watchItems, facts: [[m.f.count, String(watchItems.length)]] },
+        count: watchItems.length, children: watchItems, facts: [[m.f.count, String(watchItems.length)]], jump: { view: "tasks" }, jumpLabel: m.openTasks },
       ...(settings ? [{ id: "mech:compact", label: m.mech.compact, level: 2, icon: Stack, kind: m.moreKinds.mechanism, state: "on" as State, children: [],
-        text: m.compactText(fmt(settings.compactAtTokens)), facts: [] as Fact[] }] : []),
+        text: m.compactText(fmt(settings.compactAtTokens)), facts: [] as Fact[], jump: { settings: "models" as const }, jumpLabel: m.openTab }] : []),
     ];
 
     const taskItems: MNode[] = active.map(task => {
@@ -328,6 +369,7 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
       return {
         id: `task:${task.taskId}`, label: title.length > 18 ? title.slice(0, 17) + "…" : title, sub: node?.name, level: 2, icon: ListChecks,
         kind: m.moreKinds.task, state: task.pending.length ? "alert" : "on", busy: task.status === "running", children: [], text: task.brief,
+        jump: { task: task.taskId }, jumpLabel: m.openTask,
         facts: [[m.mf.status, m.taskStatus[task.status] ?? task.status], [m.mf.node, node?.name ?? m.none],
           [m.mf.agent, task.runner ? (all.nodes.harnessNames[task.runner.harness] ?? task.runner.harness) : m.none], [m.mf.started, clock(task.createdAt)]],
       };
@@ -340,6 +382,7 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
     const online = nodes.filter(n => n.online).length;
     return {
       id: "brain", label: "Brain", sub: brain ? `${m.place[brain.location] ?? brain.location}` : undefined, level: 0, icon: Brain, kind: m.kinds.brain,
+      jump: { settings: "general" }, jumpLabel: m.openTab,
       state: brain && !brain.online ? "alert" : "on",
       children: [
         group("g:nodes", m.groups.nodes, Cpu, nodeItems, nodes.length, { node: "" }, [[m.f.online, `${online} / ${nodes.length}`]]),
@@ -350,7 +393,7 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
         group("g:sources", m.groups.sources, Rss, sourceItems, sourceItems.length, { tab: "sources" }),
         group("g:models", m.more.models, Gauge, modelItems, modelItems.length, { settings: "models" }, [[m.mf.total, fmt(totalTokens)]]),
         group("g:mechanisms", m.more.mechanisms, Eye, mechanisms, mechanisms.length, { settings: "proactive" }),
-        { ...group("g:tasks", m.more.tasks, ListChecks, taskItems, taskItems.length, { tab: "tools" }), jump: undefined, busy: taskItems.some(t => t.busy) },
+        { ...group("g:tasks", m.more.tasks, ListChecks, taskItems, taskItems.length, { view: "tasks" }), jumpLabel: m.openTasks, busy: taskItems.some(t => t.busy) },
         ...(hub ? [{ id: "hub", label: m.more.hub, sub: brain ? m.place[brain.location] ?? brain.location : undefined, level: 1, icon: CloudArrowUp,
           kind: m.moreKinds.hub, state: (brain && !brain.online ? "alert" : "on") as State, children: [], text: m.hubText,
           facts: [[m.f.place, brain ? (m.place[brain.location] ?? brain.location) : "—"]] as Fact[] }] : []),
@@ -401,7 +444,7 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       body.held = false;
-      if (moved) { suppressClick(); sim.kick(); }
+      if (moved) { suppressClick(); sim.kick(0.8); }
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -413,7 +456,7 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
   const [pings, setPings] = useState<{ id: string; at: number }[]>([]);
   const pulses = usePulses(root, { tasks, timeline, notifications }, visible, id => {
     const b = id !== "brain" ? sim.bodies.get(id) : undefined;
-    if (b) { const d = Math.hypot(b.x, b.y) || 1; b.vx += (b.x / d) * 7; b.vy += (b.y / d) * 7; sim.kick(); }
+    if (b) { const d = Math.hypot(b.x, b.y) || 1; b.vx += (b.x / d) * 4; b.vy += (b.y / d) * 4; sim.kick(0.4); }
     const at = performance.now();
     setPings(list => [...list.filter(p => at - p.at < 900), { id, at }]);
   });
@@ -463,7 +506,7 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
               const b = pos(v.node.id);
               const p = v.parent ? pos(v.parent.id) : null;
               return (
-                <MeshNodeView key={v.node.id} node={v.node} x={b.x} y={b.y} right={!p || b.x >= p.x} open={v.open}
+                <MeshNodeView key={v.node.id} node={v.node} x={b.x} y={b.y} right={!p || b.x >= p.x} ray={p ? Math.atan2(b.y - p.y, b.x - p.x) : 0} open={v.open}
                   selected={selected === v.node.id} dim={!!focusId && !lineage.has(v.node.id) && v.parent?.id !== focusId}
                   onGrab={e => grab(e, v.node.id)} onSelect={() => { setSelected(v.node.id); reveal(b.x, b.y); }}
                   onToggle={() => toggle(v.node.id)} onHover={on => setHover(on ? v.node.id : null)} />
@@ -505,8 +548,8 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
   );
 }
 
-function MeshNodeView({ node: n, x, y, right, open, selected, dim, onGrab, onSelect, onToggle, onHover }: {
-  node: MNode; x: number; y: number; right: boolean; open: boolean; selected: boolean; dim: boolean;
+function MeshNodeView({ node: n, x, y, right, ray, open, selected, dim, onGrab, onSelect, onToggle, onHover }: {
+  node: MNode; x: number; y: number; right: boolean; ray: number; open: boolean; selected: boolean; dim: boolean;
   onGrab: (e: ReactPointerEvent) => void; onSelect: () => void; onToggle: () => void; onHover: (on: boolean) => void;
 }) {
   const size = sizeOf(n);
@@ -524,7 +567,9 @@ function MeshNodeView({ node: n, x, y, right, open, selected, dim, onGrab, onSel
       {Glyph && !leaf && <Glyph x={-size * 0.5} y={-size * 0.5} width={size} height={size} className="mesh-glyph" weight={n.level === 0 ? "fill" : "regular"} />}
       {n.state === "alert" && !leaf && <circle r="4" cx={-size * 0.72} cy={-size * 0.72} className="mesh-alert" />}
       {leaf ? (
-        <text className="mesh-leaf-label" x={right ? size + 6 : -(size + 6)} dy="0.33em" textAnchor={right ? "start" : "end"}>
+        // Leaf labels run along the ray from their parent, flipped on the left so they never read upside down.
+        <text className="mesh-leaf-label" x={right ? size + 6 : -(size + 6)} dy="0.33em" textAnchor={right ? "start" : "end"}
+          transform={`rotate(${((right ? ray : ray + Math.PI) * 180) / Math.PI})`}>
           {n.label.length > 24 ? n.label.slice(0, 23) + "…" : n.label}
         </text>
       ) : (
