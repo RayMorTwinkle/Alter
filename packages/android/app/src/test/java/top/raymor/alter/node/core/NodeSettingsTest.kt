@@ -43,6 +43,8 @@ class NodeSettingsTest {
         assertEquals(SettingControl.Toggle(false), settings.item("hit.vivo_background")!!.control)
         assertEquals("error", settings.item("hit.status")!!.state)
         assertEquals("hook error", settings.item("hit.status")!!.detail)
+        assertEquals(SettingControl.Toggle(true), settings.item(HIT_SOURCE_ENABLED)!!.control)
+        assertEquals(SettingControl.Toggle(false), hans.describe(state, checks, emptySet(), false).item(HIT_SOURCE_ENABLED)?.control)
         assertTrue(settings.item(HIT_MIRROR)!!.detail!!.contains("2 个会话 · 6 条消息 · 3 个文件 · 4 KB"))
         assertEquals(SettingControl.Text("平板"), settings.item(DEVICE_NAME)!!.control)
 
@@ -53,7 +55,8 @@ class NodeSettingsTest {
         val enabled = plugin.getJSONArray("items").getJSONObject(0).getJSONObject("control")
         assertEquals("toggle", enabled.getString("type"))
         assertTrue(enabled.getBoolean("value"))
-        val clear = plugin.getJSONArray("items").getJSONObject(2).getJSONArray("actions").getJSONObject(0)
+        val clear = plugin.getJSONArray("items").objects().single { it.getString("id") == HIT_MIRROR }
+            .getJSONArray("actions").getJSONObject(0)
         assertEquals(CLEAR, clear.getString("id"))
         assertEquals("danger", clear.getString("style"))
         assertFalse(clear.getBoolean("local"))
@@ -91,7 +94,8 @@ class NodeSettingsTest {
 
         assertNull(apply("""{"type":"settings.apply","seq":1,"item":"hit.enabled","value":false}""").error)
         assertNull(apply("""{"type":"settings.apply","seq":2,"item":"node.vivo_autostart","value":true}""").error)
-        assertEquals(mapOf("hit.enabled" to false, "node.vivo_autostart" to true), toggles)
+        assertNull(apply("""{"type":"settings.apply","seq":5,"item":"hit.source","value":false}""").error)
+        assertEquals(mapOf("hit.enabled" to false, "node.vivo_autostart" to true, "hit.source" to false), toggles)
         assertNull(apply("""{"type":"settings.apply","seq":3,"item":"hit.mirror","action":"clear"}""").error)
         assertEquals(1, cleared)
         val result = apply("""{"type":"settings.apply","seq":4,"item":"device.name","value":" 我的平板 "}""")

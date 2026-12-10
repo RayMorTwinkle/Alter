@@ -1,6 +1,7 @@
 package top.raymor.alter.node.core
 
 import android.os.SystemClock
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -16,6 +17,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONArray
 import top.raymor.alter.node.BuildConfig
+import top.raymor.alter.node.hit.HIT_SOURCE_LOG
 import java.util.concurrent.TimeUnit
 
 /** All session mutations and listener callbacks run on the controller's main dispatcher. */
@@ -23,6 +25,7 @@ internal class NodeSocket(
     private val scope: CoroutineScope,
     private val database: NodeStorage,
     private val inventory: () -> JSONArray,
+    private val sources: () -> JSONArray,
     private val status: (Connection, String?) -> Unit,
     private val settings: () -> NodeSettings,
     private val applySettings: suspend (HubFrame.SettingsApply, Pairing) -> SettingsApplyResult,
@@ -48,6 +51,8 @@ internal class NodeSocket(
         var settingsWorker: Job? = null
         var applyingSettings = false
         var renaming = false
+        var sourceDeclaration: String? = null
+        var sentSourceSeq = 0L
         val settingsRequests = Channel<HubFrame.SettingsApply>(16)
     }
 
@@ -75,6 +80,23 @@ internal class NodeSocket(
 
     fun report() {
         session?.takeIf { it.online }?.let { send(it, json("type" to "adapters.state", "adapters" to inventory())) }
+    }
+
+    val sourceReady: Boolean
+        get() = session?.let { it.online && !it.renaming && it.sourceDeclaration == sources().toString() &&
+            it.sourceDeclaration != "[]" } == true
+
+    fun flushSources() {
+        if (sourceReady) session?.let { replaySources(it, it.sentSourceSeq) }
+    }
+
+    private fun replaySources(active: Session, after: Long) {
+        if (!sourceReady || session !== active) return
+        for (event in database.outbox.replay(after)) {
+            send(active, event)
+            if (active !== session) break
+            active.sentSourceSeq = event.getLong("seq")
+        }
     }
 
     fun settingsChanged(force: Boolean = false) {
@@ -134,7 +156,9 @@ internal class NodeSocket(
                 scope.launch {
                     if (session !== active) return@launch
                     active.lastFrame = SystemClock.elapsedRealtime()
-                    send(active, NodeProtocol.hello(pairing.id, pairing.name, BuildConfig.VERSION_NAME, inventory()))
+                    val declared = sources()
+                    active.sourceDeclaration = declared.toString()
+                    send(active, NodeProtocol.hello(pairing.id, pairing.name, BuildConfig.VERSION_NAME, inventory(), declared))
                 }
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -193,11 +217,11 @@ internal class NodeSocket(
     }
 
     private fun receive(active: Session, raw: String) {
-        if (active.renaming) return
         val frame = try { NodeProtocol.decode(raw) } catch (_: Exception) {
             disconnect(active, text("网关发送了无效的节点协议消息", "網關發送了無效的節點協議消息"))
             return
         }
+        if (active.renaming && frame !is HubFrame.SourceAck) return
         active.lastFrame = SystemClock.elapsedRealtime()
         if (active.online) database.heartbeat(System.currentTimeMillis())
         when (frame) {
@@ -226,13 +250,18 @@ internal class NodeSocket(
                     }
                 }
                 database.outbox.acknowledge(frame.sourceAck)
-                database.outbox.replay(frame.sourceAck).forEach { send(active, it) }
+                active.sentSourceSeq = frame.sourceAck
+                flushSources()
             }
-            else -> if (active.online) when (frame) {
+            else -> if (frame is HubFrame.SourceAck && (active.online || active.renaming)) {
+                database.outbox.acknowledge(frame.seq)
+                val code = frame.errorCode
+                if (code == null) Log.i(HIT_SOURCE_LOG, "Brain ACK seq=${frame.seq}")
+                else Log.w(HIT_SOURCE_LOG, "Brain ACK seq=${frame.seq} [${code.take(48)}]")
+            } else if (active.online) when (frame) {
                 is HubFrame.Call -> startTool(active, frame)
                 is HubFrame.Cancel -> active.calls[frame.id]?.cancel()
-                is HubFrame.SourceAck -> database.outbox.acknowledge(frame.seq)
-                is HubFrame.SourceGap -> database.outbox.replay((frame.expected - 1).coerceAtLeast(0)).forEach { send(active, it) }
+                is HubFrame.SourceGap -> replaySources(active, (frame.expected - 1).coerceAtLeast(0))
                 is HubFrame.SettingsApply -> if (!active.settingsRequests.trySend(frame).isSuccess) {
                     send(active, NodeProtocol.settingsResult(frame.seq, text("节点忙，请重试", "節點忙，請重試")))
                     reportSettings(active, force = true)
@@ -255,7 +284,7 @@ internal class NodeSocket(
         if (reconnect != null) credentials = reconnect
         send(active, NodeProtocol.settingsResult(request.seq, result.error))
         reportSettings(active, force = true)
-        if (reconnect != null && session === active) {
+        if ((reconnect != null || active.sourceDeclaration != sources().toString()) && session === active) {
             // Wait for the peer's close so the result and state reach it before the new hello.
             active.renaming = true
             active.online = false

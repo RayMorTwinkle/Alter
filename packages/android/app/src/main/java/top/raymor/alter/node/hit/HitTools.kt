@@ -25,7 +25,6 @@ import top.raymor.alter.node.core.objects
 import top.raymor.alter.node.core.string
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
 import java.util.UUID
 
 private const val FILE_TOO_LARGE_GUIDANCE = "文件超过 25 MiB。请在哈工大 App 中手动下载。"
@@ -35,12 +34,35 @@ internal class HitTools(
     private val wake: suspend () -> String?,
 ) {
     private val mirror = HitMirror(context)
+    private val source = HitSource(mirror)
     private val mutex = Mutex()
     private val transferDir = File(context.cacheDir, "hit-transfer")
     private var cleaned = false
 
     suspend fun clear() = withContext(Dispatchers.IO) { mutex.withLock { mirror.clear() } }
     suspend fun stats() = withContext(Dispatchers.IO) { mirror.stats() }
+
+    suspend fun pollSource(link: HitLink, scope: HitSourceScope, active: () -> Boolean, onStaged: suspend () -> Unit) =
+        withContext(Dispatchers.IO) {
+            val bridge = BinderHit(requireNotNull(link.bridge), SystemClock.elapsedRealtime() + 37_000,
+                requireNotNull(link.readiness))
+            source.poll(bridge, scope, active, ::prepareSourceAccount, onStaged)
+        }
+
+    private fun prepareSourceAccount(hash: String): Boolean {
+        if (mirror.matchesAccount(hash)) return true
+        if (!mutex.tryLock()) return false
+        try {
+            mirror.ensureAccount(hash)
+            return true
+        } finally {
+            mutex.unlock()
+        }
+    }
+
+    suspend fun pendingSource(scope: HitSourceScope) = withContext(Dispatchers.IO) { mirror.pendingSource(scope) }
+
+    suspend fun finishSourceDelivery(number: Long) = withContext(Dispatchers.IO) { mirror.finishSourceDelivery(number) }
 
     suspend fun execute(call: HubFrame.Call, pairing: Pairing, enabled: () -> Boolean): ToolOutput =
         withContext(Dispatchers.IO) {
@@ -58,6 +80,11 @@ internal class HitTools(
                 if (call.tool == "hit_download" && args.has("files") == args.has("chat")) {
                     throw HitFailure("INVALID_ARGS", "files 或 chat 二选一。下载指定文件请填 files，按会话筛选请填 chat。")
                 }
+                if (call.tool == "hit_search") {
+                    lockTool(owner)
+                    if (!enabled()) throw HitFailure("PLUGIN_OFF", "哈工大插件未启用")
+                    return@withContext search(args)
+                }
                 val deadline = SystemClock.elapsedRealtime() + 105_000
                 val bridge = connect(deadline)
                 connection = bridge
@@ -68,14 +95,13 @@ internal class HitTools(
                 if (!enabled()) {
                     return@withContext failure("PLUGIN_OFF", "哈工大插件未启用。请在网页「设置 → 节点」启用后重试。")
                 }
-                val hash = MessageDigest.getInstance("SHA-256").digest(account.toByteArray()).joinToString("") { "%02x".format(it) }
-                mirror.ensureAccount(hash)
+                mirror.ensureAccount(hitHash(account))
                 when (call.tool) {
                     "hit_chats" -> chatList(bridge, args)
                     "hit_messages" -> messages(bridge, args, deadline)
                     "hit_files" -> files(bridge, args, deadline)
                     "hit_download" -> download(bridge, args, pairing, deadline)
-                    else -> failure("UNKNOWN_TOOL", "工具名称无法识别。请使用 hit_chats、hit_messages、hit_files 或 hit_download。")
+                    else -> failure("UNKNOWN_TOOL", "工具名称无法识别。请使用 hit_chats、hit_messages、hit_search、hit_files 或 hit_download。")
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: HitFailure) { failure(e.code, guidance(e)) }
@@ -161,6 +187,14 @@ internal class HitTools(
     }
 
     private fun candidates(chats: List<Chat>) = chats.take(12).joinToString("\n") { "${it.name} · ${it.key}" }
+
+    private fun search(args: JSONObject): ToolOutput {
+        val query = requireNotNull(text(args, "query", required = true))
+        val chat = text(args, "chat")?.let { resolve(Directory(mirror.localChats(), null), it) }
+        val filter = HitSearchFilter(query, chat, text(args, "since")?.let(::parseSearchBound),
+            text(args, "before")?.let(::parseSearchBound), limit(args))
+        return ToolOutput(searchText(mirror.search(filter), filter))
+    }
 
     private suspend fun messages(bridge: BinderHit, args: JSONObject, deadline: Long): ToolOutput {
         val requested = text(args, "chat", true)!!

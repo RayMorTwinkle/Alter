@@ -17,7 +17,7 @@ internal sealed interface HubFrame {
     data class Ping(val at: Number) : HubFrame
     data class Call(val id: String, val adapter: String, val tool: String, val args: Any?, val effect: String?) : HubFrame
     data class Cancel(val id: String) : HubFrame
-    data class SourceAck(val seq: Long) : HubFrame
+    data class SourceAck(val seq: Long, val errorCode: String? = null) : HubFrame
     data class SourceGap(val expected: Long) : HubFrame
     data class Manage(val id: String) : HubFrame
     data class SettingsApply(val seq: Long, val item: String, val value: Any?, val action: Any?) : HubFrame
@@ -68,7 +68,7 @@ internal object NodeProtocol {
             "ping" -> HubFrame.Ping(number("at"))
             "tool.call" -> HubFrame.Call(required("callId"), required("adapterId"), required("toolName"), m.opt("args"), m.string("expectedEffect"))
             "tool.cancel" -> HubFrame.Cancel(required("callId"))
-            "source.ack" -> HubFrame.SourceAck(number("seq").toLong())
+            "source.ack" -> HubFrame.SourceAck(number("seq").toLong(), m.optJSONObject("error")?.string("code"))
             "source.error" -> HubFrame.SourceGap(number("expectedSeq").toLong())
             "adapters.manage" -> HubFrame.Manage(required("requestId"))
             "settings.apply" -> {
@@ -82,10 +82,10 @@ internal object NodeProtocol {
         }
     }
 
-    fun hello(id: String, name: String, version: String, adapters: JSONArray) = json(
+    fun hello(id: String, name: String, version: String, adapters: JSONArray, sources: JSONArray = JSONArray()) = json(
         "type" to "hello", "protocol" to VERSION, "nodeId" to id, "name" to name,
         "platform" to "android", "nodeVersion" to version, "harnesses" to JSONArray(),
-        "roots" to JSONArray(), "tasks" to JSONArray(), "adapters" to adapters, "sources" to JSONArray(),
+        "roots" to JSONArray(), "tasks" to JSONArray(), "adapters" to adapters, "sources" to sources,
     )
 
     fun pong(at: Number) = json("type" to "pong", "at" to at)
@@ -104,6 +104,8 @@ internal object NodeProtocol {
 
 internal data class ToolOutput(val text: String, val error: Boolean = false, val attachments: List<String> = emptyList())
 
+internal data class StagedSourceItem(val number: Long, val at: Long, val item: JSONObject)
+
 internal class ReconnectBackoff(private val initial: Long = 1_000L, private val max: Long = 60_000L) {
     private var next = initial
     fun take(): Long = next.also { next = (next * 2).coerceAtMost(max) }
@@ -121,13 +123,35 @@ internal class SourceOutbox(
     suspend fun append(sourceId: String, at: Long, item: JSONObject): JSONObject = withContext(Dispatchers.IO) {
         synchronized(this@SourceOutbox) {
             val state = snapshot()
-            val seq = state.getLong("last") + 1
-            val event = json("type" to "source.event", "sourceId" to sourceId, "at" to at, "seq" to seq, "item" to item)
-            state.getJSONArray("events").put(event)
-            state.put("last", seq)
+            val event = append(state, sourceId, at, item)
             write(state.toString())
             event
         }
+    }
+
+    // Keep the transfer receipt even after the Brain ACKs. SQLite can retry this handoff
+    // if the node stops before deleting the staged rows.
+    suspend fun appendStaged(sourceId: String, items: List<StagedSourceItem>) = withContext(Dispatchers.IO) {
+        synchronized(this@SourceOutbox) {
+            val state = snapshot()
+            val transfers = state.optJSONObject("transfers") ?: JSONObject().also { state.put("transfers", it) }
+            var last = transfers.optLong(sourceId)
+            for (item in items) {
+                if (item.number <= last) continue
+                append(state, sourceId, item.at, item.item)
+                last = item.number
+            }
+            transfers.put(sourceId, last)
+            write(state.toString())
+        }
+    }
+
+    private fun append(state: JSONObject, sourceId: String, at: Long, item: JSONObject): JSONObject {
+        val seq = state.getLong("last") + 1
+        val event = json("type" to "source.event", "sourceId" to sourceId, "at" to at, "seq" to seq, "item" to item)
+        state.getJSONArray("events").put(event)
+        state.put("last", seq)
+        return event
     }
 
     @Synchronized
@@ -143,7 +167,8 @@ internal class SourceOutbox(
         val pending = events.filter { it.getLong("seq") > seq }
         if (events.size != pending.size || seq > last) {
             // Brain 会在重连时重新确认游标，重复发送已确认的事件也会去重。
-            writeAck(json("last" to maxOf(last, seq), "events" to JSONArray(pending)).toString())
+            state.put("last", maxOf(last, seq)).put("events", JSONArray(pending))
+            writeAck(state.toString())
         }
     }
 }

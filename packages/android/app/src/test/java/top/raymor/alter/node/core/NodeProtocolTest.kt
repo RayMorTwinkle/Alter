@@ -8,27 +8,33 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import top.raymor.alter.node.hit.HIT_SOURCE_ID
 import top.raymor.alter.node.hit.HitInventory
 import top.raymor.alter.node.hit.HitLink
 
 class NodeProtocolTest {
-    @Test fun helloAdvertisesAndroidNativeReadToolsWithoutTasksOrSources() {
-        val hello = NodeProtocol.hello("local-id", "Tablet", "1.2.3", HitInventory.report(true, HitLink(), "等待哈工大桥接"))
+    @Test fun helloAdvertisesAndroidNativeReadToolsAndHitSource() {
+        val source = json("id" to HIT_SOURCE_ID, "name" to "哈工大新消息", "adapterId" to HitInventory.ID)
+        val hello = NodeProtocol.hello("local-id", "Tablet", "1.2.3",
+            HitInventory.report(true, HitLink(), "等待哈工大桥接"), JSONArray().put(source))
         val decoded = JSONObject(hello.toString())
         assertEquals("hello", decoded.getString("type"))
         assertEquals(1, decoded.getInt("protocol"))
         assertEquals("android", decoded.getString("platform"))
-        listOf("harnesses", "roots", "tasks", "sources").forEach { assertEquals(0, decoded.getJSONArray(it).length()) }
+        listOf("harnesses", "roots", "tasks").forEach { assertEquals(0, decoded.getJSONArray(it).length()) }
+        val declared = decoded.getJSONArray("sources").getJSONObject(0)
+        for (key in listOf("id", "name", "adapterId")) assertEquals(source.getString(key), declared.getString(key))
         val adapter = decoded.getJSONArray("adapters").getJSONObject(0)
         assertEquals("native", adapter.getString("kind"))
         assertEquals("connecting", adapter.getString("state"))
         assertEquals("等待哈工大桥接", adapter.getString("detail"))
         assertEquals("error", HitInventory.report(true, HitLink(kind = "hook_error"), "自检失败").getJSONObject(0).getString("state"))
-        assertEquals(listOf("hit_chats", "hit_messages", "hit_files", "hit_download"),
+        assertEquals(listOf("hit_chats", "hit_messages", "hit_search", "hit_files", "hit_download"),
             adapter.getJSONArray("tools").objects().map { it.getString("name") })
         assertTrue(adapter.getJSONArray("tools").objects().all { it.getString("effect") == "read" &&
             it.getString("defaultEffect") == "read" && it.getJSONObject("inputSchema").getString("type") == "object" })
-        val download = adapter.getJSONArray("tools").getJSONObject(3).getJSONObject("inputSchema")
+        val download = adapter.getJSONArray("tools").objects().single { it.getString("name") == "hit_download" }
+            .getJSONObject("inputSchema")
         assertEquals(listOf("files", "chat"), download.getJSONArray("oneOf").objects().map { it.getJSONArray("required").getString(0) })
     }
 
@@ -41,6 +47,8 @@ class NodeProtocolTest {
         assertEquals("read", call.effect)
         assertEquals(HubFrame.Cancel(call.id), NodeProtocol.decode("""{"type":"tool.cancel","callId":"c"}"""))
         assertEquals(HubFrame.SourceAck(3), NodeProtocol.decode("""{"type":"source.ack","seq":3}"""))
+        assertEquals(HubFrame.SourceAck(3, "source_disabled"),
+            NodeProtocol.decode("""{"type":"source.ack","seq":3,"error":{"code":"source_disabled"}}"""))
         assertEquals(HubFrame.SourceGap(4), NodeProtocol.decode("""{"type":"source.error","expectedSeq":4}"""))
         val result = NodeProtocol.result(call.id, ToolOutput("status", attachments = listOf("attachment")))
         assertTrue(result.getBoolean("ok"))
@@ -97,5 +105,19 @@ class NodeProtocolTest {
         reopened.acknowledge(2)
         assertTrue(open().replay(0).isEmpty())
         assertEquals(3L, open().append("source", 12, item(3)).getLong("seq"))
+    }
+
+    @Test fun stagedHandoffIsIdempotentAfterAnAckAndNodeRestart() = runTest {
+        var disk: String? = null
+        fun open() = SourceOutbox({ disk }, { disk = it })
+        fun row(number: Long) = StagedSourceItem(number, 10, json("id" to "$number", "title" to "HIT"))
+        open().acknowledge(40)
+        open().appendStaged(HIT_SOURCE_ID, listOf(row(50), row(51)))
+        assertEquals(listOf(41L, 42L), open().replay(40).map { it.getLong("seq") })
+        open().acknowledge(42)
+        open().appendStaged(HIT_SOURCE_ID, listOf(row(50), row(51), row(52)))
+        val replay = open().replay(0).single()
+        assertEquals(43L, replay.getLong("seq"))
+        assertEquals("52", replay.getJSONObject("item").getString("id"))
     }
 }

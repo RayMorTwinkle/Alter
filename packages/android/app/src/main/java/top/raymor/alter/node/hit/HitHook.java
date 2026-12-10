@@ -76,6 +76,7 @@ public final class HitHook implements IXposedHookLoadPackage {
         void start() {
             control.execute(() -> {
                 hookError = api.check();
+                if (hookError != null) android.util.Log.e("AlterHit", "Hook self-check failed: " + hookError);
                 main.post(this::bind);
             });
         }
@@ -132,7 +133,13 @@ public final class HitHook implements IXposedHookLoadPackage {
                 try {
                     // Readiness probes use the same worker as the tool calls.
                     JSONObject status = new JSONObject(run("", () -> api.status().toString(), 3));
-                    if (!status.optBoolean("ok")) return;
+                    if (!status.optBoolean("ok")) {
+                        String code = status.optString("code");
+                        if (!java.util.Arrays.asList("BUSY", "TIMEOUT", "CANCELLED", "HOOK_ERROR").contains(code)) {
+                            reportFailure(api.lastMember() + " (" + code + ")");
+                        }
+                        return;
+                    }
                     String state = status.optBoolean("ready") ? "im_ready" :
                         status.optBoolean("loggedIn") ? "im_not_ready" : "not_logged_in";
                     if (!state.equals(lastStatus)) {
@@ -148,6 +155,7 @@ public final class HitHook implements IXposedHookLoadPackage {
         }
 
         private void reportFailure(String detail) {
+            if (hookError == null) android.util.Log.e("AlterHit", "Hook failure: " + detail);
             hookError = detail;
             INodeHost current = host;
             if (current != null) {
