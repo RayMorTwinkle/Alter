@@ -1390,8 +1390,10 @@ button.list-row:hover { background: var(--fill); }
 .mesh-expand { justify-self: start; color: var(--muted); font-size: 12.5px; padding: 0; }
 .mesh-go { justify-self: stretch; }
 @media (prefers-reduced-motion: reduce) { .mesh-busy { animation: none; } }
+/* Below 900 px the sidebar folds into the top bar, so the heading moves under it. */
+@media (max-width: 900px) { .mesh-head { top: 56px; } }
 @media (max-width: 720px) {
-  .mesh-head { top: 56px; left: 16px; right: 16px; }
+  .mesh-head { left: 16px; right: 16px; }
   .mesh-head p { display: none; }
   .mesh-legend { display: none; }
   .mesh-inspector { top: auto; bottom: 0; left: 0; right: 0; width: auto; max-height: 55%; border-radius: 16px 16px 0 0; }

@@ -9,6 +9,7 @@ export type NodeSourceState = {
   sources?: NodeSource[];
   sourceAckSeq?: number;
   disabledSources?: string[];
+  enabledSources?: string[];
   sourceStats?: Record<string, { at: number; day: string; count: number }>;
 };
 const Receipts = defineDocFamily<{ received: boolean }, null>({ kind: "alter.node-source-item", version: 1, family: true,
@@ -18,6 +19,11 @@ const sourceKey = (node: string, source: string) => "node-source-" + digest(JSON
 
 type OfflineNode = { name: string; lastSeen: number | null; platform?: Hello["platform"] | null };
 
+function sourceEnabled(node: NodeSourceState, source: NodeSource) {
+  return !node.disabledSources?.includes(source.id) &&
+    (source.defaultEnabled !== false || node.enabledSources?.includes(source.id) === true);
+}
+
 export function nodeSources(node: NodeSourceState & OfflineNode & { id: string }, online: boolean, day: string,
   localTime: (at: number) => string) {
   return (node.sources ?? []).map(source => {
@@ -25,7 +31,7 @@ export function nodeSources(node: NodeSourceState & OfflineNode & { id: string }
     const onlineDetail = online ? undefined : offlineMessage(node, localTime);
     return { id: sourceKey(node.id, source.id), sourceId: source.id, name: source.name, adapterId: source.adapterId, online,
       placement: { type: "node" as const, nodeId: node.id, nodeName: node.name }, lastSeen: node.lastSeen,
-      enabled: !node.disabledSources?.includes(source.id), template: "node" as const, intervalMinutes: null, params: {},
+      enabled: sourceEnabled(node, source), template: "node" as const, intervalMinutes: null, params: {},
       status: { lastPollAt: stats?.at ?? 0, nextPollAt: null, todayCount: stats?.day === day ? stats.count : 0, error: onlineDetail ?? null } };
   });
 }
@@ -52,7 +58,7 @@ export async function acceptSourceEvent(tx: Tx, main: Conversation, node: NodeSo
   node.sourceAckSeq = seq;
   if (!source)
     return { ...ack, error: { code: "unknown_source", message: "节点未在 hello 中声明此来源" } };
-  if (node.disabledSources?.includes(sourceId))
+  if (!sourceEnabled(node, source))
     return { ...ack, error: { code: "source_disabled", message: "消息来源已停用" } };
   const key = sourceKey(node.id, sourceId);
   const ref = key + "/" + digest(item.id);

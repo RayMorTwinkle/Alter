@@ -1,13 +1,12 @@
-import { CaretLeft, CaretRight, Cloud, Desktop, GearSix, Laptop, Plus, TerminalWindow } from "@phosphor-icons/react";
+import { CaretLeft, CaretRight, Cloud, Desktop, DeviceTabletCamera, GearSix, Laptop, Plus, TerminalWindow } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { clock } from "../format.ts";
 import { useT } from "../i18n.tsx";
-import type { AdapterPreset, CreatedNode, HarnessId, NativeSession, Node, NodeAdapterSummary } from "../types.ts";
+import type { CreatedNode, HarnessId, NativeSession, Node } from "../types.ts";
 import { PairingCode } from "./Account.tsx";
-import { AdapterList, nodeAdapterDisplay } from "./Adapters.tsx";
 import { Sheet } from "./Sheets.tsx";
-import { LocalPage } from "./LocalNode.tsx";
+import { NodeDetailBody } from "./NodeSettings.tsx";
 import { desktop } from "../desktop.ts";
 import { Empty, ItemIcon, Lead, Section, SettingRow } from "./Ui.tsx";
 
@@ -58,35 +57,6 @@ function modelName(value: string) {
   return value;
 }
 
-export function NodeAdapters({ node, presets, onMutated }: { node: Node; presets: AdapterPreset[]; onMutated: () => void }) {
-  const t = useT().nodes;
-  const [adapters, setAdapters] = useState<NodeAdapterSummary[]>(node.adapters ?? []);
-  const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    if (node.adapters) setAdapters(node.adapters);
-  }, [node.adapters]);
-  useEffect(() => {
-    if (!node.online || loaded) return;
-    void api.nodeAdapters(node.id).then(res => { setAdapters(res.adapters); setLoaded(true); }, err => setError((err as Error).message));
-  }, [node.online]);
-  const put = (next: NodeAdapterSummary) => {
-    setAdapters(list => list.some(a => a.id === next.id) ? list.map(a => a.id === next.id ? next : a) : [...list, next]);
-    onMutated();
-  };
-  return (
-    <Section title={t.adapters} count={adapters.length || undefined} hint={node.online ? t.adaptersHint : t.adaptersOffline}>
-      {error && <p className="form-error">{error}</p>}
-      <AdapterList adapters={adapters.map(nodeAdapterDisplay)} presets={presets} offline={!node.online}
-        onUpdate={async (id, patch) => put(await api.updateNodeAdapter(node.id, id, patch))}
-        onRefresh={async id => put(await api.refreshNodeAdapter(node.id, id))}
-        onRemove={async id => { await api.deleteNodeAdapter(node.id, id); setAdapters(list => list.filter(a => a.id !== id)); onMutated(); }}
-        onCreatePreset={async (id, input) => put(await api.createNodeAdapterFromPreset(node.id, id, input))}
-        onCreate={async input => put(await api.createNodeAdapter(node.id, input))} />
-    </Section>
-  );
-}
-
 // Each coding agent on one line: ready ones with version and model, the rest with what they still need.
 function HarnessList({ node }: { node: Node }) {
   const t = useT().nodes;
@@ -110,10 +80,10 @@ function HarnessList({ node }: { node: Node }) {
 
 // Details of one computer: the parts reported by its node, editable from any device.
 // Node details answer "is it working right now"; everything you can change lives in Settings → Nodes.
-function NodeDetails({ node, onOpenTasks, local }: { node: Node; onOpenTasks?: () => void; local?: boolean }) {
+function NodeDetails({ node, onOpenTasks }: { node: Node; onOpenTasks?: () => void }) {
   const t = useT().nodes;
   return <>
-    {!local && node.harnesses.length > 0 && <Section title={t.harnesses} hint={t.harnessesHint}><HarnessList node={node} /></Section>}
+    {node.harnesses.length > 0 && <Section title={t.harnesses} hint={t.harnessesHint}><HarnessList node={node} /></Section>}
     {onOpenTasks && node.online && node.harnesses.some(h => h.available && h.sessions) && (
       <Section title={t.sessions}>
         <ul className="list">
@@ -154,14 +124,17 @@ function ComputerRow({ node, local, brain, running, onOpen }: { node: Node; loca
   const t = all.nodes;
   const s = all.shell;
   const agents = node.harnesses.filter(h => h.available).map(h => t.harnessNames[h.id] ?? h.id);
+  // Phones and tablets run plugins, not coding agents or folders; show what they actually carry.
+  const plugins = (node.plugins ?? []).map(p => all.pluginNames[p.id] ?? p.name);
   const meta = [
-    agents.length > 3 ? s.someAgents(agents.slice(0, 3).join("、"), agents.length) : agents.join("、") || t.none,
-    node.roots.length ? s.folders(node.roots.length) : s.noFolders,
+    ...(node.platform === "android" ? [plugins.join("、") || t.noPlugins] : [
+      agents.length > 3 ? s.someAgents(agents.slice(0, 3).join("、"), agents.length) : agents.join("、") || t.none,
+      node.roots.length ? s.folders(node.roots.length) : s.noFolders]),
     !node.online ? `${t.lastSeen} ${node.lastSeen ? clock(node.lastSeen) : t.never}` : running ? s.runningTasks(running) : s.idleComputer,
   ];
   return (
     <li className="list-row">
-      <ItemIcon icon={node.cloud ? Cloud : node.platform === "win32" ? Desktop : Laptop} state={!node.online ? "off" : running ? "live" : "on"} />
+      <ItemIcon icon={node.cloud ? Cloud : node.platform === "android" ? DeviceTabletCamera : node.platform === "win32" ? Desktop : Laptop} state={!node.online ? "off" : running ? "live" : "on"} />
       <button className="list-main" onClick={onOpen}>
         <span className="list-title">
           <b>{node.name}</b>
@@ -208,8 +181,8 @@ function AddComputer({ gateway, onCreated }: { gateway?: boolean; onCreated: () 
   </>;
 }
 
-export function ComputersPage({ liveNodes, onNodesChanged, onOpenTasks, onOpenSettings, gateway, running = {}, openNode }: {
-  liveNodes?: Node[] | null; onNodesChanged?: (nodes: Node[]) => void; onOpenTasks?: () => void; onOpenSettings?: (nodeId: string) => void;
+export function ComputersPage({ liveNodes, onNodesChanged, onOpenTasks, onOpenLocalSettings, gateway, running = {}, openNode }: {
+  liveNodes?: Node[] | null; onNodesChanged?: (nodes: Node[]) => void; onOpenTasks?: () => void; onOpenLocalSettings?: () => void;
   gateway?: boolean; running?: Record<string, number>; openNode?: string;
 }) {
   const all = useT();
@@ -240,18 +213,18 @@ export function ComputersPage({ liveNodes, onNodesChanged, onOpenTasks, onOpenSe
 
   if (selected) {
     const local = !!desktop && selected.name === localName;
-    const details = <NodeDetails node={selected} local={local} onOpenTasks={onOpenTasks} />;
-    const settings = onOpenSettings && (() => onOpenSettings(selected.id));
-    return local ? <LocalPage onBack={() => setOpen(null)} harnesses={selected.harnesses} onOpenSettings={settings}>{details}</LocalPage> : (
+    return (
       <section className="page wide">
         <button className="text-btn back" onClick={() => setOpen(null)}><CaretLeft />{s.back}</button>
         <header className="page-head detail-head">
           <h1>{selected.name}<span className={`status-pill${selected.online ? " on" : ""}`}>{selected.online ? all.nodes.online : all.nodes.offline}</span>
-            {settings && <button className="btn quiet head-action" onClick={settings}><GearSix />{all.nodeSettings.open}</button>}</h1>
-          <p className="page-lead">{[platformName(selected.platform), selected.cloud && all.nodes.cloud,
+            {local && onOpenLocalSettings && <button className="btn quiet head-action" onClick={onOpenLocalSettings}><GearSix />{all.nodeSettings.localOpen}</button>}</h1>
+          <p className="page-lead">{[platformName(selected.platform), local && all.nodeSettings.thisDevice, selected.cloud && all.nodes.cloud,
             !selected.online && `${all.nodes.lastSeen} ${selected.lastSeen ? clock(selected.lastSeen) : all.nodes.never}`].filter(Boolean).join(" · ")}</p>
         </header>
-        <div className="page-body">{details}</div>
+        <div className="page-body">
+          <NodeDetailBody node={selected} agents={<NodeDetails node={selected} onOpenTasks={onOpenTasks} />} onRemoved={() => { setOpen(null); load(); }} />
+        </div>
       </section>
     );
   }

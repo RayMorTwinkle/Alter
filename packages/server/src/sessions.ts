@@ -193,7 +193,8 @@ export function createSessionsApi(app: AlterApp) {
     if (!computer) throw new HttpError(404, "找不到这台电脑");
     if (!computer.online) throw new HttpError(409, "电脑不在线，无法接管会话");
     const { cwd, inRoots, items } = await read(20);
-    if (!inRoots) await app.nodes.addRoot(node, cwd);
+    if (!inRoots) throw new HttpError(409, computer.cloud ? "云端节点的允许目录固定为 /work" :
+      "请先在这台电脑本机添加会话工作目录，再接管会话。");
     const recent = items.flatMap(item => item.kind === "user" || item.kind === "assistant"
       ? [{ kind: item.kind, text: item.text.slice(0, 500) }] : []).slice(-8);
     const title = (listed?.title?.trim() || recent.find(item => item.kind === "user")?.text.trim() || sessionId).slice(0, 200);

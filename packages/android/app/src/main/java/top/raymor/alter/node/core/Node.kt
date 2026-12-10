@@ -72,7 +72,6 @@ internal class Controller(private val app: Context) : NodeController {
     private val pluginRefreshLock = Mutex()
     @Volatile private var pairing = storage.pairing()
     @Volatile private var enabled = storage.hitEnabled
-    @Volatile private var sourceEnabled = storage.hitSourceEnabled
     private val mutable = MutableStateFlow(NodeState(pairing != null, pairing?.server, pairing?.name,
         plugins = listOf(plugin()), nodeId = pairing?.brainId))
     override val state: StateFlow<NodeState> = mutable.asStateFlow()
@@ -169,14 +168,15 @@ internal class Controller(private val app: Context) : NodeController {
     }
 
     private fun sources() = JSONArray().apply {
-        if (enabled && sourceEnabled) put(json("id" to HIT_SOURCE_ID, "name" to "哈工大新消息", "adapterId" to HitInventory.ID))
+        if (enabled) put(json("id" to HIT_SOURCE_ID, "name" to "哈工大新消息", "adapterId" to HitInventory.ID,
+            "defaultEnabled" to false.takeIf { storage.hitSourceWasDisabled }))
     }
 
     private suspend fun pollHitSource() {
         val pair = pairing ?: return
         val link = HitConnection.state.value
         val generation = storage.hitSourceGeneration
-        fun active() = enabled && sourceEnabled && pairing?.token == pair.token &&
+        fun active() = enabled && pairing?.token == pair.token &&
             generation == storage.hitSourceGeneration && HitConnection.state.value === link
         if (link.kind != "im_ready" || !active()) return
         val sourceScope = HitSourceScope(hitHash(pair.token), generation)
@@ -328,7 +328,7 @@ internal class Controller(private val app: Context) : NodeController {
             }
         }
 
-    private fun settings() = SettingsText().describe(mutable.value, keepAliveChecks, storage.confirmedVivo, sourceEnabled)
+    private fun settings() = SettingsText().describe(mutable.value, keepAliveChecks, storage.confirmedVivo)
 
     private suspend fun applySettings(request: HubFrame.SettingsApply, session: Pairing): SettingsApplyResult =
         pairingLock.withLock {
@@ -341,10 +341,6 @@ internal class Controller(private val app: Context) : NodeController {
                 setToggle = { item, on ->
                     when (item) {
                         HIT_ENABLED -> setPluginEnabled(HitInventory.ID, on)
-                        HIT_SOURCE_ENABLED -> withContext(NonCancellable) {
-                            withContext(Dispatchers.IO) { storage.hitSourceEnabled = on }
-                            sourceEnabled = on
-                        }
                         else -> storage.setVivoConfirmed(item, on)
                     }
                 },

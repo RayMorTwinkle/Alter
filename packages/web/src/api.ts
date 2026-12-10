@@ -1,5 +1,5 @@
 import type { GatewayAdminUser, GatewayInfo, GatewayInvite, GatewayMode, GatewayPlan, GatewaySettings, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage, BrowserDetection, BrowserPatch } from "./types.ts";
-import type { Node, NodeAdapterSummary, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery, SettingsChange } from "./types.ts";
+import type { Node, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery, SettingsChange } from "./types.ts";
 import type { Action } from "./store.ts";
 import type { CapabilityTools, CatalogItem, ModelPool, ModelProvider, HistoryKind, HistoryPage, SkillDetail, SkillHistoryEntry, SkillSummary } from "./types.ts";
 import type { AdapterCreate, AdapterPatch, AdapterPreset, AdapterPresetCreate, AdapterView, Agenda, AlwaysAllowedCapabilities, ApprovalDecision, ApprovalStats, ExtPluginView, FeedbackAnswer, FeedbackQuestion, FeedbackStats, FeedbackView, FeishuGuide, FeishuPairing, Funnel, HeartbeatView, ModelCapabilities, ModelOverrides, MemoryChange, MemoryPatch, MemoryView, PluginPatch, PluginView, ServiceFlag, ServiceState, Settings, SettingsHistoryEntry, SettingsPatch, Snapshot, SourceCreate, SourceCreateResult, SourcePatch, SourcePreview, SourcePreviewResult, SourceTemplate, SourceView, Stats, StatsRange, TranscriptItem, UsageRow, SessionsOverview, SessionTranscript } from "./types.ts";
@@ -67,18 +67,6 @@ export const api = {
   installNodeBrowser: (id: string) => request<BrowserDetection>(`/api/nodes/${encodeURIComponent(id)}/browser/install`, { body: {} }),
   openNodeBrowserExtension: (id: string, browser?: string) =>
     request<BrowserDetection & { message?: string }>(`/api/nodes/${encodeURIComponent(id)}/browser/open-extension`, { body: browser ? { browser } : {} }),
-  nodeAdapterPresets: () => request<AdapterPreset[]>("/api/nodes/adapter-presets"),
-  nodeAdapters: (id: string) => request<{ online: boolean; adapters: NodeAdapterSummary[] }>(`/api/nodes/${encodeURIComponent(id)}/adapters`),
-  createNodeAdapter: (id: string, input: AdapterCreate) =>
-    request<NodeAdapterSummary>(`/api/nodes/${encodeURIComponent(id)}/adapters`, { body: input }),
-  createNodeAdapterFromPreset: (id: string, presetId: string, input: AdapterPresetCreate) =>
-    request<NodeAdapterSummary>(`/api/nodes/${encodeURIComponent(id)}/adapters/presets/${encodeURIComponent(presetId)}`, { body: input }),
-  updateNodeAdapter: (id: string, adapterId: string, patch: AdapterPatch) =>
-    request<NodeAdapterSummary>(`/api/nodes/${encodeURIComponent(id)}/adapters/${encodeURIComponent(adapterId)}`, { method: "PATCH", body: patch }),
-  refreshNodeAdapter: (id: string, adapterId: string) =>
-    request<NodeAdapterSummary>(`/api/nodes/${encodeURIComponent(id)}/adapters/${encodeURIComponent(adapterId)}/refresh`, { body: {} }),
-  deleteNodeAdapter: (id: string, adapterId: string) =>
-    request<void>(`/api/nodes/${encodeURIComponent(id)}/adapters/${encodeURIComponent(adapterId)}`, { method: "DELETE", body: {} }),
   nodeSessions: (id: string, harness: HarnessId, cwd?: string) =>
     request<NativeSession[]>(`/api/nodes/${encodeURIComponent(id)}/sessions?${new URLSearchParams({ harness, ...(cwd && { cwd }) })}`),
   createNode: (name: string) => request<CreatedNode>("/api/nodes", { body: { name } }),

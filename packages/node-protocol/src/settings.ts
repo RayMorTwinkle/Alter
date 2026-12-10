@@ -3,6 +3,7 @@ export type NodeSettings = { groups: SettingGroup[] };
 export type SettingGroup = {
   id: string;
   title: string;
+  scope?: "anywhere" | "device";
   hint?: string;
   pluginId?: string;
   items: SettingItem[];
@@ -59,6 +60,7 @@ function validItem(value: unknown): value is SettingItem {
 
 function validGroup(value: unknown): value is SettingGroup {
   return record(value) && id(value.id) && text(value.title) && optionalText(value.hint) &&
+    (value.scope === undefined || oneOf(value.scope, "anywhere", "device")) &&
     (value.pluginId === undefined || id(value.pluginId)) &&
     Array.isArray(value.items) && value.items.length <= 40 && value.items.every(validItem);
 }

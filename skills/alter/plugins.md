@@ -5,7 +5,7 @@
 ## 选运行位置
 
 - **Brain 插件**在 Brain 所在机器运行，适合邮件、飞书、日历、RSS 等服务。私有工具和轮询来源优先用下文的自写包。要接入渠道或命令，参考 `packages/server/src/plugins.ts` 的原生注册。
-- **节点插件**在配对设备运行，适合依赖本机浏览器、App、文件或编程代理的能力。桌面工具参考 `packages/node/src/node-adapters.ts`，安卓原生工具参考 `packages/android/app/src/main/java/top/raymor/alter/node/hit/HitToolModels.kt`。
+- **节点插件**在配对设备运行，适合依赖本机浏览器、App、文件或编程代理的能力。桌面浏览器参考 `packages/node/src/browser.ts`，安卓原生工具参考 `packages/android/app/src/main/java/top/raymor/alter/node/hit/HitToolModels.kt`。
 
 一个插件可注册多项能力。MCP、CLI、HTTP 都是实现方式。分类见 [ADR-0035](../../docs/adr/0035-plugins-by-placement-and-registration.md) 和 [ADR-0037 § 插件](../../docs/adr/0037-open-source-shape.md#插件)。
 
@@ -13,13 +13,19 @@
 
 | 能力 | 当前入口 |
 |---|---|
-| 主会话工具 | 原生 `AlterPlugin` 的 `capability.actions` 与 `tools` 一一对应。主会话用 `enable_tool` 启用普通工具。节点工具通过 `hello.adapters` 上报，由 Brain 路由 `tool.call`。见 `packages/core/src/capabilities.ts`、`packages/core/src/node-adapters.ts`。 |
+| 主会话工具 | 原生 `AlterPlugin` 的 `capability.actions` 与 `tools` 一一对应。主会话用 `enable_tool` 启用普通工具。节点工具通过 `hello.plugins` 上报，由 Brain 路由 `tool.call`。见 `packages/core/src/capabilities.ts`、`packages/core/src/node-plugins.ts`。 |
 | 任务工具 | 已启用的同一组工具也可供 Alter 任务调用。原生动作设 `mainOnly: true` 时只供主会话。自写包的工具名是 `ext-<id>_<name>`。见 `packages/core/src/main.ts`、`packages/server/src/ext-plugins.ts`。 |
 | 消息来源 | Brain 自写包在清单 `sources` 声明名称和 `minIntervalSeconds`，同名处理函数返回带稳定 `id`、`title` 的条目数组。首轮成功拉取建立基线。节点来源走下文的 `source.event`。见 `packages/plugin-runtime/examples/rss/`、`packages/plugin-runtime/src/index.ts`。 |
 | 对话渠道 | 原生插件实例提供 `surface`（`AlterSurface`），由管理器启动。渠道承接用户对话，来源条目进入分诊。见 `packages/server/src/plugin-manager.ts`、`packages/plugin-feishu/src/settings.ts`。 |
 | 执行器（harness） | 节点实现 `ExecutorPlugin`，在 `packages/node/src/executors.ts` 注册，通过 `hello.harnesses` 上报。 |
 | 能力命令 | 在 Brain 侧 `AlterPlugin` 提供 `command: { name, description, subcommands }`。详见下文。 |
-| 设置描述 | Brain 原生插件声明 `NativePluginDescription.settings`，自写包的 `secrets` 生成密钥设置项。节点以 `settings.state` 上报 `NodeSettings.groups`，插件分组用目录中的 `pluginId`。节点处理 `settings.apply` 后回 `settings.result`，再上报状态。`local: true` 动作由设备本地执行。见 `packages/core/src/plugin-settings.ts`、`packages/node-protocol/src/settings.ts`、`packages/node/src/settings.ts` 和 [ADR-0042](../../docs/adr/0042-node-settings.md)。 |
+| 设置描述 | Brain 原生插件声明 `NativePluginDescription.settings`，自写包的 `secrets` 生成密钥设置项。节点以 `settings.state` 上报 `NodeSettings.groups`，插件分组用插件本地 ID 填 `pluginId`，用 `scope` 指定放在节点详情（`anywhere`）或设备的「本机」设置（`device`）。节点处理 `settings.apply` 后回 `settings.result`，再上报状态。`local: true` 动作由设备本地执行。见 `packages/core/src/plugin-settings.ts`、`packages/node-protocol/src/settings.ts`、`packages/node/src/settings.ts` 和 [ADR-0042](../../docs/adr/0042-node-settings.md)。 |
+
+## 把 MCP / 命令行工具包成插件
+
+在插件清单声明工具的输入 schema 和实际效果，处理函数把参数转成下游调用，并把结果或错误转成简明回执。包装 MCP 时用 SDK 连接 stdio 或 HTTP，选择要公开的工具并在处理函数中用 `callTool` 调用。包装 CLI 时用固定可执行文件和参数数组启动子进程，给它设定超时、处理退出码，并在返回前剔除凭据。原生 Brain 插件可参考 `packages/server/src/adapters.ts` 的工具注册方式；依赖设备资源时可参考上面的节点工具入口。
+
+临时接入 MCP 在 Brain 的「能力 → 插件 → 适配器」添加，见 [ADR-0023](../../docs/adr/0023-adapters.md)。
 
 ## 安装与热重载 Brain 自写包
 
@@ -51,7 +57,7 @@ Brain 自写包的兼容检查用清单 `schemaVersion`，SDK 和原生 `AlterPl
 
 - **计划中 · 手机小程序 → 节点。** 节点插件声明带令牌保护的接收端点，小程序只往端点推消息，节点把消息转成来源事件。目前没有通用端点声明、接收路由或公开的 HTTP 请求契约。见 [ADR-0037 § 插件](../../docs/adr/0037-open-source-shape.md#插件)。
 - **已实现 · 节点 → Brain。** 配对节点在 `hello.sources` 声明 `{ id, name, adapterId }`，再通过 WebSocket 发送 `{ type: "source.event", seq, sourceId, at, item }`。`at` 用 Unix 毫秒，`item` 至少含稳定 `id` 和非空 `title`。事件作为不可信外部数据进入分诊，不能授予工具权限或直接触发执行。见 `packages/node-protocol/src/index.ts` 和 `packages/core/src/node-sources.ts`。
-- **已实现 · 确认与重放。** 安卓 outbox 持久化帧和递增序号，按 `source.ack` 清理已确认帧，重连按 `welcome.sourceAckSeq` 补发，序号有缺口时从 `expectedSeq` 补发。Brain 按节点序号及来源内条目 ID 去重。见 `packages/android/app/src/main/java/top/raymor/alter/node/core/NodeProtocol.kt`、同目录 `NodeSocket.kt` 和 [节点协议](../../docs/architecture/node-protocol.md#节点消息来源adr-0041)。**计划中 · 哈工大插件产生并发送新消息事件**，见 [ADR-0041](../../docs/adr/0041-android-node.md) 与 [路线图 B1](../../docs/roadmap.md#第三批m5-渠道)。
+- **已实现 · 确认与重放。** 安卓 outbox 持久化帧和递增序号，按 `source.ack` 清理已确认帧，重连按 `welcome.sourceAckSeq` 补发，序号有缺口时从 `expectedSeq` 补发。Brain 按节点序号及来源内条目 ID 去重。见 `packages/android/app/src/main/java/top/raymor/alter/node/core/NodeProtocol.kt`、同目录 `NodeSocket.kt` 和 [节点协议](../../docs/architecture/node-protocol.md#节点消息来源adr-0041)。哈工大新消息使用此流程，Brain 在「能力 → 来源」控制是否进入分诊。见 [ADR-0041](../../docs/adr/0041-android-node.md) 与 [路线图 B1](../../docs/roadmap.md#第三批m5-渠道)。
 
 ## 效果、审批与回执
 

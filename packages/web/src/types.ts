@@ -1,8 +1,8 @@
 // Mirrors docs/architecture/web-api.md (v1.30).
 
-import type { Hello, HarnessId, NodeAdapterSummary, NodeAdapterToolSummary, NodeSettings, TaskEnd } from "../../node-protocol/src/index.ts";
+import type { Hello, HarnessId, NodeAdapterToolSummary, NodePluginReport, NodeSettings, TaskEnd } from "../../node-protocol/src/index.ts";
 
-export type { HarnessId, NativeSession, NodeAdapterSummary, NodeAdapterToolSummary, NodeSettings, SettingGroup, SettingItem, SettingAction, SettingsChange } from "../../node-protocol/src/index.ts";
+export type { HarnessId, NativeSession, NodeAdapterToolSummary, NodeSettings, SettingGroup, SettingItem, SettingAction, SettingsChange } from "../../node-protocol/src/index.ts";
 import type { BrowserDetection as NodeBrowserDetection } from "../../node-protocol/src/browser.ts";
 // `recommended` arrives with newer Brains.
 export type BrowserDetection = NodeBrowserDetection & { recommended?: "existing" | "ego" };
@@ -11,7 +11,8 @@ export type SettingsHistoryEntry = { id: string; at: number; source: "api" | "ba
 export type NodeRunner = { node: string; harness: HarnessId; session?: string; reason?: string };
 export type Node = Pick<Hello, "name" | "roots" | "harnesses" | "cloud" | "ghVersion" | "capabilities"> & {
   id: string; platform: Hello["platform"] | null; online: boolean; createdAt: number; lastSeen: number | null;
-  adapters?: NodeAdapterSummary[];
+  // Plugins running on the node itself (the HIT plugin on Android), with their tools and state.
+  plugins?: (NodePluginReport & { capabilityId?: string })[];
   settings?: NodeSettings;
   settingsAt?: number;
 };

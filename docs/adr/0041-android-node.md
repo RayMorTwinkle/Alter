@@ -34,7 +34,7 @@
 
 ### 安卓插件
 
-- 安卓插件是节点 App 里的 Kotlin 模块，不是独立进程。对 Brain 来说它和其他节点插件一样，通过 `hello.adapters` 注册工具，`kind` 新增 `native`。
+- 安卓插件是节点 App 里的 Kotlin 模块，不是独立进程。对 Brain 来说它和其他节点插件一样，通过 `hello.plugins` 注册工具。见 [ADR-0042](0042-node-settings.md#节点工具与适配器)。
 - 需要注入其他 App 的插件，hook 代码打在同一个 APK 里，作为 Vector 模块，作用域只勾被接入的 App。
 - 注入的代码运行在被接入 App 的进程里。它启动后绑定节点 App 的服务，把自己的 Binder 交给节点。节点通过这个 Binder 调用工具，事件也从这里推上来。节点只接受被接入 App 的 uid 发来的绑定。
 

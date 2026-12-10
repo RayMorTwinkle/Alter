@@ -20,12 +20,6 @@ alter-node brain enable --server <url> --code <配对码> [--name <名称>]
 alter-node brain disable [--discard-local]
 alter-node brain status
 alter-node run
-alter-node adapter list | presets [--dir DIR]
-alter-node adapter add [--preset ID] [--file JSON_FILE|-] [--dir DIR]
-alter-node adapter enable|disable|refresh|remove ID [--dir DIR]
-alter-node adapter effect ID TOOL read|write|irreversible [--dir DIR]
-add reads a create or preset JSON object from stdin by default.
-Online commands use the running local node. Offline changes apply on next start.
 alter-node status
 alter-node roots list | add <目录> | remove <目录>
 alter-node harness model <${harnessHelp("model")}> [<值>|--clear]
@@ -53,11 +47,6 @@ async function readPassword() {
 async function main([cmd, ...args]: string[]) {
   const dir = configDir();
   if (!cmd || cmd === "--help") { console.log(await help()); return; }
-  if (cmd === "adapter") {
-    const { adapterCli } = await import("./adapter-cli.ts");
-    console.log(JSON.stringify(await adapterCli(args, dir), null, 2));
-    return;
-  }
   if (cmd === "brain") {
     const { enableBrain, disableBrain, brainStatus } = await import("./brain.ts");
     const [action, ...flags] = args;

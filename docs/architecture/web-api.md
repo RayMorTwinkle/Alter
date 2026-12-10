@@ -555,7 +555,7 @@ type CatalogItem = {
 };
 ```
 
-Brain 内置插件、转接器和社区插件使用 `/api/plugins` 中的标识符，消息来源使用 `SourceView.id`，节点转接器使用节点摘要中的 `capabilityId`，节点浏览器使用 `browser-<nodeId>`。尚未建立连接的转接器和待首次批准的社区插件显示为 `pending`。计数对应已注册的项目。模板来源分别计入各自条目，停用来源宿主时其条目随之显示为 `off`。目录响应省略配置和密钥。
+Brain 内置插件、转接器和社区插件使用 `/api/plugins` 中的标识符，消息来源使用 `SourceView.id`，节点插件使用节点摘要中的 `capabilityId`，节点浏览器使用 `browser-<nodeId>`。尚未建立连接的转接器和待首次批准的社区插件显示为 `pending`。计数对应已注册的项目。模板来源分别计入各自条目，停用来源宿主时其条目随之显示为 `off`。目录响应省略配置和密钥。
 
 `registers.skills` 统计已启用插件声明的技能名称。技能只计在 Brain 条目，即使浏览器工具全部由节点提供。停用插件时该计数为 `0`。单项技能停用或用户同名覆盖保留插件的注册计数。
 
@@ -879,7 +879,7 @@ type NodeSourceView = {
 
 | 方法 | 路径 | 请求与响应 |
 |---|---|---|
-| GET | `/api/nodes` | 配对记录数组，每项含 `id, name, createdAt, online, platform, harnesses, roots, lastSeen`，云端节点还包含 `cloud: true`。已上报设置的节点附加 `settings` 和 `settingsAt`。首次连接前平台及最近在线时间为 `null`，两个列表为空。代理项沿用节点协议的 `Harness`，用 `available` 判断可用性。 |
+| GET | `/api/nodes` | 配对记录数组，每项含 `id, name, createdAt, online, platform, harnesses, roots, lastSeen`，云端节点还包含 `cloud: true`。已上报设置的节点附加 `settings` 和 `settingsAt`，已上报原生插件的节点附加 `plugins`。首次连接前平台及最近在线时间为 `null`，两个列表为空。代理项沿用节点协议的 `Harness`，用 `available` 判断可用性。 |
 | POST | `/api/nodes` | 提交 `{name}`，成功返回 201 和 `{id, token, installCommand, pairCommand, pairCommandPowerShell, rootCommand, runCommand}`。名称重复返回 409。token 只在这次响应中提供。 |
 | DELETE | `/api/nodes/:id` | 204，立即吊销 token 并关闭连接，未结束的任务生成失败报告。未知 ID 返回 404。 |
 | WS | `/api/node/connect` | 使用 `Authorization: Bearer <userId>.<secret>`，校验通过后通过 hello / welcome 建立会话。无效 token 收到 rejected 后断开。 |
@@ -895,7 +895,7 @@ type NodeSourceView = {
 
 ### 节点设置（ADR-0042）
 
-`GET /api/nodes` 和 `nodes` SSE 事件中的节点视图带可选字段 `settings?: NodeSettings` 和 `settingsAt?: number`。`settingsAt` 是 Brain 接收最新快照的 Unix 毫秒时间。离线时仍返回该快照。Brain 重启后，这两个字段会在收到新的上报时恢复。形状及长度限制见[节点设置协议](node-protocol.md#节点设置adr-0042协议-1-扩展)。
+`GET /api/nodes` 和 `nodes` SSE 事件中的节点视图带可选字段 `settings?: NodeSettings` 和 `settingsAt?: number`。`settingsAt` 是 Brain 接收最新快照的 Unix 毫秒时间。离线时仍返回该快照。Brain 重启后，这两个字段会在收到新的上报时恢复。每个设置分组的 `scope` 为 `anywhere` 或 `device`，旧上报省略时返回 `anywhere`。形状及长度限制见[节点设置协议](node-protocol.md#节点设置adr-0042协议-1-扩展)。
 
 `POST /api/nodes/:id/settings` 接受 JSON `{ "item": "设置项 ID", "value": false }` 或 `{ "item": "设置项 ID", "action": "动作 ID" }`。`value` 对开关使用布尔值，对文本框使用字符串，允许空字符串。只有节点所属用户可修改。成功响应为 `200` 和 `{ "ok": true }`。新的显示状态来自节点随后上报的快照，通过 `nodes` SSE 推送，也可用 `GET /api/nodes` 读取。
 
@@ -996,28 +996,12 @@ WebSocket 消息结构以 `packages/node-protocol/src/index.ts` 为准。任务�
 
 `:key` 直接使用列表中的 `session.key`。例如，接管会话 ID 为 `abc` 的 Codex 会话可发送 `POST /api/sessions/native:node-id:codex:YWJj/managed`，请求体为 `{"managed":true}`，成功响应为 `{"managed":true}`。纯 Alter 任务使用 `task:<taskId>`，始终为已接管。取消接管纯 Alter 任务返回 409。
 
-开启接管时，节点核实原生会话及其工作目录。若目录超出 roots，节点把真实目录追加到自身配置并立即生效。状态从未接管变为已接管时，Alter 收到一条系统消息，附可取得的最近对话节选。主会话会了解进度，再询问用户需要做什么。重复开启不会再次发接管事件。取消接管保留历史和已授权的目录。已知会话可在节点离线时取消接管，正在运行的任务照常结束，从取消确认起结算结果不再写入报告、唤醒主会话或产生完成通知。
+开启接管时，节点核实原生会话及其工作目录。会话目录须在 roots 内。状态从未接管变为已接管时，Alter 收到一条系统消息，附可取得的最近对话节选。主会话会了解进度，再询问用户需要做什么。重复开启不会再次发接管事件。取消接管保留历史和已授权的目录。已知会话可在节点离线时取消接管，正在运行的任务照常结束，从取消确认起结算结果不再写入报告、唤醒主会话或产生完成通知。
 
-切换接管时，无效请求体返回 400，无效 key、未知任务或未知节点返回 404，节点离线时开启接管返回 409。目录超出 roots 且节点版本没有远程追加能力时返回 409，请更新节点或在电脑设置中添加目录。云端节点的 roots 固定为 `/work`。节点核查或写入失败返回 502，节点响应超时返回 504。错误正文为 `{ error: string }`。
+切换接管时，无效请求体返回 400，无效 key、未知任务或未知节点返回 404，节点离线时开启接管返回 409。目录超出 roots 时返回 409，请在该电脑的本机设置中添加目录。云端节点的 roots 固定为 `/work`。节点核查或写入失败返回 502，节点响应超时返回 504。错误正文为 `{ error: string }`。
 
 前端用 `managed` 判断是否归入 Alter 任务分组，用存在的 `sessionId` 识别可切换接管的原生会话。已接管的原生会话可能还没有 `taskId`。未接管会话发送消息后会收到执行回执，继续按原 `session.key` 轮询 transcript 获取回覆和运行状态。发送消息仍需会话目录位于 roots 内。切换成功后按响应更新开关并刷新概览，显示最新的 `inRoots`。节点设置页可用 `GET /api/nodes` 获取更新后的 roots。
 
-## 用户节点转接器
+## 节点插件状态
 
-管理员与普通用户均可管理自己配对的节点。API 通过网页会话鉴权。公网使用 HTTPS，创建、预设安装和补丁中的密钥只在请求期间经过 Brain，持久化由节点负责。宿主 `/api/adapters` 系列在普通用户实例返回 403。节点接口不启动宿主适配器。
-
-| 方法和路径 | 请求体 | 成功结果 |
-|---|---|---|
-| GET /api/nodes/adapter-presets | — | 200，静态预设数组，可离线查看 |
-| GET /api/nodes/:id/adapters | — | 200，`{online, adapters, nativeAdapters?}`，离线时 `adapters` 为空，`nativeAdapters` 保留最近的报告 |
-| POST /api/nodes/:id/adapters | `{id, name, kind, config, secrets?}` | 201，节点摘要 |
-| POST /api/nodes/:id/adapters/presets/:presetId | `{auth, token?, variant?, id?, name?}` | 201，节点摘要 |
-| PATCH /api/nodes/:id/adapters/:adapterId | `{name?, enabled?, config?, effects?, secrets?}` | 200，节点摘要 |
-| POST /api/nodes/:id/adapters/:adapterId/refresh | `{}` | 200，重新发现后的摘要 |
-| DELETE /api/nodes/:id/adapters/:adapterId | 可省略 | 204，清理节点配置、对应密钥与连接 |
-
-字段、效果覆写和密钥模板沿用宿主转接器格式。节点摘要包含 `id, name, kind, capabilityId, enabled, state, detail?, tools, effects`。连接状态直接位于 `state`。发现失败时，已成功保存的转接器返回 `state: "error"`。只有在线节点报告非空摘要时，`GET /api/nodes` 的该条记录才附加 `adapters`。SSE 的 `nodes` 事件携带更新后的完整节点列表，可用 GET 重新取得快照。
-
-未知节点、转接器或预设返回 404，配置无效返回 400。离线、旧节点缺少管理协议或 ID 冲突返回 409。节点回包无效返回 502，等待超过 120 秒返回 504。管理和工具调用均不会进入离线队列。工具调用需经过 Alter 的能力注册与 Broker 审批，Web 管理接口只管理配置。
-
-OpenAPI 的远程文档可能声明另一来源的服务器。发现引擎仅向配置的文档来源发送自定义请求头。跨来源的重定向或文档推导出的 API 地址不会携带这些头；如需向另一 API 来源提供凭据，显式配置 `baseUrl`。远程文档也不能通过 server URL 请求插入本机密钥。
+`GET /api/nodes` 返回原生插件的 `plugins` 快照，每个条目含 [节点插件摘要](node-protocol.md#节点插件)和 Brain 派生的 `capabilityId`。断线时保留上次报告，可结合节点的 `online` 判断是否能调用工具。临时接入的 MCP、CLI 和 OpenAPI 仍使用 Brain 的 `/api/adapters`。

@@ -1,11 +1,10 @@
-import { validAdapters } from "./node-adapters.ts";
 import type { Server, IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { posix, win32 } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeBearer, protocolMismatch,
-  validBrowserToolName, protocolVersion, validCliEffects, validNodeAdapterId, validNodeAttachmentId, validNodeId, validSettingsResult, validSettingsState,
-  type HubMessage, type NodeMessage } from "@alter/node-protocol";
+  validBrowserToolName, protocolVersion, validNodePluginId, validNodeAttachmentId, validNodeId, validSettingsResult, validSettingsState,
+  type HubMessage, type NodeMessage, type NodePluginReport } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
 
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -17,13 +16,31 @@ const oneOf = (v: unknown, ...choices: string[]) => string(v) && choices.include
 const bounded = (v: unknown, length: number) => v === undefined || string(v) && v.length <= length;
 function validSources(value: unknown) {
   return Array.isArray(value) && value.length <= 128 && value.every(source => record(source) && id(source.id) &&
-    id(source.name) && !!source.name.trim() && validNodeAdapterId(source.adapterId)) &&
+    id(source.name) && !!source.name.trim() && validNodePluginId(source.adapterId) && (source.defaultEnabled === undefined || source.defaultEnabled === false)) &&
     new Set(value.map(source => source.id)).size === value.length;
 }
-const validAdapterCliEffects = (value: unknown) => value === undefined || record(value) &&
-  Object.entries(value).every(([name, rules]) => /^[a-z0-9-]{1,48}$/.test(name) && record(rules) &&
-    Object.keys(rules).every(key => key === "effects" || key === "ghApi") && validCliEffects(rules.effects) &&
-    (rules.ghApi === undefined || rules.ghApi === true));
+const only = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).every(key => keys.includes(key));
+const effect = (v: unknown) => oneOf(v, "read", "write", "irreversible");
+function validPlugins(value: unknown): value is NodePluginReport[] {
+  return Array.isArray(value) && value.every(plugin => record(plugin) &&
+    only(plugin, ["id", "name", "enabled", "state", "detail", "tools"]) &&
+    validNodePluginId(plugin.id) && id(plugin.name) && !!plugin.name.trim() && typeof plugin.enabled === "boolean" &&
+    oneOf(plugin.state, "off", "connecting", "ok", "error") && (plugin.detail === undefined || string(plugin.detail)) &&
+    Array.isArray(plugin.tools) && plugin.tools.every(tool => record(tool) &&
+      only(tool, ["name", "description", "effect", "defaultEffect", "inputSchema"]) &&
+      string(tool.name) && /^[a-z0-9_]{1,63}$/.test(tool.name) &&
+      (tool.description === undefined || string(tool.description)) &&
+      (tool.effect === undefined || effect(tool.effect)) && (tool.defaultEffect === undefined || effect(tool.defaultEffect)) &&
+      (tool.inputSchema === undefined || record(tool.inputSchema))) && new Set(plugin.tools.map(tool => tool.name)).size === plugin.tools.length) &&
+    new Set(value.map(plugin => plugin.id)).size === value.length;
+}
+
+// Protocol 1 Android builds used the adapter envelope for their compiled-in plugins.
+function legacyPlugins(value: unknown) {
+  if (!Array.isArray(value)) return value;
+  return value.filter(entry => record(entry) && entry.kind === "native")
+    .map(({ id, name, enabled, state, detail, tools }) => ({ id, name, enabled, state, ...(detail !== undefined && { detail }), tools }));
+}
 
 function validBrowser(value: unknown) {
   if (!record(value) || !oneOf(value.backend, "ego", "existing", "profile", "off") || !id(value.revision) || typeof value.available !== "boolean" ||
@@ -46,10 +63,10 @@ function validBrowser(value: unknown) {
 
 function valid(m: unknown): m is NodeMessage {
   if (!record(m)) return false;
-  if (m.type === "hello") return m.protocol === protocolVersion && validNodeId(m.nodeId) && id(m.name) && (m.adapters === undefined || validAdapters(m.adapters)) &&
+  if (m.type === "hello") return m.protocol === protocolVersion && validNodeId(m.nodeId) && id(m.name) && (m.plugins === undefined || validPlugins(m.plugins)) &&
     (m.browser === undefined || validBrowser(m.browser)) &&
     (m.browserProfile === undefined || m.browserProfile === true && m.browser !== undefined) &&
-    (m.browserTokenWrite === undefined || m.browserTokenWrite === true && m.browser !== undefined) && validAdapterCliEffects(m.adapterCliEffects) && (m.ghVersion === undefined || id(m.ghVersion)) &&
+    (m.browserTokenWrite === undefined || m.browserTokenWrite === true && m.browser !== undefined) && (m.ghVersion === undefined || id(m.ghVersion)) &&
     (m.cloud === undefined || typeof m.cloud === "boolean") &&
     (m.capabilities === undefined || Array.isArray(m.capabilities) && m.capabilities.length <= 128 && m.capabilities.every(id)) &&
     (m.sources === undefined || validSources(m.sources)) &&
@@ -71,11 +88,7 @@ function valid(m: unknown): m is NodeMessage {
     (m.inRoots === undefined || typeof m.inRoots === "boolean") &&
     Array.isArray(m.items) && m.items.every(isTranscriptItem);
   if (m.type === "sessions.read.chunk") return id(m.requestId) && validHarness.check(m.harness) && string(m.data);
-  if (m.type === "roots.add.result") return id(m.requestId) && (string(m.error)
-    ? m.roots === undefined : m.error === undefined && Array.isArray(m.roots) && m.roots.length > 0 && m.roots.every(absolute));
-  if (m.type === "adapters.state") return validAdapters(m.adapters) && validAdapterCliEffects(m.adapterCliEffects);
-  if (m.type === "adapters.manage.result") return id(m.requestId) && typeof m.ok === "boolean" &&
-    (m.status === undefined || integer(m.status)) && (m.error === undefined || string(m.error));
+  if (m.type === "plugins.state") return validPlugins(m.plugins);
   if (m.type === "tool.result") return id(m.callId) && typeof m.ok === "boolean" && (m.content === undefined || string(m.content)) &&
     (m.isError === undefined || typeof m.isError === "boolean") && (m.error === undefined || string(m.error)) &&
     (m.attachmentIds === undefined || m.ok && Array.isArray(m.attachmentIds) &&
@@ -128,6 +141,7 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
     }
     let node: string | undefined;
     let ready = false;
+    let legacyAndroid = false;
     const token = nodeBearer(req.headers.authorization);
     let pending = Promise.resolve().then(async () => {
       node = token && await nodes.authenticate(token);
@@ -140,10 +154,19 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
       if (++queued === 32) ws.pause();
       pending = pending.then(async () => {
         if (!node) return;
-        const msg: unknown = JSON.parse(raw.toString());
+        let msg: unknown = JSON.parse(raw.toString());
         // A settings change can require a new hello. Keep its reply and snapshot
         // even if the close frame arrives before the message queue has drained.
         if (!peer.open() && !(ready && record(msg) && (msg.type === "settings.result" || msg.type === "settings.state"))) return;
+        if (record(msg) && !ready && msg.type === "hello" && msg.platform === "android" &&
+            msg.plugins === undefined && msg.adapters !== undefined) {
+          legacyAndroid = true;
+          msg = { ...msg, plugins: legacyPlugins(msg.adapters) };
+        } else if (ready && record(msg) && msg.type === "adapters.state") {
+          // Desktop adapter snapshots from older nodes have no runtime meaning now.
+          if (!legacyAndroid) return;
+          msg = { type: "plugins.state", plugins: legacyPlugins(msg.adapters) };
+        }
         if (!valid(msg)) {
           if (record(msg) && msg.type === "hello" && msg.protocol !== protocolVersion) {
             const mismatch = protocolMismatch(protocolVersion, msg.protocol);

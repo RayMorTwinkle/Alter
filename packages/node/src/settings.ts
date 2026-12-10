@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
 import { parseBrowserSelection, type HarnessId, type NodeSettings, type SettingGroup, type SettingItem, type SettingsChange } from "@alter/node-protocol";
-import { directory, loadRunConfig, lock, saveConfig, type Config } from "./config.ts";
+import { loadRunConfig, lock, saveConfig, type Config } from "./config.ts";
 import { overrideValue, settingMap, type ExecutorPlugin, type ExecutorRegistry, type ExecutorSetting } from "./executor-plugin.ts";
 import { executors } from "./executors.ts";
 
@@ -35,7 +35,7 @@ export function inventorySettingChanged(registry: ExecutorRegistry, item: string
 }
 
 export function describeSettings(config: Config, installed: HarnessId[], secure: boolean, registry = executors): NodeSettings {
-  const roots: SettingItem[] = [{ id: "workspace.add", title: "添加目录", control: { type: "text", value: "", placeholder: "节点上的绝对目录路径" } }];
+  const roots: SettingItem[] = [];
   const uniqueRoots = new Set(config.roots);
   // Reserve two protocol groups and leave room in the socket frame for the other settings.
   let rootBytes = 0;
@@ -47,10 +47,10 @@ export function describeSettings(config: Config, installed: HarnessId[], secure:
     roots.push(item);
   }
   const groups: SettingGroup[] = [];
-  for (let i = 0; i < roots.length; i += 40) {
+  for (let i = 0; i < Math.max(roots.length, 1); i += 40) {
     const count = groups.length + 1;
-    groups.push({ id: count === 1 ? "workspace" : `workspace.${count}`, title: "允许访问的目录", items: roots.slice(i, i + 40),
-      ...(i + 40 >= roots.length && uniqueRoots.size >= roots.length && { hint: "其余目录可在节点本机管理。" }) });
+    groups.push({ id: count === 1 ? "workspace" : `workspace.${count}`, title: "允许访问的目录", scope: "anywhere", items: roots.slice(i, i + 40),
+      ...(i + 40 >= roots.length && uniqueRoots.size > roots.length && { hint: "其余目录可在节点本机管理。" }) });
   }
   // The browser keeps its own richer section (backend cards, checks, extension token); only folders and agents go here.
   const harnessItem = (plugin: ExecutorPlugin, field: ExecutorSetting["field"]): SettingItem => {
@@ -71,7 +71,7 @@ export function describeSettings(config: Config, installed: HarnessId[], secure:
       if (field === "model" || overrideValue(config.paths, plugin.id)) items.push(harnessItem(plugin, field));
     }
   }
-  if (items.length) groups.push({ id: "harness", title: "编程代理", ...(!secure && { hint: "可执行路径需通过 HTTPS 或本机回环连接修改。" }), items });
+  if (items.length) groups.push({ id: "harness", title: "编程代理", scope: "anywhere", ...(!secure && { hint: "可执行路径需通过 HTTPS 或本机回环连接修改。" }), items });
   return { groups };
 }
 
@@ -84,12 +84,7 @@ export function applySetting(dir: string, peer: Config, change: SettingsChange,
     const value = typeof change.value === "string" ? change.value.trim() : undefined;
     if (value?.includes("\0")) throw new Error("设置值包含无效字符");
 
-    if (change.item === "workspace.add" && value) {
-      if (!path.isAbsolute(value)) throw new Error("需要有效的绝对目录路径");
-      let root: string;
-      try { root = directory(value); } catch { throw new Error("目录不存在或无法访问"); }
-      if (!config.roots.includes(root)) config.roots.push(root);
-    } else if (change.item.startsWith("workspace.root.") && change.action === "remove") {
+    if (change.item.startsWith("workspace.root.") && change.action === "remove") {
       const roots = config.roots.filter(root => rootId(root) !== change.item);
       if (roots.length === config.roots.length) throw new Error("找不到此目录");
       config.roots = roots;

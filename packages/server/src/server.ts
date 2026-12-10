@@ -1,5 +1,4 @@
 import { attachmentUploadPath, nodeBearer, parseBrowserManagement, parseBrowserRequest, parseBrowserSelection, validSettingsChange } from "@alter/node-protocol";
-import { nodeAdapterRoute } from "./node-adapters.ts";
 import { capabilityTools, catalog } from "./catalog.ts";
 import { RESTRICTED_HOST_CAPABILITIES, hostPolicy } from "./role-policy.ts";
 import { attachNodeSockets } from "./node-sockets.ts";
@@ -143,7 +142,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
   const publishNodes = () => {
     if (clients.size) void app.nodes.all().then(nodes => broadcast("nodes", nodes)).catch(() => {});
   };
-  const stopNodeUpdates = app.nodes.adapters.subscribe(publishNodes);
+  const stopNodeUpdates = app.nodes.plugins.subscribe(publishNodes);
   const stopNodeBrowser = app.nodes.subscribeBrowser(publishNodes);
   const stopNodeSettings = app.nodes.subscribeSettings(publishNodes);
   const stopPlugins = plugins?.subscribe(() => {
@@ -319,9 +318,6 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
         : selection.backend === "profile" ? { action: "use_profile" as const, browser: selection.browser }
         : { action: selection.backend === "off" ? "use_off" as const : "use_ego" as const };
       return mutation(200, await app.nodes.manageBrowser(node, request));
-    } else if (path === "/api/nodes/adapter-presets" || /^\/api\/nodes\/[^/]+\/adapters(\/|$)/.test(path)) {
-      const { status, data } = await nodeAdapterRoute(app.nodes, path, req);
-      return method === "GET" ? json(res, status, data) : mutation(status, data);
     } else if (method === "GET" && /^\/api\/nodes\/[^/]+\/sessions$/.test(path)) {
       const query = new URL(req.url!, "http://localhost").searchParams;
       const harness = query.get("harness");

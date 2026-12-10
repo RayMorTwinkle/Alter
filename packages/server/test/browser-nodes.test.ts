@@ -1,12 +1,11 @@
 /// <reference lib="es2024.promise" />
 import "../../task-workspace/test/fixtures/mock-home.ts";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverMcp } from "@alter/adapters";
 import { AllowedCapabilities, context, type CapabilityTools, type CatalogItem, type PluginView } from "@alter/core";
-import { protocolVersion, rootsAddCapability, sessionsReadCapability, validNodeSettings, type HubMessage, type SettingsChange } from "@alter/node-protocol";
+import { protocolVersion, sessionsReadCapability, validNodeSettings, type HubMessage, type SettingsChange } from "@alter/node-protocol";
 import { expect, it, vi } from "vitest";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import type { BrowserRuntime } from "../../node/src/browser.ts";
@@ -78,7 +77,7 @@ async function fixture(mode: string, localAvailable: boolean) {
     const node = runNode(dir, [{ id: "codex", executable: "codex", available: true }], { egoRunner, browserRuntime });
     cleanup.push(node.stop);
     await expect.poll(() => web.app.nodes.all()).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id, online: true, capabilities: expect.arrayContaining([sessionsReadCapability, rootsAddCapability, "browser"]) }),
+      expect.objectContaining({ id, online: true, capabilities: expect.arrayContaining([sessionsReadCapability, "browser"]) }),
     ]));
     return { id, dir, fake, stop: node.stop };
   }
@@ -115,12 +114,17 @@ it("reads and writes desktop settings through the same API as Android", async ()
   expect(JSON.stringify((await getNode())?.settings)).not.toContain(extensionToken);
   expect(JSON.stringify((await getNode())?.settings)).not.toContain(config.token);
 
-  expect((await write({ item: "workspace.add", value: "." })).status).toBe(422);
+  expect((await getNode())?.settings?.groups).toMatchObject([
+    { id: "workspace", scope: "anywhere" }, { id: "harness", scope: "anywhere" },
+  ]);
+  expect(await get("workspace.add")).toBeUndefined();
   const newRoot = join(web.dir, "project");
   await mkdir(newRoot);
   const root = await realpath(newRoot);
-  expect((await write({ item: "workspace.add", value: newRoot })).status).toBe(200);
-  await expect.poll(getNode, { timeout: 4000 }).toMatchObject({ online: true, roots: [...config.roots, root] });
+  expect((await write({ item: "workspace.add", value: newRoot })).status).toBe(400);
+  expect(loadConfig(desktop.dir).roots).toEqual(config.roots);
+  saveConfig(desktop.dir, { ...loadConfig(desktop.dir), roots: [...config.roots, root] });
+  await expect.poll(async () => (await items()).find(item => item.title === root), { timeout: 4000 }).toBeDefined();
   const folder = (await items()).find(item => item.title === root)!;
   expect((await write({ item: folder.id, action: "remove" })).status).toBe(200);
   await expect.poll(getNode, { timeout: 4000 }).toMatchObject({ online: true, roots: config.roots });
@@ -493,7 +497,7 @@ it("recommends installed supported browsers and shares automatic installation ac
   expect(loadConfig(third.dir).browser).toEqual({ backend: "existing", browser: "chrome" });
 }, 20_000);
 
-it("opens the selected browser's extension page and preserves roots management after switching to custom Chromium", async () => {
+it("opens the selected browser's extension page after switching to custom Chromium", async () => {
   const web = await fixture("node", false);
   const brave = macBrowser("brave", "Brave Browser");
   const egoLite = macBrowser("ego-lite", "ego lite");
@@ -533,14 +537,6 @@ it("opens the selected browser's extension page and preserves roots management a
   expect(connect.mock.calls[0]?.[0]).not.toMatchObject({ args: expect.arrayContaining(["--user-data-dir"]) });
   expect(web.app.capabilities.toolActions.has("browser_tabs")).toBe(true);
 
-  const project = await mkdtemp(join(tmpdir(), "alter-browser-root-"));
-  cleanup.push(() => rm(project, { recursive: true, force: true }));
-  const root = await realpath(project);
-  await web.app.nodes.addRoot(mac.id, root);
-  expect((await web.app.nodes.all()).find(node => node.id === mac.id)).toMatchObject({
-    capabilities: expect.arrayContaining([rootsAddCapability, "browser"]), roots: expect.arrayContaining([root]),
-  });
-
   expect((await fetch(web.base + route + "/open-extension", { method: "POST", headers: auth })).status).toBe(200);
   expect(open).toHaveBeenLastCalledWith(brave, detection.extensionUrl, expect.any(AbortSignal));
   await web.message("browser_setup", { node: mac.id, action: "open_extension", browser: "ego-lite" }, false);
@@ -552,7 +548,7 @@ it("opens the selected browser's extension page and preserves roots management a
   expect(open).toHaveBeenLastCalledWith(egoLite, detection.extensionUrl, expect.any(AbortSignal));
   expect(open).toHaveBeenCalledTimes(3);
   expect(web.inputs.at(-1)).toContain("已在 ego lite 中打开扩展页");
-  expect(loadConfig(mac.dir)).toMatchObject({ browser: { backend: "existing", browser: "brave" }, roots: expect.arrayContaining([root]) });
+  expect(loadConfig(mac.dir)).toMatchObject({ browser: { backend: "existing", browser: "brave" } });
 }, 20_000);
 
 it("configures a profile through PUT and browser_setup, and routes its MCP tools", async () => {

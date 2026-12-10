@@ -44,7 +44,7 @@ Mac 和 Windows 节点可以接收编码任务。Android 节点通过前台服�
 | [core](../../packages/core) | pi-durable 集成、主会话、任务、审批、记忆、巡检和模型池 |
 | [web](../../packages/web) | 对话、任务、能力、节点与设置页面 |
 | [desktop](../../packages/desktop) | Mac App、节点 helper、桌面更新与本机 Brain 入口 |
-| [node](../../packages/node) | 桌面及容器节点、执行器、浏览器和节点转接器 |
+| [node](../../packages/node) | 桌面及容器节点、执行器和浏览器 |
 | [android](../../packages/android) | Android 节点、后台连接、WebView 和内置设备插件 |
 | [node-protocol](../../packages/node-protocol) | Brain 与节点之间的消息类型和协议 |
 | [adapters](../../packages/adapters) | MCP、CLI、OpenAPI 工具转接器 |

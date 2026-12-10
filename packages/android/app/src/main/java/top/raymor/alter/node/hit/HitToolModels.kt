@@ -46,14 +46,14 @@ internal object HitInventory {
     ))
 
     fun report(enabled: Boolean, link: HitLink, detail: String?) = JSONArray().put(json(
-        "id" to ID, "name" to "哈工大", "kind" to "native", "capabilityId" to ID,
+        "id" to ID, "name" to "哈工大",
         "enabled" to enabled, "state" to when {
             !enabled -> "off"
             link.kind == "hook_error" -> "error"
             link.bridge == null -> "connecting"
             else -> "ok"
         }, "detail" to detail,
-        "tools" to tools(), "effects" to json(),
+        "tools" to tools(),
     ))
 }
 

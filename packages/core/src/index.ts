@@ -47,5 +47,5 @@ export { isHeartbeatSettings, type HeartbeatSettings } from "./settings.ts";
 export { taskWorkingDirectory } from "./task-workspace.ts";
 export { withAbortSignal } from "@earendil-works/chord/context";
 export { PluginHttpError, type PluginRoute, type PluginRouteContext, type PluginSseFeed, type PluginWebExtensions } from "./plugin-web.ts";
-export { nodeAdapterActionName, nodeCapability } from "./node-adapters.ts";
+export { nodePluginActionName, nodeCapability } from "./node-plugins.ts";
 export { attachmentName, AttachmentTooLarge, imageType, maxAttachmentBytes, type Attachment, type AttachmentStore, type FileDelivery } from "./attachments.ts";
