@@ -422,7 +422,7 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
   for (let id: string | undefined = focusId ?? undefined; id; id = parentOf.get(id)) lineage.add(id);
   const picked = vis.find(v => v.node.id === selected)?.node;
 
-  const { ref, view, zoom, fit, reveal, toWorld, handlers, manual } = usePanZoom(sim.bodies, vis);
+  const { ref, view, zoom, fit, reveal, toWorld, handlers, manual, pinching } = usePanZoom(sim.bodies, vis);
   sim.onSettled(() => { if (!manual.current) fit(true); });
 
   // Dragging a node: it follows the pointer and its branch swings after it; let go and it springs back into place.
@@ -434,13 +434,17 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
     const start = { x: e.clientX, y: e.clientY };
     let moved = false;
     const move = (ev: PointerEvent) => {
+      // A second finger turns this into a pinch; the node lets go instead of following either finger.
+      if (pinching()) { if (body.held) { body.held = false; sim.kick(0.8); } return; }
+      if (ev.pointerId !== e.pointerId) return;
       if (!moved && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 4) return;
       moved = true;
       const p = toWorld(ev.clientX, ev.clientY);
       body.held = true; body.x = p.x; body.y = p.y;
       sim.kick();
     };
-    const up = () => {
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       body.held = false;
@@ -754,11 +758,52 @@ function usePanZoom(bodies: Map<string, Body>, vis: Vis[]) {
     resize.observe(el);
     return () => { el.removeEventListener("wheel", wheel); resize.disconnect(); };
   }, [vis]);
+  // Touch: one finger pans, two fingers pinch around their midpoint and pan with it. Touches are tracked in the capture
+  // phase so a pinch still works when a finger lands on a node, whose own drag stops the event from bubbling.
+  const touches = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef<{ dist: number; mx: number; my: number } | null>(null);
+  const pinchState = () => {
+    const [a, b] = [...touches.current.values()] as [{ x: number; y: number }, { x: number; y: number }];
+    const rect = ref.current!.getBoundingClientRect();
+    return { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2 - rect.left, my: (a.y + b.y) / 2 - rect.top };
+  };
+  const release = (e: ReactPointerEvent) => {
+    touches.current.delete(e.pointerId);
+    // Lifting a finger ends the pinch; the click that follows must not select anything.
+    if (pinch.current && touches.current.size < 2) { pinch.current = null; suppressClick(); }
+  };
   const handlers = {
-    onPointerDown: (e: ReactPointerEvent) => { cancelAnimationFrame(glide.current); drag.current = { x: e.clientX, y: e.clientY, vx: viewRef.current.x, vy: viewRef.current.y, moved: false }; },
+    onPointerDownCapture: (e: ReactPointerEvent) => {
+      if (e.pointerType !== "touch") return;
+      touches.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touches.current.size !== 2) return;
+      cancelAnimationFrame(glide.current);
+      drag.current = null;
+      manual.current = true;
+      pinch.current = pinchState();
+    },
+    onPointerMoveCapture: (e: ReactPointerEvent) => {
+      if (!touches.current.has(e.pointerId)) return;
+      touches.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const p = pinch.current;
+      if (!p || touches.current.size !== 2) return;
+      const next = pinchState();
+      pinch.current = next;
+      setView(v => {
+        const zoomed = zoomAt(v, next.dist / p.dist, ref.current, next.mx, next.my);
+        return { ...zoomed, x: zoomed.x + next.mx - p.mx, y: zoomed.y + next.my - p.my };
+      });
+    },
+    onPointerUpCapture: release,
+    onPointerCancelCapture: release,
+    onPointerDown: (e: ReactPointerEvent) => {
+      cancelAnimationFrame(glide.current);
+      if (pinch.current) return;
+      drag.current = { x: e.clientX, y: e.clientY, vx: viewRef.current.x, vy: viewRef.current.y, moved: false };
+    },
     onPointerMove: (e: ReactPointerEvent) => {
       const d = drag.current;
-      if (!d) return;
+      if (!d || pinch.current) return;
       const dx = e.clientX - d.x, dy = e.clientY - d.y;
       if (!d.moved && Math.hypot(dx, dy) < 4) return;
       if (!d.moved) { d.moved = true; manual.current = true; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); }
@@ -767,8 +812,9 @@ function usePanZoom(bodies: Map<string, Body>, vis: Vis[]) {
     onPointerUp: () => { const d = drag.current; drag.current = null; if (d?.moved) suppressClick(); },
     onPointerCancel: () => { drag.current = null; },
   };
+  const pinching = () => pinch.current !== null;
   const zoom = (factor: number) => { manual.current = true; animateTo(zoomAt(viewRef.current, factor, ref.current)); };
-  return { ref, view, zoom, fit, reveal, toWorld, handlers, manual };
+  return { ref, view, zoom, fit, reveal, toWorld, handlers, manual, pinching };
 }
 
 // A drag ends with a click on whatever is under the pointer; swallow that one.
