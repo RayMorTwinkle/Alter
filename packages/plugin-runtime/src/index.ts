@@ -1,3 +1,4 @@
+import { externalEventTitle, type ExternalEvent } from "@alter/core";
 import { runPollBatch, type PollerState } from "@alter/plugin-sdk/poller";
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
@@ -13,7 +14,7 @@ export type { Version } from "./store.ts";
 type Host = {
   enabled?(version: Version): boolean;
   secrets(id: string, names: string[]): Record<string, string>;
-  emit(event: { source: string; kind: string; at: number; untrusted: true; author: "external"; ref: string; summary: string }): Promise<void>;
+  emit(event: ExternalEvent & { author: "external" }): Promise<void>;
   borrowSource?(id: string, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
   notify(id: string, reason: string): Promise<void>;
   changed(): void;
@@ -28,7 +29,7 @@ function items(value: unknown) {
       typeof item.title !== "string" || !["body", "url", "type", "repo", "publishedAt"].every(k => !(k in item) || typeof item[k] === "string")) {
       throw new InvalidItems("Invalid source item");
     }
-    return { id: createHash("sha256").update(item.id).digest("hex"),
+    return { id: createHash("sha256").update(item.id).digest("hex"), title: item.title,
       summary: [item.repo, item.type, item.title, item.body, item.url].filter(Boolean).join(" — ").slice(0, 2000) };
   });
 }
@@ -181,9 +182,9 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         const checkpoint = (state: PollerState) => {
           if (store.isActive(id, sha)) store.update(id, sha, v => { v.sources[call.name] = state; });
         };
-        const emit = (ref: string, summary: string) => host.emit({
+        const emit = (ref: string, summary: string, title?: string) => host.emit({
           source: "feed:" + call.name, kind: "new-message", at: Date.now(), author: "external", untrusted: true,
-          ref: "feed:" + id + "/" + call.name + "/" + ref, summary,
+          ref: "feed:" + id + "/" + call.name + "/" + ref, summary, ...(title && { title }),
         });
         const outcome = await runPollBatch(version.sources[call.name] ?? freshProgress(), {
           intervalMs: spec!.minIntervalSeconds * 1000, timeZone, signal, maxInvalid: 3,
@@ -191,7 +192,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
             const result = await invokeWorker();
             return { items: items(result), metadata: result };
           },
-          onItem: row => emit(row.id, row.summary),
+          onItem: row => emit(row.id, row.summary, externalEventTitle(call.name, row.title)),
           coalesce: { after: 20, onRemainder: rows => emit("overflow/" + rows[0]!.id, "另外 " + rows.length + " 条更新") },
           checkpoint,
           classifyError: cause => ({ error: safeReason(cause), invalid: cause instanceof InvalidItems }),

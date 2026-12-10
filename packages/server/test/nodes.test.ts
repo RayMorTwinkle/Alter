@@ -425,8 +425,8 @@ it("acknowledges Android sources durably, reports duplicates and gaps, and sends
   expect(await (await web.read("/api/nodes")).json()).toMatchObject([{
     id: pairing.id, platform: "android", harnesses: [], nativeAdapters: [{ kind: "native", id: "reader" }],
   }]);
-  const event = (seq: number, id = "external-1", sourceId = "inbox"): NodeMessage => ({
-    type: "source.event", seq, sourceId, at, item: { id, title: "课程有更新", body: "查看课程公告", url: "https://example.org/course", ref: "course/42" },
+  const event = (seq: number, id = "external-1", sourceId = "inbox", title = "课程有更新"): NodeMessage => ({
+    type: "source.event", seq, sourceId, at, item: { id, title, body: "查看课程公告", url: "https://example.org/course", ref: "course/42" },
   });
   phone.send(event(2));
   expect(await phone.take("source.error")).toMatchObject({ code: "sequence_gap", seq: 2, expectedSeq: 1 });
@@ -439,12 +439,13 @@ it("acknowledges Android sources durably, reports duplicates and gaps, and sends
   phone.send(event(3, "unknown", "missing"));
   expect(await phone.take("source.ack")).toMatchObject({ seq: 3, error: { code: "unknown_source" } });
   await expect.poll(async () => (await web.app.harness.snapshot(Notifications, web.app.main.id, context))?.entries)
-    .toMatchObject([{ source: source.id, level: "digest", category: "new-message" }]);
+    .toMatchObject([{ source: source.id, level: "digest", category: "new-message", title: "校内消息 · 课程有更新", body: "可以稍后阅读" }]);
   expect(requests.filter(input => input.includes("课程有更新"))).toHaveLength(1);
   expect((await web.state()).tasks).toEqual([]);
   const listEvents = (app: Web["app"]) => app.harness.snapshot(Events, app.main.id, context);
   expect((await listEvents(web.app))?.entries).toMatchObject([{
-    source: source.id, at, untrusted: true, author: "external", summary: expect.stringContaining("course/42"),
+    source: source.id, at, untrusted: true, author: "external",
+    summary: "校内消息 — 课程有更新 — https://example.org/course — course/42 — 查看课程公告",
   }]);
   const setting = await fetch(web.base + "/api/sources/" + source.id, { method: "PATCH",
     headers: { "Content-Type": "application/json", cookie: web.sessionCookie() }, body: '{"enabled":false}' });
@@ -472,9 +473,14 @@ it("acknowledges Android sources durably, reports duplicates and gaps, and sends
   const other = (await restarted.app.nodes.create("第二台安卓"))!;
   const secondNode = await socket(restarted, other.token);
   expect(await secondNode.hello([], { ...android, nodeId: "second" })).toMatchObject({ sourceAckSeq: 0 });
-  secondNode.send(event(1));
+  const longTitle = "x" + "😀".repeat(110);
+  secondNode.send(event(1, "external-1", "inbox", longTitle));
   expect(await secondNode.take("source.ack")).toEqual({ type: "source.ack", seq: 1 });
-  expect((await listEvents(restarted.app))?.entries).toHaveLength(2);
+  const entries = (await listEvents(restarted.app))?.entries;
+  expect(entries).toHaveLength(2);
+  expect(entries?.[1]).toMatchObject({
+    title: "校内消息 · x" + "😀".repeat(95) + "…", summary: expect.stringContaining(longTitle),
+  });
 });
 
 it("authenticates and limits node uploads, resolves attachment IDs for the main model, and reports native tools offline", async () => {

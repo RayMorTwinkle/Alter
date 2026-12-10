@@ -457,7 +457,7 @@ a.attachment:hover { background: var(--fill-strong); }
 .funnel-precision { margin-left: auto; }
 .notice { text-align: left; color: var(--ink); background: var(--paper); border-radius: var(--radius); padding: 10px 12px; border-left: 3px solid transparent; }
 .notice.unread { border-left-color: var(--accent); }
-.notice-title { font-size: 14px; font-weight: 550; }
+.notice-title { font-size: 14px; font-weight: 550; overflow-wrap: anywhere; }
 .notice-body { font-size: 14px; color: var(--ink-2); white-space: pre-wrap; }
 .notice-feedback { display: flex; gap: 2px; margin-left: -8px; }
 .notice-feedback .text-btn { font-size: 13px; padding: 2px 8px; }

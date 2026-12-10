@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { AlterPlugin, NativePluginDescription, PluginHost } from "@alter/core";
+import { externalEventTitle, type AlterPlugin, type NativePluginDescription, type PluginHost } from "@alter/core";
 import { backoffDelay, distinctItems, localDay, rememberItems, runPollBatch, type PollerState } from "@alter/plugin-sdk/poller";
 import { config, keys, publicParams, record, resolvedHeaders, SourceError, type Config, type Item } from "./config.ts";
 import { pull, PullError, type PullOptions } from "./pull.ts";
@@ -95,8 +95,10 @@ export function openSources(store: Secrets, timeZone: string, options: PullOptio
       },
       async onItem(item) {
         const display = (sanitize ??= sanitizer(spec))(item);
+        const title = externalEventTitle(spec.name, display.title);
         await active.host.emit({ source: "feed:" + spec.name, kind: "new-message", untrusted: true, author: "external",
           at: now(), ref: "feed:" + id + "/" + createHash("sha256").update(item.id).digest("base64url"),
+          ...(title && { title }),
           summary: [display.repo, display.type, display.title, display.body, display.url].filter(Boolean).join(" — ").slice(0, 2000) });
       },
       classifyError(cause) {
