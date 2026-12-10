@@ -61,10 +61,11 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
   const { dist = join(repoRoot, "packages/web/dist"), desktopReleases = join(gatewayDirectory({}), "desktop"),
     pages = join(gatewayDirectory({}), "pages") } = options;
   const official = options.env.ALTER_OFFICIAL_HUB === "1";
-  const models = modelProxy(accounts, instances, options, official);
+  const models = modelProxy(accounts, instances, options);
   const limit = loginLimiter();
   const limitPairing = loginLimiter();
   const limitSetup = loginLimiter();
+  const limitRegistration = loginLimiter();
   const streams = new Set<{ id: string; token: string; stream: ServerResponse | Duplex }>();
   function track(id: string, token: string, stream: ServerResponse | Duplex) {
     const entry = { id, token, stream };
@@ -143,9 +144,10 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     const pageRequest = method === "GET" || method === "HEAD";
     if (method === "GET" && (path === "/gateway/setup" || path === "/gateway/info")) {
       res.setHeader("Cache-Control", "no-store");
+      const mode = accounts.getMode();
       return json(res, 200, path === "/gateway/setup" ? { needsAdmin } : {
-        mode: accounts.getMode(), needsAdmin, protocolVersion, version: serverPackage.version,
-        official,
+        mode, needsAdmin, protocolVersion, version: serverPackage.version, official,
+        openRegistration: !needsAdmin && mode === "multi" && accounts.settings().registration === "open",
       });
     }
     if (needsAdmin) {
@@ -160,7 +162,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
         if (path === "/setup") return serveStatic(dist, "/index.html", res, false);
         return res.writeHead(302, { Location: "/setup" }).end();
       }
-      if (path !== "/gateway/setup" && path !== "/gateway/register" && path !== "/gateway/internal/cloud-node" &&
+      if (path !== "/gateway/setup" && path !== "/gateway/internal/cloud-node" &&
           !path.startsWith("/gateway/desktop/")) {
         res.setHeader("Cache-Control", "no-store");
         return json(res, 401, { setup: true, error: setupRequired });
@@ -227,6 +229,11 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       return brain.download(req, res, path.endsWith(".tgz"));
     }
     if (path.startsWith("/gateway/admin/")) accounts.checkAdmin(token);
+    const planMatch = /^\/gateway\/admin\/plans\/([^/]+)$/.exec(path);
+    if (planMatch && method === "DELETE") {
+      accounts.deletePlan(planMatch[1]!);
+      return res.writeHead(204).end();
+    }
     if (path === "/gateway/register" && method === "POST") accounts.checkRegistration();
     if (path === "/gateway/admin/invites" && method === "POST") accounts.checkInviteCreation();
     if (path === "/gateway/pairing-codes" && method === "POST" && !current(token)) throw new HttpError(401, "Login required");
@@ -247,8 +254,30 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       if (method === "GET") return json(res, 200, { mode: accounts.getMode() });
       if (method === "PUT") return json(res, 200, { mode: accounts.setMode(token, await body(req)) });
     }
+    if (path === "/gateway/admin/settings") {
+      if (method === "GET") return json(res, 200, accounts.settings());
+      if (method === "PATCH") {
+        const input = await body(req);
+        accounts.checkAdmin(token);
+        return json(res, 200, accounts.patchSettings(input));
+      }
+    }
+    if (path === "/gateway/admin/plans") {
+      if (method === "GET") return json(res, 200, accounts.plans());
+      if (method === "POST") {
+        const input = await body(req);
+        accounts.checkAdmin(token);
+        return json(res, 201, accounts.createPlan(input));
+      }
+    }
+    if (planMatch && method === "PATCH") {
+      const input = await body(req);
+      accounts.checkAdmin(token);
+      return json(res, 200, accounts.patchPlan(planMatch[1]!, input));
+    }
     if (path === "/gateway/admin/usage" && method === "GET") return json(res, 200, models.adminUsage());
     if (path === "/gateway/register" && method === "POST") {
+      limitRegistration(undefined, clientIp(req), "注册尝试过多，请一分钟后重试");
       return json(res, 201, identity(await accounts.register(await body(req))));
     }
     if (path === "/gateway/login" && method === "POST") {

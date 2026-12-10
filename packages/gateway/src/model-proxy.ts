@@ -86,10 +86,9 @@ function openAIError(res: ServerResponse, status: number, message: string, code?
   return json(res, status, { error: { message, type: code ?? (status >= 500 ? "server_error" : "invalid_request_error"), code: code ?? null } });
 }
 
-export function modelProxy(accounts: Accounts, instances: Instances, { env, secret, ownFetch = fetchPublicModel, now = Date.now }: ModelOptions,
-    official: boolean) {
+export function modelProxy(accounts: Accounts, instances: Instances, { env, secret, ownFetch = fetchPublicModel, now = Date.now }: ModelOptions) {
   const keys = ownModelKeys(secret);
-  const quotas = modelQuotas(accounts, env.ALTER_TZ?.trim() || defaultTimeZone, official && env.ALTER_OFFICIAL_TRIAL === "1");
+  const quotas = modelQuotas(accounts, env.ALTER_TZ?.trim() || defaultTimeZone);
   const planModels = [...new Set([env.ALTER_TASK_MODEL, env.ALTER_MAIN_MODEL].flatMap(chain => chain?.split(",").map(id => id.trim()).filter(Boolean) ?? []))];
   const planUrl = URL.parse(env.ALTER_LLM_BASE_URL?.trim() ?? "");
   if (planUrl?.pathname === "/") planUrl.pathname = "/v1";
@@ -152,8 +151,8 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
     const own = stored ? { baseUrl: stored.baseUrl, model: stored.model, keyHint: stored.keyHint } : null;
     const at = now(), month = quotas.month(at);
     const usage = accounts.modelUsage(user.id, month);
-    const allowance = quotas.allowance(user, month, quotas.trialPeriod(user, at), usage.inputTokens + usage.outputTokens);
-    return { mode: own ? "own" : "plan", own, usage, quota: user.tokenQuota, allowance };
+    const allowance = quotas.allowance(user, month, quotas.period(user, at), usage.inputTokens + usage.outputTokens);
+    return { mode: own ? "own" : "plan", own, usage, quota: allowance.limit, allowance };
   }
 
   return {
@@ -162,14 +161,15 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
     },
     quota(user: User) {
       const at = now();
-      return quotas.allowance(user, quotas.month(at), quotas.trialPeriod(user, at));
+      return quotas.allowance(user, quotas.month(at), quotas.period(user, at));
     },
     adminUsage() {
       const at = now(), month = quotas.month(at);
       const { users } = accounts.adminUsage(month);
-      return { month, users: users.map(({ createdAt, tokenQuotaOverride, ...row }) => {
-        const user = { ...row, createdAt, tokenQuota: row.quota, tokenQuotaOverride: !!tokenQuotaOverride };
-        return { ...row, allowance: quotas.allowance(user, month, quotas.trialPeriod(user, at), row.inputTokens + row.outputTokens) };
+      return { month, users: users.map(user => {
+        const { createdAt, planId, ...row } = user;
+        const allowance = quotas.allowance(user, month, quotas.period(user, at), row.inputTokens + row.outputTokens);
+        return { ...row, quota: allowance.limit, allowance };
       }) };
     },
     async account(req: IncomingMessage, res: ServerResponse, current: () => User | undefined) {
@@ -243,9 +243,9 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
         const model = config?.model ?? payload.model;
         if (typeof model !== "string" || !model.trim()) throw new HttpError(400, "Expected a model ID");
         const startedAt = now(), startedMonth = quotas.month(startedAt);
-        const trial = config ? undefined : quotas.trialPeriod(latest, startedAt);
-        if (!config && latest.role !== "admin" && (trial || latest.tokenQuota !== null)) {
-          const message = quotas.exhausted(quotas.allowance(latest, startedMonth, trial));
+        const period = config ? undefined : quotas.period(latest, startedAt);
+        if (period && period.limit !== null) {
+          const message = quotas.exhausted(quotas.allowance(latest, startedMonth, period));
           if (message) return openAIError(res, 429, message, "quota_exceeded");
         }
         if (!config && (!planUrl || !["http:", "https:"].includes(planUrl.protocol) || !planKey)) {
@@ -255,7 +255,7 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
         const key = config ? keys.decrypt(user.id, config.encryptedKey) : planKey!;
         const stream = payload.stream === true;
         const hasStreamOptions = Object.hasOwn(payload, "stream_options");
-        const rewriteUsage = stream && !!trial && hasStreamOptions &&
+        const rewriteUsage = stream && !!period && period.limit !== null && hasStreamOptions &&
           (payload.stream_options as { include_usage?: unknown } | null)?.include_usage !== true;
         const includeUsage = stream && (!hasStreamOptions || rewriteUsage);
         const headers = { "content-type": contentType, authorization: "Bearer " + key,
@@ -285,7 +285,7 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
           }
         } finally {
           const tokens = usage?.finish();
-          if (tokens) accounts.addModelUsage(user.id, startedMonth, model, source, 0, tokens, trial?.key);
+          if (tokens) accounts.addModelUsage(user.id, startedMonth, model, source, 0, tokens, period?.key);
           if (reader) await reader.cancel().catch(() => {});
         }
         if (!res.destroyed) res.end();

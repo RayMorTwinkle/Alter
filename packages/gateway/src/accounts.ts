@@ -2,10 +2,10 @@ import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from "nod
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { HttpError } from "../../server/src/static.ts";
+import { defaultTokenQuota, monthlyPlan, officialTrialId, planFields, seededPlans, type HubSettings, type Plan } from "./plans.ts";
 
 const derive = promisify(scrypt);
 export const day = 86_400_000;
-export const defaultTokenQuota = 10_000_000;
 export const sessionLifetime = 365 * day;
 const random = (size: number) => randomBytes(size).toString("base64url");
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -27,8 +27,8 @@ const pairingLifetime = 10 * 60_000;
 
 export type User = {
   id: string; username: string; role: "admin" | "user"; disabled: boolean;
-  createdAt: number; lastLoginAt: number | null; port: number | null; tokenQuota: number | null;
-  tokenQuotaOverride: boolean; brain: "none" | "cloud" | "local";
+  createdAt: number; lastLoginAt: number | null; port: number | null; planId: string | null;
+  brain: "none" | "cloud" | "local";
 };
 export type ModelSource = "node" | "instance" | "brain";
 export type TokenUsage = { inputTokens: number; outputTokens: number };
@@ -54,7 +54,7 @@ async function hash(password: unknown, bootstrap = false) {
 }
 
 export async function openAccounts(path: string, basePort: number, adminName: string, adminPassword?: string,
-    reservedPorts: number[] = [], newUserQuota: number | null = defaultTokenQuota) {
+    reservedPorts: number[] = [], newUserQuota: number | null = defaultTokenQuota, officialTrial = false) {
   const db = new DatabaseSync(path);
   const needsAdmin = () => !db.prepare("SELECT 1 FROM users WHERE role='admin'").get();
   const getMode = () => db.prepare("SELECT mode FROM gatewaySettings WHERE id=1").get()!.mode as GatewayMode;
@@ -73,6 +73,13 @@ export async function openAccounts(path: string, basePort: number, adminName: st
     db.exec("BEGIN IMMEDIATE");
     try { const value = fn(); db.exec("COMMIT"); return value; }
     catch (error) { db.exec("ROLLBACK"); throw error; }
+  }
+  function insertPlan(plan: Plan) {
+    db.prepare("INSERT OR IGNORE INTO plans(id,name,stages) VALUES(?,?,?)").run(plan.id, plan.name, JSON.stringify(plan.stages));
+    return plan.id;
+  }
+  function hasColumn(table: string, column: string) {
+    return !!db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name=?").get(table, column);
   }
   try {
     db.exec(`
@@ -102,10 +109,6 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         inputTokens INTEGER NOT NULL DEFAULT 0, outputTokens INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (month, userId, model, source)
       );
-      CREATE TABLE IF NOT EXISTS trialUsage (
-        userId TEXT NOT NULL REFERENCES users(id), period TEXT NOT NULL, tokens INTEGER NOT NULL,
-        PRIMARY KEY (userId, period)
-      );
     `);
     // usedBy keeps the latest registrant; uses/maxUses let one code admit several roommates.
     if (!db.prepare("SELECT 1 FROM pragma_table_info('invites') WHERE name='maxUses'").get()) db.exec(`
@@ -123,14 +126,34 @@ export async function openAccounts(path: string, basePort: number, adminName: st
           SELECT 1,CASE WHEN (SELECT COUNT(*) FROM users)>1 OR EXISTS(SELECT 1 FROM invites)
             THEN 'multi' ELSE 'single' END;
       `);
-      const hadTokenQuota = db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='tokenQuota'").get();
-      if (!hadTokenQuota) {
-        db.exec("ALTER TABLE users ADD COLUMN tokenQuota INTEGER CHECK(tokenQuota >= 0)");
-      }
-      if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='tokenQuotaOverride'").get()) {
-        db.exec("ALTER TABLE users ADD COLUMN tokenQuotaOverride INTEGER NOT NULL DEFAULT 0 CHECK(tokenQuotaOverride IN (0,1))");
-        // Legacy values do not distinguish registration defaults from administrator edits.
-        if (hadTokenQuota) db.exec("UPDATE users SET tokenQuotaOverride=1");
+      if (!hasColumn("gatewaySettings", "defaultPlanId")) {
+        db.exec(`
+          CREATE TABLE plans (id TEXT PRIMARY KEY, name TEXT NOT NULL, stages TEXT NOT NULL);
+          ALTER TABLE users ADD COLUMN planId TEXT REFERENCES plans(id);
+          ALTER TABLE gatewaySettings ADD COLUMN defaultPlanId TEXT REFERENCES plans(id);
+          ALTER TABLE gatewaySettings ADD COLUMN registration TEXT NOT NULL DEFAULT 'open' CHECK(registration IN ('open','invite'));
+          UPDATE gatewaySettings SET registration='invite' WHERE mode='multi' OR EXISTS(SELECT 1 FROM invites);
+        `);
+        for (const plan of seededPlans) insertPlan(plan);
+        const defaultPlanId = officialTrial ? officialTrialId : insertPlan(monthlyPlan(newUserQuota));
+        db.prepare("UPDATE gatewaySettings SET defaultPlanId=? WHERE id=1").run(defaultPlanId);
+        if (hasColumn("users", "tokenQuota")) {
+          // Before the override column existed, every saved quota was treated as explicit.
+          const isOverride = hasColumn("users", "tokenQuotaOverride") ? "tokenQuotaOverride=1" : "1";
+          const quotas = db.prepare("SELECT DISTINCT tokenQuota FROM users WHERE " + isOverride).all() as { tokenQuota: number | null }[];
+          const assign = db.prepare("UPDATE users SET planId=? WHERE tokenQuota IS ? AND " + isOverride);
+          for (const { tokenQuota } of quotas) {
+            assign.run(insertPlan(monthlyPlan(tokenQuota)), tokenQuota);
+          }
+        }
+        if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='trialUsage'").get()) {
+          db.exec("ALTER TABLE trialUsage RENAME TO quotaUsage");
+        } else {
+          db.exec(`CREATE TABLE quotaUsage (
+            userId TEXT NOT NULL REFERENCES users(id), period TEXT NOT NULL, tokens INTEGER NOT NULL,
+            PRIMARY KEY (userId, period)
+          )`);
+        }
       }
       if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='brain'").get()) db.exec(`
         ALTER TABLE users ADD COLUMN brain TEXT NOT NULL DEFAULT 'cloud' CHECK(brain IN ('none','cloud','local'));
@@ -179,17 +202,32 @@ export async function openAccounts(path: string, basePort: number, adminName: st
       if (code) console.log(`首次设置码：${displayCode(code)}（在网页上创建管理员时需要）`);
     }
   } catch (error) { db.close(); throw error; }
-  const fields = "id, username, role, disabled, createdAt, lastLoginAt, port, tokenQuota, tokenQuotaOverride, brain";
+  const fields = "id, username, role, disabled, createdAt, lastLoginAt, port, planId, brain";
   function user(row: Record<string, unknown>): User {
-    return { ...row, disabled: !!row.disabled, tokenQuotaOverride: !!row.tokenQuotaOverride } as User;
+    return { ...row, disabled: !!row.disabled } as User;
   }
   function find(id: string) {
     const row = db.prepare("SELECT " + fields + " FROM users WHERE id=?").get(id);
     return row && user(row);
   }
   const inviteValid = "code=? AND uses<maxUses AND revoked=0 AND expiresAt>?";
-  function checkInvite(code: unknown): asserts code is string {
+  function settings() {
+    return db.prepare("SELECT registration, defaultPlanId FROM gatewaySettings WHERE id=1").get() as HubSettings;
+  }
+  function planFromRow(row: Record<string, unknown>): Plan {
+    return { id: String(row.id), name: String(row.name), stages: JSON.parse(String(row.stages)) };
+  }
+  function findPlan(id: string | null) {
+    const row = db.prepare(`SELECT id,name,stages FROM plans WHERE id=COALESCE(?, (SELECT defaultPlanId FROM gatewaySettings WHERE id=1))`).get(id);
+    return row && planFromRow(row);
+  }
+  function checkPlanId(id: unknown): asserts id is string {
+    if (typeof id !== "string" || !db.prepare("SELECT 1 FROM plans WHERE id=?").get(id)) throw new HttpError(400, "套餐不存在");
+  }
+  function registrationInvite(code: unknown) {
+    if ((code === undefined || code === "") && settings().registration === "open") return;
     if (typeof code !== "string" || !db.prepare("SELECT 1 FROM invites WHERE " + inviteValid).get(code, Date.now())) throw new HttpError(400, "Invalid or expired invite");
+    return code;
   }
   function checkAdmin(token: string) {
     const actor = sessionUser(token);
@@ -226,6 +264,45 @@ export async function openAccounts(path: string, basePort: number, adminName: st
   }
   return {
     find, checkAdmin, sessionUser, needsAdmin, getMode, checkRegistration, checkInviteCreation, close: () => db.close(),
+    settings,
+    patchSettings(input: Record<string, unknown>): HubSettings {
+      if (!Object.keys(input).length || Object.keys(input).some(key => key !== "registration" && key !== "defaultPlanId")) {
+        throw new HttpError(400, "无效的网关设置");
+      }
+      return transaction(() => {
+        const current = settings();
+        const registration = "registration" in input ? input.registration : current.registration;
+        const defaultPlanId = "defaultPlanId" in input ? input.defaultPlanId : current.defaultPlanId;
+        if (registration !== "open" && registration !== "invite") throw new HttpError(400, "注册方式必须为 open 或 invite");
+        checkPlanId(defaultPlanId);
+        db.prepare("UPDATE gatewaySettings SET registration=?,defaultPlanId=? WHERE id=1").run(registration, defaultPlanId);
+        return { registration, defaultPlanId };
+      });
+    },
+    plans: () => db.prepare("SELECT id,name,stages FROM plans ORDER BY rowid").all().map(planFromRow),
+    effectivePlan: (planId: string | null) => findPlan(planId)!,
+    createPlan(input: Record<string, unknown>): Plan {
+      const plan = { id: random(9), ...planFields(input) };
+      db.prepare("INSERT INTO plans(id,name,stages) VALUES(?,?,?)").run(plan.id, plan.name, JSON.stringify(plan.stages));
+      return plan;
+    },
+    patchPlan(id: string, input: Record<string, unknown>): Plan {
+      return transaction(() => {
+        const previous = findPlan(id);
+        if (!previous) throw new HttpError(404, "套餐不存在");
+        const plan = { id, ...planFields(input, previous) };
+        db.prepare("UPDATE plans SET name=?,stages=? WHERE id=?").run(plan.name, JSON.stringify(plan.stages), id);
+        return plan;
+      });
+    },
+    deletePlan(id: string) {
+      transaction(() => {
+        if (settings().defaultPlanId === id || db.prepare("SELECT 1 FROM users WHERE planId=?").get(id)) {
+          throw new HttpError(409, "无法删除正在使用的套餐");
+        }
+        if (!db.prepare("DELETE FROM plans WHERE id=?").run(id).changes) throw new HttpError(404, "套餐不存在");
+      });
+    },
     setMode(token: string, { mode, acceptDisclaimer }: Record<string, unknown>): GatewayMode {
       checkAdmin(token);
       if (mode !== "single" && mode !== "multi") throw new HttpError(400, "模式必须为 single 或 multi");
@@ -262,19 +339,19 @@ export async function openAccounts(path: string, basePort: number, adminName: st
     deleteOwnModel: (id: string) => db.prepare("DELETE FROM ownModels WHERE userId=?").run(id),
     usedTokens: (id: string, month: string) => Number(db.prepare(`SELECT COALESCE(SUM(inputTokens + outputTokens), 0) AS tokens
       FROM modelUsage WHERE month=? AND userId=?`).get(month, id)!.tokens),
-    trialTokens: (id: string, period: string) => Number(db.prepare("SELECT tokens FROM trialUsage WHERE userId=? AND period=?")
+    periodTokens: (id: string, period: string) => Number(db.prepare("SELECT tokens FROM quotaUsage WHERE userId=? AND period=?")
       .get(id, period)?.tokens ?? 0),
-    addModelUsage(id: string, month: string, model: string, source: ModelSource, requests: number, tokens?: TokenUsage, trialPeriod?: string) {
+    addModelUsage(id: string, month: string, model: string, source: ModelSource, requests: number, tokens?: TokenUsage, period?: string) {
       const addMonthly = () => db.prepare(`INSERT INTO modelUsage(userId,month,model,source,requests,inputTokens,outputTokens) VALUES(?,?,?,?,?,?,?)
         ON CONFLICT(month,userId,model,source) DO UPDATE SET requests=requests+excluded.requests,
         inputTokens=inputTokens+excluded.inputTokens, outputTokens=outputTokens+excluded.outputTokens`)
         .run(id, month, model, source, requests, tokens?.inputTokens ?? 0, tokens?.outputTokens ?? 0);
-      if (trialPeriod === undefined || !tokens) { addMonthly(); return; }
+      if (period === undefined || !tokens) { addMonthly(); return; }
       transaction(() => {
         addMonthly();
-        db.prepare(`INSERT INTO trialUsage(userId,period,tokens) VALUES(?,?,?)
+        db.prepare(`INSERT INTO quotaUsage(userId,period,tokens) VALUES(?,?,?)
           ON CONFLICT(userId,period) DO UPDATE SET tokens=tokens+excluded.tokens`)
-          .run(id, trialPeriod, tokens.inputTokens + tokens.outputTokens);
+          .run(id, period, tokens.inputTokens + tokens.outputTokens);
       });
     },
     modelUsage(id: string, month: string) {
@@ -285,29 +362,29 @@ export async function openAccounts(path: string, basePort: number, adminName: st
       return { month, ...totals, byModel };
     },
     adminUsage(month: string) {
-      const users = db.prepare(`SELECT u.id, u.username, u.role, u.tokenQuota AS quota, u.createdAt, u.tokenQuotaOverride,
+      const users = db.prepare(`SELECT u.id, u.username, u.role, u.createdAt, u.planId,
         CASE WHEN o.userId IS NULL THEN 'plan' ELSE 'own' END AS mode,
         COALESCE(m.requests,0) AS requests, COALESCE(m.inputTokens,0) AS inputTokens, COALESCE(m.outputTokens,0) AS outputTokens
         FROM users u LEFT JOIN ownModels o ON o.userId=u.id
         LEFT JOIN (SELECT userId, ${sums} FROM modelUsage WHERE month=? GROUP BY userId) m ON m.userId=u.id
-        ORDER BY u.createdAt`).all(month) as (Usage & Pick<User, "id" | "username" | "role" | "createdAt"> & {
-          quota: number | null; tokenQuotaOverride: number; mode: "plan" | "own";
+        ORDER BY u.createdAt`).all(month) as (Usage & Pick<User, "id" | "username" | "role" | "createdAt" | "planId"> & {
+          mode: "plan" | "own";
         })[];
       return { month, users };
     },
     async register({ username, password, invite }: Record<string, unknown>) {
       checkRegistration();
       validName(username);
-      checkInvite(invite);
+      registrationInvite(invite);
       const passwordHash = await hash(password);
       return transaction(() => {
         checkRegistration();
-        checkInvite(invite);
+        const code = registrationInvite(invite);
         if (db.prepare("SELECT 1 FROM users WHERE username=?").get(username)) throw new HttpError(409, "Username already taken");
         const id = random(9), now = Date.now();
-        db.prepare("INSERT INTO users(id,username,passwordHash,role,createdAt,tokenQuota,brain) VALUES(?,?,?,'user',?,?,'none')")
-          .run(id, username, passwordHash, now, newUserQuota);
-        db.prepare("UPDATE invites SET usedBy=?,usedAt=?,uses=uses+1 WHERE code=?").run(id, now, invite);
+        db.prepare("INSERT INTO users(id,username,passwordHash,role,createdAt,brain) VALUES(?,?,?,'user',?,'none')")
+          .run(id, username, passwordHash, now);
+        if (code) db.prepare("UPDATE invites SET usedBy=?,usedAt=?,uses=uses+1 WHERE code=?").run(id, now, code);
         return find(id)!;
       });
     },
@@ -377,12 +454,9 @@ export async function openAccounts(path: string, basePort: number, adminName: st
     },
     logout(token: string) { db.prepare("DELETE FROM sessions WHERE tokenHash=?").run(digest(token)); },
     async patch(token: string, id: string, input: Record<string, unknown>) {
-      const quota = input.tokenQuota;
-      if (!Object.keys(input).length || Object.keys(input).some(k => !["role", "disabled", "password", "tokenQuota"].includes(k)) ||
+      if (!Object.keys(input).length || Object.keys(input).some(k => !["role", "disabled", "password", "planId"].includes(k)) ||
           ("role" in input && input.role !== "admin" && input.role !== "user") ||
-          ("disabled" in input && typeof input.disabled !== "boolean") ||
-          (quota !== undefined && quota !== null && quota !== "default" &&
-            (typeof quota !== "number" || !Number.isSafeInteger(quota) || quota < 0))) {
+          ("disabled" in input && typeof input.disabled !== "boolean")) {
         throw new HttpError(400, "Invalid user patch");
       }
       const passwordHash = "password" in input ? await hash(input.password) : null;
@@ -395,11 +469,11 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         }
         if (target.brain === "local" && input.role === "admin") throw new HttpError(409, "运行本地 Brain 的账号无法晋升为管理员");
         const promote = target.brain === "none" && input.role === "admin";
-        db.prepare("UPDATE users SET role=?,disabled=?,passwordHash=COALESCE(?,passwordHash),tokenQuota=?,tokenQuotaOverride=?,port=?,brain=? WHERE id=?")
+        const planId = "planId" in input ? input.planId : target.planId;
+        if (planId !== null) checkPlanId(planId);
+        db.prepare("UPDATE users SET role=?,disabled=?,passwordHash=COALESCE(?,passwordHash),planId=?,port=?,brain=? WHERE id=?")
           .run(String(input.role ?? target.role), Number(input.disabled ?? target.disabled), passwordHash,
-            quota === undefined ? target.tokenQuota : quota === "default" ? newUserQuota : quota,
-            quota === undefined ? Number(target.tokenQuotaOverride) : Number(quota !== "default"),
-            promote ? nextPort() : target.port, promote ? "cloud" : target.brain, id);
+            planId, promote ? nextPort() : target.port, promote ? "cloud" : target.brain, id);
         if ("role" in input || "disabled" in input || "password" in input) {
           db.prepare("DELETE FROM sessions WHERE userId=?").run(id);
           db.prepare("UPDATE pairingCodes SET used=1 WHERE userId=? AND used=0").run(id);

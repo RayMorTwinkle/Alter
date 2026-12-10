@@ -105,6 +105,8 @@ const linkedInvite = new URLSearchParams(location.search).get("invite") ?? "";
 export function GatewayLogin({ mode: knownMode, onDone }: { mode?: GatewayMode; onDone: (user: GatewayUser, error?: string) => void }) {
   const t = useT().gw;
   const [serverMode, setServerMode] = useState(knownMode);
+  // With open registration the invite field is optional; it stays for links that carry one.
+  const [openRegistration, setOpenRegistration] = useState(false);
   // A single-user server has nobody to invite, so sign-up stays out of sight until the mode says otherwise.
   const canRegister = serverMode === "multi";
   const [mode, setMode] = useState<"login" | "register" | "code">(linkedInvite && knownMode !== "single" ? "register" : "login");
@@ -113,13 +115,14 @@ export function GatewayLogin({ mode: knownMode, onDone }: { mode?: GatewayMode; 
   const [busy, setBusy] = useState(false);
   const field = (key: keyof typeof form) => ({ value: form[key], onChange: (event: { target: { value: string } }) => setForm({ ...form, [key]: event.target.value }) });
   useEffect(() => {
-    if (knownMode) return;
     void gatewayApi.info().then(info => {
+      setOpenRegistration(info.openRegistration);
+      if (knownMode) return;
       setServerMode(info.mode);
       if (info.mode === "single") setMode(current => current === "register" ? "login" : current);
-    }, () => setServerMode("multi"));
+    }, () => { if (!knownMode) setServerMode("multi"); });
   }, [knownMode]);
-  const ready = mode === "code" ? form.code.trim() : form.username && form.password && (mode === "login" || form.invite);
+  const ready = mode === "code" ? form.code.trim() : form.username && form.password && (mode === "login" || openRegistration || form.invite);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -174,7 +177,7 @@ export function GatewayLogin({ mode: knownMode, onDone }: { mode?: GatewayMode; 
         </label>
         {mode === "register" && (
           <label>
-            <span>{t.invite}</span>
+            <span>{openRegistration ? t.inviteOptional : t.invite}</span>
             <input autoComplete="off" spellCheck={false} {...field("invite")} />
           </label>
         )}

@@ -1,12 +1,13 @@
-import { defaultTimeZone, inputClock } from "../../core/src/clock.ts";
+import { inputClock } from "../../core/src/clock.ts";
 import { day, type Accounts, type User } from "./accounts.ts";
+import { officialTrialId, stageLength, type Plan } from "./plans.ts";
 
-const trialTimeZone = defaultTimeZone;
-const trialDays = 15;
-type TrialPeriod = { plan: "trial-first-day" | "trial-daily" | "daily"; key: string; limit: number; resetsAt: number };
-type QuotaUser = Pick<User, "id" | "role" | "createdAt" | "tokenQuota" | "tokenQuotaOverride">;
+type QuotaUser = Pick<User, "id" | "role" | "createdAt" | "planId">;
 type Allowance = {
-  plan: TrialPeriod["plan"] | "monthly" | "unlimited";
+  plan: "trial-first-day" | "trial-daily" | "stage" | "daily" | "monthly" | "unlimited";
+  planId: string | null;
+  planName: string;
+  stageLabel: string;
   limit: number | null;
   used: number;
   remaining: number | null;
@@ -30,44 +31,59 @@ function startOfDate(date: string, localDate: (at: number) => string) {
   return after;
 }
 
-export function modelQuotas(accounts: Accounts, monthlyTimeZone: string, trialEnabled: boolean) {
-  const monthlyClock = inputClock(monthlyTimeZone);
-  const trialClock = inputClock(trialTimeZone);
-  const monthlyDate = (at: number) => monthlyClock(at).date;
-  const trialDate = (at: number) => trialClock(at).date;
-  const resetFormat = (timeZone: string) => new Intl.DateTimeFormat("sv-SE", { timeZone,
+function activeStage(plan: Plan, createdAt: number, at: number) {
+  let startsAt = createdAt;
+  for (const [index, stage] of plan.stages.entries()) {
+    const endsAt = stage.hours === null ? null : startsAt + stageLength(stage.hours);
+    if (endsAt === null || at < endsAt) return { stage, index, startsAt, endsAt };
+    startsAt = endsAt;
+  }
+  throw new Error("Plan is missing an open-ended stage");
+}
+
+export function modelQuotas(accounts: Accounts, timeZone: string) {
+  const clock = inputClock(timeZone);
+  const localDate = (at: number) => clock(at).date;
+  const month = (at: number) => localDate(at).slice(0, 7);
+  const resetFormat = new Intl.DateTimeFormat("sv-SE", { timeZone,
     year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  const monthlyReset = resetFormat(monthlyTimeZone), trialReset = resetFormat(trialTimeZone);
 
-  function trialPeriod(user: QuotaUser, at: number): TrialPeriod | undefined {
-    if (!trialEnabled || user.role === "admin") return;
-    const firstDayEnd = user.createdAt + day;
-    if (at < firstDayEnd) return { plan: "trial-first-day", key: "first-day", limit: 3_000_000, resetsAt: firstDayEnd };
-    const today = trialDate(at);
-    const discounted = today < calendarDate(trialDate(firstDayEnd), trialDays);
-    return { plan: discounted ? "trial-daily" : "daily", key: today, limit: discounted ? 1_000_000 : 300_000,
-      resetsAt: startOfDate(calendarDate(today, 1), trialDate) };
-  }
-
-  function allowance(user: QuotaUser, month: string, trial: TrialPeriod | undefined, monthlyUsed?: number): Allowance {
-    if (trial && !user.tokenQuotaOverride) {
-      const { plan, limit, resetsAt } = trial;
-      const used = accounts.trialTokens(user.id, trial.key);
-      return { plan, limit, used, remaining: Math.max(0, limit - used), resetsAt, timeZone: trialTimeZone };
+  function period(user: QuotaUser, at: number) {
+    if (user.role === "admin") {
+      return { plan: "unlimited", planId: null, planName: "不限量", stageLabel: "管理员", limit: null, resetsAt: null } as const;
     }
-    const used = monthlyUsed ?? accounts.usedTokens(user.id, month);
-    const limit = user.role === "admin" ? null : user.tokenQuota;
-    if (limit === null) return { plan: "unlimited", limit, used, remaining: null, resetsAt: null, timeZone: monthlyTimeZone };
-    const nextMonth = calendarDate(`${month}-01`, 31).slice(0, 7);
-    const resetsAt = startOfDate(`${nextMonth}-01`, monthlyDate);
-    return { plan: "monthly", limit, used, remaining: Math.max(0, limit - used), resetsAt, timeZone: monthlyTimeZone };
+    const plan = accounts.effectivePlan(user.planId);
+    const { stage, index, startsAt, endsAt } = activeStage(plan, user.createdAt, at);
+    const { window, limit } = stage;
+    const today = localDate(at);
+    const trialFirst = plan.id === officialTrialId && index === 0 && window === "stage";
+    const trialDaily = plan.id === officialTrialId && index === 1 && window === "day";
+    const planType = limit === null ? "unlimited" : trialFirst ? "trial-first-day" : trialDaily ? "trial-daily" :
+      window === "day" ? "daily" : window === "month" ? "monthly" : "stage";
+    const stageLabel = trialFirst ? "试用首日" : trialDaily ? "试用优惠期" : plan.stages.length > 1 ? `第 ${index + 1} 阶段` :
+      limit === null ? "不限量" : window === "day" ? "每日额度" : window === "month" ? "每月额度" : "阶段额度";
+    // Keep the original trial keys so upgrading does not grant a fresh allowance.
+    const key = window === "day" ? today : window === "stage" ? (index === 0 ? "first-day" : `stage:${startsAt}`) : undefined;
+    let resetsAt = endsAt;
+    if (limit !== null && window !== "stage") {
+      const nextDate = window === "day" ? calendarDate(today, 1) : calendarDate(today.slice(0, 7) + "-01", 31).slice(0, 7) + "-01";
+      const boundary = startOfDate(nextDate, localDate);
+      resetsAt = endsAt === null ? boundary : Math.min(boundary, endsAt);
+    }
+    return { plan: planType, planId: plan.id, planName: plan.name, stageLabel, limit, key, resetsAt: limit === null ? null : resetsAt } as const;
   }
 
-  function exhausted({ timeZone, resetsAt, used, limit }: Allowance) {
-    if (limit === null || used < limit || resetsAt === null) return;
-    const reset = (timeZone === trialTimeZone ? trialReset : monthlyReset).format(resetsAt);
-    return `模型额度已用完（已用 ${used} / 额度 ${limit} tokens）。额度将于 ${reset}（${timeZone}）重置。你也可以在「设置 → 模型」中配置自己的模型。`;
+  function allowance(user: QuotaUser, month: string, { key, ...current }: ReturnType<typeof period>, monthlyUsed?: number): Allowance {
+    const { limit } = current;
+    const used = limit !== null && key !== undefined ? accounts.periodTokens(user.id, key) : monthlyUsed ?? accounts.usedTokens(user.id, month);
+    return { ...current, used, remaining: limit === null ? null : Math.max(0, limit - used), timeZone };
   }
 
-  return { month: (at: number) => monthlyDate(at).slice(0, 7), trialPeriod, allowance, exhausted };
+  function exhausted({ resetsAt, used, limit }: Allowance) {
+    if (limit === null || used < limit) return;
+    const reset = resetsAt === null ? "此额度没有自动重置时间。" : `额度将于 ${resetFormat.format(resetsAt)}（${timeZone}）重置。`;
+    return `模型额度已用完（已用 ${used} / 额度 ${limit} tokens）。${reset}你也可以在「设置 → 模型」中配置自己的模型。`;
+  }
+
+  return { month, period, allowance, exhausted };
 }
