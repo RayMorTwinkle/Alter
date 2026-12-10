@@ -212,7 +212,9 @@ export class NodeHub {
     };
     let node, reason;
     if (requested.node) {
-      node = nodes.find(n => n.id === requested.node) ?? nodes.find(n => n.name === requested.node);
+      // Names can repeat (a re-paired computer leaves its old record behind); prefer the one that is online.
+      const named = nodes.filter(n => n.name === requested.node);
+      node = nodes.find(n => n.id === requested.node) ?? named.find(n => n.online) ?? named[0];
       if (!node) return { error: "找不到电脑 " + requested.node };
       reason = "按指定电脑选择";
     } else {
@@ -531,13 +533,19 @@ export class NodeHub {
         const index = records.findIndex(n => n.id === id);
         if (index < 0) return false;
         records.splice(index, 1);
-        for (const [taskId, task] of Object.entries((await tx.doc(Tasks, main.id)).byId)) {
-          if (task.runner?.node === id && (task.status === "running" || task.status === "queued")) {
-            await endNodeTask(tx, main, taskId, task, this.now(), "failed", { summary: "节点已吊销", refs: [] }, "failure");
-          }
-        }
         return true;
       }, context);
+      // One commit per task: a report submits a wake, and a transaction cannot read the timeline after writing to it.
+      const open = (task: { runner?: { node?: string }; status: string }) =>
+        task.runner?.node === id && (task.status === "running" || task.status === "queued");
+      const stranded = removed ? await main.commit(async tx =>
+        Object.entries((await tx.doc(Tasks, main.id)).byId).filter(([, task]) => open(task)).map(([taskId]) => taskId), context) : [];
+      for (const taskId of stranded) {
+        await main.commit(async tx => {
+          const task = (await tx.doc(Tasks, main.id)).byId[taskId];
+          if (task && open(task)) await endNodeTask(tx, main, taskId, task, this.now(), "failed", { summary: "节点已吊销", refs: [] }, "failure");
+        }, context);
+      }
       this.settingsReports.delete(id);
       const peer = this.peers.get(id);
       if (peer) { peer.close(); await this.detach(id, peer, true); }

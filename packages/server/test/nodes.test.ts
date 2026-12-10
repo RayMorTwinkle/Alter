@@ -124,6 +124,37 @@ it("automatically places computer tasks by eligible node and recent use while ke
   expect(web.modelInputs.some(input => input.includes("laptop / dsh，按最常用在线电脑选择"))).toBe(true);
 }, 20_000);
 
+it("fails every queued task when an offline computer is removed", async () => {
+  const web = await fixture();
+  const laptop = await socket(web, web.created.token);
+  await laptop.hello([]);
+  await laptop.close();
+  await web.dispatch("第一件");
+  await web.dispatch("第二件");
+  expect((await web.state()).tasks.filter(t => t.status === "queued")).toHaveLength(2);
+  const removed = await fetch(web.base + "/api/nodes/" + web.created.id, { method: "DELETE",
+    headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: "{}" });
+  expect(removed.status).toBe(204);
+  await web.app.main.waitForIdle(context);
+  expect((await web.state()).tasks.map(t => t.status)).toEqual(["failed", "failed"]);
+});
+
+it("picks the online computer when two share a name", async () => {
+  const web = await fixture();
+  const stale = await socket(web, web.created.token);
+  await stale.hello([]);
+  await stale.close();
+  // A re-paired computer gets a new record; once bound, its hello renames it to the computer's own name.
+  const again = (await web.app.nodes.create("Re-paired"))!, nodeId = randomUUID();
+  const first = await socket(web, again.token);
+  await first.hello([], { nodeId });
+  await first.close();
+  const live = await socket(web, again.token);
+  await live.hello([], { nodeId, name: device.name });
+  await web.dispatch("同名在线优先");
+  expect(await live.take("task.start")).toMatchObject({ brief: "同名在线优先" });
+});
+
 it("returns a clear alternative when runner requests a computer and none are paired", async () => {
   const web = await fixture();
   await web.app.nodes.revoke(web.created.id);
