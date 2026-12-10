@@ -156,6 +156,33 @@ test("stores a setup code hash and replaces it when the account store reopens", 
   expect(sql.prepare("SELECT setupCodeHash FROM gatewaySettings").get()?.setupCodeHash).toBeNull();
 });
 
+test("preserves legacy quota values as overrides and keeps registration defaults inherited", async ({ onTestFinished }) => {
+  const dir = await mkdtemp(join(tmpdir(), "alter-accounts-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "accounts.sqlite");
+  const original = await openAccounts(path, 10000, "admin", "password", [], 500);
+  const admin = await original.login("admin", "password");
+  original.setMode(admin.token, { mode: "multi", acceptDisclaimer: true });
+  const register = (accounts: typeof original, username: string) => accounts.register({ username, password: "abcdefgh",
+    invite: accounts.invite(admin.user.id).code });
+  const monthly = await register(original, "monthly");
+  const unlimited = await register(original, "unlimited");
+  await original.patch(admin.token, unlimited.id, { tokenQuota: null });
+  original.close();
+  {
+    using db = new DatabaseSync(path);
+    db.exec("ALTER TABLE users DROP COLUMN tokenQuotaOverride");
+  }
+
+  const migrated = await openAccounts(path, 10000, "admin", undefined, [], 200);
+  onTestFinished(migrated.close);
+  expect(migrated.find(monthly.id)).toMatchObject({ tokenQuota: 500, tokenQuotaOverride: true });
+  expect(migrated.find(unlimited.id)).toMatchObject({ tokenQuota: null, tokenQuotaOverride: true });
+  expect(await register(migrated, "newcomer")).toMatchObject({ tokenQuota: 200, tokenQuotaOverride: false });
+  expect(await migrated.patch(admin.token, monthly.id, { tokenQuota: "default" }))
+    .toMatchObject({ tokenQuota: 200, tokenQuotaOverride: false });
+});
+
 test("reads the new account quota from the environment", () => {
   expect(defaultQuota(undefined)).toBe(10_000_000);
   for (const value of ["", " ", "unlimited", " Unlimited "]) expect(defaultQuota(value)).toBeNull();

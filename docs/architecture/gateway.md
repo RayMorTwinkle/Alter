@@ -30,9 +30,10 @@ node packages/gateway/src/main.ts
 | `ALTER_ADMIN_USERNAME` | `admin` | 初始管理员用户名，使用与注册相同的用户名格式 |
 | `ALTER_WEB_PASSWORD` | 空 | 可选。首次启动时可用它创建管理员，空值启用设置码流程。直接用密码登录 Brain 时由 Brain 读取此环境变量 |
 | `ALTER_OFFICIAL_HUB` | 空 | 值为 `1` 时 `GET /gateway/info` 标记为官方 hub |
+| `ALTER_OFFICIAL_TRIAL` | 空 | 与 `ALTER_OFFICIAL_HUB` 同时设为 `1` 时启用官方试用套餐 |
 | `ALTER_GATEWAY_SECRET` | 自动生成 | 网关与正式实例共享的密钥。显式配置时，两进程须使用相同值 |
 | `ALTER_INSTANCE_BASE_PORT` | `4400` | 晋升未设置 Brain 的账号时，从此处为该管理员分配受管实例端口，跳过网关和正式实例的端口。普通用户注册不占用端口 |
-| `ALTER_DEFAULT_TOKEN_QUOTA` | 10,000,000 token | 新注册普通账号的月度套餐额度，接受非负整数。空字符串或 `unlimited` 表示不限。已有账号保留原额度，管理员免限额 |
+| `ALTER_DEFAULT_TOKEN_QUOTA` | 10,000,000 token | 未使用官方试用套餐的新注册普通账号的月度额度，接受非负整数。空字符串或 `unlimited` 表示不限。已有账号保留原额度，管理员免限额 |
 | `ALTER_FAKE_IP_RANGES` | 空 | 本机代理的 fake-ip 网段（逗号分隔的 CIDR，如 `198.18.0.0/15,fdfe:dcba:9876::/64`）。用户托管的模型地址解析到这些网段时仍视为公网；直接写这些 IP 仍会被拒绝 |
 | `ALTER_TZ` | `Asia/Shanghai` | 模型用量按自然月统计时使用的时区 |
 
@@ -165,16 +166,23 @@ type GatewayError = { error: string; setup?: true };
 
 模型目录缺少能力时，默认上下文窗口为 1,000,000 token，最大输出为 131,072 token，输入支持文字和图片。Brain 的主会话和内置任务收到上游明确拒绝图片的 HTTP 400 或 422 时，若该模型的输入能力来自默认值，会用文字占位并重试一次，同时将识别结果写入 Brain 数据目录的 `model-capabilities.json`。模型页的手动设置优先。
 
-`accounts.sqlite` 按账号、自然月、实际转发模型和调用来源（`node` 或 `instance`）累计请求数与输入、输出 token。取不到 `usage` 时只记请求数。请求归到开始转发时所在的月份。套餐普通账号发送请求前检查已完成统计的用量，已用量达到 `tokenQuota` 时返回 OpenAI 格式的 `429 quota_exceeded`。已放行的并发请求仍可能把账面用量推过额度。管理员和托管模式照常记账并免于额度检查。`tokenQuota` 可设置为非负整数或 `null`（不限）。
+`accounts.sqlite` 按账号、自然月、实际转发模型和调用来源（`node`、`instance` 或 `brain`）累计请求数与输入、输出 token。取不到 `usage` 时只记请求数。请求归到开始转发时所在的月份和试用时段。网关按已入账的用量检查额度，达到额度时返回 OpenAI 格式的 `429 quota_exceeded`。已放行的请求仍可能把账面用量推过额度。
+
+管理员免限额。普通账号的管理员显式配置优先于官方试用，`tokenQuota` 可设为非负整数（月额度）或 `null`（不限）。通过 `PATCH /gateway/admin/users/:id` 提交 `{ "tokenQuota": "default" }` 可恢复继承套餐，月额度同时恢复为当前注册默认值。升级时旧库中的月额度继续生效，因为旧库未区分注册默认值和管理员设置。
+
+官方试用按注册时间计时，首 24 小时共 300 万 token。首 24 小时结束当天算作 15 个自然日中的第一天，每天 100 万 token。第 16 个自然日零点起每天 30 万 token。试用日界使用 `Asia/Shanghai`，未用额度当天作废。试用计量从启用时开始，旧月度记录没有请求时刻，无法补记。主模型和内置任务模型共用账号额度。Claude Code、Codex 等使用自有账号的执行器直接调用其供应商。使用自有模型密钥的代理调用免于额度检查，仍进入月度统计。
 
 | 方法与路径 | 请求 | 成功响应 |
 | --- | --- | --- |
-| `GET /gateway/me/model` | 已登录 | `{ mode, own, usage, quota }` |
+| `GET /gateway/quota` | 已登录 | `{ plan, limit, used, remaining, resetsAt, timeZone }` |
+| `GET /gateway/me/model` | 已登录 | `{ mode, own, usage, quota, allowance }` |
 | `PUT /gateway/me/model` | `{ baseUrl, apiKey, model }` | 验证成功后保存，返回与读取相同的结构 |
 | `DELETE /gateway/me/model` | 已登录 | 恢复套餐，返回与读取相同的结构 |
-| `GET /gateway/admin/usage` | 管理员 | `{ month, users: [{ id, username, role, mode, quota, inputTokens, outputTokens, requests }] }` |
+| `GET /gateway/admin/usage` | 管理员 | `{ month, users: [{ id, username, role, mode, quota, inputTokens, outputTokens, requests, allowance }] }` |
 
 `mode` 为 `plan` 或 `own`。`own` 为 `{ baseUrl, model, keyHint }` 或 `null`，`keyHint` 显示密钥末四位，四位及以下完全遮盖。数据库使用由网关密钥派生的 AES-256-GCM 密钥加密供应商密钥。托管地址支持公网 HTTP(S)，保存时优先请求 `/models`，供应商不支持时用一次小型对话验证。`usage` 包含 `{ month, inputTokens, outputTokens, requests, byModel }`，其中 `month` 形如 `2026-12`，`byModel` 的每项包含 `model, inputTokens, outputTokens, requests`。`quota` 始终显示账号配置值。
+
+`allowance` 与 `/gateway/quota` 结构相同，显示账号可用的 hub 套餐。`plan` 为 `trial-first-day`、`trial-daily`、`daily`、`monthly` 或 `unlimited`。`limit`、`used`、`remaining` 的单位是 token，`resetsAt` 是 Unix 毫秒时间戳，`timeZone` 是显示重置时间所用的 IANA 时区。`unlimited` 的 `limit`、`remaining`、`resetsAt` 均为 `null`，`used` 仍显示当月用量。有限套餐的 `remaining` 最小为 0。
 
 恢复托管配置须同时恢复网关主密钥和账号库。部署决策见 [ADR-0032](../adr/0032-model-proxy-in-gateway.md)。
 

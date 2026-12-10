@@ -455,6 +455,12 @@ export type ModelUsage = { inputTokens: number; outputTokens: number; requests: 
 export type GatewayModel = {
   mode: "plan" | "own"; own: { baseUrl: string; model: string; keyHint: string } | null;
   usage: ModelUsage & { month: string; byModel: (ModelUsage & { model: string })[] }; quota: number | null;
+  allowance?: Allowance;
+};
+// Today's share of a hub plan; limit, remaining and resetsAt are null when unlimited.
+export type Allowance = {
+  plan: "trial-first-day" | "trial-daily" | "daily" | "monthly" | "unlimited";
+  limit: number | null; used: number; remaining: number | null; resetsAt: number | null; timeZone: string;
 };
 export type GatewayUsage = { month: string; users: (ModelUsage & { id: string; username: string; role: GatewayRole; mode: "plan" | "own"; quota: number | null })[] };
 export type GatewayInvite = {

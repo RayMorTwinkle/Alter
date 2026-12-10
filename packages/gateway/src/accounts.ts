@@ -27,7 +27,8 @@ const pairingLifetime = 10 * 60_000;
 
 export type User = {
   id: string; username: string; role: "admin" | "user"; disabled: boolean;
-  createdAt: number; lastLoginAt: number | null; port: number | null; tokenQuota: number | null; brain: "none" | "cloud" | "local";
+  createdAt: number; lastLoginAt: number | null; port: number | null; tokenQuota: number | null;
+  tokenQuotaOverride: boolean; brain: "none" | "cloud" | "local";
 };
 export type ModelSource = "node" | "instance" | "brain";
 export type TokenUsage = { inputTokens: number; outputTokens: number };
@@ -101,6 +102,10 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         inputTokens INTEGER NOT NULL DEFAULT 0, outputTokens INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (month, userId, model, source)
       );
+      CREATE TABLE IF NOT EXISTS trialUsage (
+        userId TEXT NOT NULL REFERENCES users(id), period TEXT NOT NULL, tokens INTEGER NOT NULL,
+        PRIMARY KEY (userId, period)
+      );
     `);
     // usedBy keeps the latest registrant; uses/maxUses let one code admit several roommates.
     if (!db.prepare("SELECT 1 FROM pragma_table_info('invites') WHERE name='maxUses'").get()) db.exec(`
@@ -118,8 +123,14 @@ export async function openAccounts(path: string, basePort: number, adminName: st
           SELECT 1,CASE WHEN (SELECT COUNT(*) FROM users)>1 OR EXISTS(SELECT 1 FROM invites)
             THEN 'multi' ELSE 'single' END;
       `);
-      if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='tokenQuota'").get()) {
+      const hadTokenQuota = db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='tokenQuota'").get();
+      if (!hadTokenQuota) {
         db.exec("ALTER TABLE users ADD COLUMN tokenQuota INTEGER CHECK(tokenQuota >= 0)");
+      }
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='tokenQuotaOverride'").get()) {
+        db.exec("ALTER TABLE users ADD COLUMN tokenQuotaOverride INTEGER NOT NULL DEFAULT 0 CHECK(tokenQuotaOverride IN (0,1))");
+        // Legacy values do not distinguish registration defaults from administrator edits.
+        if (hadTokenQuota) db.exec("UPDATE users SET tokenQuotaOverride=1");
       }
       if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='brain'").get()) db.exec(`
         ALTER TABLE users ADD COLUMN brain TEXT NOT NULL DEFAULT 'cloud' CHECK(brain IN ('none','cloud','local'));
@@ -168,9 +179,9 @@ export async function openAccounts(path: string, basePort: number, adminName: st
       if (code) console.log(`首次设置码：${displayCode(code)}（在网页上创建管理员时需要）`);
     }
   } catch (error) { db.close(); throw error; }
-  const fields = "id, username, role, disabled, createdAt, lastLoginAt, port, tokenQuota, brain";
+  const fields = "id, username, role, disabled, createdAt, lastLoginAt, port, tokenQuota, tokenQuotaOverride, brain";
   function user(row: Record<string, unknown>): User {
-    return { ...row, disabled: !!row.disabled } as User;
+    return { ...row, disabled: !!row.disabled, tokenQuotaOverride: !!row.tokenQuotaOverride } as User;
   }
   function find(id: string) {
     const row = db.prepare("SELECT " + fields + " FROM users WHERE id=?").get(id);
@@ -251,11 +262,20 @@ export async function openAccounts(path: string, basePort: number, adminName: st
     deleteOwnModel: (id: string) => db.prepare("DELETE FROM ownModels WHERE userId=?").run(id),
     usedTokens: (id: string, month: string) => Number(db.prepare(`SELECT COALESCE(SUM(inputTokens + outputTokens), 0) AS tokens
       FROM modelUsage WHERE month=? AND userId=?`).get(month, id)!.tokens),
-    addModelUsage(id: string, month: string, model: string, source: ModelSource, requests: number, tokens?: TokenUsage) {
-      db.prepare(`INSERT INTO modelUsage(userId,month,model,source,requests,inputTokens,outputTokens) VALUES(?,?,?,?,?,?,?)
+    trialTokens: (id: string, period: string) => Number(db.prepare("SELECT tokens FROM trialUsage WHERE userId=? AND period=?")
+      .get(id, period)?.tokens ?? 0),
+    addModelUsage(id: string, month: string, model: string, source: ModelSource, requests: number, tokens?: TokenUsage, trialPeriod?: string) {
+      const addMonthly = () => db.prepare(`INSERT INTO modelUsage(userId,month,model,source,requests,inputTokens,outputTokens) VALUES(?,?,?,?,?,?,?)
         ON CONFLICT(month,userId,model,source) DO UPDATE SET requests=requests+excluded.requests,
         inputTokens=inputTokens+excluded.inputTokens, outputTokens=outputTokens+excluded.outputTokens`)
         .run(id, month, model, source, requests, tokens?.inputTokens ?? 0, tokens?.outputTokens ?? 0);
+      if (trialPeriod === undefined || !tokens) { addMonthly(); return; }
+      transaction(() => {
+        addMonthly();
+        db.prepare(`INSERT INTO trialUsage(userId,period,tokens) VALUES(?,?,?)
+          ON CONFLICT(userId,period) DO UPDATE SET tokens=tokens+excluded.tokens`)
+          .run(id, trialPeriod, tokens.inputTokens + tokens.outputTokens);
+      });
     },
     modelUsage(id: string, month: string) {
       const byModel = db.prepare(`SELECT model, ${sums} FROM modelUsage WHERE month=? AND userId=? GROUP BY model ORDER BY model`)
@@ -265,12 +285,14 @@ export async function openAccounts(path: string, basePort: number, adminName: st
       return { month, ...totals, byModel };
     },
     adminUsage(month: string) {
-      const users = db.prepare(`SELECT u.id, u.username, u.role, u.tokenQuota AS quota,
+      const users = db.prepare(`SELECT u.id, u.username, u.role, u.tokenQuota AS quota, u.createdAt, u.tokenQuotaOverride,
         CASE WHEN o.userId IS NULL THEN 'plan' ELSE 'own' END AS mode,
         COALESCE(m.requests,0) AS requests, COALESCE(m.inputTokens,0) AS inputTokens, COALESCE(m.outputTokens,0) AS outputTokens
         FROM users u LEFT JOIN ownModels o ON o.userId=u.id
         LEFT JOIN (SELECT userId, ${sums} FROM modelUsage WHERE month=? GROUP BY userId) m ON m.userId=u.id
-        ORDER BY u.createdAt`).all(month);
+        ORDER BY u.createdAt`).all(month) as (Usage & Pick<User, "id" | "username" | "role" | "createdAt"> & {
+          quota: number | null; tokenQuotaOverride: number; mode: "plan" | "own";
+        })[];
       return { month, users };
     },
     async register({ username, password, invite }: Record<string, unknown>) {
@@ -359,7 +381,8 @@ export async function openAccounts(path: string, basePort: number, adminName: st
       if (!Object.keys(input).length || Object.keys(input).some(k => !["role", "disabled", "password", "tokenQuota"].includes(k)) ||
           ("role" in input && input.role !== "admin" && input.role !== "user") ||
           ("disabled" in input && typeof input.disabled !== "boolean") ||
-          (quota !== undefined && quota !== null && (typeof quota !== "number" || !Number.isSafeInteger(quota) || quota < 0))) {
+          (quota !== undefined && quota !== null && quota !== "default" &&
+            (typeof quota !== "number" || !Number.isSafeInteger(quota) || quota < 0))) {
         throw new HttpError(400, "Invalid user patch");
       }
       const passwordHash = "password" in input ? await hash(input.password) : null;
@@ -372,9 +395,11 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         }
         if (target.brain === "local" && input.role === "admin") throw new HttpError(409, "运行本地 Brain 的账号无法晋升为管理员");
         const promote = target.brain === "none" && input.role === "admin";
-        db.prepare("UPDATE users SET role=?,disabled=?,passwordHash=COALESCE(?,passwordHash),tokenQuota=?,port=?,brain=? WHERE id=?")
+        db.prepare("UPDATE users SET role=?,disabled=?,passwordHash=COALESCE(?,passwordHash),tokenQuota=?,tokenQuotaOverride=?,port=?,brain=? WHERE id=?")
           .run(String(input.role ?? target.role), Number(input.disabled ?? target.disabled), passwordHash,
-            quota === undefined ? target.tokenQuota : quota, promote ? nextPort() : target.port, promote ? "cloud" : target.brain, id);
+            quota === undefined ? target.tokenQuota : quota === "default" ? newUserQuota : quota,
+            quota === undefined ? Number(target.tokenQuotaOverride) : Number(quota !== "default"),
+            promote ? nextPort() : target.port, promote ? "cloud" : target.brain, id);
         if ("role" in input || "disabled" in input || "password" in input) {
           db.prepare("DELETE FROM sessions WHERE userId=?").run(id);
           db.prepare("UPDATE pairingCodes SET used=1 WHERE userId=? AND used=0").run(id);

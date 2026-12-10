@@ -1,9 +1,18 @@
 import { useEffect, useState } from "react";
 import { gatewayApi } from "../api.ts";
-import { compactNumber } from "../format.ts";
+import { clock, compactNumber } from "../format.ts";
 import { useT } from "../i18n.tsx";
-import type { GatewayModel } from "../types.ts";
+import type { Allowance, GatewayModel } from "../types.ts";
 import { SettingRow } from "./Ui.tsx";
+
+// When a reset lands on the next local midnight, say so plainly instead of a clock time.
+function resetText(t: ReturnType<typeof useT>["gw"]["model"], allowance: Allowance) {
+  const at = allowance.resetsAt!;
+  if (allowance.plan === "trial-first-day") return t.firstDayEnds(clock(at));
+  const reset = new Date(at), midnight = new Date();
+  midnight.setHours(24, 0, 0, 0);
+  return Math.abs(reset.getTime() - midnight.getTime()) < 60_000 ? t.resetsTomorrow : t.resetsAt(clock(at));
+}
 
 // The account's model source (Alter's plan or the user's own key) and this month's usage against the quota.
 export function ModelAccount() {
@@ -24,8 +33,10 @@ export function ModelAccount() {
   if (!model) return error ? <p className="form-error">{error}</p> : null;
 
   const { usage, quota } = model;
-  const used = usage.inputTokens + usage.outputTokens;
-  const share = quota ? Math.min(used / quota, 1) : null;
+  // Daily and trial plans are shown as today's allowance; a monthly quota keeps the month view.
+  const day = model.mode === "plan" && model.allowance?.limit != null && model.allowance.plan !== "monthly" ? model.allowance : null;
+  const used = day ? day.used : usage.inputTokens + usage.outputTokens;
+  const share = day ? Math.min(day.used / day.limit!, 1) : quota ? Math.min(used / quota, 1) : null;
   const ready = form && /^https?:\/\/\S+$/.test(form.baseUrl.trim()) && form.apiKey.trim() && form.model.trim();
 
   const meterClass = share === null ? "" : share >= 1 ? " over" : share >= 0.9 ? " near" : "";
@@ -33,13 +44,14 @@ export function ModelAccount() {
     <div className="model-account">
       <ul className="list">
         <SettingRow title={model.mode === "own" ? t.own : t.plan}
-          hint={<>{model.mode === "own" ? t.ownHint : t.planHint}{model.own && <><br /><span className="mono">{model.own.baseUrl} · {model.own.model} · {t.keyHint(model.own.keyHint)}</span></>}</>}>
+          hint={<>{model.mode === "own" ? t.ownHint : day ? t.planDailyHint : t.planHint}{model.own && <><br /><span className="mono">{model.own.baseUrl} · {model.own.model} · {t.keyHint(model.own.keyHint)}</span></>}</>}>
           {!form && (model.mode === "own"
             ? <button className="btn quiet" disabled={busy} onClick={() => { if (confirm(t.removeConfirm)) void run(() => gatewayApi.removeModel()); }}>{t.remove}</button>
             : <button className="btn" onClick={() => setForm({ baseUrl: "", apiKey: "", model: "" })}>{t.useOwn}</button>)}
         </SettingRow>
-        <SettingRow title={t.used(compactNumber(used))}
-          hint={`${t.month(usage.month)} · ${model.mode === "own" || quota === null ? t.unlimited : t.of(compactNumber(quota))} · ${t.requests(usage.requests)}`}>
+        <SettingRow title={day ? (day.plan === "trial-first-day" ? t.firstDayLeft : t.left)(compactNumber(day.remaining ?? 0)) : t.used(compactNumber(used))}
+          hint={day ? `${t.plans[day.plan] ?? ""} · ${resetText(t, day)}`
+            : `${t.month(usage.month)} · ${model.mode === "own" || quota === null ? t.unlimited : t.of(compactNumber(quota))} · ${t.requests(usage.requests)}`}>
           {share !== null && model.mode === "plan" && (
             <span className={`usage-meter${meterClass}`}>
               <span className="meter-text">{Math.round(share * 100)}%</span>
@@ -47,14 +59,15 @@ export function ModelAccount() {
             </span>
           )}
         </SettingRow>
-        {usage.byModel.length > 1 && usage.byModel.map(row => (
+        {/* The per-model split is monthly; next to today's allowance it would read as today's. */}
+        {!day && usage.byModel.length > 1 && usage.byModel.map(row => (
           <li key={row.model} className="list-row">
             <span className="list-main"><span className="list-title"><b className="mono">{row.model}</b></span>
               <span className="list-meta">{t.input} {compactNumber(row.inputTokens)} · {t.output} {compactNumber(row.outputTokens)}</span></span>
           </li>
         ))}
       </ul>
-      {share !== null && model.mode === "plan" && share >= 0.9 && <p className={share >= 1 ? "form-error" : "group-hint"}>{share >= 1 ? t.over : t.near}</p>}
+      {share !== null && model.mode === "plan" && share >= 0.9 && <p className={share >= 1 ? "form-error" : "group-hint"}>{share >= 1 ? (day ? t.dayOver : t.over) : (day ? t.dayNear : t.near)}</p>}
       {form && (
         <form className="form card" onSubmit={event => { event.preventDefault(); if (ready && !busy) void run(() => gatewayApi.saveModel({ baseUrl: form.baseUrl.trim(), apiKey: form.apiKey.trim(), model: form.model.trim() })); }}>
           <label className="field"><span>{t.baseUrl}</span><input type="text" value={form.baseUrl} placeholder={t.baseUrlPlaceholder} autoComplete="off" onChange={e => setForm({ ...form, baseUrl: e.target.value })} /></label>
