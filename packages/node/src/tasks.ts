@@ -9,7 +9,7 @@ import { inside, loadConfig, taskDirectory } from "./config.ts";
 import { listSessions } from "./sessions.ts";
 import { cliScript, reportSchema } from "./finish.ts";
 import { Outbox, type Entry } from "./outbox.ts";
-import { overrideValue, type Detected } from "./executor-plugin.ts";
+import { executorEnv, overrideValue, type Detected } from "./executor-plugin.ts";
 import { executors } from "./executors.ts";
 import type { Outcome, RunningTask, Sink } from "./adapters/types.ts";
 
@@ -205,7 +205,7 @@ export class Tasks {
       const model = task.resume ? undefined : overrideValue(config.models, task.harness);
       const brief = this.ghVersion && !task.userMessage ? task.brief + "\n\n环境里有 gh（GitHub CLI），需要时直接用；不熟悉的子命令先 `gh <命令> --help`。" : task.brief;
       const input = { ...task, brief, cwd, executable, model, finish: { command: process.execPath, args: [cliScript, "finish-mcp", reportFile] } };
-      handle = plugin.start(input, sink, { dir: this.dir, config });
+      handle = plugin.start(input, sink, { dir: this.dir, config, env: executorEnv(plugin) });
     } catch (err) { void stop({ status: "failed", reason: String(err) }); } })();
   }
 

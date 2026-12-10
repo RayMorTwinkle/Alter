@@ -9,7 +9,7 @@ import { workspace } from "./helpers.ts";
 function fixture(onTestFinished: (fn: () => void) => void) {
   const f = workspace();
   onTestFinished(() => rmSync(f.base, { force: true, recursive: true }));
-  const env = { HOME: f.base, USERPROFILE: f.base, PATH: "" };
+  const env = { HOME: f.base, USERPROFILE: f.base, PATH: path.dirname(process.execPath) };
   const executable = f.harnesses[0]!.executable!;
   const paths = { "claude-code": executable, codex: executable, opencode: executable, dsh: executable, pi: executable };
   const write = (file: string, content: string) => {
@@ -44,7 +44,7 @@ test("distinguishes missing executables and missing setup without reading creden
   expect(detected.slice(0, 4).every(h => h.state === "ready" && h.available)).toBe(true);
   expect(detected[3]!.reason).toBeUndefined();
   expect(exec.mock.calls.every(([, args]) => ["--version", "models"].includes(args[0]!))).toBe(true);
-  const missing = await executors.detect(env, undefined, {}, { desktop: async () => [], exec });
+  const missing = await executors.detect({ ...env, PATH: "" }, undefined, {}, { desktop: async () => [], exec });
   expect(missing.every(h => h.state === "missing" && !h.available && h.reason)).toBe(true);
 });
 

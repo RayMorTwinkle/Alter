@@ -2,7 +2,7 @@ import { harnessIdPattern, type Harness, type NativeSession, type TranscriptItem
 import type { Input, RunningTask, Sink } from "./adapters/types.ts";
 import type { loadBrain } from "./brain.ts";
 import type { Config } from "./config.ts";
-import { probeExec, type ProbeExec } from "./spawn.ts";
+import { probeExec, resolveCommand, systemNodeEnv, type ProbeExec } from "./spawn.ts";
 
 export const apiVersion = 1;
 
@@ -16,9 +16,10 @@ export type DetectOptions = {
 export type DetectContext = Omit<DetectOptions, "platform" | "exec"> & {
   id: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; platform: NodeJS.Platform; exec: ProbeExec;
   configuredPath?: string; model?: string;
+  lookupEnv?: NodeJS.ProcessEnv; systemNodeMissing?: boolean;
 };
 export type SessionContext = {
-  dir: string; executable: string; signal: AbortSignal;
+  dir: string; executable: string; env: NodeJS.ProcessEnv; signal: AbortSignal;
   onClose(close: () => Promise<void>): void;
 };
 export type ListContext = SessionContext & {
@@ -47,6 +48,10 @@ export function overrideValue(map: Config["models"], id: string) {
  * cancellable and omit credentials from diagnostics. start returns the running task handle
  * and reports output, approvals, native session IDs and turn completion through the sink.
  * Declare model/path settings to use the node's persisted overrides and path-edit safeguards.
+ * Set requiresSystemNode for executors that launch via system Node.js. Pass context.env to
+ * child processes in detect, start and sessions. The node removes the Electron launcher from
+ * PATH and clears ELECTRON_RUN_AS_NODE. cliProbe reports missing Node.js for CLI installs,
+ * with an exception for desktop candidates that provide their own runtime.
  * To expose native history, implement both sessions.list and sessions.read. Register query
  * cleanup with onClose, use add and results to normalize and limit list rows, and return a
  * verified transcript location plus normalized items. The node handles wire frames and errors.
@@ -57,15 +62,20 @@ export type ExecutorPlugin = {
   name: string;
   version: string;
   command?: string;
+  requiresSystemNode?: boolean;
   settings: readonly ExecutorSetting[];
   detect(context: DetectContext): Promise<Detection>;
-  start(task: Input, sink: Sink, context: { dir: string; config: Config }): RunningTask;
+  start(task: Input, sink: Sink, context: { dir: string; config: Config; env: NodeJS.ProcessEnv }): RunningTask;
   sessions?: {
     list(context: ListContext): Promise<NativeSession[]>;
     read(context: ReadContext): Promise<{ cwd: string; inRoots: boolean; items: TranscriptItem[] }>;
   };
   preserveFailureText?: boolean;
 };
+
+export function executorEnv(plugin: ExecutorPlugin, env = process.env, platform = process.platform) {
+  return plugin.requiresSystemNode ? systemNodeEnv(env, platform) : env;
+}
 
 const validId = new RegExp(harnessIdPattern);
 
@@ -90,8 +100,11 @@ export class ExecutorRegistry {
     return Promise.all(Array.from(this.plugins.values(), async plugin => {
       const { id } = plugin;
       try {
+        const platform = options.platform ?? process.platform;
+        const childEnv = executorEnv(plugin, env, platform);
         const result = await plugin.detect({
-          ...options, id, env, signal, platform: options.platform ?? process.platform, exec: options.exec ?? probeExec,
+          ...options, id, env: childEnv, signal, platform, exec: options.exec ?? probeExec,
+          ...(plugin.requiresSystemNode && { lookupEnv: env, systemNodeMissing: !resolveCommand("node", childEnv, platform) }),
           configuredPath: overrideValue(paths, id), model: overrideValue(options.config?.models, id),
         });
         return { id, ...result, ...(plugin.sessions && result.executable && (result.available || result.version) && { sessions: true }) };

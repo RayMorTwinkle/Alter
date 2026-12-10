@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, expect, test, vi } from "vitest";
 import { configDir, directory, inside, loadConfig, lock, pair, taskDirectory } from "../src/config.ts";
 import { commandCandidates, killTree, spawnTree } from "../src/spawn.ts";
-import { desktopCandidates } from "../src/executor-plugins/dsh.ts";
+import { desktopCandidates, dsh } from "../src/executor-plugins/dsh.ts";
+import { ExecutorRegistry } from "../src/executor-plugin.ts";
 import { executors } from "../src/executors.ts";
 import { Tasks } from "../src/tasks.ts";
 import { workspace } from "./helpers.ts";
@@ -87,7 +88,7 @@ test("realpath rejects symlinks and junctions that escape the root", () => {
 test("probes only the supplied executables, including .cmd shims on Windows", async () => {
   const f = fixture();
   if (process.platform === "win32") writeFileSync(path.join(f.bin, "claude.ps1"), "exit 1");
-  const detected = await executors.detect({ HOME: f.base, PATH: f.bin, PATHEXT: ".PS1;.CMD;.EXE",
+  const detected = await executors.detect({ HOME: f.base, PATH: [f.bin, path.dirname(process.execPath)].join(path.delimiter), PATHEXT: ".PS1;.CMD;.EXE",
     ANTHROPIC_API_KEY: "fake", OPENAI_API_KEY: "fake" });
   expect(detected).toMatchObject([{ id: "claude-code", available: true, version: "1.2.3" },
     { id: "codex", available: true, version: "1.2.3" }, { id: "opencode", available: true, sessions: true, version: "1.2.3" },
@@ -107,6 +108,25 @@ test("falls back to a desktop app's bundled CLI and honours a configured path", 
     { codex: dsh, opencode: path.join(f.root, "nope") }, { desktop: async () => [] });
   expect(configured.find(h => h.id === "codex")).toMatchObject({ available: true, executable: dsh });
   expect(configured.find(h => h.id === "opencode")?.detail).toContain("不存在");
+});
+
+test.skipIf(process.platform === "win32")("dsh reports missing Node.js and can fall back to its bundled desktop runtime", async () => {
+  const f = fixture();
+  const npm = path.join(f.bin, "dsh"), bundled = path.join(f.root, "bundled-dsh");
+  writeFileSync(path.join(f.bin, "node"), `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec '/usr/bin/false' "$@"\n`, { mode: 0o700 });
+  writeFileSync(bundled, `#!/bin/sh\n[ -z "\${ELECTRON_RUN_AS_NODE+x}" ] || exit 91\necho 'dsh 1.2.3'\n`, { mode: 0o700 });
+  const env = { HOME: f.base, PATH: f.bin, ELECTRON_RUN_AS_NODE: "1" };
+  const registry = new ExecutorRegistry([dsh]);
+  expect(await registry.detect(env, undefined, {}, { desktop: async () => [] })).toMatchObject([
+    { state: "needs_setup", reason: "需要安装 Node.js", available: false, executable: npm },
+  ]);
+  const desktop = async () => [bundled];
+  expect(await registry.detect(env, undefined, {}, { desktop })).toMatchObject([
+    { state: "ready", executable: bundled, version: "1.2.3" },
+  ]);
+  expect(await registry.detect(env, undefined, { dsh: bundled }, { desktop })).toMatchObject([
+    { state: "ready", executable: bundled, version: "1.2.3" },
+  ]);
 });
 
 test("desktop candidates point at the bundled DeepSeek Harness CLI", async () => {

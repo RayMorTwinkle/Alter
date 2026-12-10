@@ -83,8 +83,8 @@ function dshItem(log: Transcript, row: Record<string, unknown>) {
 }
 
 function read(context: ReadContext) {
-  const { roots, sessionId, metadataOnly } = context;
-  const config = process.env.DSH_HOME || path.join(homedir(), ".dsh");
+  const { env, roots, sessionId, metadataOnly } = context;
+  const config = env.DSH_HOME || path.join(homedir(), ".dsh");
   const folder = escapeSegment(sessionId);
   return findTranscript(context, [path.join(config, "sessions")], 2,
     (name, parent) => parent === folder && /^session(?:\.v[0-4])?\.jsonl(?:\.zstd)?$/.test(name), async rows => {
@@ -101,6 +101,7 @@ function read(context: ReadContext) {
 
 export const dsh: ExecutorPlugin = {
   apiVersion, id: "dsh", name: "DeepSeek Harness", version: "1.0.0", command: "dsh", settings: [modelSetting, pathSetting],
+  requiresSystemNode: true,
   detect: cliProbe("dsh", async ({ env, home }) => {
     const config = env.DSH_HOME || path.join(home, ".dsh");
     if (env.DEEPSEEK_API_KEY?.trim() || await isFile(path.join(config, ".credentials.yaml"))) return ready;
