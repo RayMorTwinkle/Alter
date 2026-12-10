@@ -85,6 +85,13 @@ const deferredMessage = (tool: string, capability: string) =>
   `${tool}（${capability}）暂未获批，已向用户显示审批卡片。可等待或先做其他事，获批后再重试。`;
 const expiredConfig = JSON.stringify(configFailure("expired", "配置修改审批已过期，文件未改动", "如仍需要修改，重新提交提案并等待用户决定"));
 
+function isPlainCodexCommand(args: unknown) {
+  if (!args || typeof args !== "object") return false;
+  const { command, kind, networkApprovalContext, additionalPermissions } = args as Record<string, unknown>;
+  return typeof command === "string" && !!command.trim() && (kind == null || kind === "command") &&
+    networkApprovalContext == null && additionalPermissions == null;
+}
+
 const onceWindow = 10 * 60_000;
 const shellUsageSuffix = "-usage";
 const ShellWindow = conversationDoc<{ expiresAt?: number; reminded?: true }>("shell-window", () => ({}));
@@ -429,7 +436,11 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
         return block(call.name === "brain_bash" ? JSON.stringify(configWriteFailure(error))
           : error instanceof Error ? error.message : "Could not preview this change");
       }
-      const route = approval ? "ask" : approvalRoute(effect, { internal, permission: task?.permission, canReview: setting === "on" });
+      let route = approval ? "ask" : approvalRoute(effect, { internal, permission: task?.permission, canReview: setting === "on" });
+      // The node labels all Codex shell commands irreversible. Review the command itself,
+      // while preserving its effect for grants and keeping explicit permission requests with the user.
+      if (route === "ask" && setting === "on" && remote?.capability === "node:codex" && call.name === "exec_command" &&
+          isPlainCodexCommand(call.arguments)) route = "review";
       if (req && at >= req.expiresAt) { await expire(tx, main, req, at); return block(configApproval ? expiredConfig : expiredMessage); }
       const scope = await tx.doc(ScopeDoc, api.conversationId);
       const always = await tx.doc(AllowedCapabilities, main.id);
@@ -463,19 +474,20 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       }
       if (!req) {
         const argumentsJson = canonicalArguments(call.arguments);
-        if (Object.values(pending).some(r => r.taskId === taskId && r.deferred && r.tool === call.name &&
+        if (!remote && Object.values(pending).some(r => r.taskId === taskId && r.deferred && r.tool === call.name &&
           !!r.choices === shellUsage && r.argumentsJson === argumentsJson && r.expiresAt > at)) {
           return block(deferredMessage(commandName || call.name, capability), "awaiting_approval");
         }
         const reviewedScope = descriptor?.reviewScope?.(call.arguments);
-        const items = shellUsage ? [] : descriptor?.reviewScope ? (reviewedScope ? [reviewedScope] : []) :
+        let items = shellUsage ? [] : descriptor?.reviewScope ? (reviewedScope ? [reviewedScope] : []) :
           isMain ? (await recentUserText(tx, main.id, at) ?? []).map(purpose => ({ tool: "", target: "", purpose })) : scope.items;
+        if (remote && task && !items.length) items = [{ tool: call.name, target: task.cwd ?? "", purpose: task.brief }];
         const checking = route === "review" && items.length > 0;
         const reason = shellUsage ? shellUseTitle : remote?.summary || task?.brief || "Main session tool call";
         pending[id] = { id, toolTask: api.taskId, taskId, audience: "user", capability, tool: call.name, callEffect: effect,
           argumentsJson, ...(key && { leaseId: leaseId ?? key }), reason: (borrower ? "插件 " + borrower + " 借用：" : "") + reason, expiresAt: at + timeout,
           statement: items.map((item, index) => ({ ...item, isNew: scope.shown !== undefined && index >= scope.shown })),
-          defaultAt: at + (approval ? timeout : Math.min(defaultMs, timeout)), ...(checking && { checking: true }),
+          ...(!remote && { defaultAt: at + (approval ? timeout : Math.min(defaultMs, timeout)) }), ...(checking && { checking: true }),
           ...(commandName && { title: commandName }),
           ...(shellUsage ? { choices: [...shellChoices], title: shellUseTitle, commandLine: shellPreview(call.arguments) } :
             approval && { onceOnly: true, ...(approval.preview ? { preview: approval.preview } :
@@ -488,7 +500,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
             tool: call.name, argumentsJson }, { ownership: { kind: "conversation" }, background: true });
         }
       }
-      if (!approval && setting === "on" && req.checking && effect === "write") {
+      if (route === "review" && req.checking) {
         if (byId[id]?.itemCount !== undefined && !result?.judgment) {
           req.wakeKey = id + "-review";
           return { sleep: { until: req.expiresAt, signals: [Reviewed.key(id), Decision.key(req.wakeKey)] } };
@@ -504,11 +516,16 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       }
       if (req.checking) {
         delete req.checking;
-        req.defaultAt = Math.min(at + defaultMs, req.expiresAt);
+        if (!remote) req.defaultAt = Math.min(at + defaultMs, req.expiresAt);
       }
       if (audit.last[id] !== "park") {
         if (!shellUsage) scope.shown = req.statement?.length ?? 0;
         record("park");
+      }
+      if (remote) {
+        delete req.defaultAt;
+        delete req.wakeKey;
+        return { sleep: { until: req.expiresAt, signals: [Decision.key(id)] } };
       }
       const defaultReached = req.defaultAt !== undefined && at >= req.defaultAt;
       if (defaultReached) {
