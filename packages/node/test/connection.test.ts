@@ -75,14 +75,18 @@ test("hello, ping, roots and unavailable harness", async () => {
   expect(existsSync(path.join(f.root, "trace.jsonl"))).toBe(false);
 });
 
-test.skipIf(process.platform === "win32")("dsh uses system Node for version, ACP history and tasks under the Electron helper", async () => {
+test.skipIf(process.platform === "win32")("dsh uses a compatible fnm Node for version, ACP history and tasks under the Electron helper", async () => {
   const { base, bin } = workspace();
   const shim = path.join(base, "tools bin"), alias = path.join(base, "alias"), nodeBin = path.join(base, "system bin");
+  const fnmBin = path.join(base, ".local", "share", "fnm", "node-versions", "v24.9.0", "installation", "bin");
   cleanup.push(async () => { vi.unstubAllEnvs(); rmSync(base, { recursive: true, force: true }); });
   mkdirSync(shim); mkdirSync(alias); mkdirSync(nodeBin);
+  mkdirSync(fnmBin, { recursive: true });
   writeFileSync(path.join(shim, "node"), `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec '/usr/bin/false' "$@"\n`, { mode: 0o700 });
   symlinkSync(path.join(shim, "node"), path.join(alias, "node"));
-  symlinkSync(process.execPath, path.join(nodeBin, "node"));
+  writeFileSync(path.join(nodeBin, "node"), '#!/bin/sh\n[ "$1" = "--version" ] && echo v22.16.0\n', { mode: 0o700 });
+  writeFileSync(path.join(fnmBin, "node"), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo v24.9.0; exit 0; fi\nexec ${JSON.stringify(process.execPath)} "$@"\n`, { mode: 0o700 });
+  writeFileSync(path.join(base, "package.json"), JSON.stringify({ engines: { node: ">=24.9.0" } }));
   writeFileSync(path.join(bin, "dsh"), `#!/bin/sh\n[ -z "\${ELECTRON_RUN_AS_NODE+x}" ] || exit 91\nexec /usr/bin/env node ${JSON.stringify(script)} dsh "$@"\n`);
   vi.stubEnv("PATH", [shim, alias, bin, nodeBin, "/usr/bin", "/bin"].join(path.delimiter));
   vi.stubEnv("ELECTRON_RUN_AS_NODE", "1");
@@ -90,6 +94,7 @@ test.skipIf(process.platform === "win32")("dsh uses system Node for version, ACP
   vi.stubEnv("ALTER_TEST_FINISH_ELECTRON", "1");
   const f = await setup(undefined, 30, undefined, undefined, noEgo, undefined, new ExecutorRegistry([dsh]));
   expect(f.hello.harnesses).toMatchObject([{ id: "dsh", state: "ready", version: "1.2.3", sessions: true }]);
+  expect(f.hello.harnesses[0]).not.toHaveProperty("nodeBin");
 
   const cwd = directory(f.root);
   writeFileSync(path.join(cwd, "pages.json"), JSON.stringify([[{ cwd, sessionId: "saved" }]]));

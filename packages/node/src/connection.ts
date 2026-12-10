@@ -151,7 +151,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
           ...(browserState && { browser: reportableBrowserState(), browserProfile: true, ...(secureManagement && { browserTokenWrite: true }) }),
           ...(options.ghVersion && { ghVersion: options.ghVersion }),
           nodeVersion: process.version, roots: config.roots, tasks: tasks.box.tasks(),
-          harnesses: harnesses.map(({ executable: _, ...h }) => ({ ...h, model: overrideValue(config.models, h.id) })) });
+          harnesses: harnesses.map(({ executable: _, nodeBin: _nodeBin, ...h }) => ({ ...h, model: overrideValue(config.models, h.id) })) });
       }).catch(() => ws.terminate());
     });
     ws.on("message", raw => {

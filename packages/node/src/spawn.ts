@@ -38,14 +38,15 @@ function isElectronNodeShim(file: string) {
   } catch { return false; }
 }
 
-export function systemNodeEnv(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): NodeJS.ProcessEnv {
+export function systemNodeEnv(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, nodeBin?: string): NodeJS.ProcessEnv {
   const { ELECTRON_RUN_AS_NODE: _, ...child } = env;
   const api = platform === "win32" ? path.win32 : path.posix;
-  const pathKey = env.PATH === undefined && env.Path !== undefined ? "Path" : "PATH";
-  child[pathKey] = (env[pathKey] ?? "").split(api.delimiter).filter(entry => {
+  const pathKey = platform === "win32" && env.PATH === undefined && env.Path !== undefined ? "Path" : "PATH";
+  const entries = (env[pathKey] ?? env.Path ?? "").split(api.delimiter).filter(entry => {
     if (platform === "win32") return api.isAbsolute(entry.replace(/^"(.*)"$/, "$1"));
     return api.isAbsolute(entry) && !isElectronNodeShim(api.join(entry, "node"));
-  }).join(api.delimiter);
+  });
+  child[pathKey] = nodeBin ? [nodeBin, ...entries.filter(entry => entry !== nodeBin)].join(api.delimiter) : entries.join(api.delimiter);
   return child;
 }
 

@@ -13,7 +13,7 @@ export function sessionQuery<T>(dir: string, registry: ExecutorRegistry, harness
     const plugin = registry.get(id);
     if (!agent?.executable || !plugin?.sessions) throw new Error(unsupported);
     return query(plugin.sessions, {
-      dir, executable: agent.executable, env: executorEnv(plugin), signal,
+      dir, executable: agent.executable, env: executorEnv(plugin, agent.nodeBin), signal,
       onClose(close) { signal.throwIfAborted(); cleanup.push(close); },
     });
   }

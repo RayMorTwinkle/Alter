@@ -2,11 +2,11 @@ import { harnessIdPattern, type Harness, type NativeSession, type TranscriptItem
 import type { Input, RunningTask, Sink } from "./adapters/types.ts";
 import type { loadBrain } from "./brain.ts";
 import type { Config } from "./config.ts";
-import { probeExec, resolveCommand, systemNodeEnv, type ProbeExec } from "./spawn.ts";
+import { probeExec, systemNodeEnv, type ProbeExec } from "./spawn.ts";
 
 export const apiVersion = 1;
 
-export type Detected = Harness & { executable?: string };
+export type Detected = Harness & { executable?: string; nodeBin?: string };
 type Detection = Omit<Detected, "id" | "sessions" | "model">;
 export type DetectOptions = {
   platform?: NodeJS.Platform; exec?: ProbeExec;
@@ -16,7 +16,7 @@ export type DetectOptions = {
 export type DetectContext = Omit<DetectOptions, "platform" | "exec"> & {
   id: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; platform: NodeJS.Platform; exec: ProbeExec;
   configuredPath?: string; model?: string;
-  lookupEnv?: NodeJS.ProcessEnv; systemNodeMissing?: boolean;
+  lookupEnv?: NodeJS.ProcessEnv; systemNodeName?: string;
 };
 export type SessionContext = {
   dir: string; executable: string; env: NodeJS.ProcessEnv; signal: AbortSignal;
@@ -50,8 +50,10 @@ export function overrideValue(map: Config["models"], id: string) {
  * Declare model/path settings to use the node's persisted overrides and path-edit safeguards.
  * Set requiresSystemNode for executors that launch via system Node.js. Pass context.env to
  * child processes in detect, start and sessions. The node removes the Electron launcher from
- * PATH and clears ELECTRON_RUN_AS_NODE. cliProbe reports missing Node.js for CLI installs,
- * with an exception for desktop candidates that provide their own runtime.
+ * PATH and clears ELECTRON_RUN_AS_NODE. On macOS and Linux, cliProbe checks simple >=x.y.z
+ * package engines and can prepend a compatible fnm, nvm or Volta Node.js for this executor.
+ * cliProbe reports missing or incompatible Node.js for CLI installs and can fall back to
+ * desktop candidates that provide their own runtime.
  * To expose native history, implement both sessions.list and sessions.read. Register query
  * cleanup with onClose, use add and results to normalize and limit list rows, and return a
  * verified transcript location plus normalized items. The node handles wire frames and errors.
@@ -73,8 +75,8 @@ export type ExecutorPlugin = {
   preserveFailureText?: boolean;
 };
 
-export function executorEnv(plugin: ExecutorPlugin, env = process.env, platform = process.platform) {
-  return plugin.requiresSystemNode ? systemNodeEnv(env, platform) : env;
+export function executorEnv(plugin: ExecutorPlugin, nodeBin?: string, env = process.env, platform = process.platform) {
+  return plugin.requiresSystemNode ? systemNodeEnv(env, platform, nodeBin) : env;
 }
 
 const validId = new RegExp(harnessIdPattern);
@@ -101,10 +103,10 @@ export class ExecutorRegistry {
       const { id } = plugin;
       try {
         const platform = options.platform ?? process.platform;
-        const childEnv = executorEnv(plugin, env, platform);
+        const childEnv = executorEnv(plugin, undefined, env, platform);
         const result = await plugin.detect({
           ...options, id, env: childEnv, signal, platform, exec: options.exec ?? probeExec,
-          ...(plugin.requiresSystemNode && { lookupEnv: env, systemNodeMissing: !resolveCommand("node", childEnv, platform) }),
+          ...(plugin.requiresSystemNode && { lookupEnv: env, systemNodeName: plugin.name }),
           configuredPath: overrideValue(paths, id), model: overrideValue(options.config?.models, id),
         });
         return { id, ...result, ...(plugin.sessions && result.executable && (result.available || result.version) && { sessions: true }) };
