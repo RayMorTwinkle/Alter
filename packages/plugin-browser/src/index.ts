@@ -1,7 +1,8 @@
 import { browserIdPattern, browserTimeoutMs, browserToolName, isPlaywrightBackend, parseBrowserManagement, playwrightToolEffect, type BrowserToolReport } from "@alter/node-protocol";
 import { Readable } from "node:stream";
-import { context, conversationDoc, defineTool, reply, schema, toolArgumentError, ToolLocations, type AlterApp, type AlterPlugin, type AttachmentStore, type ToolRegistration } from "@alter/core";
+import { context, conversationDoc, defineTool, isCapabilityCommandCall, reply, schema, toolArgumentError, ToolLocations, wantsFullCapabilityOutput, type AlterApp, type AlterPlugin, type AttachmentStore, type ToolRegistration } from "@alter/core";
 import { actions, checkedView, clip, createSpace, describePage, finishSpace, probeEgo, readGuide, runEgo, screenshotView, view, type EgoRunner, type View } from "./ego.ts";
+import { actionLabel, actionSummary, linkedSnapshot, playwrightReadOutput, playwrightReceipt, type BrowserPage } from "./receipts.ts";
 
 export type { EgoRunner } from "./ego.ts";
 
@@ -15,7 +16,7 @@ type SpaceState = { id: number | null; selected?: string };
 type BrowserSpaces = SpaceState & { nodes?: Record<string, SpaceState> };
 const Space = conversationDoc<BrowserSpaces>("browser-space", () => ({ id: null }));
 const server = "server";
-export type BrowserRouting = { mode: "auto" | "local" | "node"; nodes: Pick<AlterApp["nodes"], "selectBrowser" | "callBrowser" | "all" | "browserState" | "subscribeBrowser" | "selectBrowserSetup" | "manageBrowser"> };
+export type BrowserRouting = { mode: "auto" | "local" | "node"; nodes: Pick<AlterApp["nodes"], "selectBrowser" | "callBrowser" | "all" | "browserState" | "subscribeBrowser" | "selectBrowserSetup" | "manageBrowser" | "readBrowserOutput"> };
 type Execute = ToolRegistration["execute"];
 type Api = Parameters<Execute>[1];
 type Ctx = Parameters<Execute>[2];
@@ -24,6 +25,18 @@ const spaceName = (conversationId: Api["conversationId"], location: string) =>
   `Alter ${conversationId}${location === server ? "" : " / " + location}`;
 const atLocation = (space: BrowserSpaces | undefined, location: string) =>
   location === server ? space : space?.nodes?.[location];
+
+function commandExample(name: string): Record<string, string | Record<string, string>[]> | undefined {
+  switch (name) {
+    case "navigate": case "open": return { url: "https://example.com" };
+    case "snapshot": case "click": return { target: "@21", ref: "@21", element: "Sign in" };
+    case "type": return { target: "@21", ref: "@21", element: "Search box", text: "hello" };
+    case "fill-form": return { fields: [{ name: "Email", type: "textbox", target: "@21", ref: "@21", value: "user@example.com" }] };
+    case "take-screenshot": return { filename: "page.png" };
+    case "find": return { query: "Sign in", text: "Sign in", pattern: "Sign in" };
+    case "tabs": return { action: "list" };
+  }
+}
 
 type BrowserPlugin = AlterPlugin & {
   forInventory(ego: boolean, reports: BrowserToolReport[]): AlterPlugin;
@@ -44,12 +57,23 @@ function tabReceipt(text: string) {
   return /^### Result\r?\nNo open tabs\./m.test(text) ? "当前没有打开的标签页。\n\n" : "";
 }
 
+function hasSnapshotFile(name: string, args: Record<string, unknown>, text: string, files: string[]) {
+  const linked = new Set([...text.matchAll(/^- \[[^\]\r\n]*snapshot[^\]\r\n]*\]\(([^\r\n]+)\)\r?$/gim)].map(match => match[1]));
+  const filename = typeof args.filename === "string" ? args.filename.replaceAll("\\", "/").replace(/^\.\//, "") : undefined;
+  return files.some(file => {
+    const path = file.replaceAll("\\", "/");
+    return (/\.(md|txt|ya?ml)$/i.test(file) && (linked.has(file) || name === "browser_snapshot")) ||
+      (name === "browser_snapshot" && filename !== undefined && (path === filename || path.endsWith("/" + filename)));
+  });
+}
+
 export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, routing }: {
   runner?: EgoRunner; snapshotLimit?: number; routing?: BrowserRouting;
 } = {}): BrowserPlugin {
   if (!Number.isSafeInteger(snapshotLimit) || snapshotLimit < 0) throw new Error("Invalid snapshotLimit");
   const opened = new Map<string, { id: number; location: string; conversationId: Api["conversationId"] }>();
   const pending = new Map<string, Promise<unknown>>();
+  const pages = new Map<string, { revision: string; page: BrowserPage }>();
   let stopping = false;
   let attachments: AttachmentStore | undefined;
   let probe: { result: Promise<boolean>; until: number } | undefined;
@@ -98,6 +122,20 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
     return { state, mcp, ego };
   }
 
+  function rememberPage(location: string, revision: string, page: BrowserPage): BrowserPage {
+    if (page.noTabs) {
+      pages.delete(location);
+      return page;
+    }
+    // Playwright may omit the Page section when the current tab header is unchanged.
+    const previous = pages.get(location);
+    const prior = previous?.revision === revision ? previous.page : undefined;
+    const url = page.url ?? prior?.url;
+    const title = page.title ?? (url === prior?.url ? prior?.title : undefined);
+    if (url || title) pages.set(location, { revision, page: { url, title } });
+    return { ...page, url, title };
+  }
+
   function runnerAt(location: string): EgoRunner {
     if (location === server) {
       if (routing?.mode === "node") throw new Error("浏览器已配置为仅使用节点");
@@ -108,15 +146,20 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
       routing.nodes.callBrowser(location, { command, script }, timeoutMs, signal);
   }
 
-  function external(text: string, url = "", isError = false, { files = "", playwright = false, hint = "" } = {}) {
-    const attr = escape(clip(url, snapshotLimit)).replaceAll('"', "&quot;");
-    const body = escape(clip(text, snapshotLimit) + files);
-    const clipped = text.length > snapshotLimit || text.endsWith("… [truncated]");
+  function external(api: Api, text: string, url = "", isError = false, { files = "", playwright = false, hint = "", summary = "", shortOutput }: {
+    files?: string; playwright?: boolean; hint?: string; summary?: string; shortOutput?: string;
+  } = {}) {
+    const command = isCapabilityCommandCall(api.callId);
+    const clipped = !command && (text.length > snapshotLimit || text.endsWith("… [truncated]"));
     const advice = (clipped ? "\n结果过长已截断，" + (playwright ? narrowResult : "可滚动到相关位置后再用 browser_snapshot。") : "") +
       (isError && text.includes("not found in the current page snapshot") ? "\nref 已过期，请先用 browser_snapshot 获取最新 ref 再操作。" : "") +
       (hint ? "\n" + hint : "");
-    return { ...reply(`<external source="browser" url="${attr}">${body}</external>${advice}`, isError),
-      details: { untrusted: true, source: "browser" } };
+    const details = { untrusted: true, source: "browser" };
+    // Nested tool output is bounded for model context. The command consumes the full text separately.
+    if (command) return { ...reply("", isError), details: { ...details, commandOutput: text + advice,
+      ...(summary && { commandSummary: summary }), ...(shortOutput !== undefined && { commandShortOutput: shortOutput + advice }) } };
+    const attr = escape(clip(url, snapshotLimit)).replaceAll('"', "&quot;");
+    return { ...reply(`<external source="browser" url="${attr}">${escape(clip(text, snapshotLimit) + files)}</external>${advice}`, isError), details };
   }
 
   async function serial<T>(name: string, fn: () => Promise<T>) {
@@ -128,7 +171,7 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
   }
 
   async function operate(api: Api, ctx: Ctx, node: string | undefined, build?: () => string,
-    options: { timeoutMs?: number; handoffTimeoutMs?: number; screenshot?: true } = {}) {
+    { summary, ...options }: { summary?: string; timeoutMs?: number; handoffTimeoutMs?: number; screenshot?: true } = {}) {
     try {
       return await serial(String(api.conversationId), async () => {
         const action = build?.();
@@ -142,9 +185,11 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
           else if (space.nodes) delete space.nodes[location];
         }, ctx);
         const close = action === undefined && !options.screenshot;
+        const command = isCapabilityCommandCall(api.callId);
         const signal = ctx.abortSignal;
         const observe = async (id: number, label: string): Promise<(View & { image?: string }) | null> => {
-          if (!options.screenshot) return view(activeRunner, name, id, action ?? "", snapshotLimit, { ...options, close, label, signal });
+          if (!options.screenshot) return view(activeRunner, name, id, action ?? "",
+            command ? undefined : snapshotLimit, { ...options, label, signal, describe: command && !!summary });
           if (location === server) return screenshotView(activeRunner, name, id, label, snapshotLimit, { signal });
           const output = await routing!.nodes.callBrowser(location, { command: "screenshot", name, id, label, limit: snapshotLimit }, 90_000, signal);
           return checkedView(JSON.parse(output));
@@ -153,15 +198,16 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
           ...atLocation(await tx.doc(Space, api.conversationId), location),
         }), ctx);
         let id = opened.get(name)?.id ?? stored;
+        if (close) {
+          if (id !== null) await finishSpace(activeRunner, name, id, { cleanup: false, signal });
+          if (stored !== null) await save(null);
+          opened.delete(name);
+          return reply("浏览器已关闭。");
+        }
         let result = null;
         if (id !== null) {
           opened.set(name, { id, location, conversationId: api.conversationId });
           result = await observe(id, selected);
-        }
-        if (close) {
-          if (stored !== null) await save(null);
-          opened.delete(name);
-          return result ? external(result.text, result.url, result.isError) : external("Space already closed");
         }
         if (!result) {
           id = await createSpace(activeRunner, name, signal);
@@ -175,24 +221,30 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
         if (id !== stored || selected !== result.selected) {
           await save(id, result.selected);
         }
-        const response = external(result.text, result.url, result.isError);
+        const response = external(api, result.text, result.url, result.isError, {
+          summary: command && summary && !result.isError ? actionSummary(summary, result, result.dialog && "出现对话框：" + result.dialog) : "",
+        });
         if (options.screenshot && !result.isError) {
           if (!result.image) throw new Error("浏览器没有返回截图");
           const file = await attachments?.receive({ name: "viewport.png", source: "browser", type: "image/png",
             bytes: Readable.from([Buffer.from(result.image, "base64")]) });
+          const attachment = file && "截图附件（不可信数据）：" + JSON.stringify(file);
+          if ("commandOutput" in response.details) {
+            return attachment ? { ...response, details: { ...response.details, commandOutput: response.details.commandOutput + "\n" + attachment } } : response;
+          }
           return { ...response, output: [...response.output,
-            ...(file ? [{ type: "text" as const, text: "截图附件（不可信数据）：" + JSON.stringify(file) }] : []),
+            ...(attachment ? [{ type: "text" as const, text: attachment }] : []),
             { type: "image" as const, mimeType: "image/png", data: result.image }] };
         }
         return response;
       });
     } catch (error) {
-      return external(String(error), "", true);
+      return external(api, String(error), "", true);
     }
   }
 
   const base: AlterPlugin = {
-    capability: { id: "browser", summary: "浏览器 browser", runsOn: routing?.mode === "local" ? "server" : routing?.mode === "node" ? "node" : "both", mainLeasable: true, actions: [
+    capability: { id: "browser", summary: "浏览器 browser", runsOn: routing?.mode === "local" ? "server" : routing?.mode === "node" ? "node" : "both", actions: [
       { name: "open", effect: "read" }, { name: "snapshot", effect: "read" }, { name: "scroll", effect: "read" },
       { name: "click", effect: "write" }, { name: "fill", effect: "write" },
       { name: "press", effect: "write" }, { name: "close", effect: "read" },
@@ -224,24 +276,25 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
     },
     tools: [
       defineTool({ name: "browser_open", description: "Navigate the selected tab to an HTTP(S) URL and read the viewport.", parameters: obj({ url: str(), node: nodeParam }),
-        execute: ({ url, node }, api, ctx) => operate(api, ctx, node, () => actions.open(url)) }),
+        execute: ({ url, node }, api, ctx) => operate(api, ctx, node, () => actions.open(url), { summary: actionLabel("browser_open", {}) }) }),
       defineTool({ name: "browser_snapshot", description: "Read text and element refs in the current viewport before choosing a target. Use screenshot for visual layout.", parameters: obj({ node: nodeParam }), replay: "safe",
         execute: ({ node }, api, ctx) => operate(api, ctx, node, () => "") }),
       defineTool({ name: "browser_scroll", description: "Move up or down one viewport and read the newly visible content and refs.", parameters: obj({ direction: oneOf(["up", "down"]), node: nodeParam }),
-        execute: ({ direction, node }, api, ctx) => operate(api, ctx, node, () => actions.scroll(direction)) }),
+        execute: ({ direction, node }, api, ctx) => operate(api, ctx, node, () => actions.scroll(direction), { summary: actionLabel("browser_scroll", {}) }) }),
       defineTool({ name: "browser_click", description: "Activate a visible link or control using its snapshot ref or text.", parameters: obj({ target, node: nodeParam }),
-        execute: ({ target, node }, api, ctx) => operate(api, ctx, node, () => actions.click(target)) }),
+        execute: ({ target, node }, api, ctx) => operate(api, ctx, node, () => actions.click(target), { summary: actionLabel("browser_click", { target }) }) }),
       defineTool({ name: "browser_fill", description: "Set a text input by ref or text. Use press to send a key to the focused element.", parameters: obj({ target, text: str(), node: nodeParam }),
-        execute: ({ target, text, node }, api, ctx) => operate(api, ctx, node, () => actions.fill(target, text)) }),
+        execute: ({ target, text, node }, api, ctx) => operate(api, ctx, node, () => actions.fill(target, text), { summary: actionLabel("browser_fill", { target }) }) }),
       defineTool({ name: "browser_press", description: "Send a key or shortcut to the focused element, for example Enter to submit a form.", parameters: obj({ key: str({ minLength: 1 }), node: nodeParam }),
-        execute: ({ key, node }, api, ctx) => operate(api, ctx, node, () => actions.press(key)) }),
-      defineTool({ name: "browser_close", description: "Finish the task’s browser space and return the last viewport.", parameters: obj({ node: nodeParam }), replay: "safe",
+        execute: ({ key, node }, api, ctx) => operate(api, ctx, node, () => actions.press(key), { summary: actionLabel("browser_press", { key }) }) }),
+      defineTool({ name: "browser_close", description: "Close the task’s browser space.", parameters: obj({ node: nodeParam }), replay: "safe",
         execute: ({ node }, api, ctx) => operate(api, ctx, node) }),
       defineTool({ name: "browser_screenshot", description: "Return a viewport PNG to inspect canvas, layout or other visual content. Use snapshot for element refs.",
         parameters: obj({ node: nodeParam }), replay: "safe", execute: ({ node }, api, ctx) => operate(api, ctx, node, undefined, { screenshot: true }) }),
       defineTool({ name: "browser_handoff", description: "Give the user browser control for login, CAPTCHA or another manual step. Wait until the user returns control. Default timeout is five minutes.",
         parameters: obj({ timeoutMs: opt(int({ minimum: 1, maximum: 1800000 })), node: nodeParam }),
-        execute: ({ timeoutMs = 300000, node }, api, ctx) => operate(api, ctx, node, () => actions.handoff(timeoutMs), { handoffTimeoutMs: timeoutMs }) }),
+        execute: ({ timeoutMs = 300000, node }, api, ctx) => operate(api, ctx, node, () => actions.handoff(timeoutMs),
+          { handoffTimeoutMs: timeoutMs, summary: actionLabel("browser_handoff", {}) }) }),
       defineTool({ name: "browser_run", description: "Call browser_guide first for the API. Run an async Node.js script with task (current space) and page (selected tab) for multi-tab work, downloads, uploads, iframes, page JS, in-page fetch or condition waits. Return a JSON value or use console.log.",
         parameters: obj({ script: str(), timeoutMs: opt(int({ minimum: 1, maximum: 600_000 })), node: nodeParam }),
         execute: ({ script, timeoutMs = 120_000, node }, api, ctx) => operate(api, ctx, node, () => actions.run(script), { timeoutMs }) }),
@@ -249,7 +302,8 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
         parameters: obj({ node: nodeParam }), replay: "safe", execute: async ({ node }, api, ctx) => {
           try {
             const location = node ?? server;
-            return reply(await readGuide(runnerAt(location), ctx.abortSignal));
+            const guide = await readGuide(runnerAt(location), ctx.abortSignal);
+            return isCapabilityCommandCall(api.callId) ? external(api, guide) : reply(guide);
           }
           catch (error) { return reply(String(error), true); }
         } }),
@@ -283,6 +337,7 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
       return async () => {
         stopping = true;
         await Promise.allSettled(pending.values());
+        pages.clear();
         await Promise.allSettled([...opened].map(async ([name, { id, location }]) => {
           await finishSpace(runnerAt(location), name, id);
           opened.delete(name);
@@ -323,17 +378,98 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
         args: input, effect: mcp.effect }, browserTimeoutMs, ctx.abortSignal);
       const result = JSON.parse(output) as { isError: boolean; files?: string[]; output: ({ type: "text"; text: string } |
         { type: "image"; mimeType: string; data: string })[] };
+      const command = isCapabilityCommandCall(api.callId);
+      const full = command && wantsFullCapabilityOutput(api.callId);
+      const closed = name === "browser_close" && !result.isError;
+      if (closed) {
+        pages.delete(location);
+        if (!command) return reply("浏览器已关闭。");
+      }
       const text = result.output.flatMap(item => item.type === "text" ? [item.text] : []).join("\n");
+      const isTabs = name === "browser_tabs";
+      const meta = playwrightReceipt(text, isTabs);
+      let page = closed ? {} : rememberPage(location, state.revision, meta.page);
+      const action = command ? actionLabel(name, input, meta.tabCount) : undefined;
+      const tabsTool = state.tools.find(tool => browserToolName(tool.name) === "browser_tabs");
+      if (action && !result.isError && !closed && !page.noTabs && !page.url && !page.title && name !== "browser_tabs" && tabsTool) {
+        // Recover the current page after a restart when the node reports only an action result.
+        try {
+          const response = await routing.nodes.callBrowser(location, { command: "mcp", name: tabsTool.name,
+            revision: state.revision, args: { action: "list" }, effect: tabsTool.effect }, 3_000, ctx.abortSignal);
+          const listing = JSON.parse(response) as typeof result;
+          if (!listing.isError) {
+            const text = listing.output.flatMap(item => item.type === "text" ? [item.text] : []).join("\n");
+            page = rememberPage(location, state.revision, playwrightReceipt(text, true).page);
+          }
+        } catch { /* The action succeeded even if the node no longer supplies page details. */ }
+      }
+      const returnsValue = name === "browser_evaluate" || name === "browser_run_code_unsafe";
+      const resultLine = returnsValue || isTabs ? undefined : meta.result.split(/\r?\n/, 1)[0];
+      const summary = action && (result.isError
+        ? actionSummary("browser " + name.slice("browser_".length).replaceAll("_", "-") + " 执行失败", page,
+          returnsValue ? undefined : meta.error || text.trim().split(/\r?\n/, 1)[0])
+        : actionSummary(action, page, closed ? undefined : meta.notice ?? resultLine));
+      let shortOutput: string | undefined;
+      if (command && !full) {
+        if (returnsValue && !result.isError) shortOutput = meta.result || (playwrightReadOutput(text) === text ? text : "");
+        else if (returnsValue || !action) {
+          const content = (result.isError ? meta.error : meta.result) || playwrightReadOutput(text);
+          shortOutput = returnsValue ? content : content || undefined;
+        }
+      }
       const files = result.files?.length ? "\n\n浏览器输出文件。使用 view_image 或 send_file 时传入下列 path 和 node。\n" +
         result.files.map(path => JSON.stringify({ path, node: location })).join("\n") : "";
       const hint = result.isError && name === "browser_drop" && text.includes("Drop target did not accept the drop")
         ? "如果页面有文件输入框，可用 browser_file_upload，或用 browser_run_code_unsafe 调用 setInputFiles。自定义拖放区域可用 browser_run_code_unsafe 派发拖放事件。" : "";
-      const tab = !result.isError && name === "browser_tabs" && input.action !== "list" ? tabReceipt(text) : "";
-      const response = external(tab + text, "", result.isError, { files, playwright: true, hint });
-      return { ...response, output: [...response.output, ...result.output.filter(item => item.type === "image")] };
+      const tab = !result.isError && isTabs && input.action !== "list" ? tabReceipt(text) : "";
+      let body = tab + (text || (closed ? "浏览器已关闭。" : ""));
+      const outputInFile = command && !result.isError && result.files && hasSnapshotFile(name, input, text, result.files);
+      // A truncated preview must count the same lines as --full, including any expanded snapshot.
+      const snapshot = (full || shortOutput !== undefined && (action || !outputInFile)) && linkedSnapshot(text, result.files ?? []);
+      if (snapshot) {
+        try {
+          const file = await routing.nodes.readBrowserOutput(location, snapshot, ctx.abortSignal);
+          body += "\n\n### Snapshot contents\n" + file.content.toString("utf8");
+        } catch (error) {
+          body += "\n\n无法读取快照文件：" + (error instanceof Error ? error.message : String(error));
+        }
+      }
+      const response = external(api, body, "", result.isError, { files, playwright: true, hint, summary, shortOutput });
+      const nodeName = result.files?.length && command
+        ? (await routing.nodes.all().catch(() => [])).find(node => node.id === location)?.name : undefined;
+      return { ...response, output: command ? response.output : [...response.output, ...result.output.filter(item => item.type === "image")],
+        details: { ...response.details, ...(nodeName && { nodeName }),
+          ...(result.files?.length && { files: result.files.map(path => ({ path, node: location })),
+            ...(outputInFile && { outputInFile: true }) }) } };
     } catch (error) {
-      return external(error instanceof Error && error.message === "浏览器响应过大" ? error.message + "，" + narrowResult : String(error), "", true);
+      return external(api, error instanceof Error && error.message === "浏览器响应过大" ? error.message + "，" + narrowResult : String(error), "", true);
     }
+  }
+
+  function browserCommand(tools: ToolRegistration[]): NonNullable<AlterPlugin["command"]> {
+    return {
+      name: "browser", description: "操作和读取浏览器",
+      async subcommands(tx, node, name) {
+        const available = await Promise.all(tools.filter(tool => tool.name !== "browser_setup").map(async tool => {
+          const sub = tool.name.slice("browser_".length).replaceAll("_", "-");
+          if (name !== undefined && name !== sub) return;
+          let location: string;
+          try { location = await selectLocation(tx, { node }, tool.name); }
+          catch (error) {
+            if (name !== undefined) throw error;
+            return;
+          }
+          const { mcp, ego } = currentTool(location, tool.name);
+          const parameters = mcp ? existingToolParameters(mcp) : ego?.tool.parameters;
+          if (!parameters || !mcp && (!ego || ego.effect === "irreversible")) return;
+          return { name: sub, tool: tool.name, description: mcp?.description ?? ego!.tool.description, parameters,
+            example: commandExample(sub),
+            effect: args => mcp ? playwrightToolEffect(mcp.name, mcp.effect, args) : ego!.effect as "read" | "write",
+          } satisfies Awaited<ReturnType<NonNullable<AlterPlugin["command"]>["subcommands"]>>[number];
+        }));
+        return available.filter(item => item !== undefined);
+      },
+    };
   }
 
   function forInventory(ego: boolean, reports: BrowserToolReport[]): AlterPlugin {
@@ -368,9 +504,9 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
         effectFor: args => (args as { action?: string })?.action === "detect" ? "read" : "write" });
       tools.push(setup);
     }
-    return { ...base, capability: { ...base.capability, actions }, tools };
+    return { ...base, capability: { ...base.capability, actions }, tools, command: browserCommand(tools) };
   }
-  return { ...(routing ? forInventory(true, []) : base), forInventory };
+  return { ...(routing ? forInventory(true, []) : { ...base, command: browserCommand(base.tools) }), forInventory };
 }
 
 export { browserDescription, browserInstance } from "./settings.ts";

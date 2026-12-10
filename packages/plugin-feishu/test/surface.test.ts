@@ -288,8 +288,7 @@ it("shows the YAML diff and only one-time approval controls on a settings card",
   vi.stubEnv("ALTER_ROLE", "admin");
   const f = await setup(({ messages }, res) => {
     const last = messages.at(-1)!;
-    if (last.role === "user" && last.content.endsWith("\nconfig")) return toolCall(res, "enable_tool", { capability: "brain" });
-    if (last.content === "Enabled brain") return toolCall(res, "brain_bash", {
+    if (last.role === "user" && last.content.endsWith("\nconfig")) return toolCall(res, "brain_bash", {
       command: "cat > config/user.yaml <<'YAML'\ncompactAtTokens: 9000\nYAML",
     });
     say(res, "收到");
@@ -297,8 +296,16 @@ it("shows the YAML diff and only one-time approval controls on a settings card",
   await f.pair();
   await f.send("config", "config");
   await expect.poll(() => f.transport.sendCard.mock.calls.length).toBe(1);
+  const usage = f.feed.snapshot().pending[0]!;
+  const [, usageCard, usageUuid] = f.transport.sendCard.mock.calls[0]!;
+  expect(usageCard).toMatchObject({ header: { title: { content: "主会话正在使用额外能力" } }, elements: [
+    { text: { content: expect.stringContaining("cat > config/user.yaml") } },
+    { actions: ["once", "window", "always", "deny"].map(decision => ({ value: { decision } })) },
+  ] });
+  expect((await f.handlers.action({ openId: "owner", messageId: "om_" + usageUuid, requestId: usage.id, decision: "window" })).toast.type).toBe("success");
+  await expect.poll(() => f.transport.sendCard.mock.calls.length).toBe(2);
   const req = f.feed.snapshot().pending[0]!;
-  const [, card, uuid] = f.transport.sendCard.mock.calls[0]!;
+  const [, card, uuid] = f.transport.sendCard.mock.calls[1]!;
   expect(card).toMatchObject({ elements: [
     { text: { tag: "plain_text", content: expect.stringContaining("+compactAtTokens: 9000") } },
     { actions: [{ value: { decision: "once" } }, { value: { decision: "deny" } }] },

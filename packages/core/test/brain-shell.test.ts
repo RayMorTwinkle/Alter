@@ -17,7 +17,7 @@ const call = (tool: string, args: Parameters<typeof fauxToolCall>[1]) => say(fau
 const configReceipt = (text: string) => JSON.parse(text.replace(/^<harness>\n\[error\] Tool call blocked: (.*)\n<\/harness>$/, "$1"));
 afterEach(() => vi.unstubAllEnvs());
 
-it("resolves unambiguous action and tool names to the leased capability ID", async () => {
+it("offers brain_bash without leasing it and resolves other unambiguous lease targets", async () => {
   const dir = await mkdtemp(join(await realpath(tmpdir()), "alter-brain-leases-"));
   vi.stubEnv("ALTER_ROLE", "admin");
   vi.stubEnv("ALTER_SKILLS_DIR", join(dir, "skills"));
@@ -47,12 +47,12 @@ it("resolves unambiguous action and tool names to the leased capability ID", asy
   try {
     await submitMessage(app.main, "租用工具");
     await app.main.waitForIdle(context);
-    expect(results.slice(0, 3)).toEqual(["brain", "brain", "notes"].map(id => ({ text: "Enabled " + id, error: false })));
+    const unavailable = { text: "Capability is not leasable. 可租用：calendar, fixture, notes, outbox", error: true };
+    expect(results).toEqual([unavailable, unavailable, { text: "Enabled notes", error: false }, unavailable, unavailable]);
     expect(offered[0]).toContain("brain_bash");
     expect(offered[2]).toContain("notes_read");
-    expect(results.slice(3)).toEqual(Array(2).fill({ text: "Capability is not leasable. 可租用：brain, calendar, fixture, notes, outbox", error: true }));
     const history = await app.harness.snapshot(LeaseHistory, app.main.id, context);
-    expect(Object.values(history!.byId).map(record => record.capability)).toEqual(["brain", "brain", "notes"]);
+    expect(Object.values(history!.byId).map(record => record.capability)).toEqual(["notes"]);
   } finally {
     await app.close();
     await rm(dir, { recursive: true, force: true });
@@ -97,7 +97,7 @@ it("requires one-time approval with the exact YAML diff and protects the live se
   const provider = fauxProvider({ tokensPerSecond: Infinity });
   const models = createModels();
   models.setProvider(provider.provider);
-  const steps: FauxResponseStep[] = [call("enable_tool", { capability: "brain" }), call("brain_bash", commands[0]!),
+  const steps: FauxResponseStep[] = [call("brain_bash", commands[0]!),
     ...commands.map<FauxResponseStep>((_, i) => ({ messages }) => {
       const last = messages.findLast(m => m.role === "toolResult")!;
       outputs.push({ text: contentText(last.content), error: last.isError });
@@ -132,7 +132,7 @@ it("requires one-time approval with the exact YAML diff and protects the live se
       diff: expect.stringContaining("+  intervalHours: 12") } });
     expect(app.settings.heartbeat.intervalHours).toBeNull();
     await answerUserPermission(app.main, { requestId: edit.id, decision: "always" });
-    const broad = await card(3);
+    const stale = await card(5);
     expect(JSON.parse(outputs[0]!.text)).toMatchObject({ exitCode: 0, stdout: dir + "\n", timedOut: false });
     expect(JSON.parse(outputs[1]!.text)).toMatchObject({ exitCode: 0, config: {
       status: "applied", path: "config/user.yaml", approvedBy: "user", historyId: app.settings.history()[0]!.id,
@@ -144,15 +144,11 @@ it("requires one-time approval with the exact YAML diff and protects the live se
     expect(outputs[2]!.error).toBe(true);
     expect(app.settings.heartbeat.intervalHours).toBe(12);
     expect(app.settings.history()[0]).toMatchObject({ source: "bash", diff: expect.stringContaining("+  intervalHours: 12") });
-    await answerUserPermission(app.main, { requestId: broad.id, decision: "once" });
-    const indirect = await card(4);
     const result = JSON.parse(outputs[3]!.text);
     expect(result).toMatchObject({ timedOut: true, truncated: true, exitCode: null });
     expect(result.stdout.startsWith(`${dir}\n${dir}\n${skillsDir}\nunset\n`)).toBe(true);
     expect(result.stdout).not.toContain("fixture-private-value");
     expect(Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr)).toBeLessThanOrEqual(16_384);
-    await answerUserPermission(app.main, { requestId: indirect.id, decision: "once" });
-    const stale = await card(5);
     expect(JSON.parse(outputs[4]!.text)).toMatchObject({ config: { status: "reverted", nextStep: expect.any(String) } });
     expect(outputs[4]!.error).toBe(true);
     expect(app.settings.heartbeat.intervalHours).toBe(12);
@@ -228,7 +224,7 @@ it("reviews skill edits, captures the pre-command versions, and reports validati
   models.setProvider(provider.provider);
   const outputs: { text: string; error: boolean }[] = [], reviews: string[] = [];
   const bash = (command: string) => call("brain_bash", { command });
-  const steps: FauxResponseStep[] = [call("enable_tool", { capability: "brain" }), bash(commands[0]!),
+  const steps: FauxResponseStep[] = [bash(commands[0]!),
     ...commands.map<FauxResponseStep>((_, i) => ({ messages }) => {
       const last = messages.findLast(m => m.role === "toolResult")!;
       outputs.push({ text: contentText(last.content), error: last.isError });
@@ -257,11 +253,8 @@ it("reviews skill edits, captures the pre-command versions, and reports validati
     await submitMessage(app.main, "维护技能");
     const pending = async () => Object.values((await app.harness.snapshot(Requests, app.main.id, context))?.pending ?? {})
       .find(r => !r.checking && r.tool === "brain_bash");
-    await expect.poll(async () => {
-      const req = await pending();
-      return req && JSON.parse(req.argumentsJson).command;
-    }, { timeout: 6000 }).toBe(commands.at(-1));
-    await answerUserPermission(app.main, { requestId: (await pending())!.id, decision: "once" });
+    await expect.poll(pending).toMatchObject({ title: "主会话正在使用额外能力" });
+    await answerUserPermission(app.main, { requestId: (await pending())!.id, decision: "always" });
     await app.main.waitForIdle(context);
     expect(reviews).toEqual(["skills/demo", "skills/demo/SKILL.md", "skills/demo/SKILL.md", "skills/demo/SKILL.md", "skills/demo"]);
     const parsed = outputs.slice(0, 11).map(o => JSON.parse(o.text));

@@ -165,7 +165,7 @@ function startBrain(dir: string, brain: Brain, runAsElectron = false) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
   if (runAsElectron) env.ELECTRON_RUN_AS_NODE = "1";
-  Object.assign(env, brain.env, { ALTER_DATA_DIR: dataDir(dir), ALTER_WEB_HOST: "127.0.0.1",
+  Object.assign(env, brain.env, { ALTER_BRAIN_LOCAL: "1", ALTER_DATA_DIR: dataDir(dir), ALTER_WEB_HOST: "127.0.0.1",
     ALTER_WEB_PORT: String(brain.port), ALTER_GATEWAY_SECRET: brain.trustSecret, ALTER_LLM_API_KEY: brain.token });
   const child = spawn(process.execPath, [entry], { cwd, env, stdio: ["ignore", "inherit", "inherit", "ipc"], windowsHide: true });
   const ended = new AbortController();

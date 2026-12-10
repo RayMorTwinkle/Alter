@@ -3,6 +3,7 @@ import type { Attachment, AttachmentStore, FileDelivery } from "./attachments.ts
 import { obj, str } from "@earendil-works/pi-schema";
 import type { ApprovalCall, ApprovalContext } from "./approval-model.ts";
 import type { PermissionItem } from "./state.ts";
+import type { CommandDeclaration } from "./commands.ts";
 import { conversationDoc, defineExtension, defineTool, reply, type Conversation, type ConversationDocToken, type ConversationId, type JsonObject, type ToolRegistration, type Tx } from "./runtime.ts";
 
 export type Effect = "read" | "write" | "irreversible";
@@ -64,6 +65,7 @@ export type ScheduleEvents = {
 export type AlterPlugin = {
   capability: Capability;
   tools: ToolRegistration[];
+  command?: CommandDeclaration;
   serverAvailable?(): boolean | Promise<boolean>;
   // Pin an automatically routed tool to one host before the Broker reviews it.
   selectLocation?(tx: Tx, args: unknown, tool: string): Promise<string>;
@@ -107,13 +109,20 @@ export function createCapabilityRegistry(plugins: readonly AlterPlugin[] = [], d
   }
   const descriptions = new Map<string, NonNullable<AlterPlugin["describe"]>>();
   const providers = new Map(plugins.map(plugin => [plugin.capability.id, plugin]));
-  for (const { capability, tools, describe } of plugins) {
+  const commands = new Map<string, CommandDeclaration>();
+  const commandCapabilities = new Map<string, string>();
+  for (const { capability, tools, describe, command } of plugins) {
     const names = new Set(tools.map(tool => tool.name));
     if (names.size !== tools.length || names.size !== capability.actions.length ||
         tools.some(tool => toolActions.get(tool.name)?.capability !== capability.id)) {
       throw new Error(`Tools must match the actions declared by ${capability.id}`);
     }
     if (describe) for (const name of names) descriptions.set(name, describe);
+    if (command) {
+      if (commands.has(command.name)) throw new Error("Duplicate command: " + command.name);
+      commands.set(command.name, command);
+      commandCapabilities.set(capability.id, command.name);
+    }
   }
   async function describe(call: ApprovalCall, state: DescribeState) {
     const lookup = descriptions.get(call.tool);
@@ -134,7 +143,7 @@ export function createCapabilityRegistry(plugins: readonly AlterPlugin[] = [], d
   }
   const selector = (id: string) => providers.get(id)?.selectLocation;
   const locationPolicy = (id: string) => providers.get(id)?.locationPolicy;
-  return { manifests, toolActions, activeDemos, describe, locations, selector, locationPolicy };
+  return { manifests, toolActions, activeDemos, commands, commandCapabilities, describe, locations, selector, locationPolicy };
 }
 export type CapabilityRegistry = ReturnType<typeof createCapabilityRegistry>;
 export const { toolActions } = createCapabilityRegistry();

@@ -6,12 +6,13 @@ function detail(name: string, description = "", parameters: Record<string, unkno
   return { name, description, parameters, ...(effect !== undefined && { effect }), usedBy: ["main", "task"] };
 }
 
-export function pluginTools({ capability, tools }: Pick<AlterPlugin, "capability" | "tools">): CapabilityTool[] {
+export function pluginTools({ capability, tools, command }: Pick<AlterPlugin, "capability" | "tools" | "command">): CapabilityTool[] {
   const effects = new Map(capability.actions.map(action => [capability.id + "_" + action.name, action]));
   return tools.map(tool => {
     const action = effects.get(tool.name);
     const value = detail(tool.name, tool.description, tool.parameters as Record<string, unknown>, action?.effect);
     if (action?.mainOnly) value.usedBy = ["main"];
+    else if (command) value.usedBy = ["task"];
     return value;
   });
 }
@@ -21,5 +22,6 @@ export function declaredTools(id: string, tools: readonly NodeAdapterToolReport[
 }
 
 export function browserNodeTools(tools: BrowserToolReport[]): CapabilityTool[] {
-  return tools.map(tool => detail(browserToolName(tool.name), tool.description, existingToolParameters(tool), tool.effect));
+  return tools.map(tool => ({ ...detail(browserToolName(tool.name), tool.description, existingToolParameters(tool), tool.effect),
+    usedBy: ["task"] }));
 }

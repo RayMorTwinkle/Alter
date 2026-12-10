@@ -177,18 +177,21 @@ export function ApprovalCard({ request, onAnswer, inline = false }: {
   return (
     <article className={`approval ${inline ? "inline" : ""} ${mine ? "mine" : ""}`}>
       <header>
-        <span className="approval-tool">{request.capability} · <code>{request.tool}</code></span>
+        <span className="approval-tool">{request.title ? <code>{request.title}</code> : <>{request.capability} · <code>{request.tool}</code></>}</span>
         <span className={mine ? "badge" : "chip"}>{mine ? t.needsYou : t.handledByMain}</span>
       </header>
       <dl>
-        {/* A config edit's diff says what it does; the generic tool-call reason only adds noise. */}
-        {!request.preview && <>
+        {/* A config edit's diff says what it does, and a titled card already names it; the generic reason only adds noise. */}
+        {!request.preview && request.reason !== request.title && <>
           <dt>{t.reason}</dt>
           <dd>{request.reason}</dd>
         </>}
         {request.preview?.kind === "settings" ? <>
           <dt>{t.settingsChange}</dt>
           <dd><DiffBlock diff={request.preview.diff} label={request.preview.path} /><small className="setting-hint">{t.settingsChangeHint(request.preview.path)}</small></dd>
+        </> : request.commandLine ? <>
+          <dt>{t.commandLine}</dt>
+          <dd><pre>{request.commandLine}</pre></dd>
         </> : <>
           <dt>{t.arguments}</dt>
           <dd><pre>{pretty(request.arguments)}</pre></dd>
@@ -212,8 +215,11 @@ export function ApprovalCard({ request, onAnswer, inline = false }: {
           <input value={note} onChange={event => setNote(event.target.value)} placeholder={t.notePlaceholder} />
           <div className="approval-buttons">
             <button className="btn" disabled={busy} onClick={() => void answer("deny")}>{t.decisions.deny}</button>
-            {/* Config edits are approved one at a time; a standing grant would let later edits through unread. */}
-            {!request.onceOnly && <>
+            {/* Cards that name their choices (the shell usage card) offer exactly those; once stays the primary action. */}
+            {request.choices ? <>
+              {request.choices.includes("always") && <button className="btn quiet" disabled={busy} onClick={() => void answer("always")}>{t.decisions.alwaysBash}</button>}
+              {request.choices.includes("window") && <button className="btn quiet" disabled={busy} onClick={() => void answer("window")}>{t.decisions.window}</button>}
+            </> : !request.onceOnly && <>
               <button className="btn quiet" disabled={busy} onClick={() => void answer("always")}>{t.decisions.always(request.capability)}</button>
               <button className="btn quiet" disabled={busy} onClick={() => void answer("capability")}>{t.decisions.capability(request.capability)}</button>
             </>}

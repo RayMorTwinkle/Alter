@@ -31,14 +31,14 @@ async function catalogEntries(app: AlterApp, plugins?: WebPluginManager) {
         const list = playwright ? browserNodeTools(playwright.tools) : egoTools;
         const failed = playwright?.checks.find(check => !check.ok);
         add({ id: "browser-" + node.id, name, kind: "builtin", placement: placementFor(node),
-          enabled, state: failed ? "needs-config" : "ok", registers: registers(list.length),
+          enabled, state: failed ? "needs-config" : "ok", registers: { ...registers(list.length), mainTools: 0 },
           ...(failed?.detail && { detail: failed.detail }) }, () => list);
       }
       const state = locations.server || browserNodes.length ? "ok" : status.state === "ok" ? "error" : stateFor(status.state);
       const detail = status.detail ?? (state === "error" ? "没有可用的浏览器位置" : undefined);
       const list = [...(locations.server ? egoTools : []), ...setup];
       const counts = registers(locations.server ? egoTools.length : 0, 0, 0, skills);
-      counts.mainTools += setup.length;
+      counts.mainTools = setup.length;
       add({ id, name, kind: "builtin", placement: brain, enabled, state, registers: counts,
         ...(!locations.server && detail && { detail }) }, () => list);
       continue;

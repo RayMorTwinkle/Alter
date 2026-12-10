@@ -15,6 +15,7 @@ export { Events, Leases, openAlter } from "./main.ts";
 export { MemoryInputError, MemoryConflict, type MemoryChange, type MemoryEntry, type MemoryItem } from "./memory.ts";
 export { createGatewayModels } from "./models.ts";
 export { context, conversationDoc, defineTool, reply, openNodeSqliteStorage, type ToolRegistration } from "./runtime.ts";
+export { isCapabilityCommandCall, wantsFullCapabilityOutput } from "./commands.ts";
 export { defineDocFamily } from "@earendil-works/pi-durable";
 export { toolArgumentError, withStrictToolArguments } from "./tool-validation.ts";
 export * as schema from "@earendil-works/pi-schema";

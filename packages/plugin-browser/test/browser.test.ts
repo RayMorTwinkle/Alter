@@ -8,9 +8,9 @@ function setup(snapshotLimit?: number, document?: object) {
   const fake = fakeEgo(document);
   const plugin = createBrowserPlugin({ runner: fake.runner, snapshotLimit });
   const docs = new Map<number, { id: number | null; selected?: string }>();
-  async function invoke(name: string, args: object = {}, conversationId = 1) {
+  async function invoke(name: string, args: object = {}, conversationId = 1, callId?: string) {
     if (!docs.has(conversationId)) docs.set(conversationId, { id: null });
-    const api = { conversationId, commit: (fn: (tx: unknown) => unknown) =>
+    const api = { conversationId, callId, commit: (fn: (tx: unknown) => unknown) =>
       fn({ doc: async (_token: unknown, id: number) => docs.get(id) }) };
     const tool = plugin.tools.find(tool => tool.name === "browser_" + name)!;
     return tool.execute(args, api as unknown as Parameters<ToolRegistration["execute"]>[1], context);
@@ -26,10 +26,10 @@ function setup(snapshotLimit?: number, document?: object) {
 
 const details = { untrusted: true, source: "browser" };
 
-it("classifies each browser tool and can be leased by main", () => {
+it("classifies native browser tools and declares the browser command", () => {
   const { plugin } = setup();
-  expect(plugin.capability).toMatchObject({ id: "browser", mainLeasable: true });
   const registry = createCapabilityRegistry([plugin]);
+  expect(registry.commandCapabilities.get("browser")).toBe("browser");
   expect(Object.fromEntries([...registry.toolActions].filter(([, a]) => a.capability === "browser")
     .map(([name, a]) => [name, a.effect]))).toEqual({
     browser_open: "read", browser_snapshot: "read", browser_scroll: "read", browser_click: "write",
@@ -47,7 +47,7 @@ it("executes each generated action with literal arguments and an escaped viewpor
   app.page.url.mockResolvedValue('https://example.test/?q="&</external>');
   for (const [action, args] of [
     ["open", { url }], ["snapshot", {}], ["click", { target }], ["fill", { target, text: literal }],
-    ["press", { key: literal }], ["scroll", { direction: "up" }], ["scroll", { direction: "down" }], ["close", {}],
+    ["press", { key: literal }], ["scroll", { direction: "up" }], ["scroll", { direction: "down" }],
   ] as const) {
     const result = await app.call(action, args);
     expect(result).toMatchObject({ details, isError: false });
@@ -61,8 +61,7 @@ it("executes each generated action with literal arguments and an escaped viewpor
   expect(app.page.fill).toHaveBeenCalledWith(target, literal);
   expect(app.page.keyboard.press).toHaveBeenCalledWith(literal);
   expect(app.scrollBy.mock.calls).toEqual([[0, -600], [0, 600]]);
-  expect(app.page.snapshot).toHaveBeenCalledTimes(8);
-  expect(app.finish).toHaveBeenCalledWith(1, { keep: [] });
+  expect(app.page.snapshot).toHaveBeenCalledTimes(7);
 });
 
 it("reuses a durable space, isolates conversations and replaces a missing space once", async () => {
@@ -129,15 +128,35 @@ it("rejects non-HTTP(S) or relative URLs before calling ego", async () => {
   expect(app.runner).not.toHaveBeenCalled();
 });
 
-it("closes and clears the document even when the last snapshot fails", async () => {
+it("closes without taking another snapshot and clears the document", async () => {
   const app = setup();
   await app.call("snapshot");
   app.page.snapshot.mockRejectedValueOnce(new Error("</external>"));
-  expect(await app.call("close")).toMatchObject({ isError: true, details, text: expect.stringContaining("&lt;/external&gt;") });
+  expect(await app.call("close")).toMatchObject({ isError: false, text: "浏览器已关闭。" });
+  expect(app.page.snapshot).toHaveBeenCalledOnce();
   expect(app.docs.get(1)?.id).toBeNull();
   await app.call("close");
   expect(app.finish).toHaveBeenCalledTimes(1);
   expect(app.spaces.size).toBe(0);
+});
+
+it("summarizes Ego actions with page details while retaining the full snapshot", async () => {
+  const app = setup(6);
+  const snapshot = 'button "Continue"\nheading "Checkout"';
+  app.page.snapshot.mockResolvedValue(snapshot);
+  app.page.info.mockResolvedValue({ url: "https://example.test/", title: "Checkout\nconfirmation" });
+  const result = await app.invoke("click", { target: "@21" }, 1, "parent/command:write:123");
+  expect(result).toMatchObject({ isError: false, details: {
+    commandSummary: "已点击 @21；当前页面：Checkout confirmation（https://example.test/）。",
+    commandOutput: snapshot,
+  } });
+  app.page.click.mockResolvedValueOnce({ dialog: { message: "Place order?" } });
+  expect(await app.invoke("click", { target: "@21" }, 1, "parent/command:write:456")).toMatchObject({
+    details: { commandSummary: "已点击 @21；当前页面：https://example.test/；出现对话框：Place order?" },
+  });
+  expect(await app.invoke("fill", { target: "text=Username", text: "alice" }, 1, "parent/command:write:789")).toMatchObject({
+    details: { commandSummary: expect.stringMatching(/^已在 text=Username 输入文本；/) },
+  });
 });
 
 it("preserves a failed close for retry and skips a stale ID now owned by another space", async () => {

@@ -8,6 +8,7 @@ import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import type { ApprovalCall, ApprovalContext, Judgment } from "./approval-model.ts";
 import { AllowedCapabilities, configFailure, configWriteFailure, type ApprovalMode, type SettingsApproval } from "./settings.ts";
 import { actionEffect, normalizeEffect, permitsBorrow, ToolLocations, type CapabilityRegistry, type Effect, type ToolAction } from "./capabilities.ts";
+import { commandApprovalBlock, declaredCommandEffect } from "./commands.ts";
 import {
   context, conversationDoc, defineExtension, defineSignal, defineTask, hook, reply, ToolTask,
   type Context, type ToolExecutionApi, type Conversation, type ConversationId, type TaskId, type Tx,
@@ -16,8 +17,9 @@ import { recentUserText } from "./timeline.ts";
 import { Ledger, ScopeDoc, TaskIdentity, Tasks, type PermissionItem, type TaskRecord } from "./state.ts";
 
 export const choices = ["once", "capability", "always", "deny"] as const;
-export type ApprovalDecision = typeof choices[number];
-export const isApprovalDecision = (value: unknown): value is ApprovalDecision => choices.some(choice => choice === value);
+const shellChoices = ["once", "window", "always", "deny"] as const;
+export type ApprovalDecision = typeof choices[number] | "window";
+export const isApprovalDecision = (value: unknown): value is ApprovalDecision => value === "window" || choices.some(choice => choice === value);
 export function parseApprovalDecision(value: unknown) {
   if (value === "task-full") return "capability";
   return isApprovalDecision(value) ? value : undefined;
@@ -39,6 +41,7 @@ type Request = {
   statement?: (PermissionItem & { isNew: boolean })[];
   leaseId?: string; wakeKey?: string; checking?: true; deferred?: true;
   onceOnly?: true; preview?: SettingsApproval; approvalDigest?: string;
+  choices?: ApprovalDecision[]; title?: string; commandLine?: string;
 };
 type AuditEntry = {
   taskId: string; tool: string; capability: string; action: string; effect: Effect;
@@ -46,7 +49,9 @@ type AuditEntry = {
 };
 export type PermissionState = { pending: Record<string, Request> };
 export const Requests = conversationDoc<PermissionState>("permissions", () => ({ pending: {} }));
-export const Audit = conversationDoc<{ entries: AuditEntry[]; last: Record<string, AuditEntry["decision"]>; refused?: Record<string, true> }>(
+type MainUsage = { at: number; kind: "brainBash" | "commandCalls" | "dispatchTask" };
+export const Audit = conversationDoc<{ entries: AuditEntry[]; last: Record<string, AuditEntry["decision"]>; refused?: Record<string, true>;
+  mainUsage?: Record<string, MainUsage> }>(
   "audit", () => ({ entries: [], last: {}, refused: {} }),
 );
 export type Review = {
@@ -81,6 +86,15 @@ const deferredMessage = (tool: string, capability: string) =>
 const expiredConfig = JSON.stringify(configFailure("expired", "配置修改审批已过期，文件未改动", "如仍需要修改，重新提交提案并等待用户决定"));
 
 const onceWindow = 10 * 60_000;
+const shellUsageSuffix = "-usage";
+const ShellWindow = conversationDoc<{ expiresAt?: number; reminded?: true }>("shell-window", () => ({}));
+const shellUseTitle = "主会话正在使用额外能力";
+const shellReminder = "这类工作如果要继续或变得复杂，建议用 dispatch_task 派任务。";
+
+function shellPreview(args: unknown) {
+  const command = (args as { command: string }).command.trim();
+  return command.length > 500 ? command.slice(0, 499) + "…" : command;
+}
 
 async function rememberOnce(tx: Tx, caller: ConversationId, tool: string, clickedAt: number, effect?: Effect) {
   const scope = await tx.doc(ScopeDoc, caller);
@@ -111,6 +125,7 @@ export function answerUserPermission(main: Conversation, answer: Answer, onDeliv
     const { pending } = await tx.doc(Requests, main.id);
     const req = Object.hasOwn(pending, requestId) ? pending[requestId] : undefined;
     if (!req || req.audience !== "user" || req.checking || !isApprovalDecision(decision)) return reply("No pending user decision", true);
+    if (req.choices ? !req.choices.includes(decision) : decision === "window") return reply("Decision unavailable for this request", true);
     if (req.onceOnly && decision !== "deny") decision = "once";
     const now = (approvalClocks.get(main) ?? Date.now)();
     if (now >= req.expiresAt) return reply(expiredMessage, true);
@@ -128,8 +143,13 @@ export function answerUserPermission(main: Conversation, answer: Answer, onDeliv
       const grants = await tx.doc(AllowedCapabilities, main.id);
       if (!grants.capabilities.includes(req.capability)) grants.capabilities.push(req.capability);
     }
+    if (decision === "window") {
+      const window = await tx.doc(ShellWindow, main.id);
+      window.expiresAt = now + onceWindow;
+      delete window.reminded;
+    }
     let granted = false;
-    if (caller !== undefined && !req.onceOnly) {
+    if (caller !== undefined && !req.onceOnly && !req.choices) {
       if (decision === "once") {
         await rememberOnce(tx, caller, req.tool, now, req.callEffect);
       } else if (decision === "capability") {
@@ -153,7 +173,7 @@ export function answerUserPermission(main: Conversation, answer: Answer, onDeliv
       }
     }
     for (const other of Object.values(pending)) {
-      if (req.onceOnly || other.onceOnly || other.id === req.id || now >= other.expiresAt || other.capability !== req.capability) continue;
+      if (req.onceOnly || other.onceOnly || req.choices || other.choices || other.id === req.id || now >= other.expiresAt || other.capability !== req.capability) continue;
       if (decision !== "always" && (other.taskId !== req.taskId || caller === undefined)) continue;
       if (decision === "deny" && (!task || other.tool !== req.tool)) continue;
       if (decision === "once" && (other.tool !== req.tool ||
@@ -189,7 +209,7 @@ export async function migrateRequests(tx: Tx, main: Conversation, at: number, ti
     if ((review.user as string | undefined) === "statement") review.user = "once";
     // Only restore tool-wide windows from approvals that granted them.
     if (review.user === "once" && review.userAt !== undefined && review.userAt + onceWindow > at &&
-        review.tool && review.taskId && !Reflect.get(review, "exact")) {
+        review.tool && review.tool !== "brain_bash" && review.taskId && !Reflect.get(review, "exact")) {
       const caller = await currentCaller(tx, main, review.taskId, tasks[review.taskId]);
       if (caller !== undefined) await rememberOnce(tx, caller, review.tool, review.userAt, review.callEffect);
     }
@@ -279,7 +299,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
     capability: string; node: string; argumentsJson: string;
   };
   async function evaluate(call: { id: string; parent?: { callId: string }; name: string; arguments: unknown },
-    api: Pick<ToolExecutionApi, "now" | "conversationId" | "taskId" | "readSignal" | "snapshot">, ctx: Context, remote?: Remote) {
+    api: Pick<ToolExecutionApi, "now" | "conversationId" | "taskId" | "readSignal" | "snapshot">, ctx: Context, remote?: Remote, shellUsage = false) {
     const main = getMain();
     const isMain = api.conversationId === main.id;
     const builtin = remote ? undefined : builtinToolAction(call.name);
@@ -290,16 +310,27 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       : registry.toolActions.get(call.name);
     const borrowed = call.parent && /^ext:([a-z0-9-]+):([^:]+):\d+$/.exec(call.id.slice(call.parent.callId.length + 1));
     const borrower = borrowed?.[1];
-    if (isMain && !descriptor && !borrower && mainControl(call.name)) return;
+    if (isMain && !descriptor && !borrower && mainControl(call.name)) {
+      if (call.name === "dispatch_task") await main.commit(async tx => {
+        const audit = await tx.doc(Audit, main.id);
+        (audit.mainUsage ??= {})[`permission-${api.taskId}`] ??= { at: api.now(), kind: "dispatchTask" };
+      }, ctx);
+      return;
+    }
     const identity = isMain ? undefined : await api.snapshot(TaskIdentity, api.conversationId, ctx);
     const taskId = remote?.taskId ?? (isMain ? "main" : identity?.taskId ?? "");
-    const id = `permission-${api.taskId}`;
+    const approvalId = `permission-${api.taskId}`;
+    const id = approvalId + (shellUsage ? shellUsageSuffix : "");
     const signal = await api.readSignal(Decision, id, ctx);
     const { capability, action } = descriptor ?? { capability: "unknown", action: call.name };
+    const client = !descriptor?.mainOnly && registry.commandCapabilities.get(capability);
+    const commandEffect = isMain && client ? declaredCommandEffect(call) : undefined;
+    const commandName = client && commandEffect ? client + " " + action.replaceAll("_", "-") : undefined;
     let effect = actionEffect(descriptor, call.arguments);
     return main.commit(async tx => {
+      if (isMain && client && !commandEffect) return { block: "Use the capability command in brain_bash" };
       const task = (await tx.doc(Tasks, main.id)).byId[taskId];
-      const leasedCall = isMain && !descriptor?.mainOnly && registry.toolActions.has(call.name) && capability !== "memory" && capability !== "schedule";
+      const leasedCall = isMain && !commandEffect && !descriptor?.mainOnly && registry.toolActions.has(call.name) && capability !== "memory" && capability !== "schedule";
       const leases = leasedCall ? await tx.doc(Leases, main.id) : undefined;
       const key = leases && activeLease(leases.lastUsed, capability, action);
       if (leases && !key) return { block: "No active lease" };
@@ -310,6 +341,8 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       const audit = await tx.doc(Audit, main.id);
       const { pending } = await tx.doc(Requests, main.id);
       const at = api.now();
+      const kind = shellUsage ? "brainBash" : commandEffect ? "commandCalls" : undefined;
+      if (isMain && kind) (audit.mainUsage ??= {})[approvalId] ??= { at, kind };
       function record(decision: AuditEntry["decision"]) {
         if (audit.last[id] === decision) return;
         audit.entries.push({ taskId, tool: call.name, capability, action, effect, decision, at, ...(borrower && { borrower }),
@@ -324,12 +357,15 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
           }
         }
       }
-      function block(message: string) { record("deny"); return { block: message }; }
+      function block(message: string, status?: "denied" | "awaiting_approval") {
+        record("deny");
+        return { block: commandEffect && status ? commandApprovalBlock(status, message) : message };
+      }
       if (!isMain && task?.status !== "running") return block("Inactive task");
       if (remote && (await tx.doc(NodeRuns, api.conversationId)).byId[taskId]?.stopping) return block("Task is stopping");
       if (descriptor?.mainOnly && (!isMain || borrower)) return block("Tool is only available in the main session");
       const manifest = !remote && registry.manifests.find(cap => cap.id === capability);
-      if (manifest) {
+      if (manifest && !shellUsage) {
         const select = registry.selector(capability);
         if (select) {
           const locations = await tx.doc(ToolLocations, api.conversationId);
@@ -353,6 +389,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
           if (!locations.server && !locations.nodes.length) return block("没有在线的电脑提供 " + capability);
         }
       }
+      if (commandEffect && commandEffect !== effect) return block("命令效果已变化，请重新调用。");
       if (borrowed && (!descriptor || !permitsBorrow(borrowed[2]!, effect))) return block("Borrow exceeds calling effect");
       if (identity?.sourcePlugin && effect !== "read") return block("Message sources can only borrow read tools");
       if (task?.proactive && !control && (effect !== "read" || capability !== "browser")) return block("Proactive research is read-only");
@@ -360,7 +397,8 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       const result = byId[id];
       let req = pending[id];
       const configApproval = !remote && call.name === "brain_bash" && (req?.preview?.kind === "settings" || !!result?.approvalDigest);
-      if (result?.ended) return block(result.ended === "expired" ? (configApproval ? expiredConfig : expiredMessage) : deferredMessage(call.name, capability));
+      if (result?.ended) return result.ended === "expired" ? block(configApproval ? expiredConfig : expiredMessage)
+        : block(deferredMessage(commandName || call.name, capability), "awaiting_approval");
       const legacy = req && signal && "value" in signal ? signal.value : undefined;
       const user = result?.user ?? (legacy && (legacy.allow ? "once" : "deny"));
       const priorEffect = req?.callEffect ?? result?.callEffect;
@@ -377,7 +415,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
           }
           const note = result?.note ?? legacy?.note;
           if (configApproval) return block(JSON.stringify(configFailure("denied", "用户拒绝了这次配置修改，文件未改动", "不要换方式重试", note)));
-          return block(`The user declined this ${call.name} call. ${note ?? ""} Do not retry it; finish and report that it was declined.`);
+          return block(`The user declined this ${commandName || call.name} call. ${note ?? ""} Do not retry it; finish and report that it was declined.`, "denied");
         }
         record("allow");
         return;
@@ -386,7 +424,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       const internal = control || (isMain && !leasedCall && (call.name === "stay_silent" || capability === "memory" || capability === "schedule"));
       const setting = mode();
       let approval: ReturnType<NonNullable<ToolAction["explicitApproval"]>>;
-      try { approval = req?.onceOnly ? {} : descriptor?.explicitApproval?.(call.arguments); }
+      try { approval = req?.onceOnly || shellUsage ? {} : descriptor?.explicitApproval?.(call.arguments); }
       catch (error) {
         return block(call.name === "brain_bash" ? JSON.stringify(configWriteFailure(error))
           : error instanceof Error ? error.message : "Could not preview this change");
@@ -395,7 +433,21 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       if (req && at >= req.expiresAt) { await expire(tx, main, req, at); return block(configApproval ? expiredConfig : expiredMessage); }
       const scope = await tx.doc(ScopeDoc, api.conversationId);
       const always = await tx.doc(AllowedCapabilities, main.id);
-      const granted = always.capabilities.includes(capability) || (leases
+      if (shellUsage && !req && (always.capabilities.includes(capability) || ((await tx.doc(ShellWindow, main.id)).expiresAt ?? 0) > at)) return;
+      // The first usage card also authorizes this exact shell invocation, including a script in the preview.
+      // Config edits still have their own diff and skill edits retain their own approval policy.
+      if (!shellUsage && call.name === "brain_bash" && approval && !approval.preview && !req &&
+          byId[approvalId + shellUsageSuffix]?.user) {
+        record("allow");
+        return;
+      }
+      // "10 minutes" and "always" cover every plain shell call in that span; capability writes inside are still judged one by one.
+      if (!shellUsage && call.name === "brain_bash" && approval && !approval.preview && !approval.digest && !req &&
+          (always.capabilities.includes(capability) || ((await tx.doc(ShellWindow, main.id)).expiresAt ?? 0) > at)) {
+        record("allow");
+        return;
+      }
+      const granted = (call.name !== "brain_bash" && always.capabilities.includes(capability)) || (leases
         ? holdsLease(leases, capability, leases.grants?.[capability])
         : scope.capabilities?.includes(capability));
       if (!granted && !isMain && audit.refused?.[`${taskId} ${call.name}`]) {
@@ -412,17 +464,22 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       if (!req) {
         const argumentsJson = canonicalArguments(call.arguments);
         if (Object.values(pending).some(r => r.taskId === taskId && r.deferred && r.tool === call.name &&
-          r.argumentsJson === argumentsJson && r.expiresAt > at)) return block(deferredMessage(call.name, capability));
+          !!r.choices === shellUsage && r.argumentsJson === argumentsJson && r.expiresAt > at)) {
+          return block(deferredMessage(commandName || call.name, capability), "awaiting_approval");
+        }
         const reviewedScope = descriptor?.reviewScope?.(call.arguments);
-        const items = descriptor?.reviewScope ? (reviewedScope ? [reviewedScope] : []) :
+        const items = shellUsage ? [] : descriptor?.reviewScope ? (reviewedScope ? [reviewedScope] : []) :
           isMain ? (await recentUserText(tx, main.id, at) ?? []).map(purpose => ({ tool: "", target: "", purpose })) : scope.items;
         const checking = route === "review" && items.length > 0;
-        const reason = remote?.summary || task?.brief || "Main session tool call";
+        const reason = shellUsage ? shellUseTitle : remote?.summary || task?.brief || "Main session tool call";
         pending[id] = { id, toolTask: api.taskId, taskId, audience: "user", capability, tool: call.name, callEffect: effect,
           argumentsJson, ...(key && { leaseId: leaseId ?? key }), reason: (borrower ? "插件 " + borrower + " 借用：" : "") + reason, expiresAt: at + timeout,
           statement: items.map((item, index) => ({ ...item, isNew: scope.shown !== undefined && index >= scope.shown })),
           defaultAt: at + (approval ? timeout : Math.min(defaultMs, timeout)), ...(checking && { checking: true }),
-          ...(approval && { onceOnly: true, ...(approval.preview && { preview: approval.preview }),
+          ...(commandName && { title: commandName }),
+          ...(shellUsage ? { choices: [...shellChoices], title: shellUseTitle, commandLine: shellPreview(call.arguments) } :
+            approval && { onceOnly: true, ...(approval.preview ? { preview: approval.preview } :
+              call.name === "brain_bash" && { commandLine: shellPreview(call.arguments) }),
             ...(approval.digest && { approvalDigest: approval.digest }) }) };
         req = pending[id]!;
         if (checking) {
@@ -450,7 +507,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
         req.defaultAt = Math.min(at + defaultMs, req.expiresAt);
       }
       if (audit.last[id] !== "park") {
-        scope.shown = req.statement?.length ?? 0;
+        if (!shellUsage) scope.shown = req.statement?.length ?? 0;
         record("park");
       }
       const defaultReached = req.defaultAt !== undefined && at >= req.defaultAt;
@@ -460,7 +517,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
           byId[id] = { ...byId[id], taskId, tool: call.name, ended: "deferred", timeoutAt: at };
           await tx.createTask(expiry, { id }, { ownership: { kind: "conversation" }, background: true });
         }
-        return block(deferredMessage(call.name, capability));
+        return block(deferredMessage(commandName || call.name, capability), "awaiting_approval");
       }
       delete req.wakeKey;
       return { sleep: { until: req.defaultAt ?? req.expiresAt, signals: [Decision.key(id)] } };
@@ -479,7 +536,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
         const run = (await tx.doc(NodeRuns, api.conversationId)).byId[input.taskId]!;
         const review = (await tx.doc(Reviews, getMain().id)).byId[`permission-${api.taskId}`];
         answer = { type: "approval.answer", requestId: input.requestId, taskId: input.taskId,
-          decision: result?.block ? "deny" : review?.user ?? "once",
+          decision: result?.block ? "deny" : review?.user === "window" ? "once" : review?.user ?? "once",
           ...(result?.block && { note: review?.note || result.block }) };
         run.approvals["request-" + input.requestId]!.answer = answer;
         return { status: "terminal", outcome: { status: "completed", result: null } };
@@ -491,7 +548,13 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
   const extension = defineExtension({
     name: "alter.broker", tasks: [review, expiry, nodeApproval],
     hooks: [hook(ToolTask, {
-      beforeTool: (call, api, ctx) => evaluate(call, api, ctx),
+      async beforeTool(call, api, ctx) {
+        if (call.name === "brain_bash" && registry.toolActions.has(call.name) && api.conversationId === getMain().id) {
+          const usage = await evaluate(call, api, ctx, undefined, true);
+          if (usage) return usage;
+        }
+        return evaluate(call, api, ctx);
+      },
       async afterTool(call, result, api, ctx) {
         const action = registry.toolActions.get(call.name);
         const main = getMain();
@@ -501,7 +564,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
           if (revisions) delete revisions[api.taskId];
         }, ctx);
         if (api.conversationId !== main.id || (!action && !result.isError)) return;
-        await main.commit(async tx => {
+        const remind = await main.commit(async tx => {
           const id = `permission-${api.taskId}`;
           const history = await tx.doc(LeaseHistory, main.id);
           const leaseId = history.inFlight[id];
@@ -512,8 +575,17 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
           if (result.isError) {
             const { pending } = await tx.doc(Requests, main.id);
             if (!pending[id]?.deferred) delete pending[id];
+            if (!pending[id + shellUsageSuffix]?.deferred) delete pending[id + shellUsageSuffix];
+          }
+          if (call.name === "brain_bash") {
+            const window = await tx.doc(ShellWindow, main.id);
+            if ((window.expiresAt ?? 0) > api.now() && !window.reminded) {
+              window.reminded = true;
+              return true;
+            }
           }
         }, ctx);
+        if (remind) return { ...result, output: [...result.output ?? [], { type: "text", text: "\n" + shellReminder }] };
       },
     })],
   });

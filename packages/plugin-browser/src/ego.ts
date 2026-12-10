@@ -117,34 +117,42 @@ export const actions = {
   },
 };
 
-export type View = { text: string; url: string; isError: boolean; selected: string };
+export type View = { text: string; url: string; title?: string; dialog?: string; isError: boolean; selected: string };
 export function clip(text: string, limit: number) {
   return text.length > limit ? text.slice(0, limit) + "… [truncated]" : text;
 }
 
-export async function view(runner: EgoRunner, name: string, id: number, action: string, limit: number,
-  { close = false, label = "p1", handoffTimeoutMs, ...options }: RunOptions & { close?: boolean; label?: string; handoffTimeoutMs?: number } = {}): Promise<View | null> {
+export async function view(runner: EgoRunner, name: string, id: number, action: string, limit: number | undefined,
+  { close = false, label = "p1", handoffTimeoutMs, describe = false, ...options }: RunOptions & {
+    close?: boolean; label?: string; handoffTimeoutMs?: number; describe?: boolean;
+  } = {}): Promise<View | null> {
   const script = `
 const task = ${existingSpace(id, name)};
 if (!task) {
   report(null);
 } else {
-  const limit = ${literal(limit)};
+  const limit = ${limit === undefined ? "Infinity" : literal(limit)};
   const clip = text => text.length > limit ? text.slice(0, limit) + "… [truncated]" : text;
   const selected = ${literal(label)};
-  let url = "", text = "", isError = false, receipt;
+  let url = "", text = "", isError = false, receipt, title, dialog;
   try {
     const page = task.page(selected);
     const output = await (async () => { ${action} })();
     const observed = receipt?.dialog ? JSON.stringify({ dialog: receipt.dialog }) : undefined;
     text = clip(output ?? observed ?? await page.snapshot());
     try { url = clip(await page.url()); } catch {}
+    ${describe ? `if (receipt?.dialog) {
+      const message = receipt.dialog.message ?? receipt.dialog;
+      if (typeof message === "string") dialog = message;
+    } else {
+      try { title = (await page.info()).title; } catch {}
+    }` : ""}
   } catch (error) {
     isError = true;
     text = clip(String(error));
   }
   ${close ? "await task.finish({ keep: [] });" : ""}
-  report({ url, text, isError, selected });
+  report({ url, text, isError, selected, title, dialog });
 }`;
   let result;
   try {
@@ -161,7 +169,8 @@ if (!task) {
 export function checkedView(result: (View & { image?: string }) | null) {
   if (result === null) return null;
   if (typeof result?.text !== "string" || typeof result.url !== "string" || typeof result.isError !== "boolean" ||
-      typeof result.selected !== "string" || (result.image !== undefined && typeof result.image !== "string")) {
+      typeof result.selected !== "string" || (result.image !== undefined && typeof result.image !== "string") ||
+      (result.title !== undefined && typeof result.title !== "string") || (result.dialog !== undefined && typeof result.dialog !== "string")) {
     throw new Error("Invalid ego-browser page response");
   }
   return result;
@@ -181,10 +190,10 @@ export async function screenshotView(runner: EgoRunner, name: string, id: number
   }
 }
 
-export async function finishSpace(runner: EgoRunner, name: string, id: number) {
-  await run(runner, `const task = ${existingSpace(id, name, true)};
+export async function finishSpace(runner: EgoRunner, name: string, id: number, { cleanup = true, ...options }: RunOptions & { cleanup?: boolean } = {}) {
+  await run(runner, `const task = ${existingSpace(id, name, cleanup)};
 if (task) await task.finish({ keep: [] });
-report(true);`);
+report(true);`, options);
 }
 
 function elementAttributes({ selector, focused }: { selector: string; focused: boolean }) {
