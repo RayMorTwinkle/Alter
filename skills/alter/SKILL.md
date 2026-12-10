@@ -12,6 +12,7 @@ admin_files: [self-dev.md]
 - **调整行为**：能用配置解决的改 `config/user.yaml`，见「配置」。
 - **新建或修改技能**：用户想让 Alter 以后按某套步骤做事，或某个技能需要修正时，见「技能」。
 - **排查异常**：先看配置和巡检页（`/api/heartbeat` 的 reason）再下结论。
+- **开发私有插件**：用 `read_skill` 读取本技能的 `plugins.md`（`name: alter`，`file: plugins.md`）。
 - **改代码或加功能**：配置做不到时才走这条，用 `read_skill` 读取本技能的 `self-dev.md`（只有管理员实例可读）。
 
 ## 运作机制
