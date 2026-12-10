@@ -48,6 +48,8 @@ function Pairing({ created, onDone }: { created: CreatedNode; onDone: () => void
 
 // Loaded on open: listing spawns the agent on the user's computer, so it should not run on every refresh.
 const platformNames: Record<string, string> = { darwin: "macOS", win32: "Windows", linux: "Linux", android: "Android" };
+// What a signed-in app is called on each platform; the Mac name comes from strings.
+export const appName = (node: Node, mac: string) => node.platform === "android" ? "Android App" : node.platform === "win32" ? "Windows App" : mac;
 export const platformName = (platform?: string | null) => platform ? platformNames[platform] ?? platform : "";
 
 // dsh model values are JSON pairs like ["amd","DeepSeek-V4-Flash"].

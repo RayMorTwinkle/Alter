@@ -5,8 +5,9 @@ import { useEffect, useMemo, useReducer, useRef, useState, type PointerEvent as 
 import { api, peek } from "../api.ts";
 import { clock } from "../format.ts";
 import { useT } from "../i18n.tsx";
-import type { CapabilityTools, CatalogItem, ExtPluginView, ModelPool, Node, Notification, PluginView, ScheduledTask, Settings, SkillSummary, Task, TimelineItem,
-  UsageRow, Watch } from "../types.ts";
+import type { CapabilityTools, CatalogItem, ExtPluginView, ModelPool, Node, Notification, PluginView, ScheduledTask, Settings, SkillSummary, SourceView, Task,
+  TimelineItem, UsageRow, Watch } from "../types.ts";
+import { appName } from "./Nodes.tsx";
 
 // 萬物互聯: everything the Brain is wired to, as one living map. Nodes here are drawing nodes, not computers.
 // Layout is a small spring simulation: children hang off their parent like balloons and push each other aside.
@@ -186,27 +187,35 @@ function useSimulation(vis: Vis[]) {
 const stateOf = (ok: boolean, alert = false): State => alert ? "alert" : ok ? "on" : "off";
 const catalogState = (item: CatalogItem): State => item.state === "error" ? "alert" : item.enabled && item.state !== "off" ? "on" : "off";
 
-function useMeshData(liveNodes: Node[] | null | undefined) {
+function useMeshData(liveNodes: Node[] | null | undefined, brainOnline: boolean | undefined) {
   const [catalog, setCatalog] = useState<CatalogItem[]>(() => peek<CatalogItem[]>("/api/catalog") ?? []);
   const [plugins, setPlugins] = useState<PluginView[]>(() => peek<PluginView[]>("/api/plugins") ?? []);
   const [tools, setTools] = useState<CapabilityTools[]>(() => peek<CapabilityTools[]>("/api/capabilities/tools") ?? []);
   const [skills, setSkills] = useState<SkillSummary[]>(() => peek<{ skills: SkillSummary[] }>("/api/skills")?.skills ?? []);
+  const [sources, setSources] = useState<SourceView[]>(() => peek<SourceView[]>("/api/sources") ?? []);
   const [nodes, setNodes] = useState<Node[]>(() => liveNodes ?? peek<Node[]>("/api/nodes") ?? []);
   const [usage, setUsage] = useState<UsageRow[]>(() => peek<UsageRow[]>("/api/usage") ?? []);
   const [pool, setPool] = useState<ModelPool | null>(() => peek<ModelPool>("/api/model-pool") ?? null);
   const [settings, setSettings] = useState<Settings | null>(() => peek<Settings>("/api/settings") ?? null);
+  // Loads again when the Brain comes online; a new account's Brain may still be starting, so failed loads retry too.
   useEffect(() => {
-    api.usage().then(setUsage, () => {});
-    api.modelPool().then(setPool, () => {});
-    api.settings().then(setSettings, () => {});
-    api.catalog().then(setCatalog, () => {});
-    api.plugins().then(setPlugins, () => {});
-    api.capabilityTools().then(setTools, () => {});
-    api.skills().then(list => setSkills(list.skills), () => {});
-    if (!liveNodes) api.nodes().then(setNodes, () => {});
-  }, []);
+    let alive = true;
+    const load = <T,>(fetch: () => Promise<T>, set: (value: T) => void, tries = 6) => fetch().then(
+      value => { if (alive) set(value); },
+      () => { if (alive && tries > 1) setTimeout(() => void load(fetch, set, tries - 1), 2000); });
+    void load(() => api.usage(), setUsage);
+    void load(() => api.modelPool(), setPool);
+    void load(() => api.settings(), setSettings);
+    void load(() => api.catalog(), setCatalog);
+    void load(() => api.plugins(), setPlugins);
+    void load(() => api.capabilityTools(), setTools);
+    void load(() => api.skills(), list => setSkills(list.skills));
+    void load(() => api.sources(), setSources);
+    if (!liveNodes) void load(() => api.nodes(), setNodes);
+    return () => { alive = false; };
+  }, [brainOnline]);
   useEffect(() => { if (liveNodes) setNodes(liveNodes); }, [liveNodes]);
-  return { catalog, plugins, tools, skills, nodes, usage, pool, settings };
+  return { catalog, plugins, tools, skills, sources, nodes, usage, pool, settings };
 }
 
 export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeline, schedules, watches, notifications, onJump, onBack }: {
@@ -217,7 +226,7 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
   const all = useT();
   const m = all.mesh;
   const k = all.capabilities;
-  const { catalog, plugins, tools, skills, nodes, usage, pool, settings } = useMeshData(liveNodes);
+  const { catalog, plugins, tools, skills, sources, nodes, usage, pool, settings } = useMeshData(liveNodes, brain?.online);
   const active = tasks.filter(task => task.status === "running" || task.status === "queued");
 
   const root = useMemo<MNode>(() => {
@@ -301,9 +310,17 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
         state: stateOf(p.enabled && p.status.state === "ok", p.status.state === "error"), children: [],
         facts: [[m.f.state, p.enabled ? (p.status.detail ?? m.states[p.status.state] ?? p.status.state) : m.disabled]] as Fact[],
         jump: { tab: "plugins" as const, plugin: p.id }, jumpLabel: m.openPlugin })),
+      // Every app signed in to this account is a place to chat, as on the capabilities page.
+      ...nodes.filter(n => !n.cloud).map(node => ({ id: `channel:app:${node.id}`, label: node.name, level: 2, icon: ChatsCircle, kind: m.kinds.channel,
+        state: stateOf(node.online), children: [] as MNode[], facts: [[m.f.type, appName(node, k.app)], [m.f.state, node.online ? m.online : m.offline]] as Fact[],
+        jump: { node: node.id }, jumpLabel: m.openNode })),
     ];
 
     const sourceItems: MNode[] = [
+      ...sources.map(src => ({ id: `source:feed:${src.id}`, label: src.name, level: 2, icon: Rss, kind: m.kinds.source,
+        state: stateOf(src.enabled && (src as { online?: boolean }).online !== false, !!src.status.error), children: [] as MNode[],
+        facts: [[m.f.today, String(src.status.todayCount)], ...(src.status.error ? [[m.f.detail, src.status.error] as Fact] : [])] as Fact[],
+        jump: { tab: "sources" as const }, jumpLabel: m.openTab })),
       ...plugins.filter(p => p.provides.sources.length).map(p => ({ id: `source:${p.id}`, label: name(p.id, p.name), level: 2, icon: Rss, kind: m.kinds.source,
         state: stateOf(p.enabled && p.status.state === "ok", p.status.state === "error"), children: [] as MNode[],
         facts: [[m.f.state, p.enabled ? (p.status.detail ?? m.states[p.status.state] ?? p.status.state) : m.disabled]] as Fact[],
