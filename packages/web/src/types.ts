@@ -287,7 +287,7 @@ export type Stats = {
 };
 export type HeartbeatStats = { lastInspection?: number; adoptionRate: number; history: { at: number; intervalMs: number }[] };
 
-export type HeartbeatReason = "inactive" | "disabled" | "outside-hours" | "busy" | "busy-timeout" | "recent-activity" | "unchanged" | "budget";
+export type HeartbeatReason = "inactive" | "disabled" | "outside-hours" | "busy" | "busy-timeout" | "recent-activity" | "unchanged" | "budget" | "offline";
 export type HeartbeatRun = {
   id: string; at: number; finishedAt: number | null; status: "ran" | "skipped" | "deferred"; skipReason: HeartbeatReason | null;
   counts: { goals: number; memories: number; chat: number; agenda: number; tasks: number; digests: number };
@@ -312,7 +312,7 @@ export type PluginDescription = {
   id: string; name: string; provides: { channels: string[]; capabilities: string[]; sources: string[]; skills?: string[] }; settings: PluginField[];
 };
 export type PluginCheck = { id: string; label: string; ok: boolean; detail?: string };
-export type PluginStatus = { state: "off" | "needs-config" | "connecting" | "ok" | "error"; detail?: string; checks?: PluginCheck[] };
+export type PluginStatus = { state: "off" | "needs-config" | "connecting" | "ok" | "error"; detail?: string; hint?: string; checks?: PluginCheck[] };
 export type PluginView = PluginDescription & {
   enabled: boolean; values: Record<string, string | boolean | null | { set: boolean }>; status: PluginStatus;
 };

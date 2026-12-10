@@ -4,11 +4,12 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { isExistingBrowser, isExtensionToken, isPlaywrightBackend, parseNodeToken, type BrowserConfig, type HarnessId, type Hello } from "@alter/node-protocol";
+import { isExistingBrowser, isExtensionToken, isPlaywrightBackend, parseNodeToken, type BrowserConfig, type HarnessId, type Hello, type ProtocolUpgrade } from "@alter/node-protocol";
 
 export type Platform = Hello["platform"];
 export type Config = { nodeId: string; name: string; server: string; token: string; roots: string[]; models?: Partial<Record<HarnessId, string>>;
   paths?: Partial<Record<HarnessId, string>>; skillsDir?: string; browser?: BrowserConfig };
+export type NodeConnectionStatus = { state: string; pid: number; upgrade?: ProtocolUpgrade };
 
 const cloudRoot = "/work";
 
@@ -88,6 +89,14 @@ export function saveConfig(dir: string, config: Config) {
   const file = path.join(dir, "config.json");
   atomicWrite(file, JSON.stringify(config, null, 2) + "\n", true);
   if (process.platform !== "win32") chmodSync(file, 0o600);
+}
+
+export function readNodeStatus(dir: string): NodeConnectionStatus | undefined {
+  try {
+    const { state, pid, upgrade } = JSON.parse(readFileSync(path.join(dir, "status.json"), "utf8"));
+    if (typeof state === "string" && typeof pid === "number")
+      return { state, pid, ...(upgrade === "node" || upgrade === "server" ? { upgrade } : {}) };
+  } catch { /* The helper may not have written a status yet. */ }
 }
 
 export function directory(input: string) {
@@ -203,5 +212,6 @@ export function unpair(dir: string) {
     const file = path.join(dir, "config.json");
     if (existsSync(file)) saveConfig(dir, { ...loadConfig(dir), server: "", token: "" });
     rmSync(path.join(dir, "session"), { force: true });
+    rmSync(path.join(dir, "status.json"), { force: true });
   } finally { release(); }
 }

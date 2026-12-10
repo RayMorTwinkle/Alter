@@ -60,6 +60,20 @@ class NodeProtocolTest {
         assertEquals(0, NodeProtocol.hello("n", "test", "1", JSONArray()).getJSONArray("adapters").length())
     }
 
+    @Test fun protocolRejectionTellsTheStatusLineWhichSideToUpgrade() {
+        val node = "Alter 服务器版本较新，请升级节点"
+        val server = "Alter 服务器版本较旧，请升级服务器"
+        assertEquals(HubFrame.Rejected(node), NodeProtocol.decode(
+            """{"type":"rejected","code":"PROTOCOL_VERSION_MISMATCH","upgrade":"node"}"""))
+        assertEquals(HubFrame.Rejected(server), NodeProtocol.decode(
+            """{"type":"rejected","code":"PROTOCOL_VERSION_MISMATCH","upgrade":"server"}"""))
+        assertEquals(HubFrame.Rejected(node), NodeProtocol.decode(
+            """{"type":"rejected","code":"PROTOCOL_VERSION_MISMATCH","serverProtocolVersion":2}"""))
+        assertEquals(HubFrame.Rejected(), NodeProtocol.decode("""{"type":"rejected","reason":"Invalid node token"}"""))
+        assertEquals(server, NodeProtocol.protocolClose(1008, "PROTOCOL_VERSION_MISMATCH:server"))
+        assertEquals(null, NodeProtocol.protocolClose(1008, ""))
+    }
+
     @Test fun backoffCapsAndResetsOnWelcome() {
         val backoff = ReconnectBackoff()
         assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 32_000L, 60_000L, 60_000L),

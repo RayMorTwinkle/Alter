@@ -10,6 +10,8 @@ import { createFeishuConnector } from "./connector.ts";
 import { createFeishuSurface } from "./index.ts";
 import { sdkTransport } from "./transport.ts";
 
+export const feishuOneBrainHint = "一个飞书应用只能配一个 Brain，否则消息会随机落到其中一个。";
+
 export const feishuDescription: NativePluginDescription = { id: "feishu", name: "飞书",
   skills: [fileURLToPath(new URL("../skills/feishu-setup", import.meta.url))],
   provides: { channels: ["feishu"], capabilities: ["feishu"], sources: ["feishu"] }, settings: [

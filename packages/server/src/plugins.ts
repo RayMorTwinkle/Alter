@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { AlterApp } from "@alter/core";
 import { browserDescription, browserInstance, createBrowserPlugin } from "@alter/plugin-browser";
 import { calendarDescription, calendarInstance, createCalendarPlugin } from "@alter/plugin-calendar";
-import { createFeishuConnector, feishuDescription, feishuInstance, feishuSetupWeb } from "@alter/plugin-feishu";
+import { createFeishuConnector, feishuDescription, feishuInstance, feishuOneBrainHint, feishuSetupWeb } from "@alter/plugin-feishu";
 import { createMailPlugin, mailDescription, mailInstance } from "@alter/plugin-mail";
 import { openSources, sourcesWeb } from "@alter/plugin-sources";
 import { openAdapters } from "./adapters.ts";
@@ -28,7 +28,7 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
   const definitions: PluginDefinition[] = [
     { description: calendarDescription, open: () => calendarInstance(dataDir, app.timeZone),
       declareTools: () => createCalendarPlugin({ dataDir, timeZone: app.timeZone }) },
-    { description: feishuDescription, setupWeb: feishuSetupWeb, open: (config, changed) => feishuInstance(config, dataDir, changed, env),
+    { description: feishuDescription, statusHint: feishuOneBrainHint, setupWeb: feishuSetupWeb, open: (config, changed) => feishuInstance(config, dataDir, changed, env),
       // The constructor reads any saved OAuth account. Use an absent directory for declarations.
       declareTools: () => createFeishuConnector({ dataDir: join(tmpdir(), "alter-tool-metadata-" + randomUUID()),
         config: { appId: "tool-metadata", appSecret: "tool-metadata", domain: "feishu", redirectUri: "" } }).plugin },

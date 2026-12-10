@@ -2,6 +2,8 @@ export type DesktopOptions = { autostart: boolean; keepAlive: boolean; onboarded
 export type DesktopNodeStatus = {
   paired: boolean; name: string | null; server: string; roots: string[]; options: DesktopOptions;
   loaded: boolean; pid: number | null; state: string | null; version?: string;
+  // Set when the hub refused this node's protocol; state then carries the message naming the side to upgrade.
+  upgrade?: "node" | "server";
 };
 export type DesktopBrainStatus = {
   enabled: boolean; running: boolean; relay: "connected" | "connecting" | "offline"; version?: string; port?: number; error?: string;

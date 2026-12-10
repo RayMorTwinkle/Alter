@@ -145,7 +145,7 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
           if (record(msg) && msg.type === "hello" && msg.protocol !== protocolVersion) {
             const mismatch = protocolMismatch(protocolVersion, msg.protocol);
             peer.send({ type: "rejected", reason: mismatch.error, ...mismatch });
-            peer.close();
+            ws.close(1008, mismatch.upgrade ? mismatch.code + ":" + mismatch.upgrade : mismatch.code);
           }
           else ws.close(1002);
           return;

@@ -11,10 +11,12 @@ import { parse } from "yaml";
 import { answerUserPermission, Requests } from "../src/broker.ts";
 import type { AlterPlugin } from "../src/capabilities.ts";
 import { nextInterval } from "../src/heartbeat.ts";
-import { proactiveConfig } from "../src/config.ts";
+import { gatewayConfig, proactiveConfig } from "../src/config.ts";
+import { fakeGateway, say as streamText, toolCall } from "./fixtures/gateway.ts";
 import { recordRun } from "../src/heartbeat-runs.ts";
 import { hour, proactivePrinciple } from "../src/heartbeat-state.ts";
 import { openAlter } from "../src/main.ts";
+import { createGatewayModels } from "../src/models.ts";
 import { addNotification, Notifications, updateNotification } from "../src/notifications.ts";
 import { observeSurface } from "../src/observe.ts";
 import { context, defineTool, openNodeSqliteStorage, reply, type TaskId } from "../src/runtime.ts";
@@ -66,6 +68,52 @@ it("defaults the daily proactive budget to twenty million tokens and honors expl
   expect(proactiveConfig({}).budget).toBe(20_000_000);
   expect(proactiveConfig({ ALTER_PROACTIVE_DAILY_TOKENS: "0" }).budget).toBe(0);
 });
+
+it("records an offline tick without dispatching and resumes at the next scheduled tick", async ({ onTestFinished }) => {
+  const dir = await mkdtemp(join(tmpdir(), "alter-heartbeat-offline-"));
+  clean.push(() => rm(dir, { recursive: true, force: true }));
+  const upstream = await fakeGateway(({ model }, res) => {
+    if (model === "offline/task") return toolCall(res, "finish", { summary: "没有新发现", refs: [] });
+    streamText(res, "");
+  });
+  clean.push(upstream.close);
+  let now = start;
+  const modelConfig = gatewayConfig({ ALTER_LLM_BASE_URL: upstream.baseUrl, ALTER_LLM_API_KEY: "offline-key",
+    ALTER_MAIN_MODEL: "offline/main", ALTER_TASK_MODEL: "offline/task", ALTER_DATA_DIR: dir });
+  const send = globalThis.fetch;
+  let online = false, probes = 0;
+  const network = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    if (String(input) !== upstream.baseUrl + "/models") return send(input, init);
+    probes++;
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer offline-key");
+    if (!online) throw new TypeError("fetch failed", { cause: { code: "ENOTFOUND" } });
+    return new Response(null, { status: 405 });
+  });
+  onTestFinished(() => network.mockRestore());
+  const { models, mainModel, taskModel } = await createGatewayModels(modelConfig, { fetch: async () => new Response(null, { status: 503 }) });
+  const app = await openAlter(await openNodeSqliteStorage(join(dir, "main.sqlite")), models, mainModel, taskModel, {},
+    { now: () => now, timeZone: "UTC", isolateWorkspace: true });
+  clean.push(app.close);
+  app.settings.patch({ heartbeat: { intervalHours: 1 } });
+  const tick = (await app.heartbeat.view()).nextAt!;
+  expect(tick).toBe(start + hour);
+  now = tick;
+  app.harness.resume();
+  await expect.poll(app.heartbeat.view).toMatchObject({
+    nextAt: tick + hour, reason: expect.stringContaining("离线，跳过巡检"), signals: { backlog: 0 },
+    runs: [expect.objectContaining({ at: tick, status: "skipped", skipReason: "offline", tokens: 0, finishedAt: tick })],
+  });
+  expect(probes).toBe(1);
+  expect(upstream.requests).toHaveLength(0);
+  expect((await app.heartbeat.run()).skipReason).toBe("offline");
+  expect(upstream.requests).toHaveLength(0);
+  online = true;
+  now = tick + hour;
+  app.harness.resume();
+  await expect.poll(async () => (await app.heartbeat.view()).runs[0]).toMatchObject({ at: now, status: "ran", skipReason: null });
+  await expect.poll(() => upstream.requests.some(request => request.model === "offline/task"), { timeout: 5000 }).toBe(true);
+  expect(probes).toBe(3);
+}, 15_000);
 
 it("shortens the interval for adoption, deadlines and digest backlog and clamps both extremes", () => {
   const signals = { adoptionRate: 0.5, dueGoals: 0, digestCount: 0, userMessages: 0 };

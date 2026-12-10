@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { atomicWrite, directories, loadConfig, lock, saveConfig } from "../../node/src/config.ts";
+import { atomicWrite, directories, loadConfig, lock, readNodeStatus, saveConfig, type NodeConnectionStatus } from "../../node/src/config.ts";
 
 const run = promisify(execFile);
 const xml = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -13,7 +13,7 @@ export const defaultLabel = "org.alter.node";
 
 export type Options = { autostart: boolean; keepAlive: boolean; onboarded: boolean };
 export type Helper = { label: string; program: string; script: string; nodeHome?: string; searchPath: string; pathPrefix?: string; npmCli?: string; serviceDir?: string };
-export type NodeState = { loaded: boolean; pid: number | null; state: string | null };
+export type NodeState = Pick<NodeConnectionStatus, "upgrade"> & { loaded: boolean; pid: number | null; state: string | null };
 
 export function loadOptions(dir: string): Options {
   const defaults = { autostart: true, keepAlive: true, onboarded: false };
@@ -63,9 +63,9 @@ export async function setRoots(dir: string, input: unknown, restart: () => Promi
   return roots;
 }
 
-export function trayStatus(paired: boolean, { pid, state }: NodeState) {
+export function trayStatus(paired: boolean, { pid, state, upgrade }: NodeState) {
   if (!paired) return "未配对";
-  if (state?.startsWith("协议版本不兼容")) return state;
+  if (state && (upgrade || state.startsWith("协议版本不兼容"))) return state;
   if (!pid) return state === "配对被拒绝" ? "配对已失效" : "节点已停止";
   return state === "在线" ? "本机在线" : "正在连接";
 }
@@ -122,11 +122,8 @@ export async function nodeState(label: string, dir: string): Promise<NodeState> 
   try { printed = (await run("/bin/launchctl", ["print", `${domain()}/${label}`])).stdout; }
   catch { loaded = false; }
   const pid = Number(/^\s*pid = (\d+)/m.exec(printed)?.[1]) || null;
-  let state: string | null = null;
-  try {
-    // status.json outlives the process: while running, trust only the running pid's; when stopped, it holds the final state.
-    const status = JSON.parse(readFileSync(path.join(dir, "status.json"), "utf8"));
-    if (!pid || status.pid === pid) state = status.state ?? null;
-  } catch {}
-  return { loaded, pid, state };
+  // When stopped, status.json holds the helper's final state.
+  const stored = dir ? readNodeStatus(dir) : undefined;
+  const status = !pid || stored?.pid === pid ? stored : undefined;
+  return { loaded, pid, state: status?.state ?? null, ...(status?.upgrade && { upgrade: status.upgrade }) };
 }

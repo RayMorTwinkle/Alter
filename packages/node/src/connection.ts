@@ -5,7 +5,7 @@ import { runEgo, screenshotView, type EgoRunner } from "@alter/plugin-browser/eg
 import { serveAdapterCli } from "./adapter-cli.ts";
 import path from "node:path";
 import WebSocket from "ws";
-import { browserFileOutputLimit, browserFilesCapability, browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, protocolVersionHeader, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, validNodeId, type BrowserCall, type BrowserState, type HubMessage, type NodeMessage } from "@alter/node-protocol";
+import { browserFileOutputLimit, browserFilesCapability, browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, protocolVersionHeader, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, validNodeId, type BrowserCall, type BrowserState, type HubMessage, type NodeMessage, type ProtocolUpgrade } from "@alter/node-protocol";
 import { readBrowserOutput } from "./browser-files.ts";
 import { loadBrain } from "./brain.ts";
 import { addRoot, atomicWrite, loadRunConfig, lock, Unpaired, type Platform } from "./config.ts";
@@ -13,7 +13,7 @@ import { detectHarnesses, type Detected } from "./spawn.ts";
 import { readSession } from "./session-read.ts";
 import { listSessions } from "./sessions.ts";
 import { Tasks } from "./tasks.ts";
-import { incompatibleProtocol, ProtocolVersionError, upgradeProtocolError } from "./protocol.ts";
+import { closedProtocol, incompatibleProtocol, ProtocolVersionError, rejectedProtocol, upgradeProtocolError } from "./protocol.ts";
 
 // A revoked or unknown token never recovers by retrying, so callers treat it as a final state.
 export class PairingRejected extends Error {}
@@ -35,7 +35,8 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
   const initial = options.retryMs ?? 1000;
   let delay = initial;
   const done = Promise.withResolvers<void>();
-  const status = (state: string) => atomicWrite(path.join(dir, "status.json"), JSON.stringify({ state, pid: process.pid, at: Date.now() }));
+  const status = (state: string, upgrade?: ProtocolUpgrade) =>
+    atomicWrite(path.join(dir, "status.json"), JSON.stringify({ state, upgrade, pid: process.pid, at: Date.now() }));
   const send = (m: NodeMessage) => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(m)); };
   const requests = new Set<Promise<void>>();
   const shutdown = new AbortController();
@@ -55,7 +56,8 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
       shutdown.abort();
       await localCli?.then(close => close(), () => {});
       await Promise.all([tasks.shutdown(), adapters.close(), ...requests]);
-      status(unpaired ? "未配对" : error instanceof ProtocolVersionError ? error.message : error ? "配对被拒绝" : "已停止");
+      if (error instanceof ProtocolVersionError) status(error.message, error.upgrade);
+      else status(unpaired ? "未配对" : error ? "配对被拒绝" : "已停止");
     } catch (err) {
       done.reject(err);
     } finally {
@@ -133,8 +135,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
       if (!m || typeof m !== "object") { ws.close(1002); return; }
       heartbeat();
       if (m.type === "rejected") {
-        const mismatch = m.code === "PROTOCOL_VERSION_MISMATCH" && incompatibleProtocol(m.serverProtocolVersion);
-        void stop(mismatch || new PairingRejected("网关拒绝了节点配对")).catch(() => {});
+        void stop(rejectedProtocol(m) ?? new PairingRejected("网关拒绝了节点配对")).catch(() => {});
         return;
       }
       if (m.type === "ping") { send({ type: "pong", at: m.at }); return; }
@@ -276,7 +277,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
         ws.terminate();
       }).catch(() => {});
     });
-    ws.on("close", () => {
+    ws.on("close", (code, reason) => {
       disconnected.abort(); online = false; clearTimeout(idle); clearInterval(browserPoll);
       const closingBrowser = browser?.close();
       if (closingBrowser) {
@@ -284,6 +285,8 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
         void closingBrowser.finally(() => requests.delete(closingBrowser)).catch(() => {});
       }
       if (closing) return;
+      const mismatch = closedProtocol(code, reason.toString());
+      if (mismatch) { void stop(mismatch).catch(() => {}); return; }
       status("等待重连");
       retry = setTimeout(() => {
         try { connect(); } catch (error) { connectionError(error); }

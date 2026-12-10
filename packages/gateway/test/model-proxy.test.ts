@@ -102,6 +102,24 @@ const planModels = { object: "list", data: ["plan/task", "plan/shared", "plan/ma
   id, object: "model", contextWindow: 1_000_000, maxTokens: 131_072, input: ["text", "image"],
 })) };
 
+test("probes the authenticated model upstream without generating completions or charging quota", async () => {
+  let online = false;
+  const f = await fixture({ upstream(res) {
+    if (!online) return res.destroy();
+    res.writeHead(405).end();
+  } });
+  const health = (token: string) => fetch(f.base + "/gateway/llm/v1/health", { headers: { Authorization: "Bearer " + token } });
+  expect((await health("invalid")).status).toBe(401);
+  expect(f.calls).toHaveLength(0);
+  expect((await f.models(f.instance)).status).toBe(200);
+  expect((await health(f.instance)).status).toBe(503);
+  online = true;
+  expect((await health(f.instance)).status).toBe(204);
+  expect(f.calls).toHaveLength(2);
+  expect(f.calls.every(call => call.method === "GET" && call.url === "/v1/models" && call.headers.authorization === "Bearer " + planKey)).toBe(true);
+  expect(await (await f.account()).json()).toMatchObject({ usage: { requests: 0, inputTokens: 0, outputTokens: 0 } });
+});
+
 test("authenticates the external node, caches accepts and rejections for 60s, and verifies instance tokens independently", async () => {
   const f = await fixture();
   expect((await f.models("unknown.secret")).status).toBe(401);

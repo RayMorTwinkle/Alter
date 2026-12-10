@@ -25,6 +25,7 @@ function useNodeStatus() {
 function nodeState(status: DesktopNodeStatus | null) {
   const running = !!status?.pid;
   if (!status?.paired) return "unpaired" as const;
+  if (status.upgrade) return "upgrade" as const;
   if (!running) return status.state === "配对被拒绝" ? "rejected" as const : "stopped" as const;
   return status.state === "在线" ? "online" as const : "connecting" as const;
 }
@@ -288,15 +289,15 @@ export function LocalPage({ onBack, children, brainSetup, onLogout, harnesses, o
   const state = nodeState(status);
   const line = {
     online: status ? t.connectedTo(new URL(status.server).host) : "",
-    connecting: t.startingNode, stopped: t.stopped, rejected: t.rejected, unpaired: t.unpaired,
+    connecting: t.startingNode, stopped: t.stopped, rejected: t.rejected, unpaired: t.unpaired, upgrade: status?.state ?? t.needsUpgrade,
   }[state];
 
   return (
     <section className="page wide local-page">
       {onBack && <button className="text-btn back" onClick={onBack}><CaretLeft />{all.shell.back}</button>}
       <header className="page-head detail-head">
-        <h1>{status?.name ?? t.thisComputer}<span className={`status-pill${state === "online" ? " on" : state === "rejected" ? " alert" : ""}`}>
-          {state === "online" ? all.nodes.online : { connecting: t.startingNode, stopped: t.stopped, rejected: t.repair, unpaired: t.unpaired }[state]}</span>
+        <h1>{status?.name ?? t.thisComputer}<span className={`status-pill${state === "online" ? " on" : state === "rejected" || state === "upgrade" ? " alert" : ""}`}>
+          {state === "online" ? all.nodes.online : { connecting: t.startingNode, stopped: t.stopped, rejected: t.repair, unpaired: t.unpaired, upgrade: t.needsUpgrade }[state]}</span>
           {status?.paired && (
             state === "rejected" && node.repair
               ? <button className="btn primary head-action" disabled={busy} onClick={() => void act(() => node.repair!())}>{t.repair}</button>

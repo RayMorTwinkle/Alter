@@ -595,7 +595,7 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
           <Section title={k.status}>
             <ul className="list">
               <SettingRow title={opened.enabled ? all.settings.states[opened.status.state] ?? opened.status.state : all.settings.states.off}
-                hint={[opened.id === "browser" && opened.status.detail ? undefined : pluginPlace(catalogOf(opened.id), s, opened.id), opened.status.detail].filter(Boolean).join(" · ")}>
+                hint={[opened.id === "browser" && opened.status.detail ? undefined : pluginPlace(catalogOf(opened.id), s, opened.id), opened.status.detail, opened.status.hint].filter(Boolean).join(" · ")}>
                 <Switch checked={opened.enabled} label={opened.enabled ? all.settings.disable : all.settings.enable}
                   onChange={on => void api.updatePlugin(opened.id, { enabled: on }).then(replace, () => {})} />
               </SettingRow>

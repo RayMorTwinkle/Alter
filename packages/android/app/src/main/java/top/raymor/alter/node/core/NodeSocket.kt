@@ -144,7 +144,10 @@ internal class NodeSocket(
                 scope.launch { disconnect(active, text("网关发送了无效的二进制节点消息", "網關發送了無效的二進制節點消息")) }
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                scope.launch { disconnect(active, text("网关关闭节点连接（$code）", "網關關閉節點連接（$code）")) }
+                scope.launch {
+                    val mismatch = NodeProtocol.protocolClose(code, reason)
+                    disconnect(active, mismatch ?: text("网关关闭节点连接（$code）", "網關關閉節點連接（$code）"), mismatch != null)
+                }
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 scope.launch {
@@ -198,7 +201,8 @@ internal class NodeSocket(
         active.lastFrame = SystemClock.elapsedRealtime()
         if (active.online) database.heartbeat(System.currentTimeMillis())
         when (frame) {
-            HubFrame.Rejected -> disconnect(active, text("网关拒绝配对，请重新配对", "網關拒絕配對，請重新配對"), true)
+            is HubFrame.Rejected -> disconnect(active, frame.protocolMessage
+                ?: text("网关拒绝配对，请重新配对", "網關拒絕配對，請重新配對"), true)
             is HubFrame.Ping -> send(active, NodeProtocol.pong(frame.at))
             is HubFrame.Welcome -> {
                 if (active.online) return

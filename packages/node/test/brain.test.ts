@@ -152,7 +152,7 @@ it("enables, updates and supervises a local Brain, then uploads a snapshot befor
   const closed = once(child, "close");
   onTestFinished(async () => { child.kill("SIGTERM"); await closed; });
   await expect.poll(() => brainStatus(f.dir), { timeout: 12_000 }).toMatchObject({
-    relay: "offline", error: expect.stringContaining("请升级 Alter 桌面端 / 节点"),
+    relay: "offline", error: "Alter 服务器版本较新，请升级节点",
   });
   f.rejectRelay(false);
   await expect.poll(() => brainStatus(f.dir), { timeout: 12_000 }).toMatchObject({

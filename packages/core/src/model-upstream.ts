@@ -21,6 +21,23 @@ export function modelId(value: unknown): value is string {
 }
 
 export const fetchModel: ModelFetch = (url, init) => fetch(url, { ...init, redirect: "manual" });
+export const modelProxyPath = "/gateway/llm/v1";
+
+export async function modelEndpointReachable(send: ModelFetch, target: ModelConnection, path = "/models",
+  signal = AbortSignal.timeout(2000)) {
+  try {
+    const url = new URL(target.baseUrl);
+    url.pathname = url.pathname.replace(/\/+$/, "") + path;
+    const headers = target.apiKey ? { authorization: "Bearer " + target.apiKey } : undefined;
+    const probe = async () => {
+      const response = await send(url, { method: "GET", headers, signal, redirect: "manual" });
+      await response.body?.cancel();
+      // A reachable provider may require credentials or have no model-list endpoint.
+      return ![502, 503, 504].includes(response.status);
+    };
+    return await raceWithAbortSignal(probe(), signal);
+  } catch { return false; }
+}
 
 export async function requestModelJson(send: ModelFetch, target: ModelConnection, path: string, body?: object) {
   const signal = AbortSignal.timeout(15_000);

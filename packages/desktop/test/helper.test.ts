@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { loadConfig, pair } from "../../node/src/config.ts";
-import { launchAgent, loadOptions, loadPendingRoots, setRoots, startNode, trayStatus, updateOptions } from "../src/helper.ts";
+import { launchAgent, loadOptions, loadPendingRoots, nodeState, setRoots, startNode, trayStatus, updateOptions } from "../src/helper.ts";
 
 const launchctl = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", async importOriginal => {
@@ -82,6 +82,19 @@ it.each([
   [true, 123, null, "正在连接"], [true, null, "在线", "节点已停止"],
 ] as const)("maps the tray status for paired=%s, pid=%s and state=%s", (paired, pid, state, label) => {
   expect(trayStatus(paired, { loaded: pid !== null, pid, state })).toBe(label);
+});
+
+it.skipIf(process.platform === "win32")("returns the stopped helper's upgrade status to the desktop bridge", async ({ onTestFinished }) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "alter-desktop-"));
+  onTestFinished(() => { launchctl.mockReset(); rmSync(dir, { recursive: true, force: true }); });
+  const state = "Alter 服务器版本较新，请升级节点";
+  writeFileSync(path.join(dir, "status.json"), JSON.stringify({ pid: 123, state, upgrade: "node" }));
+  launchctl.mockResolvedValueOnce({ stdout: "last exit code = 0" });
+  const stopped = await nodeState(helper.label, dir);
+  expect(stopped).toEqual({ loaded: true, pid: null, state, upgrade: "node" });
+  expect(trayStatus(true, stopped)).toBe(state);
+  launchctl.mockResolvedValueOnce({ stdout: "pid = 456" });
+  expect(await nodeState(helper.label, dir)).toEqual({ loaded: true, pid: 456, state: null });
 });
 
 it.skipIf(process.platform === "win32")("uses kickstart -k to refresh an already loaded helper", async ({ onTestFinished }) => {
