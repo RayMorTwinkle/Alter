@@ -298,8 +298,8 @@ stage='启动开发 App'
   exec /usr/bin/nohup "$electron" "$state" --no-proxy-server ${ALTER_DEV_CDP_PORT:+--remote-debugging-port=$ALTER_DEV_CDP_PORT}
 ) </dev/null >"$state/app.log" 2>&1 &
 record_pid app "$!"
-# A local Brain can take over a minute to start before the node reports online.
-for ((i=0; i<480; i++)); do
+# After a Brain update the runtime install can take up to two minutes before the Brain starts.
+for ((i=0; i<960; i++)); do
   running_pid app >/dev/null || break
   if [[ -s $node_home/desktop-dev-user ]] && pid=$(helper_pid "$label") && [[ -n $pid ]] &&
     node -e 'try { const s = require(process.argv[1]); if (s.pid === +process.argv[2] && s.state === "在线") process.exit(0) } catch {} process.exit(1)' "$node_home/status.json" "$pid"; then
