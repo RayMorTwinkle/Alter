@@ -4,7 +4,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { defineDocFamily } from "@earendil-works/pi-durable";
 import type { NodeAdapterReport, NodeAdapterToolReport, NodeAttachment, NodeSettings, SettingsChange, SettingsResult } from "@alter/node-protocol";
-import { harnessState, isPlaywrightBackend, isTranscriptItem, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, browserSelection, browserToolName, type BrowserDetection, type BrowserRequest, type BrowserOperation, type BrowserState, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
+import { harnessState, isPlaywrightBackend, isTranscriptItem, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, browserFilesCapability, browserFileMaxBytes, browserSelection, browserToolName, type BrowserDetection, type BrowserRequest, type BrowserOperation, type BrowserState, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { harnessOrder, harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
 import { context, conversationDoc, defineTask, defineTool, reply, type Conversation, type JsonObject, type Tx } from "./runtime.ts";
@@ -12,7 +12,7 @@ import { Tasks, type TaskRecord } from "./state.ts";
 import { endNodeTask } from "./tasks.ts";
 import type { openSettings } from "./settings.ts";
 import { acceptSourceEvent, nodeSources, offlineMessage, type NodeSourceState } from "./node-sources.ts";
-import type { Attachment, AttachmentStore } from "./attachments.ts";
+import { localAttachment, type Attachment, type AttachmentStore } from "./attachments.ts";
 import type { ExternalEvent } from "./capabilities.ts";
 
 type StoredAdapter = Omit<NodeAdapterReport, "tools"> & {
@@ -267,10 +267,23 @@ export class NodeHub {
     if (!peer?.open()) throw new Error("电脑不在线，无法使用浏览器");
     if (!this.advertised.get(id)?.includes("browser")) throw new Error("这台电脑没有提供浏览器");
     const state = this.browserStates.get(id);
-    if (operation.command === "manage" || (operation.command === "mcp"
+    if (operation.command === "manage" || operation.command === "read_output" || (operation.command === "mcp"
       ? !state || !isPlaywrightBackend(state.backend) || state.revision !== operation.revision
       : isPlaywrightBackend(state?.backend))) throw new Error("电脑上的浏览器后端已变更");
     return this.browser.call(peer, operation, timeoutMs, signal);
+  }
+  async readBrowserOutput(target: string, path: string, signal?: AbortSignal) {
+    const nodes = await this.all();
+    const node = nodes.find(n => n.id === target) ?? nodes.find(n => n.name === target);
+    if (!node) throw new Error("找不到电脑 " + target);
+    const peer = this.peers.get(node.id);
+    if (!peer?.open()) throw new Error(node.name + " 不在线，无法读取文件。");
+    if (!this.advertised.get(node.id)?.includes(browserFilesCapability))
+      throw new Error(node.name + " 不支持读取浏览器文件，请更新节点。");
+    const output = await this.browser.call(peer, { command: "read_output", path }, 60_000, signal);
+    const content = Buffer.from(output, "base64");
+    if (content.length > browserFileMaxBytes || content.toString("base64") !== output) throw new Error("电脑返回的浏览器文件无效。");
+    return localAttachment(path, content);
   }
   async selectBrowserSetup(tx: Tx, target: string) {
     return this.browserSetupNode(await this.list(tx), target);

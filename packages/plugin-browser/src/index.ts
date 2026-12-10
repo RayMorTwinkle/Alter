@@ -1,4 +1,4 @@
-import { browserIdPattern, browserTimeoutMs, browserToolName, isPlaywrightBackend, parseBrowserManagement, type BrowserToolReport } from "@alter/node-protocol";
+import { browserIdPattern, browserTimeoutMs, browserToolName, isPlaywrightBackend, parseBrowserManagement, playwrightToolEffect, type BrowserToolReport } from "@alter/node-protocol";
 import { Readable } from "node:stream";
 import { context, conversationDoc, defineTool, reply, schema, toolArgumentError, ToolLocations, type AlterApp, type AlterPlugin, type AttachmentStore, type ToolRegistration } from "@alter/core";
 import { actions, checkedView, clip, createSpace, describePage, finishSpace, probeEgo, readGuide, runEgo, screenshotView, view, type EgoRunner, type View } from "./ego.ts";
@@ -10,6 +10,7 @@ const target = str({ pattern: "^(@[0-9]+|text=[\\s\\S]+)$", description: "A view
 const nodeSchema = str({ minLength: 1, description: "Browser computer name or ID. Omit to select automatically." });
 const nodeParam = opt(nodeSchema);
 const setupBrowserError = "use_existing 和 use_profile 必须提供浏览器 ID。open_extension 可指定浏览器 ID，或使用节点当前选择。";
+const narrowResult = "可用 browser_find 或 browser_snapshot 的 target、depth 缩小范围。";
 type SpaceState = { id: number | null; selected?: string };
 type BrowserSpaces = SpaceState & { nodes?: Record<string, SpaceState> };
 const Space = conversationDoc<BrowserSpaces>("browser-space", () => ({ id: null }));
@@ -35,6 +36,12 @@ export function existingToolParameters(tool: BrowserToolReport) {
 
 function escape(text: string) {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+function tabReceipt(text: string) {
+  const current = /^### Result\r?\n(?:- \d+:[^\r\n]*\r?\n)*?- (\d+): \(current\) ([^\r\n]*)/m.exec(text);
+  if (current) return `当前标签页：${current[1]} ${current[2]}\n\n`;
+  return /^### Result\r?\nNo open tabs\./m.test(text) ? "当前没有打开的标签页。\n\n" : "";
 }
 
 export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, routing }: {
@@ -101,10 +108,14 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
       routing.nodes.callBrowser(location, { command, script }, timeoutMs, signal);
   }
 
-  function external(text: string, url = "", isError = false) {
+  function external(text: string, url = "", isError = false, { files = "", playwright = false, hint = "" } = {}) {
     const attr = escape(clip(url, snapshotLimit)).replaceAll('"', "&quot;");
-    const body = escape(clip(text, snapshotLimit));
-    return { ...reply(`<external source="browser" url="${attr}">${body}</external>`, isError),
+    const body = escape(clip(text, snapshotLimit) + files);
+    const clipped = text.length > snapshotLimit || text.endsWith("… [truncated]");
+    const advice = (clipped ? "\n结果过长已截断，" + (playwright ? narrowResult : "可滚动到相关位置后再用 browser_snapshot。") : "") +
+      (isError && text.includes("not found in the current page snapshot") ? "\nref 已过期，请先用 browser_snapshot 获取最新 ref 再操作。" : "") +
+      (hint ? "\n" + hint : "");
+    return { ...reply(`<external source="browser" url="${attr}">${body}</external>${advice}`, isError),
       details: { untrusted: true, source: "browser" } };
   }
 
@@ -197,7 +208,7 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
       if (!parameters) throw new Error("电脑上的浏览器工具已变更，请重新选择工具。");
       const error = toolArgumentError(parameters, args);
       if (error) throw new Error("Invalid arguments for " + name + ": " + error);
-      return { effect: mcp?.effect ?? ego!.effect, revision: mcp ? state?.revision : undefined };
+      return { effect: mcp ? playwrightToolEffect(mcp.name, mcp.effect, args) : ego!.effect, revision: mcp ? state?.revision : undefined };
     } }),
     async describe({ tool, arguments: args }, state) {
       const location = state.location ?? server;
@@ -310,12 +321,19 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
       const { node: _, ...input } = args;
       const output = await routing.nodes.callBrowser(location, { command: "mcp", name: mcp.name, revision: state.revision,
         args: input, effect: mcp.effect }, browserTimeoutMs, ctx.abortSignal);
-      const result = JSON.parse(output) as { isError: boolean; output: ({ type: "text"; text: string } |
+      const result = JSON.parse(output) as { isError: boolean; files?: string[]; output: ({ type: "text"; text: string } |
         { type: "image"; mimeType: string; data: string })[] };
       const text = result.output.flatMap(item => item.type === "text" ? [item.text] : []).join("\n");
-      const response = external(text, "", result.isError);
+      const files = result.files?.length ? "\n\n浏览器输出文件。使用 view_image 或 send_file 时传入下列 path 和 node。\n" +
+        result.files.map(path => JSON.stringify({ path, node: location })).join("\n") : "";
+      const hint = result.isError && name === "browser_drop" && text.includes("Drop target did not accept the drop")
+        ? "如果页面有文件输入框，可用 browser_file_upload，或用 browser_run_code_unsafe 调用 setInputFiles。自定义拖放区域可用 browser_run_code_unsafe 派发拖放事件。" : "";
+      const tab = !result.isError && name === "browser_tabs" && input.action !== "list" ? tabReceipt(text) : "";
+      const response = external(tab + text, "", result.isError, { files, playwright: true, hint });
       return { ...response, output: [...response.output, ...result.output.filter(item => item.type === "image")] };
-    } catch (error) { return external(String(error), "", true); }
+    } catch (error) {
+      return external(error instanceof Error && error.message === "浏览器响应过大" ? error.message + "，" + narrowResult : String(error), "", true);
+    }
   }
 
   function forInventory(ego: boolean, reports: BrowserToolReport[]): AlterPlugin {

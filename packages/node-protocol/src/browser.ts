@@ -64,6 +64,13 @@ export type BrowserDetection = {
 };
 
 export const browserToolName = (name: string) => name.startsWith("browser_") ? name : "browser_" + name;
+const playwrightReads = new Set(["browser_snapshot", "browser_take_screenshot", "browser_find", "browser_console_messages",
+  "browser_network_requests", "browser_network_request", "browser_wait_for"]);
+export function playwrightToolEffect(name: string, fallback: BrowserToolReport["effect"], args?: unknown): BrowserToolReport["effect"] {
+  const tool = browserToolName(name);
+  if (tool === "browser_tabs") return (args as { action?: string } | undefined)?.action === "list" ? "read" : "write";
+  return playwrightReads.has(tool) ? "read" : fallback;
+}
 export const validBrowserToolName = (name: string) =>
   /^[A-Za-z0-9_-]{1,64}$/.test(browserToolName(name)) && browserToolName(name) !== "browser_setup";
 

@@ -62,7 +62,7 @@ test("hello, ping, roots and unavailable harness", async () => {
   const f = await setup();
   expect(f.connections).toEqual([{ path: "/api/node/connect", auth: "Bearer user.fake-secret" }]);
   expect(f.hello).toMatchObject({ protocol: 1, nodeId: f.config.nodeId, roots: f.config.roots, tasks: [] });
-  expect(f.hello.capabilities).toEqual(["sessions.read", rootsAddCapability]);
+  expect(f.hello.capabilities).toEqual(["sessions.read", rootsAddCapability, "browser.files"]);
   expect(JSON.stringify(f.hello)).not.toContain("executable");
   f.send({ type: "ping", at: 123 }); await until(() => f.messages.find(m => m.type === "pong" && m.at === 123));
   f.start("escape", "run", "codex", { cwd: f.base });
@@ -157,7 +157,7 @@ test("bootstraps cloud config once and sends cloud hello without probing a brows
 test("advertises ego on hello and executes a browser call on the node", async () => {
   const ego = vi.fn<EgoRunner>().mockResolvedValueOnce("ALTER_EGO_READY true\n").mockResolvedValueOnce("guide from this node");
   const f = await setup(undefined, 30, undefined, undefined, ego);
-  expect(f.hello.capabilities).toEqual(["sessions.read", rootsAddCapability, "browser"]);
+  expect(f.hello.capabilities).toEqual(["sessions.read", rootsAddCapability, "browser.files", "browser"]);
   f.send({ type: "browser.call", callId: "guide", timeoutMs: 1000, operation: { command: "skill", script: "" } });
   expect(await until(() => f.messages.find(msg => msg.type === "browser.result"))).toEqual({
     type: "browser.result", callId: "guide", output: "guide from this node",

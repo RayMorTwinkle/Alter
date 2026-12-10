@@ -99,9 +99,13 @@ export type SourceSequenceError = { type: "source.error"; seq: number; expectedS
 
 export const browserTimeoutMs = 1_890_000;
 export const browserOutputLimit = 10 * 1024 * 1024;
+export const browserFilesCapability = "browser.files";
+export const browserFileMaxBytes = 25 * 1024 * 1024;
+export const browserFileOutputLimit = Math.ceil(browserFileMaxBytes / 3) * 4;
 export type BrowserOperation =
   | { command: "manage"; request: BrowserRequest }
   | { command: "mcp"; name: string; args: Record<string, unknown>; revision: string; effect: "read" | "write" }
+  | { command: "read_output"; path: string }
   | { command: "nodejs" | "skill"; script: string }
   | { command: "screenshot"; name: string; id: number; label: string; limit: number };
 export type BrowserCall = { type: "browser.call"; callId: string; timeoutMs: number; operation: BrowserOperation };

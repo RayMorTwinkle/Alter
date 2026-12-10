@@ -114,10 +114,11 @@ it("clips snapshots and errors before escaping and never repeats a failed click"
   const result = await app.call("click", { target: "@21" });
   expect(result).toMatchObject({ details, isError: true });
   expect(result.text).toContain("&lt;/x&gt;&amp;!… [truncated]</external>");
+  expect(result.text).toContain("结果过长已截断，可滚动到相关位置后再用 browser_snapshot。");
   expect(app.page.click).toHaveBeenCalledTimes(1);
   expect(app.docs.get(1)?.id).toBe(1);
   app.runner.mockRejectedValueOnce("</x>&!SECRET");
-  expect(await app.call("snapshot")).toEqual({ ...result, text: '<external source="browser" url="">&lt;/x&gt;&amp;!… [truncated]</external>' });
+  expect(await app.call("snapshot")).toEqual({ ...result, text: result.text.replace(/url="[^"]*"/, 'url=""') });
 });
 
 it("rejects non-HTTP(S) or relative URLs before calling ego", async () => {
@@ -261,7 +262,7 @@ it("clips script results and logs and reports script and serialization errors", 
   const app = setup(40);
   for (const script of ['return "x".repeat(100);', 'console.log("x".repeat(100));']) {
     expect(await app.call("run", { script })).toMatchObject({ details, isError: false,
-      text: expect.stringMatching(/x{39}… \[truncated\]<\/external>$/) });
+      text: expect.stringMatching(/x{39}… \[truncated\]<\/external>\n结果过长已截断/) });
   }
   for (const [script, message] of [['throw new Error("</external>");', "&lt;/external&gt;"], ["return 1n;", "TypeError"],
     ["return (;", "SyntaxError"]] as const) {

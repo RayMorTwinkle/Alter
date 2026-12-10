@@ -1,16 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { discoverMcp, type Connection, type McpConfig } from "@alter/adapters";
 import {
-  browserSelection, browserToolName, existingBrowserChannels, isPlaywrightBackend, parseBrowserRequest, validBrowserToolName, type BrowserConfig, type BrowserDetection,
+  browserSelection, browserToolName, existingBrowserChannels, isPlaywrightBackend, parseBrowserRequest, playwrightToolEffect, validBrowserToolName, type BrowserConfig, type BrowserDetection,
   type BrowserOperation, type BrowserSelection, type BrowserState,
 } from "@alter/node-protocol";
 import { probeEgo, type EgoRunner } from "@alter/plugin-browser/ego";
 import { detectBrowsers, type BrowserInstallation } from "./browser-detect.ts";
+import { browserOutputDirectory, cleanStaleBrowserUploads, prepareBrowserUploads } from "./browser-files.ts";
 import { openBrowserPage } from "./browser-open.ts";
 import { installPlaywright, playwrightEntry, playwrightVersion } from "./browser-install.ts";
-import { loadRunConfig, lock, saveConfig } from "./config.ts";
+import { inside, loadRunConfig, lock, saveConfig } from "./config.ts";
 
 const extensionUrl = "https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm";
 const extensionPending = "尚未确认扩展已连接。首次调用浏览器工具时，请在浏览器中允许连接并选择标签页。";
@@ -19,6 +20,13 @@ const mcpStartupFailed = "无法启动 @playwright/mcp，请检查节点的运�
 const isProfileInUse = (error: unknown) => /ProcessSingleton|SingletonLock|Browser is already in use|(?:user[ -]data[ -]dir(?:ectory)?|profile)[^\r\n]*\bin use\b/i
   .test(error instanceof Error ? error.message : String(error));
 const defaultConfig: BrowserConfig = { backend: "ego" };
+
+function toolDescription(name: string, description: string) {
+  if (name === "browser_emulate_media") return description.replace(/; null clears an override\./, ".");
+  if (name === "browser_run_code_unsafe") return description +
+    " filename 用于加载节点上已有的脚本文件。相对路径从浏览器输出目录解析。提供非空 filename 时优先执行文件中的代码，忽略 code。执行结果直接回传。";
+  return description;
+}
 
 function supportedBrowser(browsers: BrowserInstallation[], id: string | undefined) {
   if (!id) throw new Error("请先选择要打开扩展页的浏览器。");
@@ -41,6 +49,8 @@ export class NodeBrowserRuntime {
   private override: BrowserSelection | null = null;
   private connection?: Connection;
   private executable?: string;
+  private outputDir?: string;
+  private readonly uploads = new Set<string>();
   private state?: BrowserState;
   private extension = { ok: false, detail: extensionPending };
   private failure?: string;
@@ -75,9 +85,16 @@ export class NodeBrowserRuntime {
     const connection = this.connection;
     this.connection = undefined;
     this.executable = undefined;
+    this.outputDir = undefined;
     this.failure = undefined;
     this.extension = { ok: false, detail: extensionPending };
     await connection?.close?.().catch(() => {});
+    await this.clearUploads();
+  }
+
+  private async clearUploads() {
+    await Promise.allSettled([...this.uploads].map(folder => rm(folder, { recursive: true, force: true })));
+    this.uploads.clear();
   }
 
   private activeConfig(): BrowserConfig {
@@ -116,9 +133,10 @@ export class NodeBrowserRuntime {
       }
       if (process.env.ELECTRON_RUN_AS_NODE === "1") env.ELECTRON_RUN_AS_NODE = "1";
       if (!profile && config.extensionToken) env.PLAYWRIGHT_MCP_EXTENSION_TOKEN = config.extensionToken;
-      const cwd = path.join(this.dir, "tools", "playwright-mcp");
       const channel = existingBrowserChannels.find(channel => channel === config.browser) ?? "chromium";
       try {
+        const cwd = await browserOutputDirectory(this.dir, true);
+        await cleanStaleBrowserUploads(cwd);
         const args = [entry, ...(!profile ? ["--extension"] : []), "--browser", channel, "--executable-path", selected.executable];
         if (profile) {
           const profileDir = path.resolve(this.dir, "browser-profiles", selected.id);
@@ -126,7 +144,7 @@ export class NodeBrowserRuntime {
           args.push("--user-data-dir", profileDir);
         }
         const launch: McpConfig = { transport: "stdio", command: process.execPath,
-          args: [...args, "--no-webmcp", "--output-dir", cwd], env };
+          args: [...args, "--no-webmcp", "--output-dir", cwd, "--file-paths", "absolute"], env };
         connection = await this.runtime.connect(launch, async value => value, signal, reason => {
           void this.serial(async () => {
             if (this.connection !== connection) return;
@@ -139,6 +157,7 @@ export class NodeBrowserRuntime {
         revision = randomUUID();
         this.connection = connection;
         this.executable = selected.executable;
+        this.outputDir = cwd;
         this.failure = undefined;
       } catch (error) {
         this.failure = profile && isProfileInUse(error) ? profileInUse : mcpStartupFailed;
@@ -150,8 +169,8 @@ export class NodeBrowserRuntime {
     for (const tool of this.connection?.tools ?? []) {
       const name = browserToolName(tool.name);
       if (profile && name === "browser_install") continue;
-      const report = { name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
-        effect: tool.defaultEffect === "read" ? "read" as const : "write" as const };
+      const report = { name: tool.name, description: toolDescription(name, tool.description), inputSchema: tool.inputSchema,
+        effect: playwrightToolEffect(name, tool.defaultEffect === "read" ? "read" : "write") };
       bytes += Buffer.byteLength(JSON.stringify(report));
       if (!validBrowserToolName(tool.name) || names.has(name) || tools.length >= 128 || bytes > 512 * 1024) {
         await this.reset();
@@ -248,18 +267,31 @@ export class NodeBrowserRuntime {
 
   call(operation: Extract<BrowserOperation, { command: "mcp" }>, signal: AbortSignal) {
     return this.serial(async () => {
-      const { connection, state, config } = this;
-      const tool = state?.tools.some(t => t.name === operation.name) && connection?.tools.find(t => t.name === operation.name);
-      if (!state?.available || state.revision !== operation.revision || !tool || tool.defaultEffect !== operation.effect)
+      const { connection, state, config, outputDir } = this;
+      const report = state?.tools.find(t => t.name === operation.name);
+      const tool = connection?.tools.find(t => t.name === operation.name);
+      if (!state?.available || state.revision !== operation.revision || !tool || !outputDir || report?.effect !== operation.effect)
         throw new Error("电脑上的浏览器工具已变更，请重新选择工具。");
       signal.throwIfAborted();
       const redact = (text: string) => config?.extensionToken ? text.replaceAll(config.extensionToken, "[已隐藏]") : text;
       const profile = config?.backend === "profile";
-      const result = await tool.call(operation.args, signal).catch(error => {
+      const invoke = (args: Record<string, unknown>) => tool.call(args, signal).catch(error => {
         signal.throwIfAborted();
         if (profile) throw new Error(isProfileInUse(error) ? profileInUse : "Playwright MCP 调用失败，请检查所选浏览器和节点的桌面会话。");
         throw new Error("Playwright MCP 调用失败，请检查节点和扩展连接。");
       });
+      const name = browserToolName(tool.name);
+      let args = operation.args;
+      const { paths } = args;
+      if ((name === "browser_file_upload" || name === "browser_drop") && Array.isArray(paths) && paths.every(p => typeof p === "string")) {
+        const { files, staging } = await prepareBrowserUploads(this.dir, loadRunConfig(this.dir).roots, paths, signal);
+        // Chromium can read the files later, when the form is submitted.
+        if (staging) this.uploads.add(staging);
+        args = { ...args, paths: files };
+      }
+      signal.throwIfAborted();
+      const result = await invoke(args);
+      if (name === "browser_close" && !result.isError) await this.clearUploads();
       if (profile && result.isError && result.output.some(item => item.type === "text" && isProfileInUse(item.text)))
         return JSON.stringify({ isError: true, output: [{ type: "text", text: profileInUse }] });
       const extensionFailure = result.isError && result.output.some(item => item.type === "text" &&
@@ -270,7 +302,19 @@ export class NodeBrowserRuntime {
           ? "无法连接 Playwright 扩展，请确认扩展已启用并允许本次连接。" : extensionPending };
         this.update({ ...state, checks: this.playwrightChecks(true, true, true) });
       }
-      return JSON.stringify({ ...result, output: result.output.map(item => item.type === "text" ? { ...item, text: redact(item.text) } : item) });
+      const files = new Set<string>();
+      const output = result.output.map(item => {
+        if (item.type !== "text") return item;
+        const text = item.text.replace(/^(- \[[^\]\r\n]+\]\()([^\r\n]+)\)$/gm, (line, prefix: string, file: string) => {
+          if (/^[a-z][a-z\d+.-]*:\/\//i.test(file)) return line;
+          const absolute = path.resolve(outputDir, file);
+          if (!inside(outputDir, absolute) || absolute === outputDir || redact(absolute) !== absolute) return line;
+          files.add(absolute);
+          return prefix + absolute + ")";
+        });
+        return { ...item, text: redact(text) };
+      });
+      return JSON.stringify({ ...result, output, ...(files.size && { files: [...files] }) });
     });
   }
 

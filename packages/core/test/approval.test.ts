@@ -134,7 +134,7 @@ it("keeps a deferred approval across restart and allows rewritten arguments for 
   f.clock.now = req.defaultAt!;
   f.app.harness.resume();
   await f.park("fixture_delete");
-  expect(results[0]).toContain("暂未获批");
+  expect(results[0]).toContain("outbox_send（outbox）暂未获批，已向用户显示审批卡片。可等待或先做其他事，获批后再重试。");
   expect((await readUsage(f.dir!)).filter(line => line.role === "judge")).toMatchObject([
     { conversation: "judge", model: ref.modelId, taskId: req.taskId, thinking: "low", outcome: "ok" },
   ]);
@@ -179,7 +179,7 @@ it("asks directly when a user instruction is too long to snapshot", async () => 
   let result = "";
   const f = await setup([send(), ctx => { result = contentText(ctx.messages.at(-1)!.content); return finish; }]);
   f.app.settings.set("on");
-  await f.start("x".repeat(1001));
+  await f.start("x".repeat(8001));
   const req = await f.park();
   f.clock.now = req.defaultAt!;
   f.app.harness.resume();
@@ -297,7 +297,7 @@ it("ends a main capability grant with the lease that prompted it", async () => {
   expect(f.deletes()).toBe(2);
 });
 
-it("uses the inclusive two-hour boundary and keeps up to 4000 characters of complete messages", async () => {
+it("uses the inclusive two-hour boundary and keeps up to 8000 characters of complete messages", async () => {
   const f = await setup([]);
   const at = f.clock.now;
   const add = (text: string, time: number) => f.app.main.commit(tx => tx.appendEntry(f.app.main.id, {
@@ -307,13 +307,16 @@ it("uses the inclusive two-hour boundary and keeps up to 4000 characters of comp
   await add("旧".repeat(1001), at - 7200001);
   await add("边界", at - 7200000);
   expect(await window()).toEqual(["边界"]);
-  const latest = ["甲", "乙", "丙", "丁"].map(c => c.repeat(1000));
+  const long = "长".repeat(5000);
+  await add(long, at);
+  expect(await window()).toEqual(["边界", long]);
+  const latest = ["甲", "乙", "丙"].map(c => c.repeat(1000));
   for (const text of latest) await add(text, at);
-  expect(await window()).toEqual(latest);
-  await add("新", at);
-  expect(await window()).toEqual([...latest.slice(1), "新"]);
-  await add("超".repeat(1001), at);
+  expect(await window()).toEqual([long, ...latest]);
+  await add("超".repeat(8001), at);
   expect(await window()).toBeUndefined();
+  await add("新", at);
+  expect(await window()).toEqual(["新"]);
 });
 
 it("migrates a legacy task-wide decision to its capability and keeps existing statement items", async () => {
