@@ -35,6 +35,16 @@ describe("launchAgent", () => {
     expect(plist).toContain("/tmp/a&amp;b&lt;c&gt;.mjs");
     expect(plist).toContain("<key>ALTER_NODE_HOME</key><string>/tmp/home</string>");
   });
+
+  it("sets both runtime variables on the LaunchAgent only in development", () => {
+    const runtimeEnv = { ALTER_RUNTIME: "development", ALTER_DEV_BRAIN_RUNTIME: "/tmp/brain&runtime" };
+    const plist = launchAgent({ ...helper, runtimeEnv }, defaults);
+    expect(plist).toContain("<key>ALTER_RUNTIME</key><string>development</string>");
+    expect(plist).toContain("<key>ALTER_DEV_BRAIN_RUNTIME</key><string>/tmp/brain&amp;runtime</string>");
+    const regular = launchAgent({ ...helper, runtimeEnv: { ...runtimeEnv, ALTER_RUNTIME: "container" } }, defaults);
+    expect(regular).not.toContain("<key>ALTER_RUNTIME</key>");
+    expect(regular).not.toContain("<key>ALTER_DEV_BRAIN_RUNTIME</key>");
+  });
 });
 
 it("defaults onboarding to false, merges legacy options and rejects a non-boolean update", ({ onTestFinished }) => {

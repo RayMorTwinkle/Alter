@@ -15,25 +15,34 @@ user=devuser
 mode=local
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-usage() { fail '用法：scripts/dev-desktop.sh up [--user admin|devuser | --prod] | down [--wipe] | status'; }
+usage() { fail '用法：scripts/dev-desktop.sh up [--prod] [--user admin|devuser] | down [--wipe] | status'; }
 
 command=${1:-}
 case $command in
   up)
-    if (($# == 3)) && [[ $2 == --user && ( $3 == admin || $3 == devuser ) ]]; then user=$3
-    elif (($# == 2)) && [[ $2 == --prod ]]; then mode=prod user=admin
-    elif (($# != 1)); then usage
+    shift
+    if [[ ${1:-} == --prod ]]; then
+      mode=prod user=admin
+      shift
+    fi
+    if (($# == 2)) && [[ $1 == --user && ( $2 == admin || $2 == devuser ) ]]; then user=$2
+    elif (($# != 0)); then usage
     fi ;;
   down) if (($# > 2)) || { (($# == 2)) && [[ $2 != --wipe ]]; }; then usage; fi ;;
   status) (($# == 1)) || usage ;;
   *) usage ;;
 esac
 [[ $(uname -s) == Darwin ]] || fail '开发版桌面环境仅支持 macOS。'
-# --prod runs the same app against the production server as admin, with its own node home and helper.
-if [[ $mode == prod ]]; then node_home="$state/prod-node" label=${labels[1]} server=$prod_origin
+dev_brain_runtime=
+if [[ $mode == prod ]]; then
+  node_home="$state/prod-node" label=${labels[1]} server=$prod_origin
+  if [[ $user == devuser ]]; then
+    node_home="$state/prod-dev-node"
+    dev_brain_runtime="$state/prod-brain-runtime"
+  fi
 else node_home="$state/node" label=${labels[0]} server=$origin
 fi
-for dir in "$state" "$state"/{node,prod-node,gateway,users,Electron.app,dist,build,workspace}; do
+for dir in "$state" "$state"/{node,prod-node,prod-dev-node,prod-brain-runtime,gateway,users,Electron.app,dist,build,workspace}; do
   [[ ! -L $dir ]] || fail "开发缓存目录不能是符号链接：$dir"
 done
 
@@ -64,13 +73,19 @@ helper_pid() {
 }
 
 status() {
-  local pid login home=$state/node current
-  current=$(cat "$state/mode" 2>/dev/null) || current=local
-  [[ $current == prod ]] && home=$state/prod-node
-  if [[ $current == prod ]]; then printf '模式：正式站（%s）\n' "$prod_origin"
-  elif gateway_ready; then printf '网关：运行中（%s）\n' "$origin"
-  elif running_pid gateway >/dev/null; then printf '网关：进程运行中，端口尚未就绪\n'
-  else printf '网关：未运行\n'
+  local pid login home=$state/node current= account=
+  if [[ -r $state/mode ]]; then read -r current account <"$state/mode" || true; fi
+  if [[ $current == prod ]]; then
+    if [[ $account == devuser ]]; then home=$state/prod-dev-node
+    else home=$state/prod-node account=admin
+    fi
+    printf '模式：正式站（%s，账号 %s）\n' "$prod_origin" "$account"
+  else
+    if [[ $current == local ]]; then printf '模式：本地%s\n' "${account:+（账号 ${account}）}"; fi
+    if gateway_ready; then printf '网关：运行中（%s）\n' "$origin"
+    elif running_pid gateway >/dev/null; then printf '网关：进程运行中，端口尚未就绪\n'
+    else printf '网关：未运行\n'
+    fi
   fi
   if pid=$(running_pid app); then
     printf 'App：运行中（PID %s）\n' "$pid"
@@ -118,7 +133,7 @@ down() {
   done
   # The gateway handles SIGTERM and waits for its managed Brain processes.
   stop_process gateway || failed=1
-  rm -f -- "$state/node/desktop-dev-user" "$state/prod-node/desktop-dev-user" "$state/mode" || failed=1
+  rm -f -- "$state"/{node,prod-node,prod-dev-node}/desktop-dev-user "$state/mode" || failed=1
   if ((failed == 0)); then
     for run_dir in "$state"/run.*; do rmdir -- "$run_dir" 2>/dev/null || true; done
   fi
@@ -168,6 +183,11 @@ JS
 }
 
 if [[ $command == status ]]; then status; exit 0; fi
+if [[ $mode == prod && $user == devuser ]]; then
+  prod_devuser_password=${ALTER_PROD_DEVUSER_PASSWORD_FILE:-"$HOME/.config/alter/prod-devuser.password"}
+  [[ -f $prod_devuser_password && -r $prod_devuser_password && -s $prod_devuser_password ]] ||
+    fail "正式站 devuser 的密码文件不存在、不可读或为空：$prod_devuser_password（可用 ALTER_PROD_DEVUSER_PASSWORD_FILE 指定）。"
+fi
 mkdir -p -- "${state%/*}" || fail "无法创建开发缓存的上级目录：${state%/*}"
 shlock -p "$$" -f "$lock" || fail '无法取得开发环境锁，请检查是否正在执行 up 或 down，或是否有缓存目录写入权限。'
 starting=false
@@ -191,11 +211,26 @@ unset NODE_OPTIONS NODE_USE_ENV_PROXY ELECTRON_RUN_AS_NODE ELECTRON_OVERRIDE_DIS
 [[ $(node -p 'process.versions.node.split(".")[0]') == 24 ]] || fail '请先切换到仓库要求的 Node.js 24。'
 command -v pnpm >/dev/null || fail '找不到 pnpm，请先安装仓库依赖。'
 if [[ $mode == prod ]]; then
-  # The production admin password comes from the caller's .env and stays in a 600 file, like the local test passwords.
-  [[ -n ${ALTER_WEB_PASSWORD:-} ]] || fail '正式站模式需要在调用脚本的子 shell 导出 ALTER_WEB_PASSWORD（source .env）。'
+  stage='准备正式站登录密码'
+  if [[ $user == admin ]]; then
+    [[ -n ${ALTER_WEB_PASSWORD:-} ]] || fail '正式站 admin 需要在调用脚本的子 shell 导出 ALTER_WEB_PASSWORD（source .env）。'
+  fi
   mkdir -p -- "$state"
   chmod 700 "$state"
-  ( umask 077; printf '%s\n' "$ALTER_WEB_PASSWORD" >"$state/prod-admin.password" )
+  password_file="$state/prod-$user.password"
+  [[ ! -L $password_file && ( ! -e $password_file || -f $password_file ) ]] || fail "密码路径必须是普通文件：$password_file"
+  (
+    pending=$(mktemp "$password_file.XXXXXX")
+    trap 'rm -f -- "$pending"' EXIT
+    if [[ $user == admin ]]; then printf '%s\n' "$ALTER_WEB_PASSWORD" >"$pending"
+    else cat <"$prod_devuser_password" >"$pending"
+    fi
+    [[ -s $pending ]] || fail '正式站登录密码文件为空。'
+    chmod 600 "$pending"
+    mv -f -- "$pending" "$password_file"
+  )
+else
+  password_file="$state/$user.password"
 fi
 for port in 4390 4391 4392; do
   [[ $mode == local ]] || break
@@ -219,13 +254,15 @@ done
 
 stage='构建 Web 和桌面端'
 cd -- "$repo"
-# The production server serves its own pages and Brain bundle, so --prod only builds the app.
-[[ $mode == prod ]] || pnpm -C packages/web build
+# The local Brain bundle includes the Web build. The production admin uses the hub's Brain.
+[[ $mode == prod && $user == admin ]] || pnpm -C packages/web build
 pnpm -C packages/desktop build
 if [[ $mode == local ]]; then
   # The app downloads this bundle when it enables a Brain on this Mac, which a new account does at first sign-in.
   mkdir -p -- "$state/gateway/brain-runtime"
   ALTER_BRAIN_RUNTIME="$state/gateway/brain-runtime" node scripts/build-brain-runtime.mjs
+elif [[ -n $dev_brain_runtime ]]; then
+  ALTER_BRAIN_RUNTIME="$dev_brain_runtime" node scripts/build-brain-runtime.mjs
 fi
 
 stage='初始化开发缓存和密码'
@@ -249,10 +286,8 @@ fi
 cd -- "$(mktemp -d "$state/run.XXXXXX")"
 workdir=$(pwd -P)
 starting=true
-printf '%s\n' "$mode" >"$state/mode"
-password_file="$state/$user.password"
-if [[ $mode == prod ]]; then password_file="$state/prod-admin.password"
-else
+printf '%s %s\n' "$mode" "$user" >"$state/mode"
+if [[ $mode == local ]]; then
 stage='启动开发网关'
 (
   export ALTER_GATEWAY_HOST=127.0.0.1 ALTER_GATEWAY_PORT=4390 ALTER_GATEWAY_DATA="$state/gateway"
@@ -294,6 +329,7 @@ stage='启动开发 App'
   export ALTER_DESKTOP_LABEL="$label" ALTER_NODE_HOME="$node_home" ALTER_DESKTOP_SERVER="$server" ALTER_DESKTOP_UPDATES=off
   export ALTER_DESKTOP_DEV_LOGIN="$user:$password_file" npm_config_cache="$state/npm-cache"
   if [[ $mode == prod ]]; then export ALTER_DESKTOP_DEV_REMOTE=1 ALTER_DESKTOP_NAME="Mac 开发版"; fi
+  if [[ -n $dev_brain_runtime ]]; then export ALTER_DEV_BRAIN_RUNTIME="$dev_brain_runtime"; fi
   # ALTER_DEV_CDP_PORT exposes the window to the Chrome DevTools protocol for headless clicks and screenshots.
   exec /usr/bin/nohup "$electron" "$state" --no-proxy-server ${ALTER_DEV_CDP_PORT:+--remote-debugging-port=$ALTER_DEV_CDP_PORT}
 ) </dev/null >"$state/app.log" 2>&1 &

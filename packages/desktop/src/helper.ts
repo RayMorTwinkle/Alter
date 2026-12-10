@@ -12,7 +12,8 @@ const xml = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").re
 export const defaultLabel = "org.alter.node";
 
 export type Options = { autostart: boolean; keepAlive: boolean; onboarded: boolean };
-export type Helper = { label: string; program: string; script: string; nodeHome?: string; searchPath: string; pathPrefix?: string; npmCli?: string; serviceDir?: string };
+export type Helper = { label: string; program: string; script: string; nodeHome?: string; searchPath: string; pathPrefix?: string; npmCli?: string; serviceDir?: string;
+  runtimeEnv?: { ALTER_RUNTIME?: string; ALTER_DEV_BRAIN_RUNTIME?: string } };
 export type NodeState = Pick<NodeConnectionStatus, "upgrade"> & { loaded: boolean; pid: number | null; state: string | null };
 
 export function loadOptions(dir: string): Options {
@@ -79,6 +80,10 @@ export function launchAgent(helper: Helper, options: Options) {
   if (helper.nodeHome) env.ALTER_NODE_HOME = helper.nodeHome;
   if (helper.pathPrefix) env.ALTER_NODE_PATH_PREFIX = helper.pathPrefix;
   if (helper.npmCli) env.ALTER_NODE_NPM_CLI = helper.npmCli;
+  if (helper.runtimeEnv?.ALTER_RUNTIME === "development" && helper.runtimeEnv.ALTER_DEV_BRAIN_RUNTIME) {
+    env.ALTER_RUNTIME = "development";
+    env.ALTER_DEV_BRAIN_RUNTIME = helper.runtimeEnv.ALTER_DEV_BRAIN_RUNTIME;
+  }
   const log = logFile(helper);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
