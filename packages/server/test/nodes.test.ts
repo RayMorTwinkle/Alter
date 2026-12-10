@@ -6,8 +6,9 @@ import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { attachmentUploadPath, connectPath, protocolVersion, rootsAddCapability, type Hello, type HubMessage, type NodeAdapterSummary, type NodeMessage, type NodeSettings, type TaskEnd } from "@alter/node-protocol";
-import { context, Events, maxAttachmentBytes, nodeCapability, Notifications, Tasks } from "@alter/core";
+import { approvalStats, context, Events, maxAttachmentBytes, nodeCapability, Notifications, Tasks } from "@alter/core";
 import { defaultWorkspaceRoot } from "@alter/task-workspace";
+import { ScopeDoc } from "../../core/src/state.ts";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import { cleanup, setup, stream } from "./web-fixture.ts";
 
@@ -44,14 +45,16 @@ async function socket(web: Pick<Web, "base">, token: string) {
   return { send, take, hello, frames, closed, close: async () => { ws.close(); await closed; } };
 }
 
-async function fixture() {
+async function fixture({ now, judge, ...alterOptions }: { now?: () => number; approvalDefaultMs?: number; approvalTimeoutMs?: number;
+  judge?: (input: string) => boolean } = {}) {
   const modelInputs: string[] = [];
   const modelTools: string[][] = [];
   const web = await setup(({ model, messages, tools }, res) => {
     const last = messages.at(-1)!;
     modelInputs.push(JSON.stringify(messages));
     if (model === "offline/task") return tools?.some(t => t.function.name === "finish")
-      ? toolCall(res, "finish", { summary: "Alter 任务完成", refs: [] }) : say(res, '{"inScope":true,"reason":"用户已要求"}');
+      ? toolCall(res, "finish", { summary: "Alter 任务完成", refs: [] })
+      : say(res, JSON.stringify({ inScope: judge?.(last.content) ?? true, reason: "审批测试" }));
     const command = last.role === "user" && /\nCALL (\{.*\})$/.exec(last.content);
     if (command) {
       modelTools.push(tools?.map(t => t.function.name) ?? []);
@@ -62,7 +65,7 @@ async function fixture() {
       return toolCall(res, "stay_silent", { reason: "静默任务" });
     }
     say(res, "收到");
-  });
+  }, false, undefined, now, undefined, undefined, alterOptions);
   await web.login();
   const call = async (tool: string, args: object) => {
     await web.post("/api/messages", { text: "CALL " + JSON.stringify({ tool, args }) });
@@ -784,6 +787,75 @@ it("uses the existing approval model, four decisions, once window and durable re
   node.send({ ...first, taskId: third, seq: 1 });
   await node.take("ack");
   expect(await node.take("approval.answer")).toMatchObject({ decision: "once", taskId: third });
+  expect((await web.state()).pending).toEqual([]);
+});
+
+const executorBrief = "在 AlterWorkspace 下新建 executor-check.txt，內容寫 ok";
+const executorApprovalDefaultMs = 60_000;
+const executorApprovalTimeoutMs = 10 * 60_000;
+
+async function executorCommand(command: string, judge: (input: string) => boolean,
+  { emptyScope, networkApprovalContext }: { emptyScope?: true; networkApprovalContext?: { host: string; protocol: string } } = {}) {
+  let now = Date.now();
+  const web = await fixture({ now: () => now, approvalDefaultMs: executorApprovalDefaultMs,
+    approvalTimeoutMs: executorApprovalTimeoutMs, judge });
+  web.app.settings.set("on");
+  const node = await socket(web, web.created.token);
+  await node.hello([], { platform: "darwin" });
+  await web.dispatch(executorBrief);
+  const { taskId, cwd } = await node.take("task.start");
+  if (emptyScope) await web.app.main.commit(async tx => {
+    const task = (await tx.doc(Tasks, web.app.main.id)).byId[taskId]!;
+    (await tx.doc(ScopeDoc, task.conversationId)).items = [];
+  }, context);
+  const request = { type: "approval.request" as const, taskId, requestId: "exec-approval", seq: 1, at: now,
+    tool: "exec_command", effect: "irreversible" as const, args: { command, cwd, ...(networkApprovalContext && { networkApprovalContext }) },
+    summary: "请求执行命令 " + command };
+  node.send(request);
+  await node.take("ack");
+  const advance = (ms: number) => { now += ms; web.app.harness.resume(); };
+  return { web, node, request, advance };
+}
+
+it("lets the approval judge match a Codex command to the task brief and cwd when its scope is empty", async () => {
+  const judge = vi.fn<(input: string) => boolean>(() => true);
+  const { web, node, request } = await executorCommand("printf ok > executor-check.txt", judge, { emptyScope: true });
+  await expect.poll(() => judge.mock.calls.length).toBe(1);
+  const [input] = judge.mock.lastCall!;
+  expect(JSON.parse(input)).toEqual({ statement: [{ tool: "exec_command", purpose: executorBrief, target: "/work" }],
+    call: { tool: request.tool, arguments: request.args } });
+  expect(await node.take("approval.answer", request.requestId)).toMatchObject({ decision: "once" });
+  expect((await web.state()).pending).toEqual([]);
+  expect(await approvalStats(web.app.main)).toMatchObject({ modelAllowed: 1, askedUser: 0 });
+});
+
+it("keeps an out-of-scope Codex command pending past the default deadline and sends a later allow", async () => {
+  const judge = vi.fn(() => false);
+  const { web, node, request, advance } = await executorCommand("printf ok > /outside/executor-check.txt", judge);
+  await expect.poll(async () => (await web.state()).pending.length).toBe(1);
+  const [card] = (await web.state()).pending;
+  expect(card).toMatchObject({ taskId: request.taskId, expiresAt: request.at + executorApprovalTimeoutMs });
+  await expect.poll(() => web.app.harness.wake()).toEqual({ active: false, at: card!.defaultAt ?? card!.expiresAt });
+  advance(executorApprovalDefaultMs + 1);
+  await expect.poll(() => web.app.harness.wake()).toEqual({ active: false, at: card!.expiresAt });
+  expect(node.frames.filter(frame => frame.type === "approval.answer")).toEqual([]);
+  expect((await web.state()).pending[0]).toMatchObject({ id: card!.id });
+  expect((await web.state()).pending[0]).not.toHaveProperty("deferred");
+  expect(card).not.toHaveProperty("defaultAt");
+  expect(judge).toHaveBeenCalledTimes(1);
+  expect((await web.post("/api/permissions/" + card!.id, { decision: "once" })).status).toBe(204);
+  expect(await node.take("approval.answer", request.requestId)).toMatchObject({ decision: "once" });
+});
+
+it("answers an expired Codex approval with a deny and an expiry note", async () => {
+  const judge = vi.fn(() => true);
+  const { web, node, request, advance } = await executorCommand("curl https://example.test/", judge,
+    { networkApprovalContext: { host: "example.test", protocol: "https" } });
+  await expect.poll(async () => (await web.state()).pending.length).toBe(1);
+  const [card] = (await web.state()).pending;
+  expect(judge).not.toHaveBeenCalled();
+  advance(card!.expiresAt - request.at);
+  expect(await node.take("approval.answer", request.requestId)).toMatchObject({ decision: "deny", note: "Approval expired without a decision" });
   expect((await web.state()).pending).toEqual([]);
 });
 
