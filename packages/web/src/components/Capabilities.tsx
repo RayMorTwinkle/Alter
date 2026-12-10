@@ -10,6 +10,7 @@ import { ExtPlugins } from "./ExtPlugins.tsx";
 import { NodeBrowser } from "./NodeBrowser.tsx";
 import type { CapabilityTool, CapabilityTools, CatalogItem, ExtPluginView, FeishuGuide, FeishuPairing, Node, PluginField, PluginView, ServiceState, SourceCreate, SourceItem, SourceTemplate, SourceView } from "../types.ts";
 import { Empty, ItemIcon, Lead, Section, SettingRow, Switch, Tabs } from "./Ui.tsx";
+import { appName } from "./Nodes.tsx";
 
 
 type Draft = Record<string, string | boolean>;
@@ -537,7 +538,7 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
                 <li key={node.id} className="list-row">
                   <ItemIcon icon={Desktop} state={node.online ? "on" : "off"} />
                   <span className="list-main">
-                    <span className="list-title"><b>{node.name}</b><small>{k.app}</small></span>
+                    <span className="list-title"><b>{node.name}</b><small>{appName(node, k.app)}</small></span>
                     <span className="list-meta">{node.online ? k.appHint : k.offline}</span>
                   </span>
                   {onOpenComputers && <span className="list-trail"><button className="text-btn" onClick={onOpenComputers}>{s.manage}</button></span>}
