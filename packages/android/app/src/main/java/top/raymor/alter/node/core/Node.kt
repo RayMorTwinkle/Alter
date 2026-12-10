@@ -5,7 +5,9 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
+import android.os.SystemClock
 import android.os.UserManager
+import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -21,11 +23,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import top.raymor.alter.node.hit.HIT_SOURCE_ID
+import top.raymor.alter.node.hit.HIT_SOURCE_LOG
 import top.raymor.alter.node.hit.HitConnection
+import top.raymor.alter.node.hit.HitFailure
 import top.raymor.alter.node.hit.HitInventory
 import top.raymor.alter.node.hit.HitLink
+import top.raymor.alter.node.hit.HitSourceScope
 import top.raymor.alter.node.hit.HitTools
 import top.raymor.alter.node.hit.HitWire
+import top.raymor.alter.node.hit.hitHash
 import java.io.IOException
 
 object Node {
@@ -63,6 +72,7 @@ internal class Controller(private val app: Context) : NodeController {
     private val pluginRefreshLock = Mutex()
     @Volatile private var pairing = storage.pairing()
     @Volatile private var enabled = storage.hitEnabled
+    @Volatile private var sourceEnabled = storage.hitSourceEnabled
     private val mutable = MutableStateFlow(NodeState(pairing != null, pairing?.server, pairing?.name,
         plugins = listOf(plugin()), nodeId = pairing?.brainId))
     override val state: StateFlow<NodeState> = mutable.asStateFlow()
@@ -75,7 +85,7 @@ internal class Controller(private val app: Context) : NodeController {
     private val socket: NodeSocket = NodeSocket(scope, storage, {
         val link = HitConnection.state.value
         HitInventory.report(enabled, link, plugin(link = link).detail)
-    },
+    }, ::sources,
         ::connection, ::settings, ::applySettings, ::learnBrainId) { call, pair ->
         try {
             tools.execute(call, pair) { enabled }
@@ -125,6 +135,13 @@ internal class Controller(private val app: Context) : NodeController {
             }
             launch {
                 while (true) {
+                    val started = SystemClock.elapsedRealtime()
+                    pollHitSource()
+                    delay((10_000 - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(1_000))
+                }
+            }
+            launch {
+                while (true) {
                     delay(60_000)
                     val current = mutable.value
                     if (pairing != null) connection(current.connection, current.lastError)
@@ -151,6 +168,35 @@ internal class Controller(private val app: Context) : NodeController {
         connection(Connection.Offline, SettingsText().text("节点服务停止", "節點服務停止"))
     }
 
+    private fun sources() = JSONArray().apply {
+        if (enabled && sourceEnabled) put(json("id" to HIT_SOURCE_ID, "name" to "哈工大新消息", "adapterId" to HitInventory.ID))
+    }
+
+    private suspend fun pollHitSource() {
+        val pair = pairing ?: return
+        val link = HitConnection.state.value
+        val generation = storage.hitSourceGeneration
+        fun active() = enabled && sourceEnabled && pairing?.token == pair.token &&
+            generation == storage.hitSourceGeneration && HitConnection.state.value === link
+        if (link.kind != "im_ready" || !active()) return
+        val sourceScope = HitSourceScope(hitHash(pair.token), generation)
+        try {
+            val mirrored = withTimeoutOrNull(37_000) {
+                tools.pollSource(link, sourceScope, ::active) {
+                    withContext(Dispatchers.Main.immediate) { flushHitSource(sourceScope, ::active) }
+                }
+            }
+            if (mirrored == true) refreshPlugin()
+            if (mirrored == null) Log.w(HIT_SOURCE_LOG, "Poll timed out; committed pages will resume")
+            flushHitSource(sourceScope, ::active)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HitFailure) {
+            Log.w(HIT_SOURCE_LOG, "Poll failed [${e.code}]")
+        } catch (e: Exception) {
+            Log.e(HIT_SOURCE_LOG, "Poll or delivery failed (${e.javaClass.simpleName})")
+        }
+    }
     // Sub-second blips (a rename reconnect, a network handover) are not outages worth listing.
     private fun connection(connection: Connection, reason: String?) {
         val outage = if (pairing != null) storage.updateOutages(connection == Connection.Online, reason)
@@ -226,6 +272,22 @@ internal class Controller(private val app: Context) : NodeController {
         }
     }
 
+    private suspend fun flushHitSource(sourceScope: HitSourceScope, active: () -> Boolean) {
+        while (active() && socket.sourceReady) {
+            val queued = pairingLock.withLock {
+                if (!active() || !socket.sourceReady) return@withLock false
+                val staged = tools.pendingSource(sourceScope)
+                if (staged.isEmpty() || !active() || !socket.sourceReady) return@withLock false
+                storage.outbox.appendStaged(HIT_SOURCE_ID, staged)
+                socket.flushSources()
+                tools.finishSourceDelivery(staged.last().number)
+                Log.i(HIT_SOURCE_LOG, "Queued ${staged.size} messages for Brain")
+                true
+            }
+            if (!queued) return
+        }
+    }
+
     override fun webSession(): String? = pairing?.cookie
 
     override fun webNodeSettingsUrl(): String? = pairing?.let { pair ->
@@ -266,7 +328,7 @@ internal class Controller(private val app: Context) : NodeController {
             }
         }
 
-    private fun settings() = SettingsText().describe(mutable.value, keepAliveChecks, storage.confirmedVivo)
+    private fun settings() = SettingsText().describe(mutable.value, keepAliveChecks, storage.confirmedVivo, sourceEnabled)
 
     private suspend fun applySettings(request: HubFrame.SettingsApply, session: Pairing): SettingsApplyResult =
         pairingLock.withLock {
@@ -277,7 +339,14 @@ internal class Controller(private val app: Context) : NodeController {
             }
             applyNodeSetting(request, settings(), s,
                 setToggle = { item, on ->
-                    if (item == HIT_ENABLED) setPluginEnabled(HitInventory.ID, on) else storage.setVivoConfirmed(item, on)
+                    when (item) {
+                        HIT_ENABLED -> setPluginEnabled(HitInventory.ID, on)
+                        HIT_SOURCE_ENABLED -> withContext(NonCancellable) {
+                            withContext(Dispatchers.IO) { storage.hitSourceEnabled = on }
+                            sourceEnabled = on
+                        }
+                        else -> storage.setVivoConfirmed(item, on)
+                    }
                 },
                 rename = { name ->
                     if (name == current.name) null else current.withMetadata(name = name).also {
@@ -307,8 +376,8 @@ internal class Controller(private val app: Context) : NodeController {
 
     override suspend fun setPluginEnabled(id: String, enabled: Boolean) {
         if (id != HitInventory.ID) return
-        withContext(Dispatchers.Main.immediate) {
-            storage.hitEnabled = enabled
+        withContext(NonCancellable + Dispatchers.Main.immediate) {
+            withContext(Dispatchers.IO) { storage.hitEnabled = enabled }
             this@Controller.enabled = enabled
             if (!enabled) socket.cancelTools() else scope.launch { keepAlive.wakeHit(urgent = true) }
             refreshPlugin()

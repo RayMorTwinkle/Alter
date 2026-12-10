@@ -35,6 +35,10 @@ internal object HitInventory {
             json("chat" to chat, "since" to string("$since. Also accepts the exact since cursor from hit_messages."), "query" to query,
                 "before" to string("Exclusive local date/time, ISO timestamp, or the exact before cursor from hit_messages."),
                 "limit" to json("type" to "integer", "minimum" to 1, "maximum" to 200, "default" to 30)), "chat"),
+        tool("hit_search", "Search HIT messages already stored on this node across all chats or in one chat. Matches message text and sender; returns local times and attachment numbers. Only locally mirrored messages are searchable. Follow the next-page cursor with the same query and chat filter.",
+            json("query" to query, "chat" to chat, "since" to string("$since. Also accepts a hit_search since cursor."),
+                "before" to string("Exclusive local date/time, ISO timestamp, or a hit_search before cursor."),
+                "limit" to json("type" to "integer", "minimum" to 1, "maximum" to 200, "default" to 30)), "query"),
         tool("hit_files", "Find files across message attachments and group space in the HIT app on this Android device. Filter by file category, modification/message date and filename. Use the returned numbers or fileRefs with hit_download.",
             json("chat" to chat, *filters), "chat"),
         tool("hit_download", "Download files from the HIT app on this Android device to the Brain attachment library. Provide exactly one of files or chat. Pass fileRefs or #numbers returned by hit_files/hit_messages as files, or provide chat with optional type, since and query filters. Returns uploaded attachments and any remaining references for the next call.",
@@ -132,7 +136,7 @@ internal fun chatListRow(chat: Chat): String {
 
 private val summaryWhitespace = Regex("[\\s\u0085\u2028\u2029]+")
 
-private fun chatSummary(body: String): String? {
+internal fun chatSummary(body: String): String? {
     val line = body.replace(summaryWhitespace, " ").trim()
     if (line.isEmpty()) return null
     if (line.codePointCount(0, line.length) <= 60) return line
@@ -180,6 +184,57 @@ private fun messageLine(row: HitMessage, zone: ZoneId): String {
         row.text.take(MAX_MESSAGE_CHARS).trimEnd { it.isHighSurrogate() } + "\n[本条正文过长，显示前 ${MAX_MESSAGE_CHARS} 个字符]"
     } else row.text
     return "${displayTime(row.time, zone)}  $sender\n${listOf(body, files).filter { it.isNotBlank() }.joinToString("\n")}"
+}
+
+internal data class SearchBound(val time: Long, val id: Long? = null, val chatKey: String? = null)
+
+internal fun parseSearchBound(value: String, zone: ZoneId = ZoneId.systemDefault()): SearchBound {
+    val parts = value.split('@', limit = 3)
+    if (parts.size == 3) {
+        val bound = parseTime("${parts[0]}@${parts[1]}", zone)
+        if (parts[2].isNotEmpty()) return SearchBound(bound.time, bound.id, parts[2])
+    }
+    return SearchBound(parseTime(value, zone, allowCursor = false).time)
+}
+
+internal data class HitSearchFilter(
+    val query: String, val chat: Chat?, val since: SearchBound?, val before: SearchBound?, val limit: Int,
+) {
+    val forward get() = since != null && before == null
+}
+
+internal data class HitSearchRow(val chat: Chat, val message: HitMessage) {
+    val cursor get() = "${message.time}@${message.id}@${chat.key}"
+}
+
+internal data class HitSearchCoverage(val count: Long, val earliest: Long?, val latest: Long?)
+internal data class HitSearchResult(val rows: List<HitSearchRow>, val coverage: HitSearchCoverage)
+
+internal fun searchText(result: HitSearchResult, filter: HitSearchFilter, zone: ZoneId = ZoneId.systemDefault()): String {
+    val (rows, coverage) = result
+    val lines = rows.take(filter.limit).map {
+        "${it.chat.name} · ${it.chat.key} · ${messageLine(it.message, zone)}"
+    }
+    val shown = if (lines.isEmpty()) 0 else fitRows(lines).size.coerceAtLeast(1)
+    val hasMore = shown < rows.size
+    val scope = filter.chat?.name ?: "全部会话"
+    val status = if (rows.isEmpty()) "空结果" else "成功"
+    val local = if (coverage.earliest != null && coverage.latest != null) {
+        "本地记录覆盖 ${displayTime(coverage.earliest, zone)}–${displayTime(coverage.latest, zone)} 的 ${coverage.count} 条消息"
+    } else "本地记录共 0 条消息"
+    val ordered = lines.take(shown).let { if (filter.forward) it else it.asReversed() }
+    return buildString {
+        append("状态：$status。$scope · $local · 本次 $shown 条。")
+        if (hasMore) {
+            val direction = if (filter.forward) "since" else "before"
+            append("\n下一页 $direction=${rows[shown - 1].cursor}，请保留 query、chat 和另一侧时间条件。")
+        } else if (filter.since != null || filter.before != null) {
+            append("\n已到当前时间范围末尾。")
+        }
+        if (!hasMore && shown < 5) append(if (filter.chat != null) "\n更早的历史可先用 hit_messages 拉取该会话再搜。"
+            else "\n只搜了已同步的消息。更早的历史可先用 hit_chats 找到相关会话，用 hit_messages 拉取后再搜。")
+        if (ordered.isNotEmpty()) append("\n\n").append(ordered.joinToString("\n\n"))
+    }
 }
 
 internal fun fitRows(rows: List<String>): List<String> {

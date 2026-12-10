@@ -104,7 +104,7 @@ internal class BinderHit(private val bridge: IHitBridge, deadline: Long, private
 
     suspend fun readyAccount(): String = im.readyAccount()
 
-    private suspend fun rawCall(method: String, args: JSONObject): JSONObject =
+    suspend fun rawCall(method: String, args: JSONObject): JSONObject =
         request { id -> bridge.call(method, JSONObject(args.toString()).put("_request", id).toString()) }
 
     override suspend fun call(method: String, args: JSONObject): JSONObject = im.read { rawCall(method, args) }

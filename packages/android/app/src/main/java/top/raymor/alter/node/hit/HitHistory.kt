@@ -18,6 +18,7 @@ internal data class Chat(
 internal data class HitMessage(
     val id: String, val time: Long, val sender: String, val nick: String,
     val type: Int, val contentType: Int, val text: String, val files: List<HitFile> = emptyList(),
+    val mention: Boolean = false,
 )
 
 internal data class HitFile(
@@ -59,12 +60,10 @@ internal interface HistoryStore {
 
 /** Page contents and their checkpoint commit together. New-head catch-up and old history can resume independently. */
 internal class HitHistory(private val store: HistoryStore, private val bridge: HistoryBridge) {
-    private data class Page(val messages: List<HitMessage>, val next: String, val empty: Boolean, val newest: String?)
-
     suspend fun sync(chat: Chat) {
         var state = store.progress(chat)
         if (state.latest == null && state.oldest.isEmpty() && !state.exhausted) {
-            val first = page(chat, "")
+            val first = historyPage(bridge, chat, "")
             state = state.copy(latest = first.newest, oldest = first.next, exhausted = first.empty)
             store.savePage(chat, first.messages, state)
         } else {
@@ -74,7 +73,7 @@ internal class HitHistory(private val store: HistoryStore, private val bridge: H
         }
 
         while (!state.exhausted) {
-            val older = page(chat, state.oldest)
+            val older = historyPage(bridge, chat, state.oldest)
             state = state.copy(
                 latest = state.latest ?: older.newest,
                 oldest = if (older.empty) state.oldest else older.next,
@@ -88,7 +87,7 @@ internal class HitHistory(private val store: HistoryStore, private val bridge: H
         var state = initial
         var anchor = state.pendingAnchor.orEmpty()
         while (true) {
-            val page = page(chat, anchor)
+            val page = historyPage(bridge, chat, anchor)
             val head = state.pendingHead ?: page.newest
             val boundary = state.latest?.toLongOrNull()
             val overlaps = boundary != null && (page.messages.any { it.id.toLongOrNull()?.let { id -> id <= boundary } == true } ||
@@ -108,36 +107,38 @@ internal class HitHistory(private val store: HistoryStore, private val bridge: H
             anchor = page.next
         }
     }
+}
 
-    private suspend fun page(chat: Chat, anchor: String): Page {
-        var count = 50
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val data = try {
-                bridge.call("roaming", json("type" to chat.type, "target" to chat.id, "anchor" to anchor, "count" to count))
-            } catch (error: HitFailure) {
-                if (error.code != "PAGE_TOO_LARGE" || count == 1) throw error
-                count = (count / 2).coerceAtLeast(1)
-                continue
-            }
-            currentCoroutineContext().ensureActive()
-            val messages = data.getJSONArray("messages").objects().map {
-                val id = it.getString("id")
-                val time = it.getLong("time")
-                HitMessage(id, time, it.optString("sender"), it.optString("nick"), it.optInt("type"),
-                    it.optInt("contentType"), it.optString("text"), it.getJSONArray("attachments").objects().map { file ->
-                        file.hitFile(time, id)
-                    })
-            }
-            val next = data.optString("next")
-            val empty = data.getBoolean("empty")
-            val nextNumber = next.toLongOrNull() ?: 0
-            val anchorNumber = anchor.toLongOrNull()
-            if (!empty && (nextNumber <= 0 || (anchorNumber != null && nextNumber >= anchorNumber))) {
-                throw HitFailure("STALLED_CURSOR", "HIT did not move the history cursor towards older messages")
-            }
-            val newest = data.string("newest") ?: messages.maxByOrNull { it.id.toLongOrNull() ?: 0 }?.id
-            return Page(messages, next, empty, newest)
+internal data class HistoryPage(val messages: List<HitMessage>, val next: String, val empty: Boolean, val newest: String?)
+
+internal suspend fun historyPage(bridge: HistoryBridge, chat: Chat, anchor: String): HistoryPage {
+    var count = 50
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        val data = try {
+            bridge.call("roaming", json("type" to chat.type, "target" to chat.id, "anchor" to anchor, "count" to count))
+        } catch (error: HitFailure) {
+            if (error.code != "PAGE_TOO_LARGE" || count == 1) throw error
+            count = (count / 2).coerceAtLeast(1)
+            continue
         }
+        currentCoroutineContext().ensureActive()
+        val messages = data.getJSONArray("messages").objects().map {
+            val id = it.getString("id")
+            val time = it.getLong("time")
+            HitMessage(id, time, it.optString("sender"), it.optString("nick"), it.optInt("type"),
+                it.optInt("contentType"), it.optString("text"), it.getJSONArray("attachments").objects().map { file ->
+                    file.hitFile(time, id)
+                }, mention = it.optBoolean("mention"))
+        }
+        val next = data.optString("next")
+        val empty = data.getBoolean("empty")
+        val nextNumber = next.toLongOrNull() ?: 0
+        val anchorNumber = anchor.toLongOrNull()
+        if (!empty && (nextNumber <= 0 || (anchorNumber != null && nextNumber >= anchorNumber))) {
+            throw HitFailure("STALLED_CURSOR", "HIT did not move the history cursor towards older messages")
+        }
+        val newest = data.string("newest") ?: messages.maxByOrNull { it.id.toLongOrNull() ?: 0 }?.id
+        return HistoryPage(messages, next, empty, newest)
     }
 }

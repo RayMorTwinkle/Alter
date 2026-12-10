@@ -1,6 +1,7 @@
 package top.raymor.alter.node.hit
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
@@ -69,6 +70,66 @@ class HitToolsTest {
         assertEquals(BatchBudget.Decision.INCLUDE, budget.decide(-1))
         budget.uploaded(MAX_BATCH_BYTES - 7 * MAX_FILE_BYTES)
         assertEquals(BatchBudget.Decision.NEXT_BATCH, budget.decide(1))
+    }
+
+    @Test fun searchReceiptsPageAcrossChatsWithTheSameTimeAndId() {
+        val zone = ZoneId.of("Asia/Taipei")
+        val time = Instant.parse("2026-12-09T01:20:35Z").toEpochMilli()
+        val file = HitFile("r", "课件.pdf", 1_000, time, number = 7)
+        val message = HitMessage("91", time, "id", "同学", 5, 1, "课件在这里", listOf(file))
+        val rows = listOf(HitSearchRow(probability, message), HitSearchRow(friend, message))
+        val filter = HitSearchFilter("课件", null, null, null, 1)
+        val coverage = HitSearchCoverage(52, time - 60_000, time)
+        val result = HitSearchResult(rows, coverage)
+        val receipt = searchText(result, filter, zone)
+        assertEquals("状态：成功。全部会话 · 本地记录覆盖 2026-12-09 09:19–2026-12-09 09:20 的 52 条消息 · 本次 1 条。",
+            receipt.lineSequence().first())
+        assertTrue(receipt.lineSequence().elementAt(1).startsWith("下一页 before=$time@91@2:11"))
+        assertFalse(receipt.contains("更早的历史"))
+        assertTrue(receipt.contains("概率论 · 2:11 · 2026-12-09 09:20"))
+        assertTrue(receipt.contains("[#7 课件.pdf · 1.0 KB]"))
+        assertTrue(!receipt.contains("小明"))
+        assertEquals(SearchBound(time, 91, "2:11"), parseSearchBound(rows.first().cursor, zone))
+        assertEquals(SearchBound(time, 91, "1:someone@host"), parseSearchBound("$time@91@1:someone@host", zone))
+        assertEquals(SearchBound(time), parseSearchBound("2026-12-09T01:20:35Z", zone))
+        assertTrue(searchText(result.copy(rows = rows.reversed()), filter.copy(since = SearchBound(time)), zone)
+            .contains("下一页 since=$time@91@1:11"))
+    }
+
+    @Test fun searchShowsLocalCoverageAndHistoryGuidanceWithoutPagingForAPlainQuery() {
+        val zone = ZoneId.of("Asia/Taipei")
+        val time = Instant.parse("2026-12-09T01:20:35Z").toEpochMilli()
+        val row = HitSearchRow(probability, HitMessage("91", time, "id", "同学", 5, 1, "课件"))
+        val filter = HitSearchFilter("课件", probability, null, null, 30)
+        val result = HitSearchResult(listOf(row), HitSearchCoverage(20, time - 60_000, time))
+        val receipt = searchText(result, filter, zone)
+        assertEquals("状态：成功。概率论 · 本地记录覆盖 2026-12-09 09:19–2026-12-09 09:20 的 20 条消息 · 本次 1 条。",
+            receipt.lineSequence().first())
+        assertTrue(receipt.contains("更早的历史可先用 hit_messages 拉取该会话再搜。"))
+        assertFalse(receipt.contains("已到当前时间范围末尾"))
+        assertFalse(receipt.contains("下一页"))
+        val fiveMatches = result.copy(rows = List(5) { row })
+        assertFalse(searchText(fiveMatches, filter, zone).contains("更早的历史"))
+        assertTrue(searchText(result, filter.copy(since = SearchBound(time - 60_000)), zone)
+            .contains("\n已到当前时间范围末尾。"))
+        assertTrue(searchText(result, filter.copy(before = SearchBound(time, 92, row.chat.key)), zone)
+            .contains("\n已到当前时间范围末尾。"))
+    }
+
+    @Test fun searchEmptyReceiptDistinguishesUnmatchedMessagesFromAnEmptyMirror() {
+        val zone = ZoneId.of("Asia/Taipei")
+        val time = Instant.parse("2026-12-09T01:20:35Z").toEpochMilli()
+        val filter = HitSearchFilter("课件", null, null, null, 30)
+        val cached = HitSearchResult(emptyList(), HitSearchCoverage(2, time - 60_000, time))
+        val receipt = searchText(cached, filter, zone)
+        assertTrue(receipt.startsWith("状态：空结果。全部会话 · 本地记录覆盖"))
+        assertTrue(receipt.contains("2 条消息 · 本次 0 条"))
+        assertTrue(receipt.contains("用 hit_chats 找到相关会话，用 hit_messages 拉取后再搜。"))
+        assertFalse(receipt.contains("已到当前时间范围末尾"))
+        val empty = cached.copy(coverage = HitSearchCoverage(0, null, null))
+        val bounded = searchText(empty, filter.copy(before = SearchBound(time)), zone)
+        assertTrue(bounded.contains("本地记录共 0 条消息 · 本次 0 条"))
+        assertTrue(bounded.contains("\n已到当前时间范围末尾。"))
     }
 
     @Test fun limitsAttachmentIdsTo32EvenForEmptyFiles() {

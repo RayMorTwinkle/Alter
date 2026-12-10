@@ -60,6 +60,7 @@ internal data class SettingAction(
 }
 
 internal const val HIT_ENABLED = "hit.enabled"
+internal const val HIT_SOURCE_ENABLED = "hit.source"
 internal const val HIT_MIRROR = "hit.mirror"
 internal const val DEVICE_NAME = "device.name"
 internal const val FIX = "fix"
@@ -76,8 +77,8 @@ internal class SettingsText(private val locale: Locale = Locale.getDefault()) {
 
     fun text(hans: String, hant: String) = if (simplified) hans else hant
 
-    fun describe(node: NodeState, checks: List<KeepAliveCheck>?, confirmedVivo: Set<String>): NodeSettings =
-        NodeSettings(listOf(connection(node), keepAlive(checks, confirmedVivo), plugin(node), device(node)))
+    fun describe(node: NodeState, checks: List<KeepAliveCheck>?, confirmedVivo: Set<String>, hitSourceEnabled: Boolean = true): NodeSettings =
+        NodeSettings(listOf(connection(node), keepAlive(checks, confirmedVivo), plugin(node, hitSourceEnabled), device(node)))
 
     private fun connection(node: NodeState): SettingGroup {
         val (status, state) = when (node.connection) {
@@ -158,7 +159,7 @@ internal class SettingsText(private val locale: Locale = Locale.getDefault()) {
         return SettingGroup("keepalive", text("后台保活", "後台保活"), items)
     }
 
-    private fun plugin(node: NodeState): SettingGroup {
+    private fun plugin(node: NodeState, hitSourceEnabled: Boolean): SettingGroup {
         val hit = node.plugins.find { it.id == HitInventory.ID }
         val (status, state) = when (hit?.status) {
             "ok" -> "正常" to "ok"
@@ -179,6 +180,9 @@ internal class SettingsText(private val locale: Locale = Locale.getDefault()) {
         }
         return SettingGroup("plugin.hit", "哈工大插件", listOf(
             SettingItem(HIT_ENABLED, text("启用插件", "啟用插件"), control = SettingControl.Toggle(hit?.enabled == true)),
+            SettingItem(HIT_SOURCE_ENABLED, text("新消息分诊", "新訊息分診"),
+                detail = text("将收到的新消息交给 Brain 分诊。", "將收到的新訊息交給 Brain 分診。"),
+                control = SettingControl.Toggle(hitSourceEnabled)),
             SettingItem("hit.status", text("插件状态", "插件狀態"), status, hit?.detail, state),
             SettingItem(HIT_MIRROR, text("本地记录", "本地記錄"), detail = detail, actions = listOf(
                 SettingAction(CLEAR, text("清空本地记录", "清空本地記錄"), "danger",

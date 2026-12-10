@@ -142,7 +142,7 @@ final class HitApp {
             checkSpace();
             im.install();
             return null;
-        } catch (Throwable e) { return lastMember(); }
+        } catch (Throwable e) { return lastMember() + " (" + e.getClass().getSimpleName() + ")"; }
     }
 
     private JSONObject ok(Object... fields) {
@@ -232,6 +232,8 @@ final class HitApp {
         ready();
         return switch (method) {
             case "chats" -> chats();
+            case "source_recents" -> sourceRecents();
+            case "source_roaming" -> sourceRoaming(args);
             case "roaming" -> roaming(args.getInt("type"), args.getString("target"), args.optString("anchor"), args.getInt("count"));
             case "space" -> space(args.getString("groupId"), args.optString("folderId", "0"),
                 args.getInt("limit"), args.getInt("offset"));
@@ -250,18 +252,74 @@ final class HitApp {
         return value == null || "-1".equals(value) ? "" : value.toString();
     }
 
-    private JSONObject chats() throws Exception {
+    private Map<String, Set<String>> mentions() throws Exception {
         Object handler = r.get("mentions.instance", null);
         Object counter = r.get("mentions.counter", handler);
+        if (counter == null) return java.util.Collections.emptyMap();
         Map<?, ?> atByGroup = (Map<?, ?>) r.get("mentions.byGroup", counter);
-        Set<String> mentioned = new HashSet<>();
+        Map<String, Set<String>> mentioned = new LinkedHashMap<>();
+        if (atByGroup == null) return mentioned;
         synchronized (atByGroup) {
             for (Map.Entry<?, ?> entry : atByGroup.entrySet()) {
                 if (entry.getKey() instanceof String id && entry.getValue() instanceof Set<?> ids && !ids.isEmpty()) {
-                    mentioned.add(id);
+                    Set<String> messages = new HashSet<>();
+                    for (Object value : ids.toArray()) {
+                        if (value instanceof String || value instanceof Number) messages.add(value.toString());
+                    }
+                    mentioned.put(id, messages);
                 }
             }
         }
+        return mentioned;
+    }
+
+    private JSONObject sourceRecents() throws Exception {
+        String account = sourceAccount();
+        JSONArray recent = new JSONArray();
+        for (Object local : list(r.call("recents.k", null))) {
+            int type = (int) number("local.getType", local);
+            if (type != 1 && type != 2) continue;
+            String id = string("local.getTarget", local);
+            if (id.isBlank()) continue;
+            Date at = (Date) r.call("local.getEndTime", local);
+            recent.put(json("id", id, "type", type, "name", first(string("local.getDisplay", local), id),
+                "unread", number("local.getUnReadMsgsCount", local), "lastTime", at == null ? 0 : at.getTime(),
+                "lastKey", number("local.getMessageDaoId", local)));
+        }
+        verifySourceAccount(account);
+        return ok("account", account, "recent", recent);
+    }
+
+    private JSONObject sourceRoaming(JSONObject args) throws Exception {
+        String account = args.getString("account");
+        verifySourceAccount(account);
+        int type = args.getInt("type");
+        String target = args.getString("target");
+        // Snapshot the unread mention IDs before the network query.
+        Set<String> none = java.util.Collections.emptySet();
+        Set<String> at = type == 2 ? mentions().getOrDefault(target, none) : none;
+        JSONObject page = roaming(type, target, args.optString("anchor"), args.getInt("count"));
+        verifySourceAccount(account);
+        JSONArray messages = page.getJSONArray("messages");
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject row = messages.getJSONObject(i);
+            if (at.contains(row.getString("id"))) row.put("mention", true);
+        }
+        return page;
+    }
+
+    private String sourceAccount() throws Exception {
+        String account = string("account.E", r.call("account.i", null));
+        if (account.isBlank()) throw new Failure("NOT_LOGGED_IN", "Sign in to the HIT app");
+        return account;
+    }
+
+    private void verifySourceAccount(String expected) throws Exception {
+        if (!expected.equals(sourceAccount())) throw new Failure("IM_ACCOUNT_CHANGED", "HIT account changed during the source read");
+    }
+
+    private JSONObject chats() throws Exception {
+        Set<String> mentioned = mentions().keySet();
         JSONArray directory = new JSONArray();
         for (Object group : groups()) {
             String id = string("group.getGroupId", group);
