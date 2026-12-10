@@ -4,12 +4,14 @@ import type { Action } from "./store.ts";
 import type { CapabilityTools, CatalogItem, ModelPool, ModelProvider, HistoryKind, HistoryPage, SkillDetail, SkillHistoryEntry, SkillSummary } from "./types.ts";
 import type { AdapterCreate, AdapterPatch, AdapterPreset, AdapterPresetCreate, AdapterView, Agenda, AlwaysAllowedCapabilities, ApprovalDecision, ApprovalStats, ExtPluginView, FeedbackAnswer, FeedbackQuestion, FeedbackStats, FeedbackView, FeishuGuide, FeishuPairing, Funnel, HeartbeatView, ModelCapabilities, ModelOverrides, MemoryChange, MemoryPatch, MemoryView, PluginPatch, PluginView, ServiceFlag, ServiceState, Settings, SettingsHistoryEntry, SettingsPatch, Snapshot, SourceCreate, SourceCreateResult, SourcePatch, SourcePreview, SourcePreviewResult, SourceTemplate, SourceView, Stats, StatsRange, TranscriptItem, UsageRow, SessionsOverview, SessionTranscript } from "./types.ts";
 
+import { clearCache, readCache, writeCache } from "./cache.ts";
+
 export class Unauthorized extends Error {}
 
 // Pages remount on every visit and each request crosses a slow link, so the last GET answer per path paints a revisit at once
 // while the page fetches again behind it.
 const lastAnswer = new Map<string, unknown>();
-export const peek = <T,>(path: string) => lastAnswer.get(path) as T | undefined;
+export const peek = <T,>(path: string) => (lastAnswer.get(path) ?? readCache<T>(path)) as T | undefined;
 
 async function request<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
   const response = await fetch(path, {
@@ -18,7 +20,7 @@ async function request<T>(path: string, init?: { method?: string; body?: unknown
     body: init?.body === undefined ? undefined : JSON.stringify(init.body),
     credentials: "same-origin",
   });
-  if (response.status === 401) throw new Unauthorized();
+  if (response.status === 401) { clearCache(); throw new Unauthorized(); }
   if (!response.ok) {
     // HTTP/2 has no status text and proxies answer with HTML, so the status code is the last resort.
     const error = await response.json().catch(() => ({})) as { error?: string };
@@ -26,13 +28,13 @@ async function request<T>(path: string, init?: { method?: string; body?: unknown
   }
   const text = await response.text();
   const value = (text ? JSON.parse(text) : undefined) as T;
-  if (!init?.method && init?.body === undefined) lastAnswer.set(path, value);
+  if (!init?.method && init?.body === undefined) { lastAnswer.set(path, value); writeCache(path, value); }
   return value;
 }
 
 export const gatewayApi = {
   login: (username: string, password: string) => request<GatewayUser>("/gateway/login", { body: { username, password } }),
-  logout: () => request<void>("/gateway/logout", { body: {} }),
+  logout: () => { clearCache(); return request<void>("/gateway/logout", { body: {} }); },
   register: (username: string, password: string, invite: string) =>
     request<GatewayUser>("/gateway/register", { body: invite ? { username, password, invite } : { username, password } }),
   me: () => request<GatewayUser>("/gateway/me"),
@@ -80,7 +82,7 @@ export const api = {
   debugPrompt: (hash: string) => request<DebugPrompt>(`/api/debug/prompts/${encodeURIComponent(hash)}`),
   debugSchedule: () => request<DebugSchedule>("/api/debug/schedule"),
   login: (password: string) => request<void>("/api/login", { body: { password } }),
-  logout: () => request<void>("/api/logout", { method: "POST", body: {} }),
+  logout: () => { clearCache(); return request<void>("/api/logout", { method: "POST", body: {} }); },
   state: () => request<Snapshot>("/api/state"),
   history: <K extends HistoryKind>(kind: K, before?: string, limit?: number) => {
     const query = new URLSearchParams();
@@ -206,6 +208,11 @@ const events = ["snapshot", "timeline", "delta", "tasks", "pending", "ledger", "
 
 // EventSource retries on its own; on error we probe once so an expired session drops to the login screen.
 export function connect(dispatch: (action: Action) => void, onUnauthorized: () => void) {
+  // Paint the last session at once; the live snapshot replaces it when the stream opens.
+  const cached = readCache<Snapshot>("snapshot");
+  if (cached) dispatch({ type: "snapshot", snapshot: cached });
+  const nodes = peek<Node[]>("/api/nodes");
+  if (nodes) dispatch({ type: "nodes", nodes });
   const source = new EventSource("/api/events?memory=entries");
   source.onopen = () => {
     dispatch({ type: "connection", connection: "open" });
@@ -229,7 +236,7 @@ export function connect(dispatch: (action: Action) => void, onUnauthorized: () =
     source.addEventListener(name, event => {
       const data = JSON.parse((event as MessageEvent<string>).data);
       switch (name) {
-        case "snapshot": return dispatch({ type: "snapshot", snapshot: data });
+        case "snapshot": writeCache("snapshot", data); return dispatch({ type: "snapshot", snapshot: data });
         case "timeline": return dispatch({ type: "timeline", item: data });
         case "delta": return dispatch({ type: "delta", id: data.id, text: data.text });
         case "tasks": return dispatch({ type: "tasks", tasks: data });

@@ -1,6 +1,6 @@
 import { Bell, Graph, Binoculars, Desktop, GearSix, Brain, CalendarBlank, ChatCircle, List, ListChecks, Notebook, PuzzlePiece, ShieldCheck, SidebarSimple, SignOut, UserCircle } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { api, connect, gatewayApi, Unauthorized } from "./api.ts";
+import { api, connect, gatewayApi, peek, Unauthorized } from "./api.ts";
 import { AgendaPanel } from "./components/Agenda.tsx";
 import { Chat } from "./components/Chat.tsx";
 import { Login } from "./components/Login.tsx";
@@ -32,8 +32,11 @@ type View = "chat" | "tasks" | "computers" | "capabilities" | "settings" | "admi
 
 export function App() {
   const [locale, setLocale] = useState<Locale>(defaultLocale);
-  const [auth, setAuth] = useState<Auth>("checking");
-  const [user, setUser] = useState<GatewayUser | null>(null);
+  // With the last session's account cached, the app opens at once and the check below confirms it in the background;
+  // an expired session still drops to sign-in (and clears the cache).
+  const [cachedUser] = useState(() => peek<GatewayUser>("/gateway/me") ?? null);
+  const [auth, setAuth] = useState<Auth>(cachedUser ? "in" : "checking");
+  const [user, setUser] = useState<GatewayUser | null>(cachedUser);
   const [gatewayMode, setGatewayMode] = useState<GatewayMode>();
   const [setup, setSetup] = useState({ busy: false, error: "" });
   const t = strings[locale];
@@ -111,6 +114,27 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
   const [view, setView] = useState<View>(linked ? "tasks" : linkedNode !== null ? "settings" : "chat");
   useEffect(() => { if (linked || linkedNode !== null) history.replaceState(null, "", location.pathname); }, [linked, linkedNode]);
   const [section, setSection] = useState<SettingsSection>(linkedNode !== null ? "nodes" : "models");
+  // Every page change is a history entry, so the system back (Android, browser) returns to the previous page instead of
+  // leaving the app.
+  const restoring = useRef(false);
+  useEffect(() => {
+    history.replaceState({ view, section }, "");
+    const onPop = (event: PopStateEvent) => {
+      const page = event.state as { view?: View; section?: SettingsSection } | null;
+      if (!page?.view) return;
+      restoring.current = true;
+      setView(page.view);
+      if (page.section) setSection(page.section);
+    };
+    addEventListener("popstate", onPop);
+    return () => removeEventListener("popstate", onPop);
+  }, []);
+  useEffect(() => {
+    if (restoring.current) { restoring.current = false; return; }
+    const page = history.state as { view?: View; section?: SettingsSection } | null;
+    if (page?.view === view && page.section === section) return;
+    history.pushState({ view, section }, "");
+  }, [view, section]);
   useEffect(() => desktop?.onNavigate?.(next => setView(next === "local" || next === "nodes" ? "computers" : next)), []);
   useEffect(() => { try { localStorage.setItem("alter.side", sideOpen ? "open" : "closed"); } catch { /* storage unavailable */ } }, [sideOpen]);
   const nodeInfo = {
