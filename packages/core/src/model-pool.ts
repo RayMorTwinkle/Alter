@@ -235,8 +235,16 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
       const results = await Promise.all([check(chains.main, mainModel), check(chains.task, taskModel)]);
       return results.every(Boolean);
     },
-    candidates(role: keyof ModelPoolChains) {
-      return effectiveChains()[role].map(ref => {
+    candidates(role: keyof ModelPoolChains, includeEnabled = false) {
+      const refs = effectiveChains()[role];
+      if (includeEnabled) {
+        const selected = new Set(refs.map(ref => JSON.stringify([ref.provider, ref.model])));
+        for (const provider of providers()) for (const model of provider.models) {
+          const ref = { provider: provider.id, model: model.id };
+          if (!selected.has(JSON.stringify([ref.provider, ref.model])) && resolveModel(ref)) refs.push(ref);
+        }
+      }
+      return refs.map(ref => {
         const { target, item } = resolveModel(ref)!;
         return { ref, ...connected(target), capabilities: capabilities(ref.provider, item),
           fetch: ref.provider === "env" ? undefined : send };

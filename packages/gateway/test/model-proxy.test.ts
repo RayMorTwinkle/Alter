@@ -434,6 +434,10 @@ test("validates and encrypts own keys, rewrites the model, and returns to plan o
     expect((await readFile(f.path)).includes(Buffer.from(key))).toBe(false);
   } finally { db.close(); }
   expect(await (await f.models(f.instance)).json()).toEqual({ object: "list", data: [{ ...planModels.data[0], id: "own/model" }] });
+  const planHeaders = { Authorization: "Bearer " + f.instance, "X-Alter-Model-Source": "plan" };
+  expect(await (await fetch(f.base + modelsPath, { headers: planHeaders })).json()).toEqual(planModels);
+  expect((await fetch(f.base + chatPath, { method: "POST", headers: { ...planHeaders, "Content-Type": "application/json" },
+    body: JSON.stringify(payload) })).status).toBe(429);
   const raw = JSON.stringify(payload).replace(/}$/, ',"seed":9223372036854775807}');
   const chat = await f.chat(f.instance, raw);
   expect(chat.status).toBe(200);

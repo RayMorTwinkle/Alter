@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { awaitWithContext, BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
-import type { Api, AssistantMessage, AssistantMessageEvent, Message, Model, ModelThinkingLevel, ProviderStreams, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, AssistantMessageEvent, Context, Message, Model, ModelThinkingLevel, ProviderStreams, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { withClientIdentity } from "@earendil-works/pi-ai/utils/identity";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { clampThinkingLevel, getSupportedThinkingLevels, createModels, createProvider, type Models } from "@earendil-works/pi-ai/models";
+import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import type { DebugTraces } from "./debug-traces.ts";
 import { gatewayCompat, resolveCapabilities } from "./model-capabilities.ts";
 import { openModelPool, type ModelPool, type ModelPoolOptions } from "./model-pool.ts";
@@ -14,7 +15,7 @@ import { appendUsage, budgetExhausted, splitUsage, type ProactiveBudget, type Us
 
 type Config = ReturnType<typeof gatewayConfig>;
 type Conversation = "main" | "task";
-export const gatewayPools = new WeakMap<Models, ModelPool>();
+export const gatewayPools = new WeakMap<Models, ModelPool & { node: ReturnType<typeof nodeModelPool> }>();
 export const gatewayCapabilities = new WeakMap<Models, ModelPool["legacy"]>();
 const completions = openAICompletionsApi();
 
@@ -215,12 +216,12 @@ type Candidate = ReturnType<ModelPool["candidates"]>[number] & { model: Model<"o
 type ChainOptions = SimpleStreamOptions & { reasoningEffort?: SimpleStreamOptions["reasoning"] };
 
 function chainStreams(config: Config, conversation: Conversation, candidates: Candidate[], catalog: Map<string, Candidate>,
-    pool: ModelPool): ProviderStreams {
+    pool: ModelPool, nodeChainId?: string): ProviderStreams {
   async function* attempts(
     send: ProviderStreams["stream"], route: Model<Api>, ctx: TranscriptContext, options: ChainOptions = {},
   ) {
     const direct = catalog.get(route.id);
-    const selected = route.id === "chain" ? candidates : direct ? [direct] : [];
+    const selected = route.id === (nodeChainId ?? "chain") ? candidates : direct ? [direct] : [];
     if (!selected.length) throw new Error(noModel);
     const triage = options.metadata?.alterConversation === "triage";
     const role = options.metadata?.alterRole ?? options.metadata?.alterConversation;
@@ -234,7 +235,7 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
       options.signal?.throwIfAborted();
       const { model, ref, apiKey, capabilities: { sources } } = target;
       const id = model.id;
-      const requested = fromDefault ? ref.thinking ?? attribution.defaultThinking :
+      const requested = nodeChainId !== undefined ? ref.thinking ?? config.thinking.task : fromDefault ? ref.thinking ?? attribution.defaultThinking :
         options.reasoningEffort ?? options.reasoning ?? (!attribution && !role ? ref.thinking : undefined);
       const thinking = requested === undefined ? "off" : clampThinkingLevel(model, requested);
       const reasoning = thinking === "off" ? undefined : thinking;
@@ -324,6 +325,7 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
             const previous = chain[index - 1]?.target.model;
             await record({
               at, conversation: role === "judge" || role === "feedback" ? role : conversation, role: typeof role === "string" ? role : undefined, thinking,
+              ...(nodeChainId !== undefined && { source: "node" as const }),
               model: id, attempt: index + 1, fallbackFrom: previous?.id,
               fallback: !!previous && model !== previous, retry: model === previous ? 1 : 0,
               outcome: kind ? "error" : "ok", errorKind: kind, latencyMs: elapsed(), firstTokenMs,
@@ -355,47 +357,80 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
   return { stream: wrap(completions.stream), streamSimple: wrap(completions.streamSimple) };
 }
 
+function candidateModels(provider: string, targets: ReturnType<ModelPool["candidates"]>) {
+  const byRef = new Map<string, Candidate["model"]>();
+  const candidates = targets.map(target => {
+    const id = target.ref.model;
+    const key = JSON.stringify([target.ref.provider, id]);
+    let model = byRef.get(key);
+    if (!model) {
+      const { sources: _sources, thinkingLevelMap, ...caps } = target.capabilities;
+      model = { ...caps, name: id, provider, api: "openai-completions", baseUrl: target.baseUrl,
+        thinkingLevelMap: thinkingLevelMap ?? undefined, compat: gatewayCompat(id),
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+      byRef.set(key, model);
+    }
+    return { ...target, model };
+  });
+  const catalog = new Map<string, Candidate>();
+  for (const candidate of candidates) if (!catalog.has(candidate.model.id)) catalog.set(candidate.model.id, candidate);
+  return { candidates, catalog };
+}
+
+function chainModel(provider: string, id: string, candidates: Candidate[]): Candidate["model"] {
+  const choices = [...new Set(candidates.map(candidate => candidate.model))];
+  const { sources: _sources, thinkingLevelMap: _thinking, ...defaults } = resolveCapabilities("");
+  const first: Candidate["model"] = choices[0] ?? { ...defaults, provider, api: "openai-completions", baseUrl: "",
+    name: id, reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+  const commonLevels = getSupportedThinkingLevels(first).filter(level => choices.every(m => getSupportedThinkingLevels(m).includes(level)));
+  return { ...first, id, name: id,
+    input: choices.length ? [...new Set(choices.flatMap(m => m.input))] : first.input,
+    contextWindow: Math.min(first.contextWindow, ...choices.map(m => m.contextWindow)), maxTokens: Math.min(first.maxTokens, ...choices.map(m => m.maxTokens)),
+    reasoning: commonLevels.some(level => level !== "off"),
+    thinkingLevelMap: Object.fromEntries(thinkingLevels.map(level => [level, commonLevels.includes(level) ? level : null])),
+  };
+}
+
+function nodeModelPool(config: Config, pool: ModelPool) {
+  function routes() {
+    pool.syncEnvironment();
+    const provider = "alter-node";
+    const chainLength = pool.candidates("task").length;
+    const { candidates, catalog } = candidateModels(provider, pool.candidates("task", true));
+    const chain = candidates.slice(0, chainLength);
+    let id = "alter/task-chain";
+    for (let suffix = 2; catalog.has(id); suffix++) id = `alter/task-chain-${suffix}`;
+    const automatic = chain.length ? chainModel(provider, id, chain) : undefined;
+    return { chain, catalog, id, automatic };
+  }
+  return {
+    list() {
+      const { automatic, catalog } = routes();
+      const models = [...(automatic ? [automatic] : []), ...Array.from(catalog.values(), candidate => candidate.model)];
+      return models.map(({ id, contextWindow, maxTokens, input, reasoning }) => ({ id, contextWindow, maxTokens, input, reasoning }));
+    },
+    stream(modelId: string, context: Context, options: Pick<SimpleStreamOptions, "signal" | "maxTokens" | "temperature" | "toolChoice">) {
+      const { chain, catalog, id, automatic } = routes();
+      const model = modelId === id ? automatic : catalog.get(modelId)?.model;
+      if (model) return chainStreams(config, "task", chain, catalog, pool, id).streamSimple(model, normalizeContext(context), options);
+    },
+  };
+}
+
 export async function createGatewayModels(config: Config, options?: ModelPoolOptions) {
   const models = createModels();
   const pool = openModelPool(config.dataDir, config.environmentModels, () => {
     register("main");
     register("task");
   }, options);
-  gatewayPools.set(models, pool);
+  gatewayPools.set(models, { ...pool, node: nodeModelPool(config, pool) });
   gatewayCapabilities.set(models, pool.legacy);
   function register(conversation: Conversation) {
     const provider = `alter-${conversation}`;
-    const catalog = new Map<string, Candidate>();
-    const byRef = new Map<string, Candidate["model"]>();
-    const candidates = pool.candidates(conversation).map(target => {
-      const id = target.ref.model;
-      const key = JSON.stringify([target.ref.provider, id]);
-      let model = byRef.get(key);
-      if (!model) {
-        const { sources: _sources, thinkingLevelMap, ...caps } = target.capabilities;
-        model = { ...caps, name: id, provider, api: "openai-completions", baseUrl: target.baseUrl,
-          thinkingLevelMap: thinkingLevelMap ?? undefined, compat: gatewayCompat(id),
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
-        byRef.set(key, model);
-      }
-      const candidate = { ...target, model };
-      if (!catalog.has(id)) catalog.set(id, candidate);
-      return candidate;
-    });
-    const choices = [...byRef.values()];
-    const { sources: _sources, thinkingLevelMap: _thinking, ...defaults } = resolveCapabilities("");
-    const first: Model<"openai-completions"> = choices[0] ?? { ...defaults, provider, api: "openai-completions", baseUrl: "",
-      name: "chain", reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
-    const commonLevels = getSupportedThinkingLevels(first).filter(level => choices.every(m => getSupportedThinkingLevels(m).includes(level)));
-    const chain: Model<"openai-completions"> = { ...first, id: "chain", name: "chain",
-      input: choices.length ? [...new Set(choices.flatMap(m => m.input))] : first.input,
-      contextWindow: Math.min(first.contextWindow, ...choices.map(m => m.contextWindow)), maxTokens: Math.min(first.maxTokens, ...choices.map(m => m.maxTokens)),
-      reasoning: commonLevels.some(level => level !== "off"),
-      thinkingLevelMap: Object.fromEntries(thinkingLevels
-        .map(level => [level, commonLevels.includes(level) ? level : null])),
-    };
+    const { candidates, catalog } = candidateModels(provider, pool.candidates(conversation));
+    const chain = chainModel(provider, "chain", candidates);
     models.setProvider(createProvider({
-      id: provider, baseUrl: first.baseUrl, models: [chain, ...Array.from(catalog.values(), item => item.model).filter(model => model.id !== "chain")],
+      id: provider, baseUrl: chain.baseUrl, models: [chain, ...Array.from(catalog.values(), item => item.model).filter(model => model.id !== "chain")],
       api: chainStreams(config, conversation, candidates, catalog, pool),
       auth: { apiKey: { name: "Alter model pool", resolve: async () => ({ auth: { apiKey: "unused" } }) } },
     }));

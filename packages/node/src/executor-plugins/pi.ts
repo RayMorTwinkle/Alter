@@ -1,4 +1,4 @@
-import { piGatewayModelIds, piSessions, sessionDirectory, startPi } from "../adapters/pi.ts";
+import { piModelIds, piSessions, sessionDirectory, startPi } from "../adapters/pi.ts";
 import { apiVersion, modelSetting, pathSetting, type ExecutorPlugin, type ReadContext } from "../executor-plugin.ts";
 import { cliProbe, ready, setup } from "../executor-probe.ts";
 import { atMs, findTranscript, object, str, Transcript, transcriptLocation } from "../session-transcript.ts";
@@ -43,11 +43,11 @@ function read(context: ReadContext) {
 export const pi: ExecutorPlugin = {
   apiVersion, id: "pi", name: "pi", version: "1.0.0", command: "pi", settings: [{ ...modelSetting, refreshInventory: true }, pathSetting],
   detect: cliProbe("pi", async ({ config, brain, model, signal }) => {
-    const models = config && await piGatewayModelIds(config, brain, signal);
+    const models = config && await piModelIds(config, brain, signal);
     if (!models?.length) return setup("没有可用模型");
-    if (model && !models.includes(model)) return { ...setup("固定模型不在网关可用模型列表中"), models };
+    if (model && !models.includes(model)) return { ...setup("固定模型不在可用模型列表中"), models };
     return { ...ready, models };
-  }, { setupError: failure => "没有可用模型（网关模型列表" + failure + "）" }),
+  }, { setupError: failure => "没有可用模型（模型列表" + failure + "）" }),
   start: (task, sink, { dir, config }) => startPi(task, sink, dir, config),
   sessions: {
     async list({ dir, signal, add, results }) {

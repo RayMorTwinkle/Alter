@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { json as readJson } from "node:stream/consumers";
 import { createGatewayModels, gatewayConfig, openAlter, openNodeSqliteStorage } from "@alter/core";
-import { attachmentUploadPath, connectPath, protocolVersion, protocolVersionHeader, type Hello } from "@alter/node-protocol";
+import { attachmentUploadPath, connectPath, nodeModelPath, protocolVersion, protocolVersionHeader, type Hello } from "@alter/node-protocol";
 import { unpackBrainArchive } from "@alter/node-protocol/brain-archive";
 import { relayClient, relayMaxPayload } from "@alter/node-protocol/relay";
 import { WebSocket as RelayWebSocket } from "ws";
@@ -611,6 +611,12 @@ test("token pairing and both device credential flows connect to the external Bra
   const { id, token } = await response.json();
   expect(token).toMatch(/^admin\./);
   expect((await call("/gateway/llm/v1/models", "GET", undefined, "", { Authorization: "Bearer " + token })).status).toBe(200);
+  const readModels = (token: string) => call(nodeModelPath + "/models", "GET", undefined, "", { Authorization: "Bearer " + token });
+  expect((await call(nodeModelPath + "/models", "GET", undefined, cookie)).status).toBe(401);
+  expect((await readModels(token + "wrong")).status).toBe(401);
+  expect(await (await readModels(token)).json()).toMatchObject({ object: "list", data: [
+    { id: "alter/task-chain" }, { id: "offline/task" }, { id: "offline/main" },
+  ] });
   expect((await call("/api/internal/node-token", "POST", {}, cookie, { Authorization: "Bearer " + token })).status).toBe(404);
   expect((await fetch(`http://127.0.0.1:${adminPort}/api/internal/node-token`, {
     method: "POST", headers: { Authorization: "Bearer " + token },
@@ -916,9 +922,15 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
     expect(db.prepare("SELECT value FROM sample").get()?.value).toBe("in WAL");
   }
 
-  const local = createServer((req, res) => {
+  const modelBearer = "Bearer " + user.id + ".fixture-node";
+  const local = createServer(async (req, res) => {
     if (req.headers["x-alter-gateway-secret"] !== trustSecret || req.headers["x-alter-user"] !== user.id) {
       res.writeHead(401).end();
+    } else if (req.url === nodeModelPath + "/chat/completions") {
+      if (req.method !== "POST" || req.headers.authorization !== modelBearer) return res.writeHead(401).end();
+      const payload = await readJson(req) as { model?: string };
+      if (payload?.model !== "fixture/model") return res.writeHead(400).end();
+      say(res, "local model");
     } else res.end("local Brain");
   });
   const localPort = await listen(local);
@@ -936,6 +948,9 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
   await attach();
   await replaced;
   expect(await (await call("/api/state", "GET", undefined, cookie)).text()).toBe("local Brain");
+  const completion = await call(nodeModelPath + "/chat/completions", "POST", { model: "fixture/model", stream: true }, "", { Authorization: modelBearer });
+  expect(completion.headers.get("content-type")).toBe("text/event-stream");
+  expect(await completion.text()).toContain("local model");
   expect(await (await call("/gateway/me", "GET", undefined, cookie)).json()).toMatchObject({ brain: { location: "local", online: true } });
 
   const cloud = (body: Buffer) => fetch(base + "/gateway/brain/cloud", { method: "POST",

@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { hubPlanModelHeader } from "@alter/node-protocol";
 import { defaultTimeZone } from "../../core/src/clock.ts";
 import { resolveCapabilities } from "../../core/src/model-capabilities.ts";
 import { modelEndpointReachable } from "../../core/src/model-upstream.ts";
@@ -214,8 +215,9 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
         const { user, source } = await authenticate(req, ip);
         if (signal.aborted || res.destroyed) return;
         track(user);
+        const planOnly = req.headers[hubPlanModelHeader] === "plan";
         if (path === modelProxyPath + "/health" && req.method === "GET") {
-          const own = accounts.ownModel(user.id);
+          const own = planOnly ? undefined : accounts.ownModel(user.id);
           const target = own ? { baseUrl: own.baseUrl, apiKey: keys.decrypt(user.id, own.encryptedKey) } :
             planUrl && planKey ? { baseUrl: planUrl.href, apiKey: planKey } : undefined;
           const reachable = target && await modelEndpointReachable(own ? ownFetch : fetch, target, "/models",
@@ -224,7 +226,7 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
           return;
         }
         if (path === modelProxyPath + "/models" && req.method === "GET") {
-          const own = accounts.ownModel(user.id);
+          const own = planOnly ? undefined : accounts.ownModel(user.id);
           const models = own ? [own.model] : planModels;
           return json(res, 200, { object: "list", data: models.map(id => {
             const { contextWindow, maxTokens, input } = resolveCapabilities(id);
@@ -239,7 +241,7 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
         const payload = jsonObject(raw);
         const latest = accounts.find(user.id);
         if (!latest || latest.disabled) throw new HttpError(401, "Invalid model proxy token");
-        const config = accounts.ownModel(user.id);
+        const config = planOnly ? undefined : accounts.ownModel(user.id);
         const model = config?.model ?? payload.model;
         if (typeof model !== "string" || !model.trim()) throw new HttpError(400, "Expected a model ID");
         const startedAt = now(), startedMonth = quotas.month(startedAt);
