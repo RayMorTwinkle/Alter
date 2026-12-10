@@ -21,6 +21,9 @@ const label = process.env.ALTER_DESKTOP_LABEL || defaultLabel;
 const computer = process.env.ALTER_DESKTOP_NAME || hostname().replace(/\.local$/, "");
 const developmentLogin = app.isPackaged ? undefined : devLogin(process.env.ALTER_DESKTOP_SERVER, process.env.ALTER_DESKTOP_DEV_LOGIN,
   process.env.ALTER_DESKTOP_DEV_REMOTE === "1");
+const brainRuntimeEnv = app.isPackaged ? {} : {
+  ALTER_RUNTIME: process.env.ALTER_RUNTIME, ALTER_DEV_BRAIN_RUNTIME: process.env.ALTER_DEV_BRAIN_RUNTIME,
+};
 const isolated = !!developmentLogin;
 const tools = isolated ? path.join(dir, "tools") : path.join(homedir(), "Library/Application Support/Alter/tools");
 const devUserFile = path.join(dir, "desktop-dev-user");
@@ -58,7 +61,8 @@ const resource = (...parts: string[]) => path.join(app.isPackaged ? process.reso
 function helper(): Helper {
   const pathPrefix = path.join(tools, "bin");
   return { label, program: process.execPath, script: resource("alter-node.mjs"), nodeHome: process.env.ALTER_NODE_HOME,
-    searchPath: prependSearchPath(pathPrefix), pathPrefix, npmCli: resource("npm", "bin", "npm-cli.js"), serviceDir: isolated ? dir : undefined };
+    searchPath: prependSearchPath(pathPrefix), pathPrefix, npmCli: resource("npm", "bin", "npm-cli.js"), serviceDir: isolated ? dir : undefined,
+    runtimeEnv: brainRuntimeEnv };
 }
 
 async function gateway(route: string, body?: unknown, signal = AbortSignal.timeout(45_000)) {
@@ -187,7 +191,7 @@ async function activateBrain(code: string, userId?: string) {
   try {
     unpair(dir);
     await enableBrain(dir, { server: origin, code, name: original?.name ?? computer, electron: true, userId,
-      roots: original?.roots.length ? undefined : loadPendingRoots(dir) ?? [homedir()] });
+      roots: original?.roots.length ? undefined : loadPendingRoots(dir) ?? [homedir()], runtimeEnv: brainRuntimeEnv });
   } catch (error) {
     if (original) {
       saveConfig(dir, original);

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { expect, it, vi, type TestContext } from "vitest";
 import { loadConfig, pair, unpair } from "../../node/src/config.ts";
 
-async function fixture(onTestFinished: TestContext["onTestFinished"]) {
+async function fixture(onTestFinished: TestContext["onTestFinished"], isPackaged = false) {
   const dir = await mkdtemp(join(tmpdir(), "alter-desktop-brain-"));
   onTestFinished(() => rm(dir, { recursive: true, force: true }));
   vi.stubEnv("ALTER_NODE_HOME", dir);
@@ -14,7 +14,15 @@ async function fixture(onTestFinished: TestContext["onTestFinished"]) {
   vi.stubEnv("ALTER_DESKTOP_UPDATES", "off");
   onTestFinished(() => { vi.unstubAllEnvs(); vi.resetModules(); });
 
-  const app = Object.assign(new EventEmitter(), { whenReady: async () => {}, isPackaged: false, getVersion: () => "1" });
+  if (isPackaged) {
+    const resourcesPath = Object.getOwnPropertyDescriptor(process, "resourcesPath");
+    Object.defineProperty(process, "resourcesPath", { configurable: true, value: dir });
+    onTestFinished(() => {
+      if (resourcesPath) Object.defineProperty(process, "resourcesPath", resourcesPath);
+      else Reflect.deleteProperty(process, "resourcesPath");
+    });
+  }
+  const app = Object.assign(new EventEmitter(), { whenReady: async () => {}, isPackaged, getVersion: () => "1" });
   onTestFinished(() => { app.emit("will-quit"); });
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => any>();
   const loadURL = vi.fn(async (_url: string) => {});
@@ -59,6 +67,18 @@ async function fixture(onTestFinished: TestContext["onTestFinished"]) {
   const invoke = (name: string, ...args: unknown[]) => handlers.get("desktop:" + name)!(authorized, ...args);
   return { dir, open, handlers, invoke, fetch, loadURL, enableBrain, disableBrain, loadBrain, pendingBrainServer, startNode, stopNode, status, authorized };
 }
+
+it.for([false, true])("gates the runtime override for setup and the helper with isPackaged=%s", async (isPackaged, { onTestFinished }) => {
+  const f = await fixture(onTestFinished, isPackaged);
+  const runtime = join(f.dir, "runtime");
+  vi.stubEnv("ALTER_RUNTIME", "development");
+  vi.stubEnv("ALTER_DEV_BRAIN_RUNTIME", runtime);
+  await f.open();
+  await f.invoke("brain-enable", "code");
+  const runtimeEnv = isPackaged ? {} : { ALTER_RUNTIME: "development", ALTER_DEV_BRAIN_RUNTIME: runtime };
+  expect(f.enableBrain).toHaveBeenCalledWith(f.dir, expect.objectContaining({ runtimeEnv }));
+  expect(f.startNode).toHaveBeenCalledWith(expect.objectContaining({ runtimeEnv }), expect.anything(), true);
+});
 
 it("validates, persists and navigates to a new hub after signing out and unpairing", async ({ onTestFinished }) => {
   const f = await fixture(onTestFinished);

@@ -12,8 +12,8 @@ import { pipeline } from "node:stream/promises";
 import { protocolMismatch, protocolVersion, protocolVersionHeader } from "@alter/node-protocol";
 import { packBrainDirectory, unpackBrainArchive } from "@alter/node-protocol/brain-archive";
 import { WebSocketServer } from "ws";
-import { expect, it } from "vitest";
-import { brainStatus, disableBrain, enableBrain } from "../src/brain.ts";
+import { expect, it, vi } from "vitest";
+import { brainStatus, disableBrain, enableBrain, loadBrain, superviseBrain } from "../src/brain.ts";
 import { loadConfig, pair, unpair } from "../src/config.ts";
 
 const token = "brain.user." + "x".repeat(43), trust = "t".repeat(64);
@@ -69,6 +69,8 @@ async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
   await packBrainDirectory(runtime, bundle);
   await packBrainDirectory(data, exported);
   const hash = createHash("sha256").update(await readFile(bundle)).digest("hex");
+  const runtimeManifest = async (version: string, sha256 = hash) => JSON.stringify({ version, sha256, size: (await stat(bundle)).size, entry: "main.mjs" });
+  const runtimeRequests: string[] = [];
   let current = "cloud", corrupt = false, uploaded = 0, relayConnections = 0, version = "test-v1";
   let activeToken = token, dropClaim = false, incompatible = false;
   const server = createServer(async (req, res) => {
@@ -83,8 +85,9 @@ async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
         return res.writeHead(201).end(JSON.stringify({ userId: "user", token: activeToken, trustSecret: trust, env }));
       }
       if (req.headers.authorization !== "Bearer " + activeToken || current !== "local") return res.writeHead(401).end();
+      if (req.url?.startsWith("/gateway/brain/runtime.")) runtimeRequests.push(req.url);
       if (req.url === "/gateway/brain/runtime.json") {
-        return res.end(JSON.stringify({ version, sha256: corrupt ? "0".repeat(64) : hash, size: (await stat(bundle)).size, entry: "main.mjs" }));
+        return res.end(await runtimeManifest(version, corrupt ? "0".repeat(64) : hash));
       }
       if (req.url === "/gateway/brain/runtime.tgz" || req.url === "/gateway/brain/export") {
         return await pipeline(createReadStream(req.url.endsWith("export") ? exported : bundle), res);
@@ -127,7 +130,8 @@ async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
   const base = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
   return { home, dir, returned, base, state: () => current, uploads: () => uploaded, relays: () => relayConnections,
     corrupt: () => { corrupt = true; }, dropClaim: () => { dropClaim = true; }, upgrade: () => { version = "test-v2"; },
-    rejectRelay: (value: boolean) => { incompatible = value; } };
+    rejectRelay: (value: boolean) => { incompatible = value; }, runtimeRequests,
+    localRuntime: async (version: string) => writeFile(join(home, "runtime.json"), await runtimeManifest(version)) };
 }
 
 it("enables, updates and supervises a local Brain, then uploads a snapshot before clearing pairing", async ({ onTestFinished }) => {
@@ -172,6 +176,39 @@ it("enables, updates and supervises a local Brain, then uploads a snapshot befor
   using migrated = new DatabaseSync(join(f.returned, "main.sqlite"));
   expect(migrated.prepare("SELECT value FROM sample ORDER BY rowid").all()).toEqual([{ value: "cloud" }, { value: "provisioned" }]);
 }, 20_000);
+
+it("installs and updates from the local development runtime while using the hub for claim, export and relay", async ({ onTestFinished }) => {
+  const f = await fixture(onTestFinished);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  vi.stubEnv("ALTER_RUNTIME", "development");
+  vi.stubEnv("ALTER_DEV_BRAIN_RUNTIME", f.home);
+  await f.localRuntime("local-v1");
+  await enableBrain(f.dir, { server: f.base, code: "ABC", name: "test" });
+  expect(f.state()).toBe("local");
+  expect(brainStatus(f.dir).version).toBe("local-v1");
+  expect(f.runtimeRequests).toEqual([]);
+
+  await f.localRuntime("local-v2");
+  const controller = new AbortController();
+  const supervised = superviseBrain(f.dir, loadBrain(f.dir)!, controller, () => {});
+  onTestFinished(async () => { controller.abort(); await supervised; });
+  await expect.poll(() => brainStatus(f.dir), { timeout: 12_000 }).toMatchObject({
+    running: true, relay: "connected", version: "local-v2",
+  });
+  expect(f.relays()).toBe(1);
+  expect(f.runtimeRequests).toEqual([]);
+}, 20_000);
+
+it.for([undefined, "container"])("uses the hub runtime with ALTER_RUNTIME=%s even when a local runtime is configured", async (runtime, { onTestFinished }) => {
+  const f = await fixture(onTestFinished);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  vi.stubEnv("ALTER_RUNTIME", runtime);
+  vi.stubEnv("ALTER_DEV_BRAIN_RUNTIME", f.home);
+  await f.localRuntime("local-v1");
+  await enableBrain(f.dir, { server: f.base, code: "ABC", name: "test" });
+  expect(brainStatus(f.dir).version).toBe("test-v1");
+  expect(f.runtimeRequests).toEqual(["/gateway/brain/runtime.json", "/gateway/brain/runtime.tgz"]);
+});
 
 it("rolls back a corrupted download and supports returning to cloud without uploading data", async ({ onTestFinished }) => {
   const bad = await fixture(onTestFinished);

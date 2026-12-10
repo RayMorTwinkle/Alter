@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, readFileSync, rmSync } from "node:fs";
-import { mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { hostname } from "node:os";
 import path from "node:path";
@@ -112,7 +112,7 @@ async function download(brain: Credentials, route: string, file: string, signal:
   await pipeline(Readable.from(reply.body as unknown as AsyncIterable<Uint8Array>), createWriteStream(file, { mode: 0o600 }), { signal });
 }
 
-async function installRuntime(dir: string, brain: Credentials, info: Runtime, signal: AbortSignal) {
+async function installRuntime(dir: string, brain: Credentials, info: Runtime, signal: AbortSignal, localRuntime?: string) {
   const target = runtimeDir(dir, info.version);
   const installed = readJson(path.join(target, ".brain-runtime.json"));
   if (installed?.sha256 === info.sha256 && existsSync(path.join(target, info.entry))) return;
@@ -120,7 +120,9 @@ async function installRuntime(dir: string, brain: Credentials, info: Runtime, si
   const stage = await mkdtemp(path.join(path.dirname(target), ".install-"));
   try {
     const file = path.join(stage, "bundle.tgz"), unpacked = path.join(stage, "runtime");
-    await download(brain, "runtime.tgz", file, signal);
+    if (localRuntime) {
+      await pipeline(createReadStream(path.join(localRuntime, "runtime.tgz")), createWriteStream(file, { mode: 0o600 }), { signal });
+    } else await download(brain, "runtime.tgz", file, signal);
     if ((await stat(file)).size !== info.size) throw new Error("Brain 运行包大小校验失败");
     const hash = createHash("sha256");
     for await (const chunk of createReadStream(file)) hash.update(chunk);
@@ -141,8 +143,12 @@ async function installRuntime(dir: string, brain: Credentials, info: Runtime, si
   } finally { await rm(stage, { recursive: true, force: true }); }
 }
 
-const runtimeInfo = async (brain: Credentials, signal: AbortSignal) =>
-  manifest(await (await authorized(brain, "runtime.json", { signal })).json());
+const devRuntime = (env: NodeJS.ProcessEnv) => env.ALTER_RUNTIME === "development" ? env.ALTER_DEV_BRAIN_RUNTIME : undefined;
+
+async function runtimeInfo(brain: Credentials, signal: AbortSignal, localRuntime?: string) {
+  if (localRuntime) return manifest(JSON.parse(await readFile(path.join(localRuntime, "runtime.json"), { encoding: "utf8", signal })));
+  return manifest(await (await authorized(brain, "runtime.json", { signal })).json());
+}
 
 async function freePort() {
   const server = createServer();
@@ -226,10 +232,10 @@ async function provision(brain: Brain, name: string, signal: AbortSignal) {
 }
 
 export async function enableBrain(dir: string, options: {
-  server: string; code: string; name?: string; roots?: string[]; electron?: boolean; userId?: string;
+  server: string; code: string; name?: string; roots?: string[]; electron?: boolean; userId?: string; runtimeEnv?: NodeJS.ProcessEnv;
 }) {
   const release = lock(dir, "brain-change");
-  let claim: Credentials | undefined, process: ReturnType<typeof startBrain> | undefined;
+  let claim: Credentials | undefined, child: ReturnType<typeof startBrain> | undefined;
   try {
     const old = existsSync(path.join(dir, "config.json")) ? loadConfig(dir) : undefined;
     if (old?.token) throw new Error("这台电脑已绑定 Brain，请先 alter-node unpair");
@@ -257,8 +263,9 @@ export async function enableBrain(dir: string, options: {
     claim = { server, token: result.token };
     if (claim.token !== previousToken) atomicWrite(pendingFile(dir), JSON.stringify(claim), true);
     const signal = AbortSignal.timeout(30 * 60_000);
-    const info = await runtimeInfo(claim, signal);
-    await installRuntime(dir, claim, info, signal);
+    const localRuntime = devRuntime(options.runtimeEnv ?? process.env);
+    const info = await runtimeInfo(claim, signal, localRuntime);
+    await installRuntime(dir, claim, info, signal, localRuntime);
     const stage = await mkdtemp(path.join(rootDir(dir), ".data-"));
     try {
       const file = path.join(stage, "export.tar.gz"), unpacked = path.join(stage, "data");
@@ -271,14 +278,14 @@ export async function enableBrain(dir: string, options: {
     const { userId, token: brainToken, trustSecret, env } = result;
     const brain: Brain = { userId, token: brainToken, trustSecret, env, server, port: await freePort(), runtimeVersion: info.version };
     atomicWrite(brainFile(dir), JSON.stringify(brain), true);
-    process = startBrain(dir, brain, options.electron);
-    await process.healthy(signal);
+    child = startBrain(dir, brain, options.electron);
+    await child.healthy(signal);
     const token = await provision(brain, name, AbortSignal.timeout(15_000));
-    await process.stop();
+    await child.stop();
     pair(dir, localOrigin(brain), token, name, options.roots);
     rmSync(pendingFile(dir), { force: true });
   } catch (error) {
-    await process?.stop();
+    await child?.stop();
     if (claim) {
       rmSync(brainFile(dir), { force: true });
       try {
@@ -421,8 +428,9 @@ export async function superviseBrain(dir: string, initial: Brain, controller: Ab
     let previous: string | undefined;
     try {
       const update = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
-      const info = await runtimeInfo(brain, update);
-      await installRuntime(dir, brain, info, update);
+      const localRuntime = devRuntime(process.env);
+      const info = await runtimeInfo(brain, update, localRuntime);
+      await installRuntime(dir, brain, info, update, localRuntime);
       if (info.version !== brain.runtimeVersion) {
         const next = { ...brain, runtimeVersion: info.version };
         atomicWrite(brainFile(dir), JSON.stringify(next), true);

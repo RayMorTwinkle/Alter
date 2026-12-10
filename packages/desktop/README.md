@@ -36,6 +36,7 @@ App 只安装内置 pi（固定版本，启动时缺失就自动装）。Claude 
 (set -a; source ./.env; set +a; scripts/dev-desktop.sh up)
 (set -a; source ./.env; set +a; scripts/dev-desktop.sh up --user admin)
 (set -a; source ./.env; set +a; scripts/dev-desktop.sh up --prod)
+scripts/dev-desktop.sh up --prod --user devuser
 scripts/dev-desktop.sh status
 scripts/dev-desktop.sh down
 scripts/dev-desktop.sh down --wipe
@@ -47,7 +48,9 @@ scripts/dev-desktop.sh down --wipe
 
 `up --prod` 不启动本地网关，用源码构建的 App 连接正式站 `https://alter.raymor.top`，以 `.env` 里的 `ALTER_WEB_PASSWORD` 自动登录 admin（写入 `prod-admin.password`，权限 `0600`）。它使用独立的节点目录 `prod-node/` 和 helper `org.alter.node.devprod`，在正式站显示为「Mac 开发版」，会真实接收正式 Brain 派发的任务，工作目录是缓存里的 `workspace/`。远程服务器须同时设置 `ALTER_DESKTOP_DEV_REMOTE=1` 且使用 https，脚本会自动设置。
 
-重复 `up` 会先停止开发环境。`status` 显示网关、App、`org.alter.node.devtest` helper 和启动时确认的登录账号。`down` 保留测试数据、密码和构建缓存，`down --wipe` 清除开发缓存。App、helper 和网关日志也在该目录下。正式节点 `org.alter.node`、生产实例与 `/Applications` 不受影响。
+`up --prod --user devuser` 登录正式站的专用测试账号，使用正式站的配对、中转和模型代理。本地 Brain 使用当前 checkout 构建的 `prod-brain-runtime/`，节点使用独立的 `prod-dev-node/`。密码默认从 `~/.config/alter/prod-devuser.password` 读取，可通过 `ALTER_PROD_DEVUSER_PASSWORD_FILE` 指定，缓存副本 `prod-devuser.password` 的权限为 `0600`。此模式直接运行命令即可，无需加载 `.env`。
+
+重复 `up` 会先停止开发环境。`status` 显示模式、目标账号、网关和 App 状态、运行中的 helper，以及启动时确认的登录账号。`down` 保留测试数据、密码和构建缓存，`down --wipe` 清除开发缓存。App、helper 和网关日志也在该目录下。正式节点 `org.alter.node`、生产实例与 `/Applications` 不受影响。
 
 ### 单独启动桌面端
 
