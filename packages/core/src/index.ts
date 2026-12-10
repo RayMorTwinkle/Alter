@@ -38,6 +38,7 @@ export { validModelOverrides } from "./model-capabilities.ts";
 export type { ModelCapabilities, ModelOverrides } from "./model-capabilities.ts";
 export type { ModelPool, ModelPoolView, ModelPoolProvider, ModelPoolChains, ModelPoolRef } from "./model-pool.ts";
 export { ModelPoolError, type ModelFetch } from "./model-upstream.ts";
+export { nodeChatInput, nodeChatResult, nodeChatTool } from "./node-chat.ts";
 export { AllowedCapabilities, isCompactAtTokens, isApprovalMode, SettingsError, type ApprovalMode } from "./settings.ts";
 export { SkillError } from "./skill-files.ts";
 export { stats, type StatsRange } from "./stats.ts";

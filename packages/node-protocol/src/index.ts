@@ -38,6 +38,9 @@ export const sessionTranscriptMaxBytes = 64 * 1024 * 1024;
 /** Path the node opens a WebSocket to, relative to the gateway origin. */
 export const connectPath = "/api/node/connect";
 export const attachmentUploadPath = "/api/node/attachments";
+export const nodeModelPath = "/api/node/llm/v1";
+export const isNodeModelPath = (path: string) => path === nodeModelPath + "/models" || path === nodeModelPath + "/chat/completions";
+export const hubPlanModelHeader = "x-alter-model-source";
 export const maxToolAttachments = 32;
 export const validNodeId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 256;
 export const validNodePluginId = (value: unknown): value is string => typeof value === "string" && /^[a-z0-9-]{1,48}$/.test(value);

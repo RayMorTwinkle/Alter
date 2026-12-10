@@ -1,5 +1,6 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { hubPlanModelHeader, nodeModelPath } from "@alter/node-protocol";
 import { expect, test, vi } from "vitest";
 import type { ProbeExec } from "../src/spawn.ts";
 import type { Config } from "../src/config.ts";
@@ -63,8 +64,9 @@ test("checks the macOS keychain by service and reports the configured model cata
     expect.objectContaining({ discardOutput: true }));
   expect(detected).toMatchObject([
     { state: "ready" }, { state: "ready" }, { state: "ready", models: ["openai/gpt-test", "local/model"] },
-    { state: "ready" }, { state: "needs_setup", available: false, models: ["test/pi"], reason: "固定模型不在网关可用模型列表中" },
+    { state: "ready" }, { state: "needs_setup", available: false, models: ["test/pi"], reason: "固定模型不在可用模型列表中" },
   ]);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([config.server + nodeModelPath + "/models"]);
 });
 
 test("reports failed and timed-out checks as needs_setup", async ({ onTestFinished }) => {
@@ -79,5 +81,7 @@ test("reports failed and timed-out checks as needs_setup", async ({ onTestFinish
   const detected = await executors.detect(env, undefined, paths, { platform: "darwin", exec, config });
   expect(detected[0]).toMatchObject({ state: "needs_setup", available: false, reason: "claude 配置探测失败" });
   expect(detected[2]).toMatchObject({ state: "needs_setup", available: false, reason: "opencode 配置探测超时" });
-  expect(detected[4]).toMatchObject({ state: "needs_setup", available: false, reason: "没有可用模型（网关模型列表探测失败）" });
+  expect(detected[4]).toMatchObject({ state: "needs_setup", available: false, reason: "没有可用模型（模型列表探测失败）" });
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([config.server + nodeModelPath + "/models", config.server + "/gateway/llm/v1/models"]);
+  expect(fetch.mock.calls[1]?.[1]?.headers).toMatchObject({ [hubPlanModelHeader]: "plan" });
 }, 10_000);

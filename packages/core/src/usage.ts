@@ -8,6 +8,7 @@ import { dataDirectory, loadRepoEnv } from "./config.ts";
 export type UsageLine = {
   at: string;
   conversation?: "main" | "task" | "triage" | "judge" | "feedback";
+  source?: "node";
   role?: string;
   thinking?: string;
   taskId?: string;

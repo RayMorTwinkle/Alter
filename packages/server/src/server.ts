@@ -1,4 +1,4 @@
-import { attachmentUploadPath, nodeBearer, parseBrowserManagement, parseBrowserRequest, parseBrowserSelection, validSettingsChange } from "@alter/node-protocol";
+import { attachmentUploadPath, isNodeModelPath, nodeBearer, parseBrowserManagement, parseBrowserRequest, parseBrowserSelection, validSettingsChange } from "@alter/node-protocol";
 import { capabilityTools, catalog } from "./catalog.ts";
 import { RESTRICTED_HOST_CAPABILITIES, hostPolicy } from "./role-policy.ts";
 import { attachNodeSockets } from "./node-sockets.ts";
@@ -26,6 +26,7 @@ import { HttpError, requestPath, serveStatic } from "./static.ts";
 import { historyPage, historyWindow, webSnapshot } from "./history.ts";
 import { createSessionsApi } from "./sessions.ts";
 import { modelPoolRoute } from "./model-pool.ts";
+import { nodeModelRoute } from "./node-models.ts";
 
 // Cookies ignore ports, so instances sharing a host (production and a smoke run) need their own name.
 const legacyCookie = "alter_session";
@@ -168,6 +169,10 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     const path = requestPath(req.url ?? "/");
     const method = req.method;
     if (method === "GET" && path === "/healthz") return res.writeHead(200).end();
+    if (isNodeModelPath(path)) {
+      res.setHeader("Cache-Control", "no-store");
+      return nodeModelRoute(app, req, res, path);
+    }
     const trusted = trustedGateway(req);
     if (gatewayMode && !trusted) throw new HttpError(401, "Gateway authentication required");
     if (gatewayMode && (path === "/api/login" || path === "/api/logout")) throw new HttpError(404, "Unknown endpoint");

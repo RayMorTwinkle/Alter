@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, wri
 import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Harness } from "@alter/node-protocol";
+import { nodeModelPath, type Harness } from "@alter/node-protocol";
 import { expect, test } from "vitest";
 import { directory, saveConfig } from "../src/config.ts";
 import { listSessions } from "../src/sessions.ts";
@@ -15,6 +15,8 @@ const token = "user.fake-pi-token";
 const quota = "本月额度已用完。\n请联系管理员。";
 const script = fileURLToPath(new URL("./fixtures/pi.mjs", import.meta.url));
 const firstModel = { id: "proxy/first", contextWindow: 1_000_000, maxTokens: 131_072, input: ["text", "image"] };
+const brainModels = nodeModelPath + "/models";
+const hubModels = "/gateway/llm/v1/models";
 
 async function setup(onTestFinished: (fn: () => Promise<void>) => void) {
   const f = workspace();
@@ -24,13 +26,17 @@ async function setup(onTestFinished: (fn: () => Promise<void>) => void) {
   const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
   writeFileSync(executable, win ? '@echo off\r\n"' + process.execPath + '" "' + script + '" %*\r\n'
     : "#!/bin/sh\nexec " + quote(process.execPath) + " " + quote(script) + ' "$@"\n', { mode: 0o700 });
-  const modelRequests: { url?: string; authorization?: string }[] = [];
-  let status = 200, hold = false, disconnected = false;
+  const modelRequests: { url?: string; authorization?: string; source?: string }[] = [];
+  let brainStatus = 200, hubStatus = 200, hold = false, disconnected = false, empty = false;
   const server = createServer((req, res) => {
-    modelRequests.push({ url: req.url, authorization: req.headers.authorization });
+    const source = req.headers["x-alter-model-source"];
+    modelRequests.push({ url: req.url, authorization: req.headers.authorization, ...(typeof source === "string" && { source }) });
     if (hold) { res.once("close", () => { disconnected = true; }); return; }
+    const brain = req.url === brainModels;
+    const status = brain ? brainStatus : hubStatus;
+    const data = brain ? empty ? [] : [firstModel, { id: "proxy/second" }] : [{ id: "plan/first" }];
     res.writeHead(status, { "content-type": "application/json" });
-    res.end(JSON.stringify(status === 200 ? { data: [firstModel, { id: "proxy/second" }] } : { error: { message: quota } }));
+    res.end(JSON.stringify(status === 200 ? { data } : { error: { message: quota } }));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -44,7 +50,7 @@ async function setup(onTestFinished: (fn: () => Promise<void>) => void) {
     { desktop: async () => [], config })).filter(h => h.id === "pi");
   expect(harness).toMatchObject({ id: "pi", state: "ready", available: true, sessions: true, version: "1.8.0", executable,
     models: ["proxy/first", "proxy/second"] } satisfies Harness & { executable: string });
-  expect(modelRequests.splice(0)).toEqual([{ url: "/gateway/llm/v1/models", authorization: "Bearer " + token }]);
+  expect(modelRequests.splice(0)).toEqual([{ url: brainModels, authorization: "Bearer " + token }]);
   const tasks = new Tasks(f.dir, [harness!], () => {});
   onTestFinished(async () => {
     await tasks.shutdown();
@@ -54,7 +60,8 @@ async function setup(onTestFinished: (fn: () => Promise<void>) => void) {
   const entries = (id: string) => tasks.box.journals.get(id) ?? [];
   return { ...f, root, agent, config, tasks, harness, modelRequests, trace, entries,
     end: (id: string) => until(() => entries(id).find(entry => entry.type === "task.end")),
-    mockStatus: (code: number) => { status = code; }, holdModels: () => { hold = true; }, disconnected: () => disconnected };
+    mockStatus: (brain: number, hub = 200) => { brainStatus = brain; hubStatus = hub; }, emptyBrain: () => { empty = true; },
+    holdModels: () => { hold = true; }, disconnected: () => disconnected };
 }
 
 test("discovers pi, refreshes model config, streams progress and resumes a saved session", async ({ onTestFinished }) => {
@@ -73,7 +80,7 @@ test("discovers pi, refreshes model config, streams progress and resumes a saved
   const modelsFile = path.join(f.agent, "models.json");
   const models = readFileSync(modelsFile, "utf8");
   expect(models).not.toContain(token);
-  expect(JSON.parse(models)).toEqual({ providers: { alter: { baseUrl: f.config.server + "/gateway/llm/v1", api: "openai-completions",
+  expect(JSON.parse(models)).toEqual({ providers: { alter: { baseUrl: f.config.server + nodeModelPath, api: "openai-completions",
     apiKey: "$ALTER_PI_NODE_TOKEN", models: [firstModel, { id: "proxy/second" }] } } });
   if (process.platform !== "win32") {
     expect(statSync(f.agent).mode & 0o777).toBe(0o700);
@@ -93,7 +100,7 @@ test("discovers pi, refreshes model config, streams progress and resumes a saved
   saveConfig(f.dir, { ...f.config, models: { pi: "proxy/second" } });
   f.tasks.start({ type: "task.start", taskId: "full", harness: "pi", cwd: f.root, brief: "写文件", permission: "full" });
   expect(await f.end("full")).toMatchObject({ status: "completed" });
-  expect(f.modelRequests).toEqual(Array.from({ length: 3 }, () => ({ url: "/gateway/llm/v1/models", authorization: "Bearer " + token })));
+  expect(f.modelRequests).toEqual(Array.from({ length: 3 }, () => ({ url: brainModels, authorization: "Bearer " + token })));
   const launches = f.trace().filter(row => row.type === "launch");
   expect(launches).toMatchObject([
     { agent: f.agent, tokenReceived: true, args: expect.arrayContaining(["--mode", "rpc", "--no-approve", "--no-extensions", "--no-mcp", "read,grep,find,ls,edit,write", "--model", "proxy/first"]) },
@@ -125,9 +132,35 @@ test("preserves quota messages from completion and model discovery and localizes
   expect(await f.end("completion")).toMatchObject({ status: "failed", report: { summary: quota } });
   f.mockStatus(429); start("models");
   expect(await f.end("models")).toMatchObject({ status: "failed", report: { summary: quota } });
-  f.mockStatus(503); start("unavailable");
+  f.mockStatus(503, 503); start("unavailable");
   expect(await f.end("unavailable")).toMatchObject({ status: "failed", report: { summary: "获取内置 pi 模型列表失败（HTTP 503）" } });
   expect(f.trace().filter(row => row.type === "launch")).toHaveLength(1);
+});
+
+test("uses the hub model list and credentials only when Brain model discovery is unavailable", async ({ onTestFinished }) => {
+  const f = await setup(onTestFinished);
+  const start = (id: string) => f.tasks.start({ type: "task.start", taskId: id, harness: "pi", cwd: f.root, brief: "test", permission: "restricted" });
+  f.mockStatus(404);
+  const [harness] = (await executors.detect({ HOME: f.base, PATH: f.bin, PATHEXT: ".CMD" }, undefined, {},
+    { desktop: async () => [], config: f.config })).filter(h => h.id === "pi");
+  expect(harness?.models).toEqual(["plan/first"]);
+  start("legacy");
+  const completed = await f.end("legacy");
+  expect(completed).toMatchObject({ status: "completed" });
+  expect(JSON.parse(readFileSync(path.join(f.agent, "hub", "models.json"), "utf8")).providers.alter)
+    .toMatchObject({ baseUrl: f.config.server + "/gateway/llm/v1", headers: { "x-alter-model-source": "plan" }, models: [{ id: "plan/first" }] });
+  expect(f.modelRequests.splice(0).map(req => [req.url, req.source])).toEqual([
+    [brainModels, undefined], [hubModels, "plan"], [brainModels, undefined], [hubModels, "plan"],
+  ]);
+  f.mockStatus(200);
+  f.tasks.start({ type: "task.start", taskId: "resume", harness: "pi", brief: "test", permission: "restricted", resume: completed.nativeSessionId });
+  expect(await f.end("resume")).toMatchObject({ status: "completed", nativeSessionId: completed.nativeSessionId });
+  expect(JSON.parse(readFileSync(path.join(f.agent, "models.json"), "utf8")).providers.alter.baseUrl).toBe(f.config.server + nodeModelPath);
+  f.mockStatus(401); start("unauthorized");
+  expect(await f.end("unauthorized")).toMatchObject({ status: "failed", report: { summary: expect.stringContaining("HTTP 401") } });
+  f.mockStatus(200); f.emptyBrain(); start("empty");
+  expect(await f.end("empty")).toMatchObject({ status: "failed", report: { summary: expect.stringContaining("模型池启用模型") } });
+  expect(f.modelRequests.map(req => req.url)).toEqual([brainModels, brainModels, brainModels]);
 });
 
 test("interrupts pi, kills its process tree and settles once", async ({ onTestFinished }) => {
