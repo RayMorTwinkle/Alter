@@ -1,5 +1,7 @@
 # 节点：Windows 端开发说明
 
+> 已归档的开发笔记。当前安装、配对与运行说明见[节点 README](../../packages/node/README.md)。
+
 给在 Windows 电脑上工作的 Codex 读。先读 ADR-0026、`docs/architecture/node-protocol.md`、`packages/node-protocol/src/index.ts`，以及 `packages/node` 的 macOS 实现（已完成并在 macOS 上用真实 Claude Code 验证）。目标：同一份 `packages/node` 代码在 Windows 10/11 x64 上同样可用，不分叉出 Windows 专用版本。
 
 ## 环境

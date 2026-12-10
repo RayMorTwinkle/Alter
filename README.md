@@ -13,7 +13,7 @@
 [![中文宣传片](https://img.shields.io/badge/▶-中文宣传片-E85D75?style=for-the-badge)](https://raymortwinkle.github.io/Alter/media/alter-demo.mp4)
 [![Star Alter](https://img.shields.io/badge/⭐-Star%20Alter-E3A008?style=for-the-badge)](https://github.com/RayMorTwinkle/Alter)
 
-[✨ 在线交互体验站](https://raymortwinkle.github.io/Alter/) · [🎬 观看中文宣传片](https://raymortwinkle.github.io/Alter/media/alter-demo.mp4) · [🚀 3 分钟上手](#quickstart) · [📊 实测对比](#benchmarks) · [🏗️ 核心架构](#architecture)
+[✨ 在线交互体验站](https://raymortwinkle.github.io/Alter/) · [🎬 观看中文宣传片](https://raymortwinkle.github.io/Alter/media/alter-demo.mp4) · [🚀 快速开始](#quickstart) · [📊 实测对比](#benchmarks) · [🏗️ 核心架构](#architecture)
 
 <a href="https://raymortwinkle.github.io/Alter/media/alter-demo.mp4"><img src="docs/media/showcase-1.png" alt="Alter 中文宣传片封面：主动的个人 AI 智能体" width="100%"></a>
 
@@ -94,7 +94,23 @@ flowchart LR
 
 <a name="quickstart"></a>
 
-## 🚀 3 分钟本地跑起来
+## 🚀 快速开始
+
+### 用 Mac App
+
+1. 在 Apple 芯片的 Mac 上[下载安装 Alter](https://alter.raymor.top/gateway/desktop/download/dmg)，打开 App 并登录。用配对码连接已有 Brain 时，在网页的账号页生成配对码。
+2. 如果账号还没有 Brain，首次在未配对的 Mac App 中登录会启用本机 Brain。如果已有 Brain，这台 Mac 可以作为节点连接它。
+3. 在 App 或网页打开「设置 → 模型」。在模型池添加 OpenAI 兼容供应商并勾选模型，分别为「主模型」和「任务模型」排序，排在前面的优先使用。保存后即可在对话页发第一条消息。详见 [ADR-0038](docs/adr/0038-model-pool.md)。
+
+本机 Brain 可通过 hub 中转供网页和其他节点访问。需要全天在线时，可把 Brain 部署在常开的服务器上。详见[架构总览](docs/architecture/overview.md)。
+
+### 自行部署
+
+Docker 部署、更新和回滚见 [SM 部署手册](deploy/sm/README.md)。仓库的 [Compose 示例](deploy/sm/docker-compose.example.yml) 目前仍在部署时检查旧模型环境变量。启动后可在网页的「设置 → 模型」管理模型池。
+
+当前网关为新注册的普通账号设置每自然月 1000 万 token 的套餐默认额度，合计输入和输出 token。部署者可用 `ALTER_DEFAULT_TOKEN_QUOTA` 设置非负整数额度，空字符串或 `unlimited` 表示不限。[ADR-0037](docs/adr/0037-open-source-shape.md) 计划改用独立的套餐策略与官方试用额度。
+
+### 离线演示与 Web 模拟
 
 准备 **Node.js 24** 和 **pnpm 11**，进入仓库后运行：
 
@@ -112,26 +128,6 @@ ALTER_API=http://127.0.0.1:4318 pnpm -C packages/web dev
 ```
 
 在 PowerShell 中，先执行 `$env:ALTER_API='http://127.0.0.1:4318'`，再执行 `pnpm -C packages/web dev`。打开 Vite 输出的本机地址（默认 `http://localhost:5173`），用演示密码 `alter` 登录。输入“派一个任务”，几秒后即可在审批页批准或拒绝模拟请求。
-
-**连接自己的模型。** 在仓库根目录将 `.env.example` 复制为 `.env`。填入 `ALTER_LLM_BASE_URL`、`ALTER_LLM_API_KEY`、`ALTER_MAIN_MODEL`、`ALTER_TASK_MODEL` 和自选的 `ALTER_WEB_PASSWORD`。模型 ID 使用网关提供的 `provider/model` 格式。然后构建并启动服务：
-
-```sh
-pnpm -C packages/web build
-pnpm -C packages/server start
-```
-
-默认打开 `http://127.0.0.1:4317`，用 `.env` 中的 Web 密码登录。邮箱和飞书账号可按需添加。
-
-也可以用 `pnpm -C packages/core chat` 进入终端会话。工作区测试与类型检查分别使用 `pnpm test` 和 `pnpm typecheck`。
-
-多用户部署可通过网关配置默认模型额度。普通账号也可以通过 Mac App 或 `alter-node brain enable` 把 Brain 和数据搬到自己的电脑。运行后台节点时，网页和其他电脑仍可通过网关中转连接。回到云端时可以上传本机的 SQLite 快照。部署、打包和迁移接口见[网关部署文档](docs/architecture/gateway.md#本地-brain)。
-
-| 环境变量 | 默认值 | 用途 |
-| --- | --- | --- |
-| `ALTER_BROWSER` | `auto` | `auto` 优先使用最常用的在线浏览器节点，找不到时使用 Brain 本机 ego。 `local` 只用 Brain，`node` 只用节点，`off` 关闭浏览器能力。网关受管实例只允许使用节点，也接受 `off` |
-| `ALTER_BRAIN_RUNTIME` | `<网关数据目录>/brain-runtime` | 网关提供的本地 Brain 运行包目录。容器镜像在构建时生成该包 |
-| `ALTER_DEFAULT_TOKEN_QUOTA` | 10,000,000 | 新注册普通套餐账号每个自然月的输入与输出 token 总额度。接受非负整数，空字符串或 `unlimited` 表示不限 |
-| `ALTER_FAKE_IP_RANGES` | 空 | 本机代理的 fake-ip 网段（逗号分隔的 CIDR，如 `198.18.0.0/15,fdfe:dcba:9876::/64`）。用户托管的模型地址解析到这些网段时仍视为公网；直接写这些 IP 仍会被拒绝 |
 
 ## 📚 延伸阅读 & 许可
 

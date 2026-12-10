@@ -12,6 +12,8 @@
 
 架构决策另写 ADR（`docs/adr/`），在 issue / PR 中引用。
 
+项目文档使用简体中文。`docs/DESIGN.md` 是界面规范，沿用繁体中文。
+
 ## 2. Issue
 
 用模板创建（功能 / 缺陷 / 设计讨论）。每个 issue 必须写清：
@@ -65,9 +67,10 @@ git config commit.template .gitmessage
 
 - 用 PR 模板，写清：关联 issue、改了什么、为什么这样做、如何验证、截图（界面改动）、风险与回滚方式
 - 合并前：类型检查、测试、gitleaks 全部通过
-- **合并方式：`--no-ff` 合并提交**，保留分支上的每个详细提交，同时留下 PR 编号，方便回溯
+- 获批的发布 PR 由 `scripts/ship.sh` 按获批的提交 SHA 压缩合并，保留 PR 编号以便回溯。
 
 ## 6. 里程碑与发布
 
-- 每个里程碑对应 GitHub Milestone，见 [路线图](docs/roadmap.md)
-- 里程碑完成时打标签 `v0.<里程碑号>.0`，在 Release 中写更新说明
+- 里程碑进度见 [路线图](docs/roadmap.md)。仓库的里程碑标签止于 `v0.4.0`。
+- 服务端按 PR 合并后的提交部署。`scripts/ship.sh <PR 编号> <获批 SHA>` 合并后默认启动 SM 部署，镜像以提交短 SHA 标识。详见 [SM 部署手册](deploy/sm/README.md)。
+- Mac App 使用 `packages/desktop/package.json` 中独立的 `0.1.x` 版本，打包和发布流程见[桌面端说明](packages/desktop/README.md#打包)。

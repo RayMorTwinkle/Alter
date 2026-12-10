@@ -2,7 +2,8 @@
 
 - 状态：已接受
 - 日期：2026-12-08
-- 修订：[ADR-0019](0019-model-capabilities-and-compaction.md)、[ADR-0032](0032-model-proxy-in-gateway.md)
+- 修订：[ADR-0019](0019-model-capabilities-and-compaction.md)（模型能力识别）、[ADR-0026](0026-gateway-and-nodes.md)（统一继承网关启动配置）、[ADR-0032](0032-model-proxy-in-gateway.md)（单模型托管）、[ADR-0034](0034-local-brain-first.md)（用户自选模型）
+- 关联：[ADR-0037](0037-open-source-shape.md)（hub 模型代理与试用套餐）
 
 ## 背景
 
@@ -17,7 +18,7 @@ Brain 现在只有一个模型地址和一个密钥（`ALTER_LLM_BASE_URL`、`AL
 
 链上每个模型可单独选思考深度，官方试用供应商的档位固定。
 
-暂时只支持 OpenAI 兼容接口，其他协议以后再说。
+当前支持 OpenAI 兼容接口。待办见 [路线图](../roadmap.md#待办)。
 
 ### 模型详情的来源优先级
 
@@ -41,7 +42,7 @@ Brain 现在只有一个模型地址和一个密钥（`ALTER_LLM_BASE_URL`、`AL
 - 配置存在 Brain 数据目录的 `models.json`（0600，原子替换）；密钥用现有的密钥存储加密保存，接口和页面从不回显完整密钥。
 - 环境变量里的旧配置首次启动时导入为一个名为「默认」的供应商与两条链，之后以 `models.json` 为准；没有 `models.json` 也没有环境变量时，Brain 照常启动，主会话提示去设置配置模型。
 - 官方试用是一个特殊供应商，由官方 hub 提供，用账号令牌鉴权。
-- **托管到 hub（以后做）**：密钥默认只在 Brain。用户可选「托管到 hub」，切换时把模型配置上传到 hub，没有 Brain 的节点（只有 pi）也能经 hub 用这些模型；切回「只在 Brain」时从 hub 删除。前提是 hub 可信，所以只建议对自己部署的 hub 打开。
+- **托管到 hub（待实现）**：密钥默认留在 Brain，用户可选择托管到可信的 hub 供没有 Brain 的 pi 节点使用，切回时须从 hub 删除配置。待办见 [路线图](../roadmap.md#待办)。
 - 节点上的 pi 优先从所属 Brain 取模型；节点上其他执行器（OpenCode 等）自己配了模型的照常用自己的。
 
 ## 备选方案

@@ -61,4 +61,4 @@ M0 原型必须用 pi-durable 跑通四件事，任何一件跑不通就回退�
 
 额外确认的安全性质：auto 档的对外发送只能由用户批准，主会话无法代答。
 
-实现细节与发现的 pi-durable 限制见 [`packages/core/NOTES.md`](../../packages/core/NOTES.md)。结论：**pi-durable 撑得起 Alter 的核心架构，不需要回退到 pi-agent-core。**
+早期实现细节与发现的 pi-durable 限制见[归档开发笔记](../archive/NOTES.md)。结论：**pi-durable 撑得起 Alter 的核心架构，不需要回退到 pi-agent-core。**

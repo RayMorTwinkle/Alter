@@ -50,7 +50,7 @@ Brain 启动后创建 `./data/node-skills`，同一实例的云端节点通过 `
 
 脚本用 `ALTER_COMMIT` 将目标提交写入镜像，并在旧镜像提交可查时记录该区间最近 20 条提交标题。容器内管理员 Brain 和普通用户 Brain 均可读取镜像构建修订。随镜像发布的本地 Brain 运行包也携带构建标识和可用的提交标题。每个 Brain 独立在自己的 `main.sqlite` 记住上次修订。首次启动和同修订重启保持安静；修订变化时，由主会话判断是否告知用户。仅当上次修订与摘要起点匹配时才附带标题，跳版或回滚时仍可据实报告两个修订号。
 
-在 self-dev 中，经用户批准后由 Mac 节点运行 `ALTER_DEPLOY_TARGET=sm scripts/ship.sh <PR编号> <获批SHA>`。合并后交给独立的 launchd 部署任务。省略目标时仍走本地部署。Mac 上运行 self-dev 的生产 checkout 须已包含新版部署脚本。
+在 self-dev 中，经用户批准后由 Mac 节点运行 `scripts/ship.sh <PR编号> <获批SHA>`。合并后交给独立的 launchd 部署任务。`ALTER_DEPLOY_TARGET` 默认是 `sm`，设为 `local` 时走本地部署。Mac 上运行 self-dev 的生产 checkout 须已包含新版部署脚本。
 
 部署结果写入 SM 的 `~/app-configs/alter/data/deploy.log`，管理员 Brain 从 `ALTER_DEPLOY_LOG` 指定的容器内路径读取。成功结果只保存回执，同修订部署成功时没有更新消息。已回滚或回滚失败时，Brain 立即唤醒主会话并要求汇报。检查第一个部署的回滚状态时，`none` 表示此前还没有镜像。失败时，手工运行的构建和 Compose 输出在 Mac 终端，self-dev 触发的输出在 `~/Library/Logs/Alter/deploy-sm.log`。
 
