@@ -139,8 +139,11 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
       if (binary) { ws.close(1003); return; }
       if (++queued === 32) ws.pause();
       pending = pending.then(async () => {
-        if (!node || !peer.open()) return;
+        if (!node) return;
         const msg: unknown = JSON.parse(raw.toString());
+        // A settings change can require a new hello. Keep its reply and snapshot
+        // even if the close frame arrives before the message queue has drained.
+        if (!peer.open() && !(ready && record(msg) && (msg.type === "settings.result" || msg.type === "settings.state"))) return;
         if (!valid(msg)) {
           if (record(msg) && msg.type === "hello" && msg.protocol !== protocolVersion) {
             const mismatch = protocolMismatch(protocolVersion, msg.protocol);
@@ -165,7 +168,7 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
     const closed = new Promise<void>(resolve => ws.once("close", () => {
       clearTimeout(idle);
       online.delete(ws);
-      void Promise.all([pending, node ? nodes.disconnect(node, peer) : undefined])
+      void pending.then(() => node ? nodes.disconnect(node, peer) : undefined)
         .catch(err => console.error("Node disconnect failed", err)).finally(resolve);
     }));
     draining.add(closed);
