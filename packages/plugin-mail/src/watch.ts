@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { AttachmentTooLarge, type Attachment, type ExternalEvent, type PluginHost, type WatchSource } from "@alter/core";
+import { AttachmentTooLarge, externalEventTitle, type Attachment, type ExternalEvent, type PluginHost, type WatchSource } from "@alter/core";
 import { imapConnection, uids, withImap, type MailClients } from "./client.ts";
 import type { MailConfig } from "./config.ts";
 import type { FetchMessageObject } from "imapflow";
@@ -15,8 +15,9 @@ function receivedAt(row: FetchMessageObject) {
 function mailEvent(row: FetchMessageObject, validity: bigint, at: number): ExternalEvent {
   const { from, subject } = summary(row);
   const sender = row.envelope?.from?.[0];
+  const title = externalEventTitle("邮件", subject);
   return { source: "mail", kind: "new-message", summary: `${from} — ${subject}`, ref: `INBOX/${validity}/${row.uid}`,
-    at, untrusted: true,
+    at, untrusted: true, ...(title && { title }),
     ...(sender?.address && { contact: sender.address }), ...(sender?.name && { contactName: sender.name }) };
 }
 

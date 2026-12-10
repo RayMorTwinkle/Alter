@@ -187,7 +187,8 @@ it("coalesces EXISTS, catches up by UID after reconnect, and stops during backof
     arrive(9);
     await expect.poll(() => emit.mock.calls.length, { timeout: 3000 }).toBe(3);
     expect(emit.mock.calls).toEqual([4, 8, 9].map(uid => [{
-      source: "mail", kind: "new-message", contact: "a@b.test", ref: `INBOX/11/${uid}`, summary: `a@b.test — Message ${uid}`, at: expect.any(Number), untrusted: true,
+      source: "mail", kind: "new-message", contact: "a@b.test", ref: `INBOX/11/${uid}`,
+      title: `邮件 · Message ${uid}`, summary: `a@b.test — Message ${uid}`, at: expect.any(Number), untrusted: true,
     }]));
     app.sessions[1]!.emit("close");
   } finally {

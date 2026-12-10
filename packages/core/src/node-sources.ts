@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { defineDocFamily } from "@earendil-works/pi-durable";
 import type { Hello, NodeSource, SourceAck, SourceEvent, SourceSequenceError } from "@alter/node-protocol";
-import type { ExternalEvent } from "./capabilities.ts";
+import { externalEventTitle, type ExternalEvent } from "./capabilities.ts";
 import { appendEvent } from "./events.ts";
 import type { Conversation, Tx } from "./runtime.ts";
 
@@ -60,7 +60,9 @@ export async function acceptSourceEvent(tx: Tx, main: Conversation, node: NodeSo
   if (receipt.received)
     return { ...ack, error: { code: "duplicate_item", message: "此来源的外部消息 ID 已接收" } };
   receipt.received = true;
+  const title = externalEventTitle(source.name, item.title);
   await appendEvent(tx, main, { source: key, kind: "new-message", untrusted: true, author: "external", at, ref,
+    ...(title && { title }),
     summary: [source.name, item.repo, item.type, item.title, item.url, item.ref, item.body].filter(Boolean).join(" — ").slice(0, 2000),
     ...(item.body && { text: item.body }) }, receive);
   node.sourceStats ??= {};

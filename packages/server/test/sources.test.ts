@@ -66,7 +66,8 @@ it("serves template previews, baselines on create, and routes only fresh message
   now += 30 * 60_000;
   expect((await edit("/api/plugins/sources", { enabled: true })).status).toBe(200);
   await expect.poll(events).toMatchObject([{ source: "feed:新闻", author: "external", untrusted: true, ref: expect.stringContaining("feed:" + source.id + "/") }]);
-  await expect.poll(async () => (await web.state()).notifications.filter(n => n.source === "feed:新闻")).toHaveLength(1);
+  await expect.poll(async () => (await web.state()).notifications.filter(n => n.source === "feed:新闻"))
+    .toMatchObject([{ title: "新闻 · 消息 5" }]);
   await sse.seen(e => e.event === "sources" && e.data[0]?.status.todayCount === 1);
   expect(requests).toBe(4);
   expect(JSON.stringify(await events())).not.toContain(secret);

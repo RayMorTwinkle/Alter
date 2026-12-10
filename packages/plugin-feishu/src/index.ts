@@ -1,5 +1,5 @@
 import { randomInt } from "node:crypto";
-import { AttachmentTooLarge, Events, Notifications, PublicOrigin, TaskIdentity, context, notificationContext, observeSurface, submitMessage, updateNotification, type AlterApp, type AlterSurface, type Attachment, type FileDelivery, type Notification } from "@alter/core";
+import { AttachmentTooLarge, Events, Notifications, PublicOrigin, TaskIdentity, context, externalEventTitle, notificationContext, observeSurface, submitMessage, updateNotification, type AlterApp, type AlterSurface, type Attachment, type FileDelivery, type Notification } from "@alter/core";
 import { approvalCards, cardUuid, notificationCard } from "./cards.ts";
 import { alterOriginFromRedirect, type FeishuConfig } from "./config.ts";
 import { receiveResource } from "./download.ts";
@@ -68,7 +68,9 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
         }
         attempts.set(openId, Math.min(5, failures + 1));
       }
+      const title = externalEventTitle("飞书", text);
       const event = { source: "feishu", kind: "message", ref: id, at: message.at, untrusted: true as const,
+        ...(title && { title }),
         chatId, ...(openId && { contact: openId }), text: text || message.content || `[${message.type}]`, summary: (text || `[${message.type}]`).slice(0, 512) };
       if (privateUser && owner?.openId === openId) {
         // Feishu has no read receipt for bots, so a reaction tells the owner this machine got the message.

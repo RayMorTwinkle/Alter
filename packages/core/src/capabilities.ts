@@ -43,8 +43,17 @@ export const demoManifests: Capability[] = [
 
 export type ExternalEvent = {
   source: string; kind: string; summary: string; ref: string; at: number; untrusted: true;
-  author?: "external" | "user"; chatId?: string; contact?: string; contactName?: string; text?: string;
+  title?: string; author?: "external" | "user"; chatId?: string; contact?: string; contactName?: string; text?: string;
 };
+
+export function externalEventTitle(sourceName: string, itemTitle?: string) {
+  const title = itemTitle?.replace(/\s+/g, " ").trim();
+  if (!title) return undefined;
+  const display = `${sourceName} · ${title}`;
+  const limit = 200;
+  return display.length <= limit ? display : display.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "") + "…";
+}
+
 export type WatchWhere = { channel: string; chatId?: string; contact?: string };
 export type WatchSource = {
   authorize(where: WatchWhere): Promise<void>;
