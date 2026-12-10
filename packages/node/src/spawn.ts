@@ -46,8 +46,16 @@ export async function killTree(child: ChildProcess, interrupt?: Promise<unknown>
       catch (err) { if (child.exitCode === null && child.signalCode === null) throw err; }
     }
   } else {
-    try { process.kill(-child.pid, "SIGKILL"); }
-    catch (err) { if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err; }
+    const pid = child.pid;
+    try { process.kill(-pid, "SIGKILL"); }
+    catch (err) {
+      const { code } = err as NodeJS.ErrnoException;
+      if (code !== "ESRCH" && code !== "EPERM") throw err;
+      // The group signal can fail while the child is still alive.
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      try { process.kill(pid, "SIGKILL"); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err; }
+    }
   }
 }
 
