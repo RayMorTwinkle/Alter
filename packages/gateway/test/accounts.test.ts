@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { loginLimiter, openAccounts } from "../src/accounts.ts";
 import { defaultQuota } from "../src/main.ts";
 
@@ -12,6 +12,7 @@ test("one-use invites, expiry, revocation and durable sessions without instance 
   let db = await openAccounts(path, 10000, "admin", "password");
   try {
     const admin = db.users()[0]!;
+    db.setMode((await db.login("admin", "password")).token, { mode: "multi", acceptDisclaimer: true });
     const inputs = { username: "room_1", password: "abcdefgh" };
     const code = db.invite(admin.id).code;
     await expect(db.register({ ...inputs, username: "a!", invite: code })).rejects.toThrow(/username/);
@@ -53,11 +54,14 @@ test("named invites admit up to their slot count, and old databases migrate", as
       role TEXT NOT NULL, disabled INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL, lastLoginAt INTEGER, port INTEGER UNIQUE);
     CREATE TABLE invites (code TEXT PRIMARY KEY, createdBy TEXT NOT NULL, createdAt INTEGER NOT NULL,
       expiresAt INTEGER NOT NULL, usedBy TEXT, usedAt INTEGER, revoked INTEGER NOT NULL DEFAULT 0);
-    INSERT INTO users VALUES ('a','admin','x','admin',0,0,NULL,NULL), ('u','old','x','user',0,0,NULL,10000);
-    INSERT INTO invites VALUES ('spent','a',0,9999999999999,'u',0,0), ('fresh','a',0,9999999999999,NULL,NULL,0);`);
+    INSERT INTO users VALUES ('a','admin','x','admin',0,0,NULL,NULL),
+      ('u','old','x','user',0,0,NULL,10000), ('u2','invited','x','user',0,0,NULL,10001);
+    INSERT INTO invites VALUES ('spent','a',0,9999999999999,'u',0,0),
+      ('spent2','a',0,9999999999999,'u2',0,0), ('fresh','a',0,9999999999999,NULL,NULL,0);`);
   old.close();
   const db = await openAccounts(path, 10000, "admin", undefined, [], 500);
   try {
+    expect(db.getMode()).toBe("multi");
     expect(db.find("a")?.tokenQuota).toBeNull();
     expect(db.find("u")?.tokenQuota).toBeNull();
     const inputs = { password: "abcdefgh" };
@@ -80,6 +84,7 @@ test("migrates the two-location brain constraint without changing existing accou
   const path = join(dir, "accounts.sqlite");
   const accounts = await openAccounts(path, 10000, "admin", "password");
   const admin = accounts.primaryAdmin()!;
+  accounts.setMode((await accounts.login("admin", "password")).token, { mode: "multi", acceptDisclaimer: true });
   const first = await accounts.register({ username: "cloud_user", password: "password", invite: accounts.invite(admin.id).code });
   const second = await accounts.register({ username: "local_user", password: "password", invite: accounts.invite(admin.id).code });
   const { token: session } = await accounts.login(first.username, "password");
@@ -103,6 +108,52 @@ test("migrates the two-location brain constraint without changing existing accou
     expect(await migrated.register({ username: "new_user", password: "password", invite: migrated.invite(admin.id).code }))
       .toMatchObject({ brain: "none", port: null });
   } finally { migrated.close(); }
+});
+
+test.each([
+  { legacy: "admin only", extra: "", mode: "single" },
+  { legacy: "another user", extra: "INSERT INTO users(id,username,passwordHash,role,createdAt) VALUES('u','other','x','user',0)", mode: "multi" },
+  { legacy: "revoked invite", extra: "INSERT INTO invites(code,createdBy,createdAt,expiresAt,revoked) SELECT 'old',id,0,0,1 FROM users", mode: "multi" },
+])("migrates $legacy to $mode and preserves later mode changes", async ({ extra, mode }) => {
+  const dir = await mkdtemp(join(tmpdir(), "alter-accounts-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "accounts.sqlite");
+  const original = await openAccounts(path, 10000, "admin", "password");
+  expect(original.getMode()).toBe("single");
+  original.close();
+  {
+    using sql = new DatabaseSync(path);
+    sql.exec("DROP TABLE gatewaySettings;" + extra);
+  }
+  const migrated = await openAccounts(path, 10000, "admin");
+  try {
+    expect(migrated.getMode()).toBe(mode);
+    migrated.setMode((await migrated.login("admin", "password")).token, { mode: "single" });
+  } finally { migrated.close(); }
+  const reopened = await openAccounts(path, 10000, "admin");
+  try { expect(reopened.getMode()).toBe("single"); }
+  finally { reopened.close(); }
+});
+
+test("stores a setup code hash and replaces it when the account store reopens", async ({ onTestFinished }) => {
+  const dir = await mkdtemp(join(tmpdir(), "alter-accounts-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  onTestFinished(() => log.mockRestore());
+  const path = join(dir, "accounts.sqlite");
+  const readCode = () => /首次设置码：([A-Z2-9]{4}-[A-Z2-9]{4})/.exec(String(log.mock.lastCall?.[0]))![1]!;
+  const initial = await openAccounts(path, 10000, "invalid env username");
+  const old = readCode();
+  initial.close();
+  const reopened = await openAccounts(path, 10000, "admin");
+  const code = readCode();
+  onTestFinished(reopened.close);
+  expect(code).not.toBe(old);
+  using sql = new DatabaseSync(path);
+  expect(sql.prepare("SELECT setupCodeHash FROM gatewaySettings").get()?.setupCodeHash).toMatch(/^[a-f0-9]{64}$/);
+  await expect(reopened.setup({ code: old, username: "owner", password: "long-password" })).rejects.toMatchObject({ status: 403 });
+  expect((await reopened.setup({ code, username: "owner", password: "long-password" })).user.role).toBe("admin");
+  expect(sql.prepare("SELECT setupCodeHash FROM gatewaySettings").get()?.setupCodeHash).toBeNull();
 });
 
 test("reads the new account quota from the environment", () => {

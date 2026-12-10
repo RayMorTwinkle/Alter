@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
+import { protocolMismatch, protocolVersion, protocolVersionHeader } from "@alter/node-protocol";
 import { packBrainDirectory, unpackBrainArchive } from "@alter/node-protocol/brain-archive";
 import { WebSocketServer } from "ws";
 import { expect, it } from "vitest";
@@ -69,7 +70,7 @@ async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
   await packBrainDirectory(data, exported);
   const hash = createHash("sha256").update(await readFile(bundle)).digest("hex");
   let current = "cloud", corrupt = false, uploaded = 0, relayConnections = 0, version = "test-v1";
-  let activeToken = token, dropClaim = false;
+  let activeToken = token, dropClaim = false, incompatible = false;
   const server = createServer(async (req, res) => {
     try {
       if (req.url === "/gateway/brain/claim") {
@@ -108,6 +109,11 @@ async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
   const relay = new WebSocketServer({ noServer: true });
   server.on("upgrade", (req, socket, head) => {
     if (req.url !== "/gateway/brain/connect" || req.headers.authorization !== "Bearer " + activeToken) return socket.destroy();
+    if (incompatible) {
+      const body = JSON.stringify(protocolMismatch(protocolVersion + 1, Number(req.headers[protocolVersionHeader])));
+      socket.end(`HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+      return;
+    }
     relay.handleUpgrade(req, socket, head, () => { relayConnections++; });
   });
   cleanup(() => {
@@ -120,7 +126,8 @@ async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
   await once(server, "listening");
   const base = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
   return { home, dir, returned, base, state: () => current, uploads: () => uploaded, relays: () => relayConnections,
-    corrupt: () => { corrupt = true; }, dropClaim: () => { dropClaim = true; }, upgrade: () => { version = "test-v2"; } };
+    corrupt: () => { corrupt = true; }, dropClaim: () => { dropClaim = true; }, upgrade: () => { version = "test-v2"; },
+    rejectRelay: (value: boolean) => { incompatible = value; } };
 }
 
 it("enables, updates and supervises a local Brain, then uploads a snapshot before clearing pairing", async ({ onTestFinished }) => {
@@ -138,14 +145,20 @@ it("enables, updates and supervises a local Brain, then uploads a snapshot befor
   expect(brainStatus(f.dir)).toMatchObject({ enabled: true, running: false, relay: "offline" });
 
   f.upgrade();
+  f.rejectRelay(true);
   const child = spawn(process.execPath, [resolve(import.meta.dirname, "../src/cli.ts"), "run"], {
     env: { ...process.env, ALTER_NODE_HOME: f.dir }, stdio: "ignore",
   });
   const closed = once(child, "close");
   onTestFinished(async () => { child.kill("SIGTERM"); await closed; });
   await expect.poll(() => brainStatus(f.dir), { timeout: 12_000 }).toMatchObject({
+    relay: "offline", error: expect.stringContaining("请升级 Alter 桌面端 / 节点"),
+  });
+  f.rejectRelay(false);
+  await expect.poll(() => brainStatus(f.dir), { timeout: 12_000 }).toMatchObject({
     enabled: true, running: true, relay: "connected", version: "test-v2", port: saved.port,
   });
+  expect(brainStatus(f.dir).error).toBeUndefined();
   expect(f.relays()).toBe(1);
   await expect(stat(join(f.dir, "brain/runtime/test-v1"))).rejects.toMatchObject({ code: "ENOENT" });
   await disableBrain(f.dir);

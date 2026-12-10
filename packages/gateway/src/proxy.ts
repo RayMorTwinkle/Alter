@@ -98,8 +98,10 @@ export function proxyHttp(req: IncomingMessage, res: ServerResponse, user: User,
   req.pipe(outgoing);
 }
 
-export function failUpgrade(socket: Duplex, status: number, message = "") {
-  if (!socket.destroyed) socket.end(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(message)}\r\n\r\n${message}`, () => socket.destroy());
+export function failUpgrade(socket: Duplex, status: number, message: string | object = "") {
+  const type = typeof message === "string" ? "text/plain" : "application/json";
+  const body = typeof message === "string" ? message : JSON.stringify(message);
+  if (!socket.destroyed) socket.end(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Type: ${type}; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`, () => socket.destroy());
 }
 
 export function proxyUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, user: User, target: Target) {

@@ -8,15 +8,17 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
+import { protocolVersion, protocolVersionHeader } from "@alter/node-protocol";
 import { archiveBrainData, unpackBrainArchive } from "@alter/node-protocol/brain-archive";
 import { relayClient, relayMaxPayload } from "@alter/node-protocol/relay";
 import WebSocket from "ws";
 import { atomicWrite, loadConfig, lock, pair, serverOrigin, unpair, Unpaired } from "./config.ts";
+import { upgradeProtocolError } from "./protocol.ts";
 
 type Claim = { userId: string; token: string; trustSecret: string; env: Record<string, string> };
 type Brain = Claim & { server: string; port: number; runtimeVersion: string };
 type Runtime = { version: string; size: number; sha256: string; entry: string };
-export type BrainStatus = { enabled: boolean; running: boolean; relay: "connected" | "connecting" | "offline"; version?: string; port?: number };
+export type BrainStatus = { enabled: boolean; running: boolean; relay: "connected" | "connecting" | "offline"; version?: string; port?: number; error?: string };
 const offline: BrainStatus = { enabled: false, running: false, relay: "offline" };
 const brainFile = (dir: string) => path.join(dir, "brain.json");
 const pendingFile = (dir: string) => path.join(dir, "brain-claim.json");
@@ -84,6 +86,13 @@ function authorized({ server, token }: Credentials, route: string, { headers, ..
 export function hasPendingBrain(dir: string, server: string, userId: string) {
   const pending = readJson(pendingFile(dir)) as Credentials | undefined;
   return pending?.server === server && typeof pending.token === "string" && pending.token.startsWith(`brain.${userId}.`);
+}
+
+export function pendingBrainServer(dir: string): string | undefined {
+  const pending = readJson(pendingFile(dir));
+  if (pending === undefined) return;
+  if (typeof pending?.server !== "string") throw new Error("Brain 设置记录格式无效");
+  return serverOrigin(pending.server);
 }
 
 async function cancelSetup(claim: Credentials) {
@@ -337,40 +346,49 @@ export async function disableBrain(dir: string, discardLocal = false) {
 export function brainStatus(dir: string): BrainStatus {
   const brain = loadBrain(dir);
   if (!brain) return { ...offline };
-  let state = { running: false, relay: "offline" as BrainStatus["relay"] };
+  let state: Pick<BrainStatus, "running" | "relay" | "error"> = { running: false, relay: "offline" };
   try { lock(dir, "brain-run")(); }
   catch {
     try {
       const current = readJson(statusFile(dir));
       if (current?.port === brain.port && typeof current.pid === "number") {
         process.kill(current.pid, 0);
-        state = { running: current.running === true, relay: current.relay };
+        state = { running: current.running === true, relay: current.relay, error: current.error };
       }
     } catch { /* The supervisor may have exited between reading the status and checking the PID. */ }
   }
   return { enabled: true, ...state, version: brain.runtimeVersion, port: brain.port };
 }
 
-async function relayLoop(brain: Brain, signal: AbortSignal, status: (relay: BrainStatus["relay"]) => void) {
+async function relayLoop(brain: Brain, signal: AbortSignal, status: (relay: BrainStatus["relay"], error?: string) => void) {
   const endpoint = new URL("/gateway/brain/connect", brain.server);
   endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
   let retry = 1000;
+  let error: string | undefined;
   while (!signal.aborted) {
-    status("connecting");
-    const ws = new WebSocket(endpoint, { headers: { Authorization: "Bearer " + brain.token }, handshakeTimeout: 15_000,
+    if (!error) status("connecting");
+    const ws = new WebSocket(endpoint, { headers: { Authorization: "Bearer " + brain.token, [protocolVersionHeader]: String(protocolVersion) }, handshakeTimeout: 15_000,
       maxPayload: relayMaxPayload, perMessageDeflate: false });
     let idle: NodeJS.Timeout | undefined;
     const terminate = () => ws.terminate();
     const alive = () => { clearTimeout(idle); idle = setTimeout(terminate, 60_000); };
     const closed = new Promise<void>(resolve => ws.once("close", () => resolve()));
-    ws.on("open", () => { retry = 1000; alive(); status("connected"); });
+    ws.on("open", () => { retry = 1000; error = undefined; alive(); status("connected"); });
     ws.on("ping", alive);
-    ws.on("unexpected-response", (_request, response) => { response.resume(); terminate(); });
+    ws.on("unexpected-response", (_request, response) => {
+      void upgradeProtocolError(response).then(incompatible => {
+        if (incompatible && !signal.aborted) {
+          if (error !== incompatible.message) console.warn(incompatible.message);
+          error = incompatible.message;
+        }
+        terminate();
+      });
+    });
     relayClient(ws, () => connect({ port: brain.port, host: "127.0.0.1", allowHalfOpen: true }));
     signal.addEventListener("abort", terminate, { once: true });
     try { await closed; }
     finally { signal.removeEventListener("abort", terminate); clearTimeout(idle); }
-    status("offline");
+    status("offline", error);
     if (!signal.aborted) await delay(retry, undefined, { signal }).catch(() => {});
     retry = Math.min(60_000, retry * 2);
   }
@@ -380,8 +398,8 @@ export async function superviseBrain(dir: string, initial: Brain, controller: Ab
   const release = lock(dir, "brain-run");
   const { signal } = controller;
   let brain = initial;
-  const status = (running: boolean, relay: BrainStatus["relay"]) =>
-    atomicWrite(statusFile(dir), JSON.stringify({ pid: process.pid, port: brain.port, running, relay }));
+  const status = (running: boolean, relay: BrainStatus["relay"], error?: string) =>
+    atomicWrite(statusFile(dir), JSON.stringify({ pid: process.pid, port: brain.port, running, relay, error }));
   const check = () => {
     try {
       if (existsSync(stopFile(dir))) {
@@ -428,7 +446,7 @@ export async function superviseBrain(dir: string, initial: Brain, controller: Ab
             await rm(runtimeDir(dir, previous), { recursive: true, force: true }).catch(() => {});
             previous = undefined;
           }
-          await relayLoop(brain, AbortSignal.any([signal, child.signal]), relay => status(true, relay));
+          await relayLoop(brain, AbortSignal.any([signal, child.signal]), (relay, error) => status(true, relay, error));
         } finally { signal.removeEventListener("abort", abort); await child.stop(); }
       } catch (error) { if (!signal.aborted) console.warn("本地 Brain 进程异常", (error as Error).message); }
       status(false, "offline");

@@ -204,5 +204,6 @@ main(process.argv.slice(2)).catch(async err => {
   console.error(err instanceof SyntaxError ? "配置文件格式无效" : err instanceof Error ? err.message : "节点运行失败");
   // Exit cleanly on rejection so a keepalive service manager stops restarting a node that cannot reconnect.
   const { PairingRejected } = await import("./connection.ts");
-  process.exitCode = err instanceof PairingRejected ? 0 : 1;
+  const { ProtocolVersionError } = await import("./protocol.ts");
+  process.exitCode = err instanceof PairingRejected || err instanceof ProtocolVersionError ? 0 : 1;
 });

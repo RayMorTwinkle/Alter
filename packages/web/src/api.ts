@@ -1,4 +1,4 @@
-import type { GatewayAdminUser, GatewayInvite, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage, BrowserDetection, BrowserPatch } from "./types.ts";
+import type { GatewayAdminUser, GatewayInfo, GatewayInvite, GatewayMode, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage, BrowserDetection, BrowserPatch } from "./types.ts";
 import type { Node, NodeAdapterSummary, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery, SettingsChange } from "./types.ts";
 import type { Action } from "./store.ts";
 import type { CapabilityTools, CatalogItem, ModelPool, ModelProvider, HistoryKind, HistoryPage, SkillDetail, SkillHistoryEntry, SkillSummary } from "./types.ts";
@@ -35,6 +35,10 @@ export const gatewayApi = {
   logout: () => request<void>("/gateway/logout", { body: {} }),
   register: (username: string, password: string, invite: string) => request<GatewayUser>("/gateway/register", { body: { username, password, invite } }),
   me: () => request<GatewayUser>("/gateway/me"),
+  info: () => request<GatewayInfo>("/gateway/info"),
+  setup: (code: string, username: string, password: string) => request<GatewayUser>("/gateway/setup", { body: { code, username, password } }),
+  mode: () => request<{ mode: GatewayMode }>("/gateway/admin/mode"),
+  setMode: (mode: GatewayMode) => request<{ mode: GatewayMode }>("/gateway/admin/mode", { method: "PUT", body: mode === "multi" ? { mode, acceptDisclaimer: true } : { mode } }),
   model: () => request<GatewayModel>("/gateway/me/model"),
   saveModel: (input: { baseUrl: string; apiKey: string; model: string }) => request<GatewayModel>("/gateway/me/model", { method: "PUT", body: input }),
   removeModel: () => request<GatewayModel>("/gateway/me/model", { method: "DELETE", body: {} }),

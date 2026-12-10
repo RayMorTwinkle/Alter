@@ -436,6 +436,8 @@ export type DebugSchedule = {
 export type GatewayRole = "admin" | "user";
 export type BrainLocation = { location: "none" | "cloud" | "local"; online: boolean };
 export type GatewayUser = { id: string; username: string; role: GatewayRole; brain?: BrainLocation };
+export type GatewayMode = "single" | "multi";
+export type GatewayInfo = { mode: GatewayMode; needsAdmin: boolean; protocolVersion: number; version: string; official: boolean };
 export type GatewayInstance = {
   port: number | null; managed: boolean; rss: number | null;
   status: "starting" | "running" | "backoff" | "stopping" | "stopped" | "unavailable";

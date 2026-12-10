@@ -4,8 +4,9 @@ export type DesktopNodeStatus = {
   loaded: boolean; pid: number | null; state: string | null; version?: string;
 };
 export type DesktopBrainStatus = {
-  enabled: boolean; running: boolean; relay: "connected" | "connecting" | "offline"; version?: string; port?: number;
+  enabled: boolean; running: boolean; relay: "connected" | "connecting" | "offline"; version?: string; port?: number; error?: string;
 };
+export type DesktopHub = { server: string; official: boolean };
 export type HarnessInfo = {
   id: "claude-code" | "codex" | "opencode" | "dsh"; name: string; installed: boolean;
   version: string | null; path: string | null; managed: boolean; installable: boolean;
@@ -16,6 +17,9 @@ export type UpdateState = {
   version: string | null; notes: string | null; progress: number | null; checkedAt: number | null; error: string | null;
 };
 export type DesktopBridge = {
+  hub?(): Promise<DesktopHub>;
+  setHub?(url: string): Promise<DesktopHub>;
+  signOut?(): Promise<void>;
   signedIn(): Promise<boolean | void>;
   pairWithCode(code: string): Promise<boolean | void>;
   node: {

@@ -3,7 +3,7 @@ import type { Server, IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { posix, win32 } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
-import { browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeBearer,
+import { browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeBearer, protocolMismatch,
   validBrowserToolName, protocolVersion, validCliEffects, validNodeAdapterId, validNodeAttachmentId, validNodeId, validSettingsResult, validSettingsState,
   type HubMessage, type NodeMessage } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
@@ -142,7 +142,11 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
         if (!node || !peer.open()) return;
         const msg: unknown = JSON.parse(raw.toString());
         if (!valid(msg)) {
-          if (record(msg) && msg.type === "hello" && msg.protocol !== protocolVersion) reject("Unsupported protocol");
+          if (record(msg) && msg.type === "hello" && msg.protocol !== protocolVersion) {
+            const mismatch = protocolMismatch(protocolVersion, msg.protocol);
+            peer.send({ type: "rejected", reason: mismatch.error, ...mismatch });
+            peer.close();
+          }
           else ws.close(1002);
           return;
         }

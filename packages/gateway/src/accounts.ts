@@ -10,7 +10,12 @@ export const sessionLifetime = 365 * day;
 const random = (size: number) => randomBytes(size).toString("base64url");
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 const pairingAlphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const usernamePattern = /^[A-Za-z0-9_]{3,20}$/;
 const pairingPattern = new RegExp("^[" + pairingAlphabet + "]{4}-?[" + pairingAlphabet + "]{4}$");
+const pairingCode = () => Array.from({ length: 8 }, () => pairingAlphabet[randomInt(pairingAlphabet.length)]).join("");
+const displayCode = (code: string) => code.slice(0, 4) + "-" + code.slice(4);
+export type GatewayMode = "single" | "multi";
+export const setupRequired = "请先完成首次设置";
 type PairingPurpose = "node" | "brain";
 export const adminBrainError = "管理员 Brain 只能在服务器上运行";
 export const localBrainConflict = "这个账号已经有本地 Brain";
@@ -37,8 +42,8 @@ type Invite = {
 };
 export const identity = ({ id, username, role }: User) => ({ id, username, role });
 
-function validName(name: unknown): asserts name is string {
-  if (typeof name !== "string" || !/^[A-Za-z0-9_]{3,20}$/.test(name)) throw new HttpError(400, "Invalid username");
+function validName(name: unknown, message = "Invalid username"): asserts name is string {
+  if (typeof name !== "string" || !usernamePattern.test(name)) throw new HttpError(400, message);
 }
 
 async function hash(password: unknown, bootstrap = false) {
@@ -50,6 +55,19 @@ async function hash(password: unknown, bootstrap = false) {
 export async function openAccounts(path: string, basePort: number, adminName: string, adminPassword?: string,
     reservedPorts: number[] = [], newUserQuota: number | null = defaultTokenQuota) {
   const db = new DatabaseSync(path);
+  const needsAdmin = () => !db.prepare("SELECT 1 FROM users WHERE role='admin'").get();
+  const getMode = () => db.prepare("SELECT mode FROM gatewaySettings WHERE id=1").get()!.mode as GatewayMode;
+  function insertAdmin(username: string, passwordHash: string, now: number, lastLoginAt: number | null = null) {
+    const id = random(9);
+    return db.prepare(`INSERT INTO users(id,username,passwordHash,role,createdAt,lastLoginAt)
+      SELECT ?,?,?,'admin',?,? WHERE NOT EXISTS (SELECT 1 FROM users WHERE role='admin')`)
+      .run(id, username, passwordHash, now, lastLoginAt).changes ? id : undefined;
+  }
+  function requireMulti(message: string) {
+    if (getMode() === "single") throw new HttpError(403, message);
+  }
+  const checkRegistration = () => requireMulti("这台服务器只供管理员使用");
+  const checkInviteCreation = () => requireMulti("请先开启多账号模式，再创建邀请码");
   function transaction<T>(fn: () => T) {
     db.exec("BEGIN IMMEDIATE");
     try { const value = fn(); db.exec("COMMIT"); return value; }
@@ -91,6 +109,15 @@ export async function openAccounts(path: string, basePort: number, adminName: st
       UPDATE invites SET uses=1 WHERE usedBy IS NOT NULL;
     `);
     transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS gatewaySettings (
+          id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL CHECK(mode IN ('single','multi')),
+          setupCodeHash TEXT
+        );
+        INSERT OR IGNORE INTO gatewaySettings(id,mode)
+          SELECT 1,CASE WHEN (SELECT COUNT(*) FROM users)>1 OR EXISTS(SELECT 1 FROM invites)
+            THEN 'multi' ELSE 'single' END;
+      `);
       if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='tokenQuota'").get()) {
         db.exec("ALTER TABLE users ADD COLUMN tokenQuota INTEGER CHECK(tokenQuota >= 0)");
       }
@@ -123,13 +150,22 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         DROP TABLE oldModelUsage;
       `);
     });
-    if (!db.prepare("SELECT 1 FROM users WHERE role='admin'").get()) {
+    if (needsAdmin() && adminPassword) {
       validName(adminName);
-      if (!adminPassword) throw new Error("Missing ALTER_WEB_PASSWORD for initial administrator");
       const passwordHash = await hash(adminPassword, true);
-      db.prepare(`INSERT INTO users(id, username, passwordHash, role, createdAt)
-        SELECT ?,?,?,'admin',? WHERE NOT EXISTS (SELECT 1 FROM users WHERE role='admin')`)
-        .run(random(9), adminName, passwordHash, Date.now());
+      transaction(() => {
+        insertAdmin(adminName, passwordHash, Date.now());
+        db.exec("UPDATE gatewaySettings SET setupCodeHash=NULL WHERE id=1");
+      });
+    }
+    if (needsAdmin()) {
+      const code = transaction(() => {
+        if (!needsAdmin()) return;
+        const code = pairingCode();
+        db.prepare("UPDATE gatewaySettings SET setupCodeHash=? WHERE id=1").run(digest(code));
+        return code;
+      });
+      if (code) console.log(`首次设置码：${displayCode(code)}（在网页上创建管理员时需要）`);
     }
   } catch (error) { db.close(); throw error; }
   const fields = "id, username, role, disabled, createdAt, lastLoginAt, port, tokenQuota, brain";
@@ -160,6 +196,15 @@ export async function openAccounts(path: string, basePort: number, adminName: st
     db.prepare("INSERT INTO sessions VALUES(?,?,?)").run(digest(token), id, now + sessionLifetime);
     return { user: find(id)!, token };
   }
+  function checkSetup(code: unknown) {
+    if (!needsAdmin()) throw new HttpError(409, "管理员已创建，请登录");
+    const normalized = typeof code === "string" ? code.trim().toUpperCase() : "";
+    const saved = db.prepare("SELECT setupCodeHash FROM gatewaySettings WHERE id=1").get()?.setupCodeHash;
+    if (typeof saved !== "string" || !pairingPattern.test(normalized) ||
+        !timingSafeEqual(Buffer.from(saved, "hex"), Buffer.from(digest(normalized.replace("-", "")), "hex"))) {
+      throw new HttpError(403, "首次设置码无效，请查看网关日志获取当前设置码");
+    }
+  }
   function inviteView(row: Record<string, unknown>) { return { ...row, revoked: !!row.revoked } as Invite; }
   function nextPort() {
     const last = db.prepare("SELECT MAX(port) AS port FROM users").get()!;
@@ -169,7 +214,28 @@ export async function openAccounts(path: string, basePort: number, adminName: st
     return port;
   }
   return {
-    find, checkAdmin, sessionUser, close: () => db.close(),
+    find, checkAdmin, sessionUser, needsAdmin, getMode, checkRegistration, checkInviteCreation, close: () => db.close(),
+    setMode(token: string, { mode, acceptDisclaimer }: Record<string, unknown>): GatewayMode {
+      checkAdmin(token);
+      if (mode !== "single" && mode !== "multi") throw new HttpError(400, "模式必须为 single 或 multi");
+      if (mode === "multi" && acceptDisclaimer !== true) throw new HttpError(400, "请先确认：不推荐一台服务器给多人用");
+      db.prepare("UPDATE gatewaySettings SET mode=? WHERE id=1").run(mode);
+      return mode;
+    },
+    async setup({ code, username, password }: Record<string, unknown>) {
+      checkSetup(code);
+      validName(username, "用户名须为 3–20 位英文字母、数字或下划线");
+      if (typeof password !== "string" || password.length < 8) throw new HttpError(400, "密码至少需要 8 位");
+      const passwordHash = await hash(password);
+      return transaction(() => {
+        checkSetup(code);
+        if (db.prepare("SELECT 1 FROM users WHERE username=?").get(username)) throw new HttpError(409, "用户名已被使用");
+        const now = Date.now();
+        const id = insertAdmin(username, passwordHash, now, now)!;
+        db.exec("UPDATE gatewaySettings SET setupCodeHash=NULL WHERE id=1");
+        return createSession(id, now);
+      });
+    },
     users: () => db.prepare("SELECT " + fields + " FROM users ORDER BY createdAt").all().map(user),
     primaryAdmin: () => {
       const row = db.prepare("SELECT " + fields + " FROM users WHERE port IS NULL AND role='admin'").get();
@@ -208,10 +274,12 @@ export async function openAccounts(path: string, basePort: number, adminName: st
       return { month, users };
     },
     async register({ username, password, invite }: Record<string, unknown>) {
+      checkRegistration();
       validName(username);
       checkInvite(invite);
       const passwordHash = await hash(password);
       return transaction(() => {
+        checkRegistration();
         checkInvite(invite);
         if (db.prepare("SELECT 1 FROM users WHERE username=?").get(username)) throw new HttpError(409, "Username already taken");
         const id = random(9), now = Date.now();
@@ -268,8 +336,8 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         db.prepare("DELETE FROM pairingCodes WHERE expiresAt<=?").run(now);
         const insert = db.prepare("INSERT INTO pairingCodes(codeHash,userId,expiresAt,purpose) VALUES(?,?,?,?) ON CONFLICT(codeHash) DO NOTHING");
         for (;;) {
-          const code = Array.from({ length: 8 }, () => pairingAlphabet[randomInt(pairingAlphabet.length)]).join("");
-          if (insert.run(digest(code), owner.id, expiresAt, purpose).changes) return { code: code.slice(0, 4) + "-" + code.slice(4), expiresAt };
+          const code = pairingCode();
+          if (insert.run(digest(code), owner.id, expiresAt, purpose).changes) return { code: displayCode(code), expiresAt };
         }
       });
     },
@@ -316,6 +384,7 @@ export async function openAccounts(path: string, basePort: number, adminName: st
     },
     invites: () => db.prepare("SELECT * FROM invites ORDER BY createdAt DESC").all().map(inviteView),
     invite(createdBy: string, days: unknown = 7, code: unknown = random(18), maxUses: unknown = 1) {
+      checkInviteCreation();
       if (typeof days !== "number" || !Number.isSafeInteger(days) || days <= 0 || !Number.isSafeInteger(Date.now() + days * day)) throw new HttpError(400, "Invalid validity in days");
       if (typeof code !== "string" || !/^[A-Za-z0-9_-]{4,64}$/.test(code)) throw new HttpError(400, "Invalid invite code");
       if (typeof maxUses !== "number" || !Number.isSafeInteger(maxUses) || maxUses < 1 || maxUses > 100) throw new HttpError(400, "Invalid invite uses");

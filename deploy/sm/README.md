@@ -21,8 +21,9 @@ Brain 启动后创建 `./data/node-skills`，同一实例的云端节点通过 `
 
 | 用途 | 变量名 |
 | --- | --- |
-| 模型必填 | `ALTER_LLM_BASE_URL`、`ALTER_LLM_API_KEY`、`ALTER_MAIN_MODEL`、`ALTER_TASK_MODEL` |
-| 账号 | `ALTER_WEB_PASSWORD`（首次创建管理员时必填）、`ALTER_ADMIN_USERNAME`、`ALTER_DEFAULT_TOKEN_QUOTA` |
+| 可选旧模型配置 | `ALTER_LLM_BASE_URL`、`ALTER_LLM_API_KEY`、`ALTER_MAIN_MODEL`、`ALTER_TASK_MODEL`。已有部署可继续使用；新部署在网页模型池配置 |
+| 账号 | `ALTER_WEB_PASSWORD`、`ALTER_ADMIN_USERNAME`（可选的环境变量初始化方式）、`ALTER_DEFAULT_TOKEN_QUOTA` |
+| 官方身份 | `ALTER_OFFICIAL_HUB=1` 标记官方 hub，自行部署默认关闭 |
 | 可选飞书配置 | `ALTER_FEISHU_APP_ID`、`ALTER_FEISHU_APP_SECRET`、`ALTER_FEISHU_REDIRECT_URI`、`ALTER_FEISHU_DOMAIN` |
 | Compose 部署 | `ALTER_TAG`（部署脚本传入）、`ALTER_SM_PORT`、`COMPOSE_PROFILES`（配对后启用 `cloud`） |
 | 镜像中的运行配置 | `ALTER_RUNTIME`、`ALTER_AUTH`、`ALTER_ROLE`、`ALTER_BROWSER`、`ALTER_DATA_DIR`、`ALTER_GATEWAY_DATA`、`ALTER_DEPLOY_LOG`、`ALTER_GATEWAY_HOST`、`ALTER_WEB_HOST` |
@@ -35,14 +36,15 @@ Brain 启动后创建 `./data/node-skills`，同一实例的云端节点通过 `
 
 1. 在 SM 的项目目录放置 Compose 和生产配置，准备上述三个绑定目录。Mac 必须能以批处理模式使用 `ssh SM`。迁移已有实例时，先执行下文的数据迁移。新安装可直接继续。
 2. 暂不启用 `cloud` profile。在 Mac 上运行 `scripts/deploy-sm.sh [提交SHA]`。脚本会在 SM 检出并构建镜像，启动 Brain，检查网关和 Brain。
-3. 在 SM 的项目目录运行下列命令创建管理员的云端节点。指定用户时追加 `--user <用户ID>`，用户 ID 可在网关管理页的 API `GET /gateway/admin/users` 中查看。命令只输出新 token，重复执行会创建另一条配对记录。
+3. 新安装时运行 `docker compose logs --tail=100 brain`，在网页 `/setup` 输入当前「首次设置码」创建管理员。网关每次重启都会更新未使用的设置码。创建成功后可直接进入 Brain，在「设置 → 模型」添加供应商并配置主模型、任务模型。已有账号直接登录。
+4. 如果要启用云端节点，在 SM 的项目目录运行下列命令创建管理员的配对。指定用户时追加 `--user <用户ID>`，用户 ID 可在网关管理页的 API `GET /gateway/admin/users` 中查看。命令只输出新 token，重复执行会创建另一条配对记录。
 
    ```sh
    docker compose exec -T brain node scripts/create-cloud-node.mjs
    ```
 
-4. 在 ServerX 的私有 `.env` 中设置 `ALTER_NODE_TOKEN`，启用 `COMPOSE_PROFILES=cloud`，再运行同一条部署命令（使用相同的提交）。节点首次启动会把网关地址和 token 保存到 `/node/config.json`，默认名为「云端节点」。之后启动沿用已有配置。轮换令牌时，先从网页吊销旧节点，停云端节点，备份旧卷并移走旧配置，再用新 token 启动。
-5. 网页「我的电脑」能看到节点在线，pi 可用，根目录为 `/work`。在 Mac 离线时用 `runner: {}` 派一条无需本机文件的任务，核对「落到云端节点（你的电脑都不在线）」回执。Mac 重新上线后，再核对编码任务和浏览器都可回到 Mac。
+5. 在 ServerX 的私有 `.env` 中设置 `ALTER_NODE_TOKEN`，启用 `COMPOSE_PROFILES=cloud`，再运行同一条部署命令（使用相同的提交）。节点首次启动会把网关地址和 token 保存到 `/node/config.json`，默认名为「云端节点」。之后启动沿用已有配置。轮换令牌时，先从网页吊销旧节点，停云端节点，备份旧卷并移走旧配置，再用新 token 启动。
+6. 网页「我的电脑」能看到节点在线，pi 可用，根目录为 `/work`。在 Mac 离线时用 `runner: {}` 派一条无需本机文件的任务，核对「落到云端节点（你的电脑都不在线）」回执。Mac 重新上线后，再核对编码任务和浏览器都可回到 Mac。
 
 ## 更新和回滚
 

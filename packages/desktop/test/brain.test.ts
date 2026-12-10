@@ -45,17 +45,63 @@ async function fixture(onTestFinished: TestContext["onTestFinished"]) {
     pair(dir, "http://127.0.0.1:12345", "user.local", "test");
   });
   const disableBrain = vi.fn(async () => { unpair(dir); });
-  const status = { enabled: false, running: false, relay: "offline" };
+  const status = { enabled: false, running: false, relay: "offline", error: undefined as string | undefined };
   const loadBrain = vi.fn<() => { server: string; userId: string } | undefined>(() => undefined);
-  vi.doMock("../../node/src/brain.ts", () => ({ brainStatus: () => status, loadBrain, hasPendingBrain: () => false, enableBrain, disableBrain }));
+  const pendingBrainServer = vi.fn<() => string | undefined>(() => undefined);
+  vi.doMock("../../node/src/brain.ts", () => ({ brainStatus: () => status, loadBrain, hasPendingBrain: () => false, pendingBrainServer, enableBrain, disableBrain }));
   async function open() {
     await import("../src/main.ts");
     await expect.poll(() => loadURL.mock.calls.length).toBe(1);
   }
-  const authorized = { senderFrame: { url: "https://gateway.example/app" } };
+  const senderFrame = { url: "https://gateway.example/app" };
+  const cookies = { get: vi.fn(async () => [{ name: "alter_gw_4300" }]), remove: vi.fn(async () => {}) };
+  const authorized = { senderFrame, sender: { mainFrame: senderFrame, isDestroyed: () => false, loadURL, session: { cookies } } };
   const invoke = (name: string, ...args: unknown[]) => handlers.get("desktop:" + name)!(authorized, ...args);
-  return { dir, open, handlers, invoke, fetch, loadURL, enableBrain, disableBrain, loadBrain, startNode, stopNode, status, authorized };
+  return { dir, open, handlers, invoke, fetch, loadURL, enableBrain, disableBrain, loadBrain, pendingBrainServer, startNode, stopNode, status, authorized };
 }
+
+it("validates, persists and navigates to a new hub after signing out and unpairing", async ({ onTestFinished }) => {
+  const f = await fixture(onTestFinished);
+  vi.stubEnv("ALTER_DESKTOP_SERVER", undefined);
+  pair(f.dir, "https://gateway.example", "user.paired");
+  await f.open();
+  expect(f.invoke("hub")).toEqual({ server: "https://gateway.example", official: false });
+  expect(() => f.invoke("set-hub", "http://remote.example")).toThrow(/HTTPS/);
+  expect(() => f.invoke("set-hub", "https://alter.raymor.top")).toThrow(/解除原网关的节点配对/);
+  f.loadBrain.mockReturnValueOnce({ server: "https://gateway.example", userId: "user" }).mockReturnValueOnce({
+    server: "https://gateway.example", userId: "user",
+  }).mockReturnValueOnce({ server: "https://gateway.example", userId: "user" });
+  expect(() => f.invoke("set-hub", "https://alter.raymor.top")).toThrow(/停用原网关的本地 Brain/);
+  f.loadBrain.mockReset().mockReturnValue(undefined);
+  await f.invoke("sign-out");
+  expect(loadConfig(f.dir).token).toBe("");
+  expect(f.authorized.sender.session.cookies.remove).toHaveBeenCalledWith("https://gateway.example", "alter_gw_4300");
+  expect(f.invoke("set-hub", "https://ALTER.raymor.top:443/app")).toEqual({ server: "https://alter.raymor.top", official: true });
+  expect(JSON.parse(await readFile(join(f.dir, "desktop-hub.json"), "utf8"))).toEqual({ server: "https://alter.raymor.top" });
+  await expect.poll(() => f.loadURL.mock.calls.at(-1)?.[0]).toBe("https://alter.raymor.top/app");
+});
+
+it("keeps the legacy custom hub selected after disabling its local Brain", async ({ onTestFinished }) => {
+  const f = await fixture(onTestFinished);
+  vi.stubEnv("ALTER_DESKTOP_SERVER", undefined);
+  f.loadBrain.mockReturnValue({ server: "https://gateway.example", userId: "user" });
+  pair(f.dir, "http://127.0.0.1:12345", "user.local");
+  f.disableBrain.mockImplementation(async () => { unpair(f.dir); f.loadBrain.mockReturnValue(undefined); });
+  await f.open();
+  await f.invoke("brain-disable", true);
+  expect(f.invoke("hub")).toEqual({ server: "https://gateway.example", official: false });
+  expect(JSON.parse(await readFile(join(f.dir, "desktop-hub.json"), "utf8"))).toEqual({ server: "https://gateway.example" });
+});
+
+it("surfaces the Brain protocol error during desktop sign-in", async ({ onTestFinished }) => {
+  const f = await fixture(onTestFinished);
+  f.fetch.mockImplementation(async input => new URL(input).pathname.endsWith("/me")
+    ? Response.json({ id: "user", brain: { location: "none", online: false } })
+    : Response.json({ code: "BRAIN-CODE" }));
+  f.status.error = "协议版本不兼容。请升级 Alter 桌面端 / 节点";
+  await f.open();
+  await expect(f.invoke("signed-in")).rejects.toThrow(f.status.error);
+});
 
 it("checks IPC origin, restores failed migrations, and restarts the helper", async ({ onTestFinished }) => {
   const { dir, open, handlers, enableBrain, disableBrain, startNode, stopNode, status, authorized } = await fixture(onTestFinished);

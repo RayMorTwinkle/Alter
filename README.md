@@ -106,7 +106,15 @@ flowchart LR
 
 ### 自行部署
 
-Docker 部署、更新和回滚见 [SM 部署手册](deploy/sm/README.md)。仓库的 [Compose 示例](deploy/sm/docker-compose.example.yml) 目前仍在部署时检查旧模型环境变量。启动后可在网页的「设置 → 模型」管理模型池。
+用仓库的 Compose 示例启动网关和 Brain。首次启动无需预设账号密码或模型。启动前创建持久化目录 `deploy/sm/data`，使容器用户（UID/GID 1000）可写。
+
+```sh
+docker build -t alter:bootstrap .
+docker compose -f deploy/sm/docker-compose.example.yml up -d brain
+docker compose -f deploy/sm/docker-compose.example.yml logs --tail=100 brain
+```
+
+从日志复制「首次设置码」，打开 `http://127.0.0.1:4300/setup` 创建管理员。登录后到「设置 → 模型」添加供应商，配置主模型和任务模型。新部署默认单用户，管理员可在同意「不推荐一台服务器给多人用」后开启多账号模式。部署目录权限、更新和回滚见 [SM 部署手册](deploy/sm/README.md)。
 
 当前网关为新注册的普通账号设置每自然月 1000 万 token 的套餐默认额度，合计输入和输出 token。部署者可用 `ALTER_DEFAULT_TOKEN_QUOTA` 设置非负整数额度，空字符串或 `unlimited` 表示不限。[ADR-0037](docs/adr/0037-open-source-shape.md) 计划改用独立的套餐策略与官方试用额度。
 

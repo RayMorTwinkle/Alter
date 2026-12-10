@@ -68,6 +68,7 @@ async function fixture(options: {
   const accounts = await openAccounts(path, 4700, "admin", "password", [], options.quota ?? null);
   cleanups.push(accounts.close);
   const admin = await accounts.login("admin", "password");
+  accounts.setMode(admin.token, { mode: "multi", acceptDisclaimer: true });
   await accounts.register({ username: "roommate", password: "password", invite: accounts.invite(admin.user.id).code });
   {
     using db = new DatabaseSync(path);

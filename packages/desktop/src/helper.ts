@@ -65,6 +65,7 @@ export async function setRoots(dir: string, input: unknown, restart: () => Promi
 
 export function trayStatus(paired: boolean, { pid, state }: NodeState) {
   if (!paired) return "未配对";
+  if (state?.startsWith("协议版本不兼容")) return state;
   if (!pid) return state === "配对被拒绝" ? "配对已失效" : "节点已停止";
   return state === "在线" ? "本机在线" : "正在连接";
 }
