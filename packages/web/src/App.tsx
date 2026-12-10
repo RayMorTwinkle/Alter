@@ -44,6 +44,8 @@ export function App() {
   useEffect(() => {
     document.documentElement.lang = locale === "hant" ? "zh-Hant" : "zh-Hans";
     try { localStorage.setItem("alter.locale", locale); } catch { /* storage unavailable */ }
+    // Inside the Android app, the node reports its settings and draws its own screens in the language chosen here.
+    (globalThis as { AlterNode?: { setLocale?: (tag: string) => void } }).AlterNode?.setLocale?.(locale);
   }, [locale]);
 
   const signInDesktop = useCallback(async () => {

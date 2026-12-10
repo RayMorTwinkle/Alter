@@ -75,8 +75,8 @@ class NodeProtocolTest {
     }
 
     @Test fun protocolRejectionTellsTheStatusLineWhichSideToUpgrade() {
-        val node = "Alter 服务器版本较新，请升级节点"
-        val server = "Alter 服务器版本较旧，请升级服务器"
+        val node = NodeMessage("Alter 服务器版本较新，请升级节点", "Alter 服務器版本較新，請升級節點")
+        val server = NodeMessage("Alter 服务器版本较旧，请升级服务器", "Alter 服務器版本較舊，請升級服務器")
         assertEquals(HubFrame.Rejected(node), NodeProtocol.decode(
             """{"type":"rejected","code":"PROTOCOL_VERSION_MISMATCH","upgrade":"node"}"""))
         assertEquals(HubFrame.Rejected(server), NodeProtocol.decode(

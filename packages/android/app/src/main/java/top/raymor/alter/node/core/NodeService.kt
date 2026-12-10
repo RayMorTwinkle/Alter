@@ -38,8 +38,11 @@ class NodeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Alter 节点", NotificationManager.IMPORTANCE_LOW))
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification("等待解锁或连接网关"),
+        val preference = if (Node.unlocked(this)) Node.runtime(this).state.value.locale else null
+        val s = SettingsText(preference = preference)
+        val title = s.text("Alter 节点", "Alter 節點")
+        notifications.createNotificationChannel(NotificationChannel(CHANNEL, title, NotificationManager.IMPORTANCE_LOW))
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(title, s.text("等待解锁或连接网关", "等待解鎖或連接網關")),
             if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
         running = true
         if (!Node.unlocked(this)) {
@@ -61,21 +64,28 @@ class NodeService : Service() {
         node.start()
         NodeWatchdog.schedule(this)
         scope.launch {
+            var channelTitle: String? = null
             node.state.collect { state ->
-                val line = when {
-                    !state.paired -> "等待配对"
-                    state.connection == Connection.Online -> "已连接网关"
-                    state.connection == Connection.Connecting -> "正在连接网关"
-                    else -> state.lastError ?: "节点离线"
+                val s = SettingsText(preference = state.locale)
+                val title = s.text("Alter 节点", "Alter 節點")
+                if (channelTitle != title) {
+                    notifications.createNotificationChannel(NotificationChannel(CHANNEL, title, NotificationManager.IMPORTANCE_LOW))
+                    channelTitle = title
                 }
-                notifications.notify(NOTIFICATION_ID, notification(line))
+                val line = when {
+                    !state.paired -> s.text("等待配对", "等待配對")
+                    state.connection == Connection.Online -> s.text("已连接网关", "已連接網關")
+                    state.connection == Connection.Connecting -> s.text("正在连接网关", "正在連接網關")
+                    else -> state.lastError ?: s.text("节点离线", "節點離線")
+                }
+                notifications.notify(NOTIFICATION_ID, notification(title, line))
             }
         }
     }
 
-    private fun notification(line: String): Notification {
+    private fun notification(title: String, line: String): Notification {
         val builder = Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Alter 节点").setContentText(line).setOngoing(true).setOnlyAlertOnce(true)
+            .setContentTitle(title).setContentText(line).setOngoing(true).setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
         if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         packageManager.getLaunchIntentForPackage(packageName)?.let { intent ->

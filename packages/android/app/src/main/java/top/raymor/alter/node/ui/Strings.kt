@@ -1,5 +1,6 @@
 package top.raymor.alter.node.ui
 
+import top.raymor.alter.node.core.isSimplifiedChinese
 import java.util.Locale
 
 /** All UI text. hant first, hans second; change both together (docs/DESIGN.md). */
@@ -99,7 +100,5 @@ private val Hans = Strings(
     repair = "重新配对",
 )
 
-fun strings(locale: Locale = Locale.getDefault()): Strings {
-    val hans = locale.language == "zh" && (locale.script == "Hans" || locale.country == "CN" || locale.country == "SG")
-    return if (hans) Hans else Hant
-}
+fun strings(locale: Locale = Locale.getDefault(), preference: String? = null): Strings =
+    if (isSimplifiedChinese(preference, locale)) Hans else Hant

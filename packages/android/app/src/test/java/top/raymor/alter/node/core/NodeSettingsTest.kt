@@ -1,6 +1,7 @@
 package top.raymor.alter.node.core
 
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -8,6 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import top.raymor.alter.node.hit.HitInventory
+import top.raymor.alter.node.ui.strings
 import java.util.Locale
 
 class NodeSettingsTest {
@@ -81,6 +83,58 @@ class NodeSettingsTest {
         assertEquals("unknown", unknown.item("root")!!.state)
         assertEquals("unknown", unknown.item("node.limits")!!.state)
         assertNotNull(unknown.item("connection.outages"))
+    }
+
+    @Test fun webPreferenceOverridesSystemLocaleInSettingsAndNativeUi() {
+        fun verify(system: String, preference: String?, expected: String) {
+            val locale = Locale.forLanguageTag(system)
+            val settings = SettingsText(locale, preference).describe(state, checks, emptySet())
+            assertEquals(expected, settings.groups.first().title)
+            assertEquals(expected, strings(locale, preference).connection)
+        }
+
+        verify("zh-CN", "hant", "連接")
+        verify("zh-TW", "hans", "连接")
+        verify("en-US", "hans", "连接")
+        verify("zh-CN", null, "连接")
+        verify("zh-TW", null, "連接")
+        verify("zh-Hant-CN", null, "連接")
+        verify("zh-Hans-TW", null, "连接")
+        verify("zh", null, "连接")
+        verify("en-US", null, "連接")
+        verify("zh-CN", "invalid", "连接")
+    }
+
+    @Test fun localeChangePersistsRefreshesAndRequestsOneFreshSettingsReport() {
+        var persisted: String? = null
+        var writes = 0
+        var current = state
+        val reports = mutableListOf<JSONObject>()
+        fun openPreference() = NodeLocalePreference({ persisted }, { persisted = it; writes++ })
+        val preference = openPreference()
+
+        fun set(tag: String) = preference.update(tag, refresh = { current = current.copy(locale = it) }, reportSettings = {
+            assertEquals(persisted, current.locale)
+            val text = SettingsText(Locale.SIMPLIFIED_CHINESE, current.locale)
+            reports += NodeProtocol.settingsState(text.describe(current, checks, emptySet()))
+        })
+
+        set("hant")
+        assertEquals("hant", openPreference().tag)
+        set("hant")
+        set("HANS")
+        set("zh-CN")
+        set("")
+        assertEquals("hant", openPreference().tag)
+        assertEquals(1, writes)
+        assertEquals(1, reports.size)
+        set("hans")
+        assertEquals("hans", openPreference().tag)
+        assertEquals(2, writes)
+        assertEquals(listOf("連接", "连接"), reports.map {
+            assertEquals("settings.state", it.getString("type"))
+            it.getJSONObject("settings").getJSONArray("groups").getJSONObject(0).getString("title")
+        })
     }
 
     @Test fun appliesControlsAndRemoteActionAndPreservesThePairingIdentityOnRename() = runTest {

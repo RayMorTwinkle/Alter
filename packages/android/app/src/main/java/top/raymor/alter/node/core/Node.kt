@@ -73,7 +73,7 @@ internal class Controller(private val app: Context) : NodeController {
     @Volatile private var pairing = storage.pairing()
     @Volatile private var enabled = storage.hitEnabled
     private val mutable = MutableStateFlow(NodeState(pairing != null, pairing?.server, pairing?.name,
-        plugins = listOf(plugin()), nodeId = pairing?.brainId))
+        plugins = listOf(plugin()), nodeId = pairing?.brainId, locale = storage.locale.tag))
     override val state: StateFlow<NodeState> = mutable.asStateFlow()
     private var lifecycle: Job? = null
     private val network = app.getSystemService(ConnectivityManager::class.java)
@@ -81,6 +81,8 @@ internal class Controller(private val app: Context) : NodeController {
     private var observingNetwork = false
     private var stopVivoObservation: (() -> Unit)? = null
     private var keepAliveChecks: List<KeepAliveCheck>? = null
+    private var connectionError: NodeMessage? = null
+    private var recentOutages: List<RecordedOutage> = emptyList()
     private val socket: NodeSocket = NodeSocket(scope, storage, {
         val link = HitConnection.state.value
         HitInventory.report(enabled, link, plugin(link = link).detail)
@@ -143,14 +145,14 @@ internal class Controller(private val app: Context) : NodeController {
                 while (true) {
                     delay(60_000)
                     val current = mutable.value
-                    if (pairing != null) connection(current.connection, current.lastError)
+                    if (pairing != null) connection(current.connection, connectionError)
                 }
             }
         }
         val pair = pairing
         if (pair != null) {
             val lastHeartbeat = storage.wasOnlineAt()
-            if (lastHeartbeat > 0) storage.updateOutages(false, SettingsText().text("节点进程重启", "節點進程重啟"), lastHeartbeat)
+            if (lastHeartbeat > 0) storage.updateOutages(false, NodeMessage("节点进程重启", "節點進程重啟"), lastHeartbeat)
             lifecycle?.let { scope.launch(it) { runKeepAliveChecks() } }
             socket.configure(pair)
         }
@@ -164,7 +166,7 @@ internal class Controller(private val app: Context) : NodeController {
         stopVivoObservation?.invoke()
         stopVivoObservation = null
         socket.configure(null)
-        connection(Connection.Offline, SettingsText().text("节点服务停止", "節點服務停止"))
+        connection(Connection.Offline, NodeMessage("节点服务停止", "節點服務停止"))
     }
 
     private fun sources() = JSONArray().apply {
@@ -198,16 +200,19 @@ internal class Controller(private val app: Context) : NodeController {
         }
     }
     // Sub-second blips (a rename reconnect, a network handover) are not outages worth listing.
-    private fun connection(connection: Connection, reason: String?) {
-        val outage = if (pairing != null) storage.updateOutages(connection == Connection.Online, reason)
-            else emptyList<Outage>() to null
-        mutable.value = mutable.value.copy(connection = connection, lastError = reason ?: if (connection == Connection.Connecting)
-            mutable.value.lastError else null, outages = outage.first.filter { it.to == null || it.to - it.from >= 1_000 }, onlineRatio24h = outage.second)
+    private fun connection(connection: Connection, reason: NodeMessage?) {
+        val (outages, ratio) = if (pairing != null) storage.updateOutages(connection == Connection.Online, reason)
+            else emptyList<RecordedOutage>() to null
+        connectionError = reason ?: connectionError.takeIf { connection == Connection.Connecting }
+        recentOutages = outages.filter { it.to == null || it.to - it.from >= 1_000 }
+        val s = text()
+        mutable.value = mutable.value.copy(connection = connection, lastError = connectionError?.render(s),
+            outages = recentOutages.map { it.render(s) }, onlineRatio24h = ratio)
         socket.settingsChanged()
     }
 
     private fun plugin(stats: MirrorStats? = null, link: HitLink = HitConnection.state.value): PluginState {
-        val s = SettingsText()
+        val s = text()
         val summary = if (link.version != null && link.version != HitWire.VERIFIED) {
             s.text("当前 App ${link.version}，已验证版本 ${HitWire.VERIFIED}。",
                 "當前 App ${link.version}，已驗證版本 ${HitWire.VERIFIED}。")
@@ -233,17 +238,21 @@ internal class Controller(private val app: Context) : NodeController {
     }
 
     override suspend fun pair(server: String, code: String, name: String): String? = pairingLock.withLock {
+        val s = text()
         val paired = try {
             storage.exchange(server, code, name)
         } catch (e: CancellationException) { throw e }
-        catch (_: IOException) { return@withLock "无法连接网关，请检查网络和地址" }
-        catch (e: IllegalStateException) { return@withLock e.message ?: "配对失败" }
-        catch (e: IllegalArgumentException) { return@withLock e.message ?: "配对响应不完整" }
-        catch (_: Exception) { return@withLock "网关配对响应不完整" }
+        catch (_: IOException) { return@withLock s.text("无法连接网关，请检查网络和地址", "無法連接網關，請檢查網絡和地址") }
+        catch (e: InvalidOrigin) { return@withLock e.reason.render(s) }
+        catch (e: IllegalStateException) { return@withLock e.message ?: s.text("配对失败", "配對失敗") }
+        catch (e: IllegalArgumentException) { return@withLock e.message ?: s.text("配对响应不完整", "配對響應不完整") }
+        catch (_: Exception) { return@withLock s.text("网关配对响应不完整", "網關配對響應不完整") }
         withContext(NonCancellable + Dispatchers.Main.immediate) {
             withContext(Dispatchers.IO) { storage.save(paired) }
             socket.configure(null)
             pairing = paired
+            connectionError = null
+            recentOutages = emptyList()
             mutable.value = mutable.value.copy(paired = true, server = paired.server, name = paired.name, nodeId = paired.brainId,
                 connection = Connection.Offline, lastError = null, outages = emptyList(), onlineRatio24h = null)
             val running = lifecycle
@@ -266,6 +275,8 @@ internal class Controller(private val app: Context) : NodeController {
                 withContext(Dispatchers.IO) { storage.save(null) }
                 socket.configure(null)
                 pairing = null
+                connectionError = null
+                recentOutages = emptyList()
                 mutable.value = mutable.value.copy(paired = false, server = null, name = null, nodeId = null,
                     connection = Connection.Offline, lastError = null, outages = emptyList(), onlineRatio24h = null)
             }
@@ -294,6 +305,26 @@ internal class Controller(private val app: Context) : NodeController {
         pair.brainId?.let { "${pair.server}/?settings=nodes&node=${Uri.encode(it)}" }
     }
 
+    private fun isPairedWebPage(sourceOrigin: String, nodeId: String): Boolean {
+        val pair = pairing ?: return false
+        return pair.brainId == nodeId && isNodeWebSource(pair.server, sourceOrigin, true)
+    }
+
+    override suspend fun setLocale(sourceOrigin: String, nodeId: String, tag: String) =
+        withContext(Dispatchers.Main.immediate) {
+            if (!isPairedWebPage(sourceOrigin, nodeId)) return@withContext
+            storage.locale.update(tag, refresh = { preference ->
+                val current = mutable.value
+                val stats = current.plugins.find { it.id == HitInventory.ID }?.mirror
+                val s = text()
+                mutable.value = current.copy(locale = preference, plugins = listOf(plugin(stats)),
+                    lastError = connectionError?.render(s), outages = recentOutages.map { it.render(s) })
+            }, reportSettings = {
+                socket.settingsChanged(force = true, immediate = true)
+                socket.report()
+            })
+        }
+
     override suspend fun runKeepAliveChecks(): List<KeepAliveCheck> = withContext(Dispatchers.Main.immediate) {
         keepAliveLock.withLock { recheckKeepAlive() }
     }
@@ -306,9 +337,8 @@ internal class Controller(private val app: Context) : NodeController {
     override suspend fun runLocalSetting(sourceOrigin: String, nodeId: String, item: String, action: String): String? =
         withContext(Dispatchers.Main.immediate) {
             keepAliveLock.withLock {
-                val s = SettingsText()
-                val pair = pairing
-                if (pair == null || pair.brainId != nodeId || !isNodeWebSource(pair.server, sourceOrigin, true)) {
+                val s = text()
+                if (!isPairedWebPage(sourceOrigin, nodeId)) {
                     return@withLock s.text("页面与已配对节点不匹配", "頁面與已配對節點不匹配")
                 }
                 if (settings().item(item)?.actions?.any { it.local && it.id == action } != true) {
@@ -328,12 +358,14 @@ internal class Controller(private val app: Context) : NodeController {
             }
         }
 
-    private fun settings() = SettingsText().describe(mutable.value, keepAliveChecks, storage.confirmedVivo)
+    private fun text() = SettingsText(preference = storage.locale.tag)
+
+    private fun settings() = text().describe(mutable.value, keepAliveChecks, storage.confirmedVivo)
 
     private suspend fun applySettings(request: HubFrame.SettingsApply, session: Pairing): SettingsApplyResult =
         pairingLock.withLock {
             val current = pairing
-            val s = SettingsText()
+            val s = text()
             if (current == null || current.token != session.token) {
                 return@withLock SettingsApplyResult(s.text("节点配对已更改", "節點配對已更改"))
             }

@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import java.net.URI
+import java.util.Locale
 
 internal fun nodeWebOrigin(raw: String): String? {
     val uri = runCatching { URI(raw) }.getOrNull() ?: return null
@@ -34,22 +35,28 @@ internal fun WebView.installNodeBridge(server: String, nodeId: String, node: Nod
         val sourceOrigin = source.toString()
         if (!isNodeWebSource(server, sourceOrigin, mainFrame)) return@addWebMessageListener
         val request = runCatching { JSONObject(message.data.orEmpty()) }.getOrNull() ?: return@addWebMessageListener
+        if (request.has("locale")) {
+            val tag = request.string("locale") ?: return@addWebMessageListener
+            scope.launch { node.setLocale(sourceOrigin, nodeId, tag) }
+            return@addWebMessageListener
+        }
         val id = request.string("id") ?: return@addWebMessageListener
         scope.launch {
+            val text = SettingsText(preference = node.state.value.locale)
             val error = try {
                 val item = request.string("item")
                 val action = request.string("action")
-                if (item == null || action == null) SettingsText().text("动作参数无效", "動作參數無效")
+                if (item == null || action == null) text.text("动作参数无效", "動作參數無效")
                 else node.runLocalSetting(sourceOrigin, nodeId, item, action)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                SettingsText().text("执行动作失败，请重试", "執行動作失敗，請重試")
+                text.text("执行动作失败，请重试", "執行動作失敗，請重試")
             }
             runCatching { reply.postMessage(json("id" to id, "error" to (error ?: JSONObject.NULL)).toString()) }
         }
     }
-    val failure = JSONObject.quote(SettingsText().text("无法连接原生节点", "無法連接原生節點"))
+    val simplified = isSimplifiedChinese(node.state.value.locale, Locale.getDefault())
     WebViewCompat.addDocumentStartJavaScript(this, """
         (() => {
             if (window !== window.top || window.location.origin !== ${JSONObject.quote(origin)}) return;
@@ -57,6 +64,7 @@ internal fun WebView.installNodeBridge(server: String, nodeId: String, node: Nod
             if (!native) return;
             const pending = new Map();
             let serial = 0;
+            let simplified = $simplified;
             native.onmessage = ({ data }) => {
                 const { id, error } = JSON.parse(data);
                 const resolve = pending.get(id);
@@ -67,6 +75,11 @@ internal fun WebView.installNodeBridge(server: String, nodeId: String, node: Nod
             };
             window.AlterNode = {
                 nodeId: ${JSONObject.quote(nodeId)},
+                setLocale(tag) {
+                    if (tag !== "hant" && tag !== "hans") return;
+                    simplified = tag === "hans";
+                    native.postMessage(JSON.stringify({ locale: tag }));
+                },
                 run(item, action) {
                     return new Promise(resolve => {
                         const id = String(++serial);
@@ -75,7 +88,7 @@ internal fun WebView.installNodeBridge(server: String, nodeId: String, node: Nod
                             native.postMessage(JSON.stringify({ id, item, action }));
                         } catch {
                             pending.delete(id);
-                            resolve($failure);
+                            resolve(simplified ? "无法连接原生节点" : "無法連接原生節點");
                         }
                     });
                 },

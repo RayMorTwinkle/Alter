@@ -20,7 +20,7 @@ internal sealed interface HubFrame {
     data class SourceAck(val seq: Long, val errorCode: String? = null) : HubFrame
     data class SourceGap(val expected: Long) : HubFrame
     data class SettingsApply(val seq: Long, val item: String, val value: Any?, val action: Any?) : HubFrame
-    data class Rejected(val protocolMessage: String? = null) : HubFrame
+    data class Rejected(val protocolMessage: NodeMessage? = null) : HubFrame
     data object Ignored : HubFrame
 }
 
@@ -31,17 +31,17 @@ internal object NodeProtocol {
     private const val PROTOCOL_MISMATCH = "PROTOCOL_VERSION_MISMATCH"
 
     private fun upgradeMessage(upgrade: String?) = when (upgrade) {
-        "node" -> "Alter 服务器版本较新，请升级节点"
-        "server" -> "Alter 服务器版本较旧，请升级服务器"
-        else -> "Alter 协议版本不兼容"
+        "node" -> NodeMessage("Alter 服务器版本较新，请升级节点", "Alter 服務器版本較新，請升級節點")
+        "server" -> NodeMessage("Alter 服务器版本较旧，请升级服务器", "Alter 服務器版本較舊，請升級服務器")
+        else -> NodeMessage("Alter 协议版本不兼容", "Alter 協議版本不兼容")
     }
 
-    fun protocolClose(code: Int, reason: String): String? {
+    fun protocolClose(code: Int, reason: String): NodeMessage? {
         if (code != 1008 || reason.substringBefore(':') != PROTOCOL_MISMATCH) return null
         return upgradeMessage(reason.substringAfter(':', ""))
     }
 
-    private fun protocolRejection(m: JSONObject): String? {
+    private fun protocolRejection(m: JSONObject): NodeMessage? {
         if (m.string("code") != PROTOCOL_MISMATCH) return null
         val upgrade = m.string("upgrade")
         if (upgrade == "node" || upgrade == "server") return upgradeMessage(upgrade)

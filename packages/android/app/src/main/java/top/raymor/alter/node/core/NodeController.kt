@@ -16,6 +16,7 @@ interface NodeController {
     fun webSession(): String?
     fun webNodeSettingsUrl(): String?
 
+    suspend fun setLocale(sourceOrigin: String, nodeId: String, tag: String)
     suspend fun runLocalSetting(sourceOrigin: String, nodeId: String, item: String, action: String): String?
 
     suspend fun runKeepAliveChecks(): List<KeepAliveCheck>
@@ -37,6 +38,7 @@ data class NodeState(
     val onlineRatio24h: Double? = null,
     val plugins: List<PluginState> = emptyList(),
     val nodeId: String? = null,
+    val locale: String? = null,
 )
 
 enum class Connection { Offline, Connecting, Online }
