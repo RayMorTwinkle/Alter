@@ -70,6 +70,7 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 
 - `hello.harnesses[].sessions` 为 true 表示节点能列出并续接该代理的会话。
 - hub 发 `sessions.list{requestId, harness, cwd?, limit?}`，节点回 `sessions.result`（新到旧，含标题、更新时间和 `inRoots`；失败给 `error`）。不进 seq/ack，断线由 hub 超时重问。
+- 上报 `browser.files` 能力的本机节点把浏览器截图、快照等输出写到节点工作区的 `browser-output/`，回执给出绝对路径和节点 ID。hub 可用浏览器操作 `read_output{path}` 读回其中的文件，供 `view_image`、`send_file` 使用，大小上限见 `browserFileMaxBytes`。上传和拖放可读取节点 roots、工作区与输出目录里的文件，临时副本保留到浏览器关闭。云端节点不开放此能力。
 - 已有会话被用户交给 Alter 时，若工作目录不在 roots 内，hub 可向上报 `roots.add` 能力的在线节点发 `roots.add{requestId,cwd}`。节点解析实际目录，在配置锁内原子更新 `config.json`，追加目录并保留其他 roots。随后回 `roots.add.result{requestId,roots}` 或 `roots.add.result{requestId,error}`。后续任务和会话查询直接读取更新后的配置。该请求按连接关联，等待上限为 25 秒。云端节点不开放此能力。
 - 续接：`task.start.resume` 填该会话的 `sessionId`。ACP 代理用 `session/resume`（或 `session/load`），Claude 用 `resume`，Codex 用 `thread/resume`。会话正被原界面占用（如 dsh 的会话锁）时，任务以 `failed` 结束并写明原因。
 

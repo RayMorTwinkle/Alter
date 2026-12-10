@@ -76,7 +76,8 @@ const Reviewed = defineSignal({ name: "alter.reviewed", version: 1, schema: bool
 type Answer = { requestId: string; decision: ApprovalDecision; note?: string };
 export const approvalClocks = new WeakMap<Conversation, () => number>();
 const expiredMessage = "Approval expired without a decision";
-const deferredMessage = "暂未获批，可先做别的，做不下去就 finish 报告";
+const deferredMessage = (tool: string, capability: string) =>
+  `${tool}（${capability}）暂未获批，已向用户显示审批卡片。可等待或先做其他事，获批后再重试。`;
 const expiredConfig = JSON.stringify(configFailure("expired", "配置修改审批已过期，文件未改动", "如仍需要修改，重新提交提案并等待用户决定"));
 
 const onceWindow = 10 * 60_000;
@@ -359,7 +360,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       const result = byId[id];
       let req = pending[id];
       const configApproval = !remote && call.name === "brain_bash" && (req?.preview?.kind === "settings" || !!result?.approvalDigest);
-      if (result?.ended) return block(result.ended === "expired" ? (configApproval ? expiredConfig : expiredMessage) : deferredMessage);
+      if (result?.ended) return block(result.ended === "expired" ? (configApproval ? expiredConfig : expiredMessage) : deferredMessage(call.name, capability));
       const legacy = req && signal && "value" in signal ? signal.value : undefined;
       const user = result?.user ?? (legacy && (legacy.allow ? "once" : "deny"));
       const priorEffect = req?.callEffect ?? result?.callEffect;
@@ -411,7 +412,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
       if (!req) {
         const argumentsJson = canonicalArguments(call.arguments);
         if (Object.values(pending).some(r => r.taskId === taskId && r.deferred && r.tool === call.name &&
-          r.argumentsJson === argumentsJson && r.expiresAt > at)) return block(deferredMessage);
+          r.argumentsJson === argumentsJson && r.expiresAt > at)) return block(deferredMessage(call.name, capability));
         const reviewedScope = descriptor?.reviewScope?.(call.arguments);
         const items = descriptor?.reviewScope ? (reviewedScope ? [reviewedScope] : []) :
           isMain ? (await recentUserText(tx, main.id, at) ?? []).map(purpose => ({ tool: "", target: "", purpose })) : scope.items;
@@ -459,7 +460,7 @@ export function createBroker(getMain: () => Conversation, registry: CapabilityRe
           byId[id] = { ...byId[id], taskId, tool: call.name, ended: "deferred", timeoutAt: at };
           await tx.createTask(expiry, { id }, { ownership: { kind: "conversation" }, background: true });
         }
-        return block(deferredMessage);
+        return block(deferredMessage(call.name, capability));
       }
       delete req.wakeKey;
       return { sleep: { until: req.defaultAt ?? req.expiresAt, signals: [Decision.key(id)] } };

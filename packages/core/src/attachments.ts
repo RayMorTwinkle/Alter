@@ -46,6 +46,11 @@ function mediaType(name: string, bytes: Buffer, declared?: string) {
     types[extname(name).toLowerCase()] ?? "application/octet-stream");
 }
 
+export function localAttachment(path: string, content: Buffer): LocalAttachment {
+  const name = attachmentName(path);
+  return { name, type: mediaType(name, content), content };
+}
+
 async function childDirectory(parent: string, name: string) {
   const path = join(parent, name);
   await mkdir(path, { mode: 0o700 }).catch(error => { if (error.code !== "EEXIST") throw error; });
@@ -142,9 +147,7 @@ export function openAttachments(options: { root: () => string; dataDir?: string;
         bytesRead += result.bytesRead;
       }
       if (bytesRead !== size) throw new Error("文件在读取时发生变化，请重试。");
-      const bytes = content.subarray(0, size);
-      const name = attachmentName(basename(absolute));
-      return { name, type: mediaType(name, bytes), content: bytes };
+      return localAttachment(absolute, content.subarray(0, size));
     } finally { await file.close(); }
   }
 

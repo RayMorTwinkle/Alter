@@ -5,7 +5,8 @@ import { runEgo, screenshotView, type EgoRunner } from "@alter/plugin-browser/eg
 import { serveAdapterCli } from "./adapter-cli.ts";
 import path from "node:path";
 import WebSocket from "ws";
-import { browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, validNodeId, type BrowserCall, type BrowserState, type HubMessage, type NodeMessage } from "@alter/node-protocol";
+import { browserFileOutputLimit, browserFilesCapability, browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, validNodeId, type BrowserCall, type BrowserState, type HubMessage, type NodeMessage } from "@alter/node-protocol";
+import { readBrowserOutput } from "./browser-files.ts";
 import { loadBrain } from "./brain.ts";
 import { addRoot, atomicWrite, loadRunConfig, lock, Unpaired, type Platform } from "./config.ts";
 import { detectHarnesses, type Detected } from "./spawn.ts";
@@ -116,7 +117,8 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
         if (signal.aborted) return;
         if (agents !== harnesses) harnesses.splice(0, harnesses.length, ...agents);
         send({ type: "hello", protocol: protocolVersion, nodeId: config.nodeId, name: config.name, platform: process.platform as Platform,
-          ...(cloud && { cloud: true }), ...(secureManagement && adapters.inventory()), capabilities: [sessionsReadCapability, ...(!cloud ? [rootsAddCapability] : []), ...(browser?.egoAvailable ? ["browser"] : [])],
+          ...(cloud && { cloud: true }), ...(secureManagement && adapters.inventory()), capabilities: [sessionsReadCapability,
+            ...(!cloud ? [rootsAddCapability, browserFilesCapability] : []), ...(browser?.egoAvailable ? ["browser"] : [])],
           ...(browserState && { browser: reportableBrowserState(), browserProfile: true, ...(secureManagement && { browserTokenWrite: true }) }),
           ...(options.ghVersion && { ghVersion: options.ghVersion }),
           nodeVersion: process.version, roots: config.roots, tasks: tasks.box.tasks(),
@@ -176,11 +178,13 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
               return JSON.stringify(detection);
             }
             if (operation.command === "mcp" && browserRpc) return browser.call(operation, signal);
+            if (operation.command === "read_output" && browserRpc) return readBrowserOutput(dir, operation.path, signal);
             if (!browser.egoAvailable) throw new Error("电脑上的浏览器后端已变更或不可用");
             return executeBrowser(m, egoRunner, signal);
           }
           const work = invoke().then(output => {
-            if (output.length > browserOutputLimit) throw new Error("浏览器响应过大");
+            const limit = m.operation.command === "read_output" ? browserFileOutputLimit : browserOutputLimit;
+            if (output.length > limit) throw new Error("浏览器响应过大");
             // Keep each JSON frame below the socket payload limit even after escaping.
             const size = 80_000;
             for (let i = 0; ; i += size) {

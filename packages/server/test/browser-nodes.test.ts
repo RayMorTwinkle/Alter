@@ -10,7 +10,7 @@ import { protocolVersion, rootsAddCapability, sessionsReadCapability, type HubMe
 import { expect, it, vi } from "vitest";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import type { BrowserRuntime } from "../../node/src/browser.ts";
-import { loadConfig, pair } from "../../node/src/config.ts";
+import { loadConfig, pair, saveConfig } from "../../node/src/config.ts";
 import { runNode } from "../../node/src/connection.ts";
 import type { EgoRunner } from "../../plugin-browser/src/ego.ts";
 import { fakeEgo, png } from "../../plugin-browser/test/fake.ts";
@@ -238,7 +238,7 @@ it("installs and switches on the node, registers MCP tools and routes collisions
     { name: "browser_click", effect: "read", parameters: {
       required: ["ref"], additionalProperties: false, properties: { ref: { type: "string" }, node: { type: "string" } },
     } },
-    { name: "browser_tabs", effect: "read" }, { name: "browser_snapshot", effect: "write" },
+    { name: "browser_tabs", effect: "write" }, { name: "browser_snapshot", effect: "read" },
   ]);
   const setupTools = list.find(item => item.id === "browser")?.tools;
   expect(setupTools).toMatchObject([{ name: "browser_setup", usedBy: ["main"] }]);
@@ -261,13 +261,18 @@ it("installs and switches on the node, registers MCP tools and routes collisions
   await web.app.main.waitForIdle(context);
   expect(second.fake.page.click).toHaveBeenCalledWith("@21");
 
-  await web.message("browser_tabs", { node: second.id });
+  web.app.settings.set("on");
+  await web.message("browser_tabs", { node: second.id, action: "list" });
   expect(web.inputs.at(-1)).toContain("没有提供 browser_tabs");
-  await web.message("browser_tabs");
+  await web.message("browser_tabs", { action: "list" });
   expect(web.inputs.at(-1)).toContain("attached:tabs");
+  await web.message("browser_snapshot", { node: first.id });
+  expect(web.inputs.at(-1)).toContain("attached:snapshot");
+  expect(await pending()).toBeUndefined();
 
-  await web.message("browser_snapshot", { node: first.id }, false);
-  await expect.poll(pending).toMatchObject({ tool: "browser_snapshot" });
+  web.app.settings.set("off");
+  await web.message("browser_tabs", { node: first.id, action: "new" }, false);
+  await expect.poll(pending).toMatchObject({ tool: "browser_tabs" });
   const review = (await pending())!.id;
   const oldSnapshots = first.fake.page.snapshot.mock.calls.length;
   const ego = await put({ backend: "ego" });
@@ -277,7 +282,8 @@ it("installs and switches on the node, registers MCP tools and routes collisions
   expect(JSON.parse(egoResult)).toMatchObject({ backend: "ego", extensionTokenSet: true });
   await web.post("/api/permissions/" + review, { decision: "once" });
   await web.app.main.waitForIdle(context);
-  expect(web.inputs.at(-1)).not.toContain("attached:snapshot");
+  const latest = JSON.parse(web.inputs.at(-1)!).at(-1);
+  expect(latest).toMatchObject({ role: "tool", content: expect.stringMatching(/Tool browser_tabs is not available|浏览器后端已变更/) });
   expect(first.fake.page.snapshot).toHaveBeenCalledTimes(oldSnapshots);
   expect(web.app.capabilities.toolActions.has("browser_tabs")).toBe(false);
   expect(web.app.capabilities.toolActions.has("browser_guide")).toBe(true);
@@ -288,6 +294,75 @@ it("installs and switches on the node, registers MCP tools and routes collisions
   expect(loadConfig(first.dir).browser).not.toHaveProperty("extensionToken");
   expect(web.inputs.join("")).not.toContain(fakeToken);
 }, 20_000);
+
+it("returns usable node file receipts and recovery hints through the main session", async () => {
+  const web = await fixture("node", false);
+  const mac = await web.connect("Mac", "ego", undefined, async dir => {
+    saveConfig(dir, { ...loadConfig(dir), browser: { backend: "profile", browser: "msedge" } });
+    return {
+      detect: () => [macBrowser("msedge", "Microsoft Edge")], entry: () => "/fixture/mcp.js",
+      connect: async (_config, _expand, _signal, _disconnected, options) => ({ tools: [
+        { name: "browser_take_screenshot", description: "Screenshot", defaultEffect: "write",
+          inputSchema: { type: "object", properties: { filename: { type: "string" } }, required: ["filename"] },
+          async call({ filename }) {
+            await writeFile(join(options!.cwd!, filename as string), png, "base64");
+            return { isError: false, output: [{ type: "text", text: `- [Screenshot](./${filename})\n${"text ".repeat(3000)}` }] };
+          } },
+        { name: "browser_snapshot", description: "Snapshot", defaultEffect: "read", inputSchema: { type: "object" },
+          async call() { return { isError: true, output: [{ type: "text", text: "Ref f3e22 not found in the current page snapshot." }] }; } },
+        { name: "browser_emulate_media", description: "Omitted parameters are left unchanged; null clears an override.", defaultEffect: "write",
+          inputSchema: { type: "object", properties: { media: { anyOf: [{ type: "string", enum: ["screen", "print"] }, { type: "null" }] } } },
+          async call(args) { return { isError: false, output: [{ type: "text", text: "media parameters: " + JSON.stringify(args) }] }; } },
+        { name: "browser_drop", description: "Drop files", defaultEffect: "write", inputSchema: { type: "object" },
+          async call() { return { isError: true, output: [{ type: "text", text: "Drop target did not accept the drop" }] }; } },
+        { name: "browser_tabs", description: "Manage tabs", defaultEffect: "write", inputSchema: { type: "object", properties: {
+          action: { type: "string" }, index: { type: "number" },
+        } }, async call() {
+          return { isError: false, output: [{ type: "text", text: "### Result\n- 0: [First](https://first.test/)\n" +
+            "- 1: (current) [Second](https://second.test/) [isolatedContext: work]" }] };
+        } },
+        { name: "browser_run_code_unsafe", description: "Run a Playwright code snippet.", defaultEffect: "write", inputSchema: { type: "object" },
+          async call() { return { isError: false, output: [] }; } },
+      ] }),
+    };
+  });
+  await web.message("enable_tool", { capability: "browser" });
+  const path = join(mac.dir, "workspace", "browser-output", "shot.png");
+  await web.message("browser_take_screenshot", { node: mac.id, filename: "shot.png" });
+  const receipt = JSON.parse(web.inputs.at(-1)!).at(-1).content;
+  expect(receipt).toContain(`[Screenshot](${path})`);
+  expect(receipt).toContain(JSON.stringify({ path, node: mac.id }));
+  expect(receipt).toContain("结果过长已截断，可用 browser_find");
+  await web.message("browser_snapshot", { node: mac.id });
+  expect(web.inputs.at(-1)).toContain("ref 已过期，请先用 browser_snapshot 获取最新 ref 再操作。");
+
+  await web.message("view_image", { path, node: "Mac" });
+  expect(web.inputs.at(-1)).toContain(png);
+  await web.message("send_file", { path, node: mac.id });
+  const item = (await web.state()).timeline.find(entry => entry.kind === "message" && entry.attachments?.length);
+  expect(item).toMatchObject({ attachments: [{ name: "shot.png" }] });
+  const { url } = item!.attachments![0] as { url: string };
+  expect(Buffer.from(await (await web.read(url)).arrayBuffer())).toEqual(Buffer.from(png, "base64"));
+
+  expect(web.app.nodes.browserState(mac.id)?.tools.find(tool => tool.name === "browser_emulate_media")?.description)
+    .toBe("Omitted parameters are left unchanged.");
+  const pending = async () => (await web.state()).pending[0];
+  async function callWrite(tool: string, args: object = {}) {
+    await web.message(tool, { node: mac.id, ...args }, false);
+    await expect.poll(pending).toMatchObject({ tool });
+    await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
+    await web.app.main.waitForIdle(context);
+    return JSON.parse(web.inputs.at(-1)!).at(-1).content;
+  }
+  expect(await callWrite("browser_emulate_media", { media: null })).toContain('media parameters: {"media":null}');
+  const drop = await callWrite("browser_drop");
+  expect(drop).toContain("Drop target did not accept the drop");
+  expect(drop).toMatch(/browser_file_upload.*browser_run_code_unsafe.*setInputFiles.*派发拖放事件/);
+  expect(await callWrite("browser_tabs", { action: "select", index: 1 })).toMatch(
+    /^<external[^>]*>当前标签页：1 \[Second\]\(https:\/\/second\.test\/\) \[isolatedContext: work\]/);
+  expect(web.app.nodes.browserState(mac.id)?.tools.find(tool => tool.name === "browser_run_code_unsafe")?.description)
+    .toMatch(/加载节点上已有的脚本文件。.*非空 filename.*忽略 code。执行结果直接回传。/);
+});
 
 it("recommends installed supported browsers and shares automatic installation across HTTP and browser_setup", async () => {
   const web = await fixture("node", false);

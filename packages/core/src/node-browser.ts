@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { browserOutputLimit, type BrowserOperation, type BrowserResult } from "@alter/node-protocol";
+import { browserFileOutputLimit, browserOutputLimit, type BrowserOperation, type BrowserResult } from "@alter/node-protocol";
 import type { NodePeer } from "./nodes.ts";
 
-type Pending = { peer: NodePeer; chunks: string[]; length: number;
+type Pending = { peer: NodePeer; chunks: string[]; length: number; limit: number;
   resolve(output: string): void; reject(error: Error): void };
 
 export class NodeBrowser {
@@ -22,7 +22,8 @@ export class NodeBrowser {
         };
         cancel = () => abort("浏览器调用已取消");
         timer = setTimeout(() => abort("等待电脑上的浏览器响应超时"), timeoutMs);
-        this.pending.set(callId, { peer, resolve, reject, chunks: [], length: 0 });
+        const limit = operation.command === "read_output" ? browserFileOutputLimit : browserOutputLimit;
+        this.pending.set(callId, { peer, resolve, reject, chunks: [], length: 0, limit });
         signal?.addEventListener("abort", cancel, { once: true });
         peer.send({ type: "browser.call", callId, timeoutMs, operation });
       });
@@ -44,7 +45,7 @@ export class NodeBrowser {
     if (pending?.peer !== peer) return;
     if ("error" in result) return pending.reject(new Error(result.error));
     pending.length += result.output.length;
-    if (pending.length > browserOutputLimit) return pending.reject(new Error("浏览器响应过大"));
+    if (pending.length > pending.limit) return pending.reject(new Error("浏览器响应过大"));
     pending.chunks.push(result.output);
     if (!result.more) pending.resolve(pending.chunks.join(""));
   }

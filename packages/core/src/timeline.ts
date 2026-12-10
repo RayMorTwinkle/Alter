@@ -124,10 +124,10 @@ export async function recentUserText(tx: Tx, conversationId: ConversationId, now
       if (!isUserChannel(data) || typeof data?.text !== "string" || !data.text.trim()) continue;
       if (typeof data.at !== "number" || data.at > now) continue;
       if (data.at < now - 2 * 60 * 60_000) return messages.reverse();
-      // A truncated instruction could omit a restriction. Ask the user if it cannot fit.
-      if (data.text.length > 1000) return;
+      // A truncated instruction could omit a restriction, so only whole messages count. An older message that does
+      // not fit ends the window; the newest one not fitting leaves nothing to judge by, so the user is asked.
       length += data.text.length;
-      if (length > 4000) return messages.reverse();
+      if (length > 8000) return messages.length ? messages.reverse() : undefined;
       messages.push(data.text);
       if (messages.length === 10) return messages.reverse();
     }

@@ -258,7 +258,7 @@ export async function openAlter(
   const watches = createWatches(() => main, () => harness, () => plugins, dispatch, cancellation, budget, time, now);
   const controls: ToolRegistration[] = [
     ...scheduler.tools, staySilentTool, digestSource, readSkillTool(skills),
-    ...attachmentTools(attachments, () => plugins, () => main),
+    ...attachmentTools(attachments, () => plugins, () => main, nodes),
     withStrictToolArguments(defineTool({
       name: "feedback_answer", description: "代用户提交已明确回答的反馈题。issueId 为本次出题的 id，options 使用显示的选项原文，other 为用户补充。",
       parameters: obj({ issueId: str({ minLength: 1 }), options: arr(str({ minLength: 1 }), { uniqueItems: true }), other: opt(str({ maxLength: 2000 })) }), replay: "safe",

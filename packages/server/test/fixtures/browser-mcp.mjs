@@ -13,8 +13,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: profile ?
   { name: "browser_click", description: "Inspect the fixture target", inputSchema: {
     ...empty, properties: { ref: { type: "string" } }, required: ["ref"],
   }, annotations: { readOnlyHint: true } },
-  { name: "tabs", description: "List fixture tabs", inputSchema: empty, annotations: { readOnlyHint: true } },
-  { name: "browser_snapshot", description: "Change the fixture page", inputSchema: empty },
+  { name: "tabs", description: "Manage fixture tabs", inputSchema: { ...empty, properties: {
+    action: { type: "string", enum: ["list", "new"] },
+  }, required: ["action"] } },
+  { name: "browser_snapshot", description: "Read the fixture page", inputSchema: empty },
 ] }));
 server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
   if (profile && !process.argv.includes("--extension") && !process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN &&

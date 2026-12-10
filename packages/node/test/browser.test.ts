@@ -1,14 +1,97 @@
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { DiscoveredTool } from "@alter/adapters";
 import type { BrowserState } from "@alter/node-protocol";
 import { NodeBrowserRuntime, type BrowserRuntime } from "../src/browser.ts";
+import { readBrowserOutput } from "../src/browser-files.ts";
 import { detectBrowsers, type BrowserExecutable } from "../src/browser-detect.ts";
 import { browserPageCommand } from "../src/browser-open.ts";
 import { installPlaywright, playwrightEntry, playwrightVersion } from "../src/browser-install.ts";
 import { loadConfig, saveConfig } from "../src/config.ts";
+
+it("keeps staged uploads and drops available for a later submit until the browser closes or restarts", async () => {
+  const base = await mkdtemp(join(tmpdir(), "alter-browser-files-"));
+  const dir = join(base, "node"), first = join(base, "first"), second = join(base, "second");
+  const workspace = join(dir, "workspace"), output = join(workspace, "browser-output");
+  const signal = new AbortController().signal;
+  const roots = [first, second];
+  const call = vi.fn<DiscoveredTool["call"]>(async ({ paths }) => {
+    expect(await Promise.all((paths as string[]).map(path => readFile(path, "utf8")))).toEqual(["first", "second", "workspace", "output"]);
+    expect((paths as string[]).slice(0, 3).every(path => path.startsWith(join(output, ".upload-")))).toBe(true);
+    return { isError: false, output: [] };
+  });
+  const tools = ["browser_file_upload", "browser_drop"].map(name => ({ name, description: name,
+    inputSchema: { type: "object" }, defaultEffect: "write" as const, call }));
+  let state: BrowserState | undefined;
+  const node = new NodeBrowserRuntime(dir, async () => "", signal, value => { state = value; }, {
+    detect: () => [{ id: "chrome", name: "Chrome", path: "/chrome", executable: "/chrome", supported: true }],
+    entry: () => "/fixture/mcp.js", connect: async () => ({ tools: [...tools, { ...tools[0]!, name: "browser_close",
+      async call() { return { isError: false, output: [] }; } }] }),
+  });
+  try {
+    await Promise.all([dir, first, second].map(path => mkdir(path)));
+    saveConfig(dir, { nodeId: "fixture", name: "Fixture", server: "http://127.0.0.1:1", token: "user.fixture-secret", roots,
+      browser: { backend: "profile", browser: "chrome" } });
+    await node.refresh();
+    const paths = [first, second, workspace, output].map(path => join(path, "file.txt"));
+    await Promise.all(paths.map((path, index) => writeFile(path, ["first", "second", "workspace", "output"][index]!)));
+    const args = { paths };
+    const operation = { command: "mcp" as const, effect: "write" as const, revision: state!.revision, args };
+    for (const tool of tools) await node.call({ ...operation, name: tool.name }, signal);
+    const copies = () => call.mock.calls.flatMap(([args]) => (args.paths as string[]).slice(0, 3));
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(await Promise.all(copies().map(path => readFile(path, "utf8")))).toEqual(["first", "second", "workspace", "first", "second", "workspace"]);
+    const staged = await readdir(output);
+    const outside = join(base, "outside.txt"), link = join(output, "outside.txt");
+    await writeFile(outside, "outside");
+    await symlink(outside, link);
+    await expect(node.call({ ...operation, name: "browser_drop", args: { paths: [paths[0]!, link] } }, signal))
+      .rejects.toThrow(`允许的目录：${[first, second, workspace, output].join("、")}`);
+    expect((await readdir(output)).sort()).toEqual([...staged, "outside.txt"].sort());
+    expect(call).toHaveBeenCalledTimes(2);
+    await expect(readBrowserOutput(dir, paths[3]!, signal)).resolves.toBe(Buffer.from("output").toString("base64"));
+    await expect(readBrowserOutput(dir, paths[2]!, signal)).rejects.toThrow("不在此电脑的浏览器输出目录");
+    await expect(readBrowserOutput(dir, link, signal)).rejects.toThrow("不在此电脑的浏览器输出目录");
+    await node.call({ ...operation, name: "browser_close", args: {} }, signal);
+    expect((await readdir(output)).sort()).toEqual(["file.txt", "outside.txt"]);
+    await node.call({ ...operation, name: "browser_file_upload" }, signal);
+    await expect(readFile(copies().at(-1)!, "utf8")).resolves.toBe("workspace");
+    await node.manage({ action: "use_off" }, signal);
+    expect((await readdir(output)).sort()).toEqual(["file.txt", "outside.txt"]);
+  } finally {
+    await node.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+it("sweeps stale upload directories when Playwright starts", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "alter-browser-stale-"));
+  const output = join(dir, "workspace", "browser-output");
+  const old = new Date(Date.now() - 2 * 60 * 60_000);
+  const node = new NodeBrowserRuntime(dir, async () => "", new AbortController().signal, () => {}, {
+    detect: () => [{ id: "chrome", name: "Chrome", path: "/chrome", executable: "/chrome", supported: true }],
+    entry: () => "/fixture/mcp.js", connect: async () => ({ tools: [] }),
+  });
+  try {
+    saveConfig(dir, { nodeId: "fixture", name: "Fixture", server: "http://127.0.0.1:1", token: "user.fixture-secret", roots: [],
+      browser: { backend: "profile", browser: "chrome" } });
+    await mkdir(output, { recursive: true });
+    const stale = await mkdtemp(join(output, ".upload-"));
+    const recent = await mkdtemp(join(output, ".upload-"));
+    const unrelated = join(output, ".upload-report.txt");
+    await mkdir(unrelated);
+    await Promise.all([utimes(stale, old, old), utimes(unrelated, old, old)]);
+    await node.refresh();
+    await expect(stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await stat(recent)).isDirectory()).toBe(true);
+    expect((await stat(unrelated)).isDirectory()).toBe(true);
+  } finally {
+    await node.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 it("detects macOS browsers in both app folders and reports why Firefox and Safari are unsupported", () => {
   const apps = [
@@ -103,6 +186,7 @@ it("launches the installed browser per profile ID, reports lock failures and res
   const dir = await mkdtemp(join(tmpdir(), "alter-browser-profile-"));
   const signal = new AbortController().signal;
   const cwd = join(dir, "tools", "playwright-mcp");
+  const output = join(dir, "workspace", "browser-output");
   const entry = join(cwd, "cli.js");
   const browser = (id: string) => ({ id, name: id, supported: true as const, path: join(dir, id), executable: join(dir, id) });
   const edge = browser("msedge"), brave = browser("brave");
@@ -127,7 +211,8 @@ it("launches the installed browser per profile ID, reports lock failures and res
     const detection = await node.manage({ action: "detect" }, signal);
     const profilePath = join(dir, "browser-profiles", edge.id);
     expect(connect.mock.lastCall?.[0]).toMatchObject({ args: [entry, "--browser", "msedge", "--executable-path", edge.executable,
-      "--user-data-dir", profilePath, "--no-webmcp", "--output-dir", cwd] });
+      "--user-data-dir", profilePath, "--no-webmcp", "--output-dir", output, "--file-paths", "absolute"] });
+    expect(connect.mock.lastCall?.[4]).toEqual({ cwd: output });
     expect(connect.mock.lastCall?.[0]).not.toHaveProperty("env.PLAYWRIGHT_MCP_EXTENSION_TOKEN");
     expect((await stat(profilePath)).isDirectory()).toBe(true);
     expect(detection.checks.map(({ id, ok }) => [id, ok])).toEqual([["playwright", true], ["browser", true]]);
@@ -144,7 +229,7 @@ it("launches the installed browser per profile ID, reports lock failures and res
     await node.manage({ action: "use_profile", browser: brave.id }, signal);
     const bravePath = join(dir, "browser-profiles", brave.id);
     expect(connect.mock.lastCall?.[0]).toMatchObject({ args: [entry, "--browser", "chromium", "--executable-path", brave.executable,
-      "--user-data-dir", bravePath, "--no-webmcp", "--output-dir", cwd] });
+      "--user-data-dir", bravePath, "--no-webmcp", "--output-dir", output, "--file-paths", "absolute"] });
     expect(close).toHaveBeenCalledOnce();
     expect((await stat(bravePath)).isDirectory()).toBe(true);
     expect((await stat(join(profilePath, "persisted"))).isFile()).toBe(true);
