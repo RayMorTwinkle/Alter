@@ -118,10 +118,16 @@ internal class NodeSocket(
     }
 
     private fun connect(pairing: Pairing) {
+        val server = try { origin(pairing.server) } catch (e: IllegalArgumentException) {
+            // 旧版本可能保存过明文远程地址。连接前沿用桌面节点的 TLS 或回环限制。
+            rejected = true
+            status(Connection.Offline, e.message)
+            return
+        }
         status(Connection.Connecting, null)
         val active = Session(pairing)
         session = active
-        val request = Request.Builder().url(pairing.server + NodeProtocol.CONNECT)
+        val request = Request.Builder().url(server + NodeProtocol.CONNECT)
             .header("Authorization", "Bearer ${pairing.token}").build()
         active.wire = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -228,7 +234,7 @@ internal class NodeSocket(
                     reportSettings(active, force = true)
                 }
                 is HubFrame.Manage -> send(active, json("type" to "adapters.manage.result", "requestId" to frame.id,
-                    "ok" to false, "status" to 409, "error" to "Manage the native HIT plugin in the Android node app"))
+                    "ok" to false, "status" to 409, "error" to "请在网页「设置 → 节点」管理此设备上的哈工大插件"))
                 else -> Unit
             }
         }
@@ -277,10 +283,10 @@ internal class NodeSocket(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val output = withTimeoutOrNull(113_000) { runTool(call, active.pairing) }
-                    ?: ToolOutput("状态：请求超时。已落库的同步进度可用于下次重试。", true)
+                    ?: ToolOutput("状态：请求超时。已有的同步进度会保留，请重试同一请求。", true)
                 send(active, NodeProtocol.result(call.id, output))
             } catch (e: CancellationException) {
-                send(active, NodeProtocol.result(call.id, ToolOutput("状态：请求已取消。", true)))
+                send(active, NodeProtocol.result(call.id, ToolOutput("状态：请求已取消。如仍需结果，请重新调用。", true)))
                 throw e
             } finally { active.calls.remove(call.id) }
         }

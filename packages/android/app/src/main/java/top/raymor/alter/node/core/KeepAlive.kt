@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import top.raymor.alter.node.hit.HitConnection
 import top.raymor.alter.node.hit.HitWire
@@ -29,6 +30,8 @@ internal class KeepAlive(private val context: Context) {
     private val packages = linkedMapOf("node" to context.packageName, "hit" to HitWire.HIT)
     private val operations = listOf("RUN_ANY_IN_BACKGROUND", "RUN_IN_BACKGROUND")
     private val waking = Mutex()
+    private val hitWakeBackoff = ReconnectBackoff(initial = 60_000, max = 900_000)
+    private var nextWake = 0L
     private var lastWake = -60_000L
     private var lastResult: String? = null
 
@@ -178,18 +181,23 @@ internal class KeepAlive(private val context: Context) {
         return vivo && runCatching { context.startActivity(appDetails(packages.getValue(id.substringBefore('.')))) }.isSuccess
     }
 
-    suspend fun wakeHit(): String? = withContext(Dispatchers.IO) {
-        waking.lock()
-        try {
+    suspend fun hitConnected() = waking.withLock {
+        hitWakeBackoff.reset()
+        nextWake = 0L
+    }
+
+    suspend fun wakeHit(urgent: Boolean = false): String? = withContext(Dispatchers.IO) {
+        waking.withLock {
             val pkg = HitWire.HIT
-            if (HitConnection.state.value.bridge != null) return@withContext "running"
-            if (!installed(pkg)) return@withContext "未安装"
+            if (HitConnection.state.value.bridge != null) return@withLock "running"
             val now = SystemClock.elapsedRealtime()
-            if (now - lastWake < 25_000) return@withContext lastResult
+            if (now - lastWake < 25_000 || (!urgent && now < nextWake)) return@withLock lastResult
+            if (!installed(pkg)) return@withLock "未安装"
             lastWake = now
+            nextWake = now + hitWakeBackoff.take()
             lastResult = wake(pkg)
             lastResult
-        } finally { waking.unlock() }
+        }
     }
 
     private fun wake(pkg: String): String? {

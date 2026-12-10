@@ -23,6 +23,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import top.raymor.alter.node.hit.HitConnection
 import top.raymor.alter.node.hit.HitInventory
+import top.raymor.alter.node.hit.HitLink
 import top.raymor.alter.node.hit.HitTools
 import top.raymor.alter.node.hit.HitWire
 import java.io.IOException
@@ -56,7 +57,7 @@ internal class Controller(private val app: Context) : NodeController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val storage = NodeStorage(app)
     private val keepAlive = KeepAlive(app)
-    private val tools = HitTools(app, keepAlive::wakeHit)
+    private val tools = HitTools(app) { keepAlive.wakeHit(urgent = true) }
     private val pairingLock = Mutex()
     private val keepAliveLock = Mutex()
     private val pluginRefreshLock = Mutex()
@@ -71,7 +72,10 @@ internal class Controller(private val app: Context) : NodeController {
     private var observingNetwork = false
     private var stopVivoObservation: (() -> Unit)? = null
     private var keepAliveChecks: List<KeepAliveCheck>? = null
-    private val socket: NodeSocket = NodeSocket(scope, storage, { HitInventory.report(enabled, plugin().detail) },
+    private val socket: NodeSocket = NodeSocket(scope, storage, {
+        val link = HitConnection.state.value
+        HitInventory.report(enabled, link, plugin(link = link).detail)
+    },
         ::connection, ::settings, ::applySettings, ::learnBrainId) { call, pair ->
         try {
             tools.execute(call, pair) { enabled }
@@ -107,9 +111,10 @@ internal class Controller(private val app: Context) : NodeController {
         stopVivoObservation = storage.observeVivoConfirmations { socket.settingsChanged() }
         lifecycle = scope.launch {
             launch {
-                HitConnection.state.collect {
-                    refreshPlugin()
+                HitConnection.state.collect { link ->
+                    if (link.bridge != null) keepAlive.hitConnected()
                     socket.report()
+                    refreshPlugin()
                 }
             }
             launch {
@@ -155,8 +160,7 @@ internal class Controller(private val app: Context) : NodeController {
         socket.settingsChanged()
     }
 
-    private fun plugin(stats: MirrorStats? = null): PluginState {
-        val link = HitConnection.state.value
+    private fun plugin(stats: MirrorStats? = null, link: HitLink = HitConnection.state.value): PluginState {
         val s = SettingsText()
         val summary = if (link.version != null && link.version != HitWire.VERIFIED) {
             s.text("当前 App ${link.version}，已验证版本 ${HitWire.VERIFIED}。",
@@ -164,7 +168,8 @@ internal class Controller(private val app: Context) : NodeController {
         } else ""
         val (status, detail) = when {
             !enabled -> "off" to s.text("哈工大插件已关闭。", "哈工大插件已關閉。")
-            link.kind == "hook_error" -> "error" to (summary + (link.detail ?: s.text("hook 自检失败。", "hook 自檢失敗。")))
+            link.kind == "hook_error" -> "error" to (summary + s.text("哈工大 hook 自检失败。", "哈工大 hook 自檢失敗。") +
+                listOfNotNull(link.detail, s.text("请检查 Vector 作用域并重启哈工大 App。", "請檢查 Vector 作用域並重啟哈工大 App。")).joinToString(" "))
             link.bridge == null -> "needs_setup" to s.text(
                 "等待哈工大桥接。请确认 Vector 已启用，作用域勾选哈工大 App，并重启它。",
                 "等待哈工大橋接。請確認 Vector 已啟用，作用域勾選哈工大 App，並重啟它。")
@@ -305,7 +310,7 @@ internal class Controller(private val app: Context) : NodeController {
         withContext(Dispatchers.Main.immediate) {
             storage.hitEnabled = enabled
             this@Controller.enabled = enabled
-            if (!enabled) socket.cancelTools() else scope.launch { keepAlive.wakeHit() }
+            if (!enabled) socket.cancelTools() else scope.launch { keepAlive.wakeHit(urgent = true) }
             refreshPlugin()
             socket.report()
         }

@@ -2,10 +2,22 @@ package top.raymor.alter.node.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NodeWebOriginTest {
+    @Test fun pairingAllowsTlsAndOnlyExactLoopbackHostsForCleartext() {
+        assertEquals("https://alter.example.com", origin("wss://alter.example.com"))
+        assertEquals("http://127.0.0.1:4390", origin("ws://127.0.0.1:4390"))
+        assertEquals("http://localhost:4390", origin("http://LOCALHOST:4390"))
+        assertEquals("http://[::1]:4390", origin("http://[::1]:4390"))
+        for (remote in listOf("http://alter.example.com", "ws://192.168.1.3:4390", "http://localhost.example.com")) {
+            val error = assertThrows(IllegalArgumentException::class.java) { origin(remote) }
+            assertTrue(error.message.orEmpty().contains("HTTPS"))
+        }
+    }
+
     @Test fun acceptsOnlyThePairedEffectiveOriginInTheMainFrame() {
         val server = "https://alter.test:8443"
         assertEquals(server, nodeWebOrigin("https://ALTER.test:8443/"))

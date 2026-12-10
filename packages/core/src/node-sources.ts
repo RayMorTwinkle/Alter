@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { defineDocFamily } from "@earendil-works/pi-durable";
-import type { NodeSource, SourceAck, SourceEvent, SourceSequenceError } from "@alter/node-protocol";
+import type { Hello, NodeSource, SourceAck, SourceEvent, SourceSequenceError } from "@alter/node-protocol";
 import type { ExternalEvent } from "./capabilities.ts";
 import { appendEvent } from "./events.ts";
 import type { Conversation, Tx } from "./runtime.ts";
@@ -16,10 +16,13 @@ const Receipts = defineDocFamily<{ received: boolean }, null>({ kind: "alter.nod
 const digest = (value: string) => createHash("sha256").update(value).digest("base64url");
 const sourceKey = (node: string, source: string) => "node-source-" + digest(JSON.stringify([node, source]));
 
-export function nodeSources(node: NodeSourceState & { id: string; name: string; lastSeen: number | null }, online: boolean, day: string) {
+type OfflineNode = { name: string; lastSeen: number | null; platform?: Hello["platform"] | null };
+
+export function nodeSources(node: NodeSourceState & OfflineNode & { id: string }, online: boolean, day: string,
+  localTime: (at: number) => string) {
   return (node.sources ?? []).map(source => {
     const stats = node.sourceStats?.["source-" + source.id];
-    const onlineDetail = online ? undefined : offlineMessage(node.lastSeen);
+    const onlineDetail = online ? undefined : offlineMessage(node, localTime);
     return { id: sourceKey(node.id, source.id), sourceId: source.id, name: source.name, adapterId: source.adapterId, online,
       placement: { type: "node" as const, nodeId: node.id, nodeName: node.name }, lastSeen: node.lastSeen,
       enabled: !node.disabledSources?.includes(source.id), template: "node" as const, intervalMinutes: null, params: {},
@@ -27,8 +30,13 @@ export function nodeSources(node: NodeSourceState & { id: string; name: string; 
   });
 }
 
-export function offlineMessage(lastSeen: number | null | undefined) {
-  return "节点离线，上次在线时间：" + (lastSeen == null ? "未知" : new Date(lastSeen).toISOString());
+export function offlineMessage(node: OfflineNode | undefined, localTime: (at: number) => string) {
+  const device = node?.name ? `设备「${node.name}」` : "节点";
+  const lastSeen = node?.lastSeen == null ? "未知" : localTime(node.lastSeen);
+  const guidance = node?.platform === "android"
+    ? "请等设备上线后重试。若一直离线，请检查设备上的 Alter 是否被系统关闭。"
+    : "请等设备上线后重试。若一直离线，请检查设备上的 Alter 是否正在运行。";
+  return `状态：${device}离线。上次在线时间：${lastSeen}。${guidance}`;
 }
 
 export async function acceptSourceEvent(tx: Tx, main: Conversation, node: NodeSourceState & { id: string },

@@ -28,6 +28,8 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
 
+private const val FILE_TOO_LARGE_GUIDANCE = "文件超过 25 MiB。请在哈工大 App 中手动下载。"
+
 internal class HitTools(
     context: Context,
     private val wake: suspend () -> String?,
@@ -42,35 +44,55 @@ internal class HitTools(
 
     suspend fun execute(call: HubFrame.Call, pairing: Pairing, enabled: () -> Boolean): ToolOutput =
         withContext(Dispatchers.IO) {
+            if (call.adapter != HitInventory.ID || !enabled()) {
+                return@withContext failure("PLUGIN_OFF", "哈工大插件未启用。请在网页「设置 → 节点」启用后重试。")
+            }
+            if (call.effect != null && call.effect != "read") {
+                return@withContext failure("EFFECT_MISMATCH",
+                    "Brain 请求的效果与哈工大工具声明的只读权限不一致，节点未执行。请让用户在网页「设置 → 节点」检查插件，刷新工具列表后重试。")
+            }
             var connection: BinderHit? = null
+            val owner = Any()
             val result = try {
+                val args = call.args as? JSONObject ?: throw HitFailure("INVALID_ARGS", "工具参数必须是对象")
+                if (call.tool == "hit_download" && args.has("files") == args.has("chat")) {
+                    throw HitFailure("INVALID_ARGS", "files 或 chat 二选一。下载指定文件请填 files，按会话筛选请填 chat。")
+                }
                 val deadline = SystemClock.elapsedRealtime() + 105_000
-                mutex.withLock {
-                    if (call.adapter != HitInventory.ID || !enabled()) return@withLock failure("PLUGIN_OFF", "请在节点设置中启用哈工大插件")
-                    if (call.effect != null && call.effect != "read") return@withLock failure("EFFECT_MISMATCH", "请按 read 效果重新调用")
-                    val args = call.args as? JSONObject ?: throw HitFailure("INVALID_ARGS", "工具参数必须是对象")
-                    val bridge = connect(deadline)
-                    connection = bridge
-                    val account = bridge.readyAccount()
-                    val hash = MessageDigest.getInstance("SHA-256").digest(account.toByteArray()).joinToString("") { "%02x".format(it) }
-                    mirror.ensureAccount(hash)
-                    when (call.tool) {
-                        "hit_chats" -> chatList(bridge, args)
-                        "hit_messages" -> messages(bridge, args, deadline)
-                        "hit_files" -> files(bridge, args, deadline)
-                        "hit_download" -> download(bridge, args, pairing, deadline)
-                        else -> failure("UNKNOWN_TOOL", "请使用 hit_chats、hit_messages、hit_files 或 hit_download")
-                    }
+                val bridge = connect(deadline)
+                connection = bridge
+                // 桥接正在执行工具时，普通状态查询沿用短排队。已有的 IM 恢复则可直接加入。
+                if (mutex.isLocked && !bridge.isCheckingReadiness) lockTool(owner)
+                val account = bridge.readyAccount()
+                if (!mutex.holdsLock(owner)) lockTool(owner)
+                if (!enabled()) {
+                    return@withContext failure("PLUGIN_OFF", "哈工大插件未启用。请在网页「设置 → 节点」启用后重试。")
+                }
+                val hash = MessageDigest.getInstance("SHA-256").digest(account.toByteArray()).joinToString("") { "%02x".format(it) }
+                mirror.ensureAccount(hash)
+                when (call.tool) {
+                    "hit_chats" -> chatList(bridge, args)
+                    "hit_messages" -> messages(bridge, args, deadline)
+                    "hit_files" -> files(bridge, args, deadline)
+                    "hit_download" -> download(bridge, args, pairing, deadline)
+                    else -> failure("UNKNOWN_TOOL", "工具名称无法识别。请使用 hit_chats、hit_messages、hit_files 或 hit_download。")
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: HitFailure) { failure(e.code, guidance(e)) }
             catch (_: org.json.JSONException) { failure("INVALID_ARGS", "请按工具说明检查参数") }
             catch (e: Exception) {
                 android.util.Log.e("AlterHit", "tool ${call.tool} failed", e)
-                failure("NODE_ERROR", "节点处理失败（${e.javaClass.simpleName}: ${e.message?.take(200) ?: "无详情"}），请在节点设置查看插件状态后重试")
+                failure("NODE_ERROR", "节点处理失败。请在网页「设置 → 节点」查看哈工大插件状态后重试。")
+            } finally {
+                // 超时可能刚好发生在拿到锁之后，此时仍需释放这次调用持有的锁。
+                if (mutex.holdsLock(owner)) mutex.unlock(owner)
             }
             connection?.recoveryNotice?.let { result.copy(text = result.text + "\n\n" + it) } ?: result
         }
+
+    private suspend fun lockTool(owner: Any) {
+        if (withTimeoutOrNull(2_000) { mutex.lock(owner) } == null) throw HitFailure("BUSY", "哈工大插件忙，请稍后重试。")
+    }
 
     private suspend fun connect(deadline: Long): BinderHit {
         var link = HitConnection.state.value
@@ -84,7 +106,7 @@ internal class HitTools(
             }
         }
         if (link.kind == "hook_error") throw HitFailure("HOOK_ERROR", link.detail ?: "哈工大 hook 自检失败")
-        return BinderHit(requireNotNull(link.bridge), deadline)
+        return BinderHit(requireNotNull(link.bridge), deadline, requireNotNull(link.readiness))
     }
 
     private data class Directory(val chats: List<Chat>, val warning: String?)
@@ -127,7 +149,8 @@ internal class HitTools(
             if (chats.size > 200) add("本次列出前 200 个会话，请用 query 缩小范围。")
         }
         val rows = chats.take(200).joinToString("\n", transform = ::chatListRow)
-        return output(if (chats.isEmpty()) "空结果。可放宽 query 或筛选后重试。" else "成功。找到 ${chats.size} 个会话。",
+        return output(if (chats.isEmpty()) "空结果。可放宽 query 或筛选后重试。"
+            else "成功。找到 ${chats.size} 个会话，可用会话 ID 调用 hit_messages 或 hit_files。",
             (notes + rows).filter { it.isNotBlank() }.joinToString("\n"))
     }
 
@@ -145,19 +168,17 @@ internal class HitTools(
         val chat = resolve(directory(bridge), requested)
         val warning = sync(bridge, chat, minOf(remaining(deadline, 5_000), 80_000))
         val window = mirror.messages(chat, filter)
-        val formatted = messageText(chat, boundedMessages(window, filter.since != null && filter.before == null), mirror.count(chat))
-        return ToolOutput(if (warning == null) formatted else
-            formatted.replaceFirst("状态：成功。", "状态：部分同步。").replaceFirst("状态：空结果。", "状态：本地暂时无匹配。") +
-                "\n\n状态：同步未完成（$warning）。已保存进度，重试同一请求可继续。",
-            warning != null && window.rows.isEmpty())
+        val formatted = messageText(chat, boundedMessages(window, filter.since != null && filter.before == null),
+            mirror.count(chat), warning = warning?.let { "消息同步未完成 [${it.code}]。${guidance(it)}" })
+        return ToolOutput(formatted, warning != null && window.rows.isEmpty())
     }
 
-    private suspend fun sync(bridge: BinderHit, chat: Chat, budget: Long): String? = try {
+    private suspend fun sync(bridge: BinderHit, chat: Chat, budget: Long): HitFailure? = try {
         val done = withTimeoutOrNull(budget) { HitHistory(mirror, bridge).sync(chat); true }
-        if (done == true) null else "SYNC_IN_PROGRESS"
+        if (done == true) null else HitFailure("SYNC_IN_PROGRESS", "已保存同步进度，请重试同一请求继续同步。")
     } catch (e: HitFailure) {
         if (e.code in setOf("NOT_LOGGED_IN", "IM_NOT_READY", "IM_ACCOUNT_CHANGED", "HOOK_ERROR", "BRIDGE_LOST")) throw e
-        e.code
+        e
     }
 
     private data class FileSelection(val files: List<HitFile>, val warning: String?)
@@ -166,19 +187,19 @@ internal class HitTools(
     private fun fileFilter(args: JSONObject): FileFilter {
         val type = text(args, "type")
         if (type != null && type !in HitInventory.types) throw HitFailure("INVALID_ARGS", "请使用工具说明中的文件类型")
-        return FileFilter(type, time(args, "since")?.time, text(args, "query"))
+        return FileFilter(type, text(args, "since")?.let { parseTime(it, allowCursor = false).time }, text(args, "query"))
     }
 
     private suspend fun selected(bridge: BinderHit, chat: Chat, filter: FileFilter, deadline: Long): FileSelection {
-        val warnings = mutableListOf<String>()
+        val warnings = mutableListOf<HitFailure>()
         sync(bridge, chat, minOf(remaining(deadline, 27_000), 65_000))?.let { warnings += it }
         if (chat.type == 2 && chat.spaceId != null) {
             try {
                 if (withTimeoutOrNull(minOf(remaining(deadline, 12_000), 25_000)) { syncSpace(bridge, chat); true } == null)
-                    warnings += "SPACE_TIMEOUT"
+                    warnings += HitFailure("SPACE_TIMEOUT", "群空间同步超时。请稍后重试以继续同步。")
             } catch (e: HitFailure) {
                 if (e.code in setOf("NOT_LOGGED_IN", "IM_NOT_READY", "IM_ACCOUNT_CHANGED", "HOOK_ERROR", "BRIDGE_LOST")) throw e
-                warnings += e.code
+                warnings += e
             }
         }
         val files = deduplicateFiles(mirror.files(chat)) {
@@ -187,8 +208,9 @@ internal class HitTools(
                 (filter.query == null || it.name.contains(filter.query, true))
         }
         val warning = warnings.takeIf { it.isNotEmpty() }?.let {
-            val advice = if (HitWire.SPACE_NOT_INITIALIZED in it) HitWire.SPACE_SETUP_GUIDANCE else "重试可继续同步。"
-            "文件同步未完成（${it.joinToString("、")}）。$advice"
+            "文件同步未完成。" + it.distinctBy { error -> error.code }.joinToString(" ") { error ->
+                "[${error.code}] ${guidance(error)}"
+            }
         }
         return FileSelection(files, warning)
     }
@@ -220,7 +242,7 @@ internal class HitTools(
         val status = when {
             result.warning != null -> "部分同步。${result.warning}"
             result.files.isEmpty() -> "空结果。可以调整 type、since 或 query。"
-            else -> "成功。"
+            else -> "成功。可用文件编号或 fileRef 调用 hit_download。"
         }
         return output(status, "${chat.name} · 本地匹配 ${result.files.size} 个文件\n${display.joinToString("\n")}$guide")
     }
@@ -254,7 +276,7 @@ internal class HitTools(
         val budget = BatchBudget()
         val candidates = files.filter { file ->
             if (file.size <= MAX_FILE_BYTES) true else {
-                skipped += "${fileLabel(file)} [FILE_TOO_LARGE] 超过 25 MiB"
+                skipped += "${fileLabel(file)} [FILE_TOO_LARGE] $FILE_TOO_LARGE_GUIDANCE"
                 false
             }
         }
@@ -284,9 +306,9 @@ internal class HitTools(
         }
         val status = when {
             pending.isNotEmpty() || syncWarning != null -> "部分完成。"
-            uploaded.isNotEmpty() && skipped.isNotEmpty() -> "部分成功。"
-            uploaded.isNotEmpty() -> "成功。"
-            skipped.isNotEmpty() -> "下载失败。见下方原因码。"
+            uploaded.isNotEmpty() && skipped.isNotEmpty() -> "部分成功。可使用已上传附件，按下方提示处理未上传文件。"
+            uploaded.isNotEmpty() -> "成功。可使用已上传的 Brain 附件。"
+            skipped.isNotEmpty() -> "下载失败。请按下方提示处理后再试。"
             else -> "空结果。请调整筛选或用 hit_files 查找文件。"
         }
         val body = buildList {
@@ -356,15 +378,28 @@ internal class HitTools(
     private fun failure(code: String, message: String) = output("失败 [$code]。$message", "", true)
 
     private fun guidance(error: HitFailure): String = when (error.code) {
-        "NOT_LOGGED_IN" -> "请打开哈工大 App 完成登录后重试。"
+        "BUSY" -> "哈工大桥接忙，请稍后重试。"
+        "CANCELLED" -> "哈工大桥接已取消本次操作。如仍需结果，请重新调用。"
+        "FORBIDDEN" -> "哈工大桥接拒绝了本次操作。请检查 Alter 与 Vector 模块的安装和作用域，重启哈工大 App 后重试。"
+        "HIT_FAILURE" -> "哈工大 App 未能完成本次操作。请确认 App 可正常打开，再重试。"
+        "PAGE_TOO_LARGE" -> "哈工大 App 返回的数据超过桥接上限。请在哈工大 App 中查看该会话或文件。"
+        "NOT_LOGGED_IN" -> "哈工大 App 尚未登录。请打开 App 完成登录后重试。"
         "IM_NOT_READY" -> "${error.message}。请在哈工大 App 确认网络和会话列表已加载，再重试。"
-        "HOOK_ERROR" -> "${error.message}。请检查 Vector 作用域和当前 App 版本（已验证 ${HitWire.VERIFIED}），重启 App 后重试。"
+        "HOOK_ERROR" -> "哈工大 hook 自检失败（${error.message}）。请检查 Vector 作用域和当前 App 版本（已验证 ${HitWire.VERIFIED}），重启 App 后重试。"
         "BRIDGE_LOST" -> "哈工大 App 的桥接已断开，等它重启后重试。"
         "TIMEOUT" -> "哈工大 App 响应超时，请确认网络后重试。"
+        "INVALID_ARGS" -> "${error.message.trimEnd('。')}。请按工具说明修改参数后重试。"
+        "FILE_NOT_FOUND", "INVALID_REF" -> "哈工大 App 找不到该文件。请用 hit_files 或 hit_messages 刷新文件编号后重试。"
+        "FILE_TOO_LARGE" -> FILE_TOO_LARGE_GUIDANCE
+        "UPLOAD_REPLY" -> "Brain 未返回有效附件 ID。请检查 Brain 服务状态后重试。"
         "SPACE_PERMISSION_DENIED" -> "哈工大 App 未确认下载权限。请在群空间确认文件访问权限。"
-        "SPACE_PERMISSION_TIMEOUT", "SPACE_DOWNLOAD_TIMEOUT" -> "${error.message}。请检查网络和群空间后重试。"
+        "SPACE_PERMISSION_TIMEOUT" -> "群空间权限检查超时。请检查网络和群空间后重试。"
+        "SPACE_DOWNLOAD_TIMEOUT" -> "群空间文件下载超时。请检查网络和群空间后重试。"
         "DOWNLOAD_PENDING", "SPACE_DOWNLOAD_PENDING" -> "App 中已有待确认的下载，请等待完成或重启哈工大 App 后重试。"
-        "NO_LOCAL_FILE", "DECRYPT_FAILED", "DOWNLOAD_IO" -> "${error.message}。请在哈工大 App 中确认文件仍可打开后重试。"
-        else -> error.message
+        "NO_LOCAL_FILE", "DECRYPT_FAILED", "DOWNLOAD_IO" -> "节点未能读取文件内容。请在哈工大 App 中确认文件仍可打开后重试。"
+        "INVALID_DATE", "AMBIGUOUS_CHAT", "CHAT_NOT_FOUND", "APP_UNAVAILABLE", "IM_ACCOUNT_CHANGED",
+        "SIZE_MISMATCH", "UPLOAD_IO", "SYNC_IN_PROGRESS", "SPACE_TIMEOUT", HitWire.SPACE_NOT_INITIALIZED -> error.message
+        else -> if (error.code.startsWith("UPLOAD_HTTP_")) error.message
+            else "哈工大 App 未能完成本次操作。请在 App 中确认会话或文件可正常打开后重试。"
     }
 }

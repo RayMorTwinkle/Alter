@@ -1,5 +1,7 @@
 package top.raymor.alter.node.core
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -76,25 +78,30 @@ internal object NodeProtocol {
 
 internal data class ToolOutput(val text: String, val error: Boolean = false, val attachments: List<String> = emptyList())
 
-internal class ReconnectBackoff {
-    private var next = 1_000L
-    fun take(): Long = next.also { next = (next * 2).coerceAtMost(60_000) }
-    fun reset() { next = 1_000 }
+internal class ReconnectBackoff(private val initial: Long = 1_000L, private val max: Long = 60_000L) {
+    private var next = initial
+    fun take(): Long = next.also { next = (next * 2).coerceAtMost(max) }
+    fun reset() { next = initial }
 }
 
 /** The v1 source stream has one cumulative sequence per paired node. Tool RPCs have no replay acknowledgement. */
-internal class SourceOutbox(private val read: () -> String?, private val write: (String) -> Unit) {
+internal class SourceOutbox(
+    private val read: () -> String?,
+    private val write: (String) -> Unit,
+    private val writeAck: (String) -> Unit = write,
+) {
     private fun snapshot() = read()?.let(::JSONObject) ?: json("last" to 0L, "events" to JSONArray())
 
-    @Synchronized
-    fun append(sourceId: String, at: Long, item: JSONObject): JSONObject {
-        val state = snapshot()
-        val seq = state.getLong("last") + 1
-        val event = json("type" to "source.event", "sourceId" to sourceId, "at" to at, "seq" to seq, "item" to item)
-        state.getJSONArray("events").put(event)
-        state.put("last", seq)
-        write(state.toString())
-        return event
+    suspend fun append(sourceId: String, at: Long, item: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+        synchronized(this@SourceOutbox) {
+            val state = snapshot()
+            val seq = state.getLong("last") + 1
+            val event = json("type" to "source.event", "sourceId" to sourceId, "at" to at, "seq" to seq, "item" to item)
+            state.getJSONArray("events").put(event)
+            state.put("last", seq)
+            write(state.toString())
+            event
+        }
     }
 
     @Synchronized
@@ -109,7 +116,8 @@ internal class SourceOutbox(private val read: () -> String?, private val write: 
         val events = state.getJSONArray("events").objects()
         val pending = events.filter { it.getLong("seq") > seq }
         if (events.size != pending.size || seq > last) {
-            write(json("last" to maxOf(last, seq), "events" to JSONArray(pending)).toString())
+            // Brain 会在重连时重新确认游标，重复发送已确认的事件也会去重。
+            writeAck(json("last" to maxOf(last, seq), "events" to JSONArray(pending)).toString())
         }
     }
 }

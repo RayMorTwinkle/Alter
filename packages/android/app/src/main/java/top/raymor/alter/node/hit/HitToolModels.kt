@@ -15,36 +15,42 @@ internal object HitInventory {
     val types = listOf("pdf", "image", "doc", "sheet", "slide", "archive", "other")
     private fun string(description: String) = json("type" to "string", "description" to description)
     private val chat = string("A conversation ID or a unique fragment of its display name.")
-    private val since = string("Inclusive local YYYY-MM-DD or YYYY-MM-DD HH:mm, ISO timestamp, or the exact since cursor from hit_messages.")
+    private const val since = "Inclusive local YYYY-MM-DD or YYYY-MM-DD HH:mm, or an ISO timestamp"
     private val query = string("Case-insensitive substring to match.")
     private val filters = arrayOf(
         "type" to json("type" to "string", "enum" to JSONArray(types), "description" to "File category."),
-        "since" to since, "query" to query,
+        "since" to string("$since."), "query" to query,
     )
 
-    private fun tool(name: String, description: String, fields: JSONObject, vararg required: String) = json(
+    private fun tool(name: String, description: String, fields: JSONObject, vararg required: String, oneOf: JSONArray? = null) = json(
         "name" to name, "description" to description, "effect" to "read", "defaultEffect" to "read",
         "inputSchema" to json("type" to "object", "properties" to fields,
-            "required" to JSONArray(required.asList()), "additionalProperties" to false),
+            "required" to JSONArray(required.asList()), "additionalProperties" to false, "oneOf" to oneOf),
     )
 
     private fun tools() = JSONArray(listOf(
-        tool("hit_chats", "List HIT groups, team groups and direct conversations. Filter by name or ID with query, or by known unread counts and personal mentions. Use this to find a chat ID for the other HIT tools.",
+        tool("hit_chats", "List groups, team groups and direct conversations in the HIT app on this Android device. Filter by name or ID with query, or by known unread counts and personal mentions. Use this to find a chat ID for the other HIT tools.",
             json("query" to query, "unread_only" to json("type" to "boolean"), "mentions_only" to json("type" to "boolean"))),
-        tool("hit_messages", "Sync and read one HIT conversation in chronological order. Use chat by name or ID, optional since/before bounds, a text query and a limit. Returns attachment numbers without downloading them. Follow the cursors in the result to page.",
-            json("chat" to chat, "since" to since, "query" to query,
+        tool("hit_messages", "Sync and read one conversation in the HIT app on this Android device. With neither since nor before, returns the newest N matching messages (N = limit, default 30) in chronological order. Returns attachment numbers without downloading them. Follow the cursors in the result to page.",
+            json("chat" to chat, "since" to string("$since. Also accepts the exact since cursor from hit_messages."), "query" to query,
                 "before" to string("Exclusive local date/time, ISO timestamp, or the exact before cursor from hit_messages."),
                 "limit" to json("type" to "integer", "minimum" to 1, "maximum" to 200, "default" to 30)), "chat"),
-        tool("hit_files", "Find a HIT conversation's files across message attachments and group space. Filter by file category, modification/message date and filename. Use the returned numbers or fileRefs with hit_download.",
+        tool("hit_files", "Find files across message attachments and group space in the HIT app on this Android device. Filter by file category, modification/message date and filename. Use the returned numbers or fileRefs with hit_download.",
             json("chat" to chat, *filters), "chat"),
-        tool("hit_download", "Download HIT files to the Brain attachment library. Pass fileRefs or #numbers returned by hit_files/hit_messages as files, or provide chat with type, since and query to select a batch. Returns uploaded attachments and any remaining references for the next call.",
+        tool("hit_download", "Download files from the HIT app on this Android device to the Brain attachment library. Provide exactly one of files or chat. Pass fileRefs or #numbers returned by hit_files/hit_messages as files, or provide chat with optional type, since and query filters. Returns uploaded attachments and any remaining references for the next call.",
             json("files" to json("type" to "array", "minItems" to 1, "items" to string("One stable fileRef or #number.")),
-                "chat" to chat, *filters)),
+                "chat" to chat, *filters),
+            oneOf = JSONArray(listOf(json("required" to JSONArray(listOf("files"))), json("required" to JSONArray(listOf("chat")))))),
     ))
 
-    fun report(enabled: Boolean, detail: String?) = JSONArray().put(json(
+    fun report(enabled: Boolean, link: HitLink, detail: String?) = JSONArray().put(json(
         "id" to ID, "name" to "哈工大", "kind" to "native", "capabilityId" to ID,
-        "enabled" to enabled, "state" to if (enabled) "ok" else "off", "detail" to detail,
+        "enabled" to enabled, "state" to when {
+            !enabled -> "off"
+            link.kind == "hook_error" -> "error"
+            link.bridge == null -> "connecting"
+            else -> "ok"
+        }, "detail" to detail,
         "tools" to tools(), "effects" to json(),
     ))
 }
@@ -90,9 +96,9 @@ private val localTime = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
 internal fun displayTime(time: Long, zone: ZoneId = ZoneId.systemDefault()): String =
     localTime.format(Instant.ofEpochMilli(time).atZone(zone))
 
-internal fun parseTime(value: String, zone: ZoneId = ZoneId.systemDefault()): TimeBound {
+internal fun parseTime(value: String, zone: ZoneId = ZoneId.systemDefault(), allowCursor: Boolean = true): TimeBound {
     val cursor = value.split('@', limit = 2)
-    if (cursor.size == 2) {
+    if (cursor.size == 2 && allowCursor) {
         val millis = cursor[0].toLongOrNull()
         val id = cursor[1].toLongOrNull()
         if (millis != null && millis >= 0 && id != null && id > 0) return TimeBound(millis, id)
@@ -104,7 +110,8 @@ internal fun parseTime(value: String, zone: ZoneId = ZoneId.systemDefault()): Ti
         runCatching { LocalDate.parse(value).atStartOfDay(zone).toInstant().toEpochMilli() }.getOrNull()
             ?.let { return TimeBound(it) }
     }
-    throw HitFailure("INVALID_DATE", "请使用 YYYY-MM-DD、YYYY-MM-DD HH:mm、ISO 时间或回执中的游标")
+    throw HitFailure("INVALID_DATE", "请使用 YYYY-MM-DD、YYYY-MM-DD HH:mm 或 ISO 时间" +
+        if (allowCursor) "，也可以使用消息回执中的游标" else "")
 }
 
 internal fun sizeLabel(size: Long): String = when {
@@ -143,16 +150,24 @@ internal fun fileListRow(file: HitFile): String {
 
 private fun formatTime(time: Long) = if (time > 0) displayTime(time) else "时间未知"
 
-internal fun messageText(chat: Chat, window: MessageWindow, total: Int, zone: ZoneId = ZoneId.systemDefault()): String {
+internal fun messageText(
+    chat: Chat, window: MessageWindow, total: Int, zone: ZoneId = ZoneId.systemDefault(), warning: String? = null,
+): String {
     val rows = window.rows
-    if (rows.isEmpty()) return "${chat.name} · 本地共 $total 条 · 本次 0 条 · 状态：空结果。调整时间范围或 query 后重试。"
+    val status = when {
+        warning != null -> "部分同步。$warning"
+        rows.isEmpty() -> "空结果。调整时间范围或 query 后重试。"
+        else -> "成功。"
+    }
+    val header = "状态：$status\n${chat.name} · 本地共 $total 条 · 本次 ${rows.size} 条"
+    if (rows.isEmpty()) return header
     val first = rows.first()
     val last = rows.last()
     val earlier = if (window.hasEarlier) "更早 before=${first.time}@${first.id}" else "无更早记录"
     val later = if (window.hasLater) "更晚 since=${last.time}@${last.id}" else "无更晚记录"
     val lines = rows.joinToString("\n\n") { messageLine(it, zone) }
-    return "${chat.name} · 本地共 $total 条 · 本次 ${rows.size} 条，${displayTime(first.time, zone)} 至 " +
-        "${displayTime(last.time, zone)} · $earlier · $later · 翻页时保留 chat 和 query\n状态：成功。\n\n$lines"
+    val next = if (window.hasEarlier || window.hasLater) "如需翻页，请使用对应游标并保留 chat 和 query。" else "可根据附件编号调用 hit_download。"
+    return "$header，${displayTime(first.time, zone)} 至 ${displayTime(last.time, zone)} · $earlier · $later\n$next\n\n$lines"
 }
 
 private const val MAX_RESULT_CHARS = 120_000

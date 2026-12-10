@@ -42,7 +42,8 @@ class HitToolsTest {
             HitMessage("12", at, "sender", "张同学", 5, 1, "谢谢"),
         )
         val result = messageText(probability, MessageWindow(rows, true, true), 52, zone)
-        assertTrue(result.lineSequence().first().contains("本地共 52 条"))
+        assertEquals("状态：成功。", result.lineSequence().first())
+        assertTrue(result.contains("本地共 52 条"))
         assertTrue(result.contains("2026-12-09 09:20"))
         assertTrue(result.contains("before=$at@11"))
         assertTrue(result.contains("since=$at@12"))
@@ -50,7 +51,11 @@ class HitToolsTest {
         assertTrue(result.indexOf("李同学") < result.indexOf("张同学"))
         assertEquals(TimeBound(at, 12L), parseTime("$at@12", zone))
         assertEquals("2026-12-09 00:00", displayTime(parseTime("2026-12-09", zone).time, zone))
-        assertTrue(messageText(probability, MessageWindow(emptyList(), false, false), 52, zone).contains("空结果"))
+        val empty = MessageWindow(emptyList(), false, false)
+        assertTrue(messageText(probability, empty, 52, zone).startsWith("状态：空结果。"))
+        val partial = messageText(probability, empty, 52, zone, warning = "同步超时，请重试。")
+        assertEquals("状态：部分同步。同步超时，请重试。", partial.lineSequence().first())
+        assertEquals(1, partial.lineSequence().count { it.startsWith("状态：") })
     }
 
     @Test fun batchingSkipsOverLimitFilesAndUsesActualUploadedBudget() {

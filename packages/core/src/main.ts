@@ -193,7 +193,7 @@ export async function openAlter(
       return judge(auxiliaryModels(currentModels(), dir, now, "judge", owner), taskModel, statement, call, metadata, preferences?.permissionNotes[call.tool]);
     }, (id, answer) => nodes.send(id, answer), tx => nodes.list(tx));
   const nodes: NodeHub = new NodeHub(() => main, now, request, replacePlugin, settings, {
-    date: at => clock(at).date, receiveEvent: (tx, event) => watches.receive(tx, event), attachments,
+    date: at => clock(at).date, localTime: at => clock(at).time, receiveEvent: (tx, event) => watches.receive(tx, event), attachments,
   });
   const taskExtensions = [extension, TaskTools, broker];
   const dispatch = createDispatcher(taskExtensions, taskModel, clock, (requested = thinking.task ?? "high") => {

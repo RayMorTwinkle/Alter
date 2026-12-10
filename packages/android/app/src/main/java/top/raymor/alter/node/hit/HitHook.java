@@ -186,7 +186,7 @@ public final class HitHook implements IXposedHookLoadPackage {
                     int timeout = HitWire.IM_RECONNECT.equals(method) ? 48 : 42;
                     return run(request, () -> api.call(method, args).toString(), timeout);
                 } catch (Exception e) {
-                    return HitWire.error("INVALID_ARGS", "Invalid bridge arguments");
+                    return HitWire.error("INVALID_ARGS", "哈工大桥接参数无效");
                 }
             }
 
@@ -215,7 +215,7 @@ public final class HitHook implements IXposedHookLoadPackage {
                 catch (HitApp.Failure e) { return HitWire.error(e.code, e.getMessage()); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); return HitWire.error("CANCELLED", "Request cancelled"); }
                 catch (TimeoutException e) { return HitWire.error("TIMEOUT", "HIT app response timed out"); }
-                catch (org.json.JSONException | IllegalArgumentException e) { return HitWire.error("INVALID_ARGS", "Invalid bridge arguments"); }
+                catch (org.json.JSONException | IllegalArgumentException e) { return HitWire.error("INVALID_ARGS", "哈工大桥接参数无效"); }
                 catch (LinkageError e) {
                     reportFailure(api.lastMember());
                     return HitWire.error("HOOK_ERROR", api.lastMember());

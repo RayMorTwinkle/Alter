@@ -15,7 +15,13 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.coroutines.resumeWithException
 
-internal data class HitLink(val bridge: IHitBridge? = null, val version: String? = null, val kind: String? = null, val detail: String? = null)
+internal data class HitLink(
+    val bridge: IHitBridge? = null,
+    val version: String? = null,
+    val kind: String? = null,
+    val detail: String? = null,
+    val readiness: HitImReadiness? = null,
+)
 
 internal object HitConnection {
     private val lock = Any()
@@ -29,7 +35,7 @@ internal object HitConnection {
         val recipient = IBinder.DeathRecipient { synchronized(lock) { if (mutable.value.bridge?.asBinder() == binding) clear() } }
         binding.linkToDeath(recipient, 0)
         death = recipient
-        mutable.value = HitLink(bridge, version, "starting")
+        mutable.value = HitLink(bridge, version, "starting", readiness = HitImReadiness(SystemClock::elapsedRealtime))
     }
 
     fun event(kind: String, detail: String?) = synchronized(lock) {
@@ -41,6 +47,7 @@ internal object HitConnection {
     fun clear() = synchronized(lock) {
         death?.let { recipient -> runCatching { mutable.value.bridge?.asBinder()?.unlinkToDeath(recipient, 0) } }
         death = null
+        mutable.value.readiness?.close()
         mutable.value = HitLink()
     }
 }
@@ -77,7 +84,7 @@ class HitBridgeService : Service() {
             if (kind !in setOf("hook_error", "im_ready", "im_not_ready", "not_logged_in")) return
             val detail = if (kind == "hook_error") runCatching {
                 JSONObject(json.orEmpty()).getString("detail").take(350)
-            }.getOrDefault("HIT hook self-check failed") else null
+            }.getOrNull() else null
             HitConnection.event(requireNotNull(kind), detail)
         }
     }
@@ -90,8 +97,9 @@ class HitBridgeService : Service() {
 
 internal class HitFailure(val code: String, override val message: String) : Exception(message)
 
-internal class BinderHit(private val bridge: IHitBridge, deadline: Long) : HistoryBridge {
-    private val im = HitImRecovery(HistoryBridge(::rawCall), deadline, SystemClock::elapsedRealtime)
+internal class BinderHit(private val bridge: IHitBridge, deadline: Long, private val readiness: HitImReadiness) : HistoryBridge {
+    private val im = HitImRecovery(HistoryBridge(::rawCall), deadline, readiness)
+    val isCheckingReadiness get() = readiness.isChecking
     val recoveryNotice get() = im.notice
 
     suspend fun readyAccount(): String = im.readyAccount()
@@ -120,15 +128,18 @@ internal class BinderHit(private val bridge: IHitBridge, deadline: Long) : Histo
             val response = try {
                 JSONObject(action(id))
             } catch (_: android.os.TransactionTooLargeException) {
-                continuation.resumeWithException(HitFailure("PAGE_TOO_LARGE", "HIT response exceeds Binder's page size"))
+                continuation.resumeWithException(HitFailure("PAGE_TOO_LARGE", "哈工大 App 返回的数据超过桥接上限"))
+                return@execute
+            } catch (_: SecurityException) {
+                continuation.resumeWithException(HitFailure("FORBIDDEN", "哈工大桥接拒绝了本次操作"))
                 return@execute
             } catch (_: Exception) {
-                continuation.resumeWithException(HitFailure("BRIDGE_LOST", "HIT bridge disconnected"))
+                continuation.resumeWithException(HitFailure("BRIDGE_LOST", "哈工大桥接已断开"))
                 return@execute
             }
             if (response.optBoolean("ok")) continuation.resumeWith(Result.success(response))
             else continuation.resumeWithException(HitFailure(response.optString("code", "HIT_FAILURE"),
-                response.optString("message", "HIT bridge request failed")))
+                response.optString("message", "哈工大桥接未能完成本次操作")))
         }
     }
 
