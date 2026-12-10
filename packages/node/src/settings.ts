@@ -1,0 +1,105 @@
+import { createHash } from "node:crypto";
+import { accessSync, constants, statSync } from "node:fs";
+import path from "node:path";
+import { parseBrowserSelection, type HarnessId, type NodeSettings, type SettingGroup, type SettingItem, type SettingsChange } from "@alter/node-protocol";
+import { directory, loadRunConfig, lock, saveConfig, type Config } from "./config.ts";
+import { harnessCommands } from "./spawn.ts";
+
+const harnessNames = { "claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", dsh: "DeepSeek Harness", pi: "pi" } satisfies Record<HarnessId, string>;
+const harnessIds = Object.keys(harnessCommands) as HarnessId[];
+const rootId = (root: string) => "workspace.root." + createHash("sha256").update(root).digest("hex");
+const clip = (value: string, limit = 500) => value.length > limit ? value.slice(0, limit - 1) + "…" : value;
+
+export function sameSettingsPeer(a: Config, b: Config) {
+  return a.token === b.token && a.nodeId === b.nodeId && a.server === b.server;
+}
+
+export function settingsKey(config: Config) {
+  return JSON.stringify([config.roots, config.browser?.backend, config.browser?.browser, config.models, config.paths]);
+}
+
+export function describeSettings(config: Config, installed: HarnessId[], secure: boolean): NodeSettings {
+  const roots: SettingItem[] = [{ id: "workspace.add", title: "添加目录", control: { type: "text", value: "", placeholder: "节点上的绝对目录路径" } }];
+  const uniqueRoots = new Set(config.roots);
+  // Reserve two protocol groups and leave room in the socket frame for the other settings.
+  let rootBytes = 0;
+  for (const root of uniqueRoots) {
+    const item: SettingItem = { id: rootId(root), title: clip(root),
+      actions: [{ id: "remove", label: "移除", style: "danger", confirm: "移除后，节点将不再通过此目录授权新的任务。继续吗？" }] };
+    rootBytes += Buffer.byteLength(JSON.stringify(item));
+    if (roots.length === 18 * 40 || rootBytes > 900 * 1024) break;
+    roots.push(item);
+  }
+  const groups: SettingGroup[] = [];
+  for (let i = 0; i < roots.length; i += 40) {
+    const count = groups.length + 1;
+    groups.push({ id: count === 1 ? "workspace" : `workspace.${count}`, title: "允许访问的目录", items: roots.slice(i, i + 40),
+      ...(i + 40 >= roots.length && uniqueRoots.size >= roots.length && { hint: "其余目录可在节点本机管理。" }) });
+  }
+  // The browser keeps its own richer section (backend cards, checks, extension token); only folders and agents go here.
+  const harnessItem = (id: HarnessId, field: "models" | "paths"): SettingItem => {
+    const model = field === "models", saved = config[field]?.[id] ?? "";
+    const placeholder = model ? "使用代理默认模型" : "自动查找可执行文件";
+    const editable = model || secure;
+    return { id: `harness.${id}.${model ? "model" : "path"}`, title: `${harnessNames[id]} ${model ? "模型" : "可执行路径"}`,
+      ...(!editable || saved.length > 500 ? { detail: clip(saved || placeholder) } : {}),
+      ...(editable && { control: { type: "text", value: saved.length > 500 ? "" : saved, placeholder },
+        ...(saved && { actions: [{ id: "clear", label: "恢复默认" }] }) }),
+    };
+  };
+  // Only agents found on this computer (or already configured) are listed; a path row appears once a path was set.
+  const shown = harnessIds.filter(id => installed.includes(id) || config.models?.[id] || config.paths?.[id]);
+  if (shown.length) groups.push({ id: "harness", title: "编程代理", ...(!secure && { hint: "可执行路径需通过 HTTPS 或本机回环连接修改。" }),
+    items: shown.flatMap(id => [harnessItem(id, "models"), ...(config.paths?.[id] ? [harnessItem(id, "paths")] : [])]) });
+  return { groups };
+}
+
+export function applySetting(dir: string, peer: Config, change: SettingsChange,
+  browserIds: () => string[], secure: boolean, profile: boolean) {
+  const release = lock(dir, "config");
+  try {
+    const config = loadRunConfig(dir);
+    if (!sameSettingsPeer(config, peer)) throw new Error("节点配对已变更");
+    const value = typeof change.value === "string" ? change.value.trim() : undefined;
+    if (value?.includes("\0")) throw new Error("设置值包含无效字符");
+
+    if (change.item === "workspace.add" && value) {
+      if (!path.isAbsolute(value)) throw new Error("需要有效的绝对目录路径");
+      let root: string;
+      try { root = directory(value); } catch { throw new Error("目录不存在或无法访问"); }
+      if (!config.roots.includes(root)) config.roots.push(root);
+    } else if (change.item.startsWith("workspace.root.") && change.action === "remove") {
+      const roots = config.roots.filter(root => rootId(root) !== change.item);
+      if (roots.length === config.roots.length) throw new Error("找不到此目录");
+      config.roots = roots;
+    } else if (change.item === "browser.selection" && value) {
+      const [backend, browser, extra] = value.split(":");
+      const selection = extra === undefined ? parseBrowserSelection({ backend, browser }) : undefined;
+      if (!selection) throw new Error("请选择 ego、off、existing:<浏览器 ID> 或 profile:<浏览器 ID>");
+      if (selection.backend === "profile" && !profile) throw new Error("网关不支持独立浏览器配置，请更新网关");
+      if (selection.browser && !browserIds().includes(selection.browser)) throw new Error("所选浏览器在此节点不可用");
+      const { extensionToken } = config.browser ?? {};
+      config.browser = { ...selection, ...(extensionToken && { extensionToken }) };
+    } else {
+      const match = /^harness\.([\w-]+)\.(model|path)$/.exec(change.item);
+      if (!match || !Object.hasOwn(harnessCommands, match[1]!) || (value === undefined && change.action !== "clear"))
+        throw new Error("无效的设置项、动作或值");
+      const id = match[1] as HarnessId, field = match[2] === "model" ? "models" : "paths";
+      if (field === "paths") {
+        if (!secure) throw new Error("可执行路径需通过 HTTPS 或本机回环连接修改");
+        if (value) {
+          if (!path.isAbsolute(value)) throw new Error("需要有效的绝对文件路径");
+          try {
+            accessSync(value, process.platform === "win32" ? constants.F_OK : constants.X_OK);
+            if (!statSync(value).isFile()) throw new Error();
+          } catch { throw new Error("所选路径不是可执行文件"); }
+        }
+      }
+      const overrides = config[field] ??= {};
+      if (value) overrides[id] = value;
+      else delete overrides[id];
+    }
+    saveConfig(dir, config);
+    return config;
+  } finally { release(); }
+}

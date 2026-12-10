@@ -5,10 +5,12 @@ import { runEgo, screenshotView, type EgoRunner } from "@alter/plugin-browser/eg
 import { serveAdapterCli } from "./adapter-cli.ts";
 import path from "node:path";
 import WebSocket from "ws";
-import { browserFileOutputLimit, browserFilesCapability, browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, protocolVersionHeader, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, validNodeId, type BrowserCall, type BrowserState, type HubMessage, type NodeMessage, type ProtocolUpgrade } from "@alter/node-protocol";
+import { browserFileOutputLimit, browserFilesCapability, browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, protocolVersionHeader, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, validNodeId, validSettingsApply, type BrowserCall, type BrowserState, type HubMessage, type NodeMessage, type ProtocolUpgrade } from "@alter/node-protocol";
+import { detectBrowsers } from "./browser-detect.ts";
 import { readBrowserOutput } from "./browser-files.ts";
 import { loadBrain } from "./brain.ts";
-import { addRoot, atomicWrite, loadRunConfig, lock, Unpaired, type Platform } from "./config.ts";
+import { addRoot, atomicWrite, loadRunConfig, lock, Unpaired, type Config, type Platform } from "./config.ts";
+import { applySetting, describeSettings, sameSettingsPeer, settingsKey } from "./settings.ts";
 import { detectHarnesses, type Detected } from "./spawn.ts";
 import { readSession } from "./session-read.ts";
 import { listSessions } from "./sessions.ts";
@@ -48,6 +50,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
   let reportAdapters = false;
   const report = () => { if (online && reportAdapters) send({ type: "adapters.state", ...adapters.inventory() }); };
   let checkPairing: NodeJS.Timeout | undefined;
+  let observeSettings: ((config: Config) => void) | undefined;
   async function stop(error?: Error, unpaired = false) {
     if (closing) return done.promise;
     closing = true;
@@ -106,6 +109,31 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     };
     // Remote management carries credentials. Advertise it only over TLS or local loopback.
     const secureManagement = url.protocol === "wss:" || ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
+    const browserIds = () => (options.browserRuntime?.detect ?? detectBrowsers)().filter(browser => browser.supported).map(browser => browser.id);
+    let settingsTimer: NodeJS.Timeout | undefined;
+    let reportedSettings: string | undefined, pendingSettings: string | undefined;
+    let knownRoots = JSON.stringify(config.roots);
+    const harnessInventory = (current: Config) => JSON.stringify([current.paths ?? {}, current.models?.pi]);
+    function reportSettings(current: Config) {
+      clearTimeout(settingsTimer);
+      pendingSettings = undefined;
+      if (closing || ws.readyState !== WebSocket.OPEN) return;
+      if (!sameSettingsPeer(current, config)) { ws.close(1000); return; }
+      reportedSettings = settingsKey(current);
+      send({ type: "settings.state", settings: describeSettings(current, harnesses.filter(h => h.available).map(h => h.id), secureManagement) });
+    }
+    const reportCurrentSettings = () => {
+      try { reportSettings(loadRunConfig(dir)); } catch (error) { connectionError(error); }
+    };
+    function queueSettings(current: Config) {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (!sameSettingsPeer(current, config)) { ws.close(1000); return; }
+      const key = settingsKey(current);
+      if (pendingSettings === key) return;
+      clearTimeout(settingsTimer);
+      pendingSettings = key;
+      if (key !== reportedSettings) settingsTimer = setTimeout(reportCurrentSettings, 1000).unref();
+    }
     function heartbeat() {
       clearTimeout(idle);
       idle = setTimeout(() => ws.terminate(), options.idleMs ?? 60000);
@@ -129,7 +157,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
       }).catch(() => ws.terminate());
     });
     ws.on("message", raw => {
-      if (closing) return;
+      if (closing || ws.readyState !== WebSocket.OPEN) return;
       let m: HubMessage;
       try { m = JSON.parse(raw.toString()); } catch { ws.close(1002); return; }
       if (!m || typeof m !== "object") { ws.close(1002); return; }
@@ -153,10 +181,34 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
         browserProfile = browserRpc && m.browserProfile === true;
         if (browserProfile && browserState?.backend === "profile") reportBrowser();
         if (browserRpc && browser) browserPoll = setInterval(() => void refreshBrowser().catch(() => {}), 10_000).unref();
+        if (browser) {
+          observeSettings = queueSettings;
+          reportCurrentSettings();
+        }
         return;
       }
       if (!online) { ws.close(1002); return; }
       switch (m.type) {
+        case "settings.apply": {
+          if (!validSettingsApply(m)) { ws.close(1002); return; }
+          const reply = { type: "settings.result", seq: m.seq } as const;
+          let current: Config;
+          try {
+            if (!browser) throw new Error("此节点不提供桌面设置");
+            current = applySetting(dir, config, m, browserIds, secureManagement, browserProfile);
+          } catch (error) {
+            send({ ...reply, ok: false, error: error instanceof Error ? error.message.slice(0, 500) : "无法应用设置" });
+            if (browser) reportCurrentSettings();
+            break;
+          }
+          send({ ...reply, ok: true });
+          reportSettings(current);
+          if (m.item === "browser.selection") void browser.refresh().catch(() => {});
+          // Reannounce inventory for settings writes. Local config edits keep their existing restart semantics.
+          if (m.item.startsWith("workspace.") && knownRoots !== JSON.stringify(current.roots) ||
+              (m.item.endsWith(".path") || m.item === "harness.pi.model") && harnessInventory(config) !== harnessInventory(current)) ws.close(1000);
+          break;
+        }
         case "browser.cancel": browserCalls.get(m.callId)?.abort(); break;
         case "browser.call": {
           if (!browser || typeof m.callId !== "string" || !m.callId || browserCalls.has(m.callId) ||
@@ -257,7 +309,11 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
           if (typeof requestId !== "string" || !requestId || requestId.length > 256) { ws.close(1002); return; }
           const reply = { type: "roots.add.result", requestId } as const;
           let result: NodeMessage;
-          try { result = { ...reply, roots: addRoot(dir, cwd, config.token) }; }
+          try {
+            const roots = addRoot(dir, cwd, config.token);
+            knownRoots = JSON.stringify(roots);
+            result = { ...reply, roots };
+          }
           catch (error) { result = { ...reply, error: error instanceof Error ? error.message : String(error) }; }
           send(result);
           break;
@@ -279,6 +335,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     });
     ws.on("close", (code, reason) => {
       disconnected.abort(); online = false; clearTimeout(idle); clearInterval(browserPoll);
+      clearTimeout(settingsTimer); observeSettings = undefined;
       const closingBrowser = browser?.close();
       if (closingBrowser) {
         requests.add(closingBrowser);
@@ -304,7 +361,10 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     adapters.subscribe(report);
     void tasks.ready.then(() => { if (!closing) connect(); }).catch(connectionError);
     checkPairing = setInterval(() => {
-      try { loadRunConfig(dir); } catch (error) { connectionError(error); }
+      try {
+        const config = loadRunConfig(dir);
+        observeSettings?.(config);
+      } catch (error) { connectionError(error); }
     }, 1000).unref();
     void adapters.start().catch(() => {});
     localCli = serveAdapterCli(dir, adapters);

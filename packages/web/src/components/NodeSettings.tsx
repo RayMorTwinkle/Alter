@@ -67,7 +67,9 @@ function NodeCard({ node, here, mac, android, presets, onRefresh }: {
         </span>
       </div>
       {node.settings && !node.online && node.settingsAt && <p className="group-hint">{t.snapshot(clock(node.settingsAt))}</p>}
-      {node.settings?.groups.map(group => <Group key={group.id} node={node} group={group} android={android} />)}
+      {/* In the Mac app, this Mac's folders use the native picker below instead of typed paths. */}
+      {node.settings?.groups.filter(group => !(mac && group.id.startsWith("workspace")))
+        .map(group => <Group key={group.id} node={node} group={group} android={android} />)}
       {mac && <LocalNodeSettings />}
       {!mac && !node.settings && node.platform !== "android" && !node.cloud && (
         <Section title={t.folders} count={node.roots.length || undefined} hint={t.macElsewhere}>

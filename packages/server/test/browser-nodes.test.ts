@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverMcp } from "@alter/adapters";
 import { context, type CapabilityTools, type CatalogItem, type PluginView } from "@alter/core";
-import { protocolVersion, rootsAddCapability, sessionsReadCapability, type HubMessage } from "@alter/node-protocol";
+import { protocolVersion, rootsAddCapability, sessionsReadCapability, validNodeSettings, type HubMessage, type SettingsChange } from "@alter/node-protocol";
 import { expect, it, vi } from "vitest";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import type { BrowserRuntime } from "../../node/src/browser.ts";
@@ -76,6 +76,56 @@ async function fixture(mode: string, localAvailable: boolean) {
   }
   return { ...web, brain, inputs, offered, message, connect, locations };
 }
+
+it("reads and writes desktop settings through the same API as Android", async () => {
+  const web = await fixture("node", false);
+  const chrome = macBrowser("chrome", "Google Chrome");
+  const desktop = await web.connect("Desktop", "ego", undefined, async () => ({ detect: () => [chrome] }));
+  const getNode = async () => (await (await web.read("/api/nodes")).json() as Awaited<ReturnType<typeof web.app.nodes.all>>)
+    .find(node => node.id === desktop.id);
+  const items = async () => (await getNode())?.settings?.groups.flatMap(group => group.items) ?? [];
+  const get = async (id: string) => (await items()).find(item => item.id === id);
+  const write = (change: SettingsChange) => web.post(`/api/nodes/${desktop.id}/settings`, change);
+  await expect.poll(async () => validNodeSettings((await getNode())?.settings)).toBe(true);
+  // The browser has its own section; agents are listed only when found on the node.
+  expect(await get("browser.selection")).toBeUndefined();
+  expect(await get("harness.codex.model")).toMatchObject({ control: { type: "text", value: "" } });
+  expect(await get("harness.opencode.model")).toBeUndefined();
+  expect(await get("harness.codex.path")).toBeUndefined();
+
+  const config = loadConfig(desktop.dir);
+  const extensionToken = "fixture-extension-token";
+  saveConfig(desktop.dir, { ...config, browser: { backend: "ego", extensionToken }, models: { codex: "local-model" } });
+  await expect.poll(() => get("harness.codex.model"), { timeout: 4000 }).toMatchObject({ control: { value: "local-model" } });
+  expect((await write({ item: "harness.codex.model", value: "web-model" })).status).toBe(200);
+  expect(loadConfig(desktop.dir).models?.codex).toBe("web-model");
+  await expect.poll(() => get("harness.codex.model")).toMatchObject({ control: { value: "web-model" } });
+  expect((await write({ item: "harness.codex.model", action: "clear" })).status).toBe(200);
+  expect(loadConfig(desktop.dir).models?.codex).toBeUndefined();
+
+  expect((await write({ item: "browser.selection", value: "profile:chrome" })).status).toBe(400);
+  expect(JSON.stringify((await getNode())?.settings)).not.toContain(extensionToken);
+  expect(JSON.stringify((await getNode())?.settings)).not.toContain(config.token);
+
+  expect((await write({ item: "workspace.add", value: "." })).status).toBe(422);
+  const newRoot = join(web.dir, "project");
+  await mkdir(newRoot);
+  const root = await realpath(newRoot);
+  expect((await write({ item: "workspace.add", value: newRoot })).status).toBe(200);
+  await expect.poll(getNode, { timeout: 4000 }).toMatchObject({ online: true, roots: [...config.roots, root] });
+  const folder = (await items()).find(item => item.title === root)!;
+  expect((await write({ item: folder.id, action: "remove" })).status).toBe(200);
+  await expect.poll(getNode, { timeout: 4000 }).toMatchObject({ online: true, roots: config.roots });
+
+  // A path row appears once a path is set on the node, and can then be changed or cleared from here.
+  saveConfig(desktop.dir, { ...loadConfig(desktop.dir), paths: { codex: process.execPath } });
+  await expect.poll(() => get("harness.codex.path"), { timeout: 4000 }).toMatchObject({ control: { value: process.execPath } });
+  expect((await write({ item: "harness.codex.path", value: web.dir })).status).toBe(422);
+  expect((await write({ item: "harness.codex.path", action: "clear" })).status).toBe(200);
+  expect(loadConfig(desktop.dir).paths?.codex).toBeUndefined();
+  await desktop.stop();
+  await expect.poll(getNode).toMatchObject({ online: false, settingsAt: expect.any(Number), settings: { groups: expect.any(Array) } });
+}, 20_000);
 
 it("routes through real node sockets, updates the catalog, and keeps approval on the Brain", async () => {
   const web = await fixture("node", true);
