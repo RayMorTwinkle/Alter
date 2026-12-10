@@ -19,7 +19,7 @@ afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
 export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) => say(res, "ok"), withCalendar = false, feishu?: { pairing(): FeishuPairing; connector?: ReturnType<typeof createFeishuConnector> }, now = Date.now,
   makePlugins?: (app: Awaited<ReturnType<typeof openAlter>>, dir: string) => PluginManager, service?: ServiceOptions,
-  alterOptions: { leasing?: boolean } = {}) {
+  alterOptions: { leasing?: boolean; approvalDefaultMs?: number } = {}) {
   const gateway = await fakeGateway(route);
   cleanup.push(gateway.close);
   const dir = await mkdtemp(join(tmpdir(), "alter-web-"));

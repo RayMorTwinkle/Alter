@@ -13,7 +13,7 @@ const fieldPath = (keys: string[]) => keys.reduce((path, key) =>
   /^\d+$/.test(key) ? path + "[" + key + "]" :
     /^[\w$-]+$/.test(key) ? (path ? path + "." : "") + key : path + "[" + quoted(key) + "]", "") || "root";
 
-function reference(root: SchemaObject, ref: unknown) {
+export function schemaReference(root: SchemaObject, ref: unknown) {
   if (ref === "#") return root;
   if (typeof ref !== "string" || !ref.startsWith("#/")) return;
   let pointer: string;
@@ -32,7 +32,7 @@ function* layers(root: SchemaObject, node: unknown, seen = new Set<SchemaObject>
   if (!schema || seen.has(schema)) return;
   seen.add(schema);
   yield schema;
-  yield* layers(root, reference(root, schema.$ref), seen);
+  yield* layers(root, schemaReference(root, schema.$ref), seen);
   for (const key of ["allOf", "anyOf", "oneOf", "then", "else"]) {
     const children = schema[key];
     for (const child of Array.isArray(children) ? children : [children]) yield* layers(root, child, seen);

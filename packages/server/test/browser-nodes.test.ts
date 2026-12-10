@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverMcp } from "@alter/adapters";
-import { context, type CapabilityTools, type CatalogItem, type PluginView } from "@alter/core";
+import { AllowedCapabilities, context, type CapabilityTools, type CatalogItem, type PluginView } from "@alter/core";
 import { protocolVersion, rootsAddCapability, sessionsReadCapability, validNodeSettings, type HubMessage, type SettingsChange } from "@alter/node-protocol";
 import { expect, it, vi } from "vitest";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
@@ -50,7 +50,15 @@ async function fixture(mode: string, localAvailable: boolean) {
   }, false, undefined, Date.now, (app, dir) => installedPlugins(app, dir, { ALTER_BROWSER: mode }));
   await web.login();
   web.app.settings.set("off");
+  await web.app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, web.app.main.id)).capabilities.push("brain"); }, context);
   async function message(tool: string, args: object = {}, wait = true) {
+    if (tool.startsWith("browser_") && tool !== "browser_setup") {
+      const { node, ...input } = args as { node?: string };
+      const command = "browser --receipt json " + tool.slice("browser_".length).replaceAll("_", "-") +
+        (node ? " --node '" + node + "'" : "") + " --json '" + JSON.stringify(input) + "'";
+      tool = "brain_bash";
+      args = { command };
+    }
     const response = await web.post("/api/messages", { text: "CALL " + JSON.stringify({ tool, args }) });
     expect(response.status).toBe(202);
     if (wait) await web.app.main.waitForIdle(context);
@@ -130,10 +138,12 @@ it("reads and writes desktop settings through the same API as Android", async ()
 it("routes through real node sockets, updates the catalog, and keeps approval on the Brain", async () => {
   const web = await fixture("node", true);
   await web.message("enable_tool", { capability: "browser" });
+  expect(web.inputs.at(-1)).toContain("Capability is not leasable");
   expect(await web.locations()).toEqual({ server: false, nodes: [] });
   await web.message("browser_snapshot");
   const emptyTools = web.offered.at(-1);
-  expect(emptyTools).toContain("browser_snapshot");
+  expect(emptyTools).toContain("brain_bash");
+  expect(emptyTools).not.toContain("browser_snapshot");
   expect(web.inputs.at(-1)).toContain("没有在线的电脑提供浏览器");
   const first = await web.connect("First", "First viewport");
   const second = await web.connect("Second", "Second viewport");
@@ -143,11 +153,11 @@ it("routes through real node sockets, updates the catalog, and keeps approval on
   expect(first.fake.page.goto).not.toHaveBeenCalled();
   await web.message("browser_snapshot");
   expect(web.offered.at(-1)).toEqual(emptyTools);
-  expect(web.inputs.at(-1)).toContain("在 First、Second 上");
+  expect(web.inputs.at(-1)).toContain("browser — 操作和读取浏览器");
   expect(web.inputs.at(-1)).toContain("First viewport");
   await web.message("browser_screenshot", { node: "First" });
   expect(first.fake.page.screenshot).toHaveBeenCalledOnce();
-  expect(web.inputs.at(-1)).toContain(png);
+  expect(web.inputs.at(-1)).toContain("截图附件");
   const guide = "指南".repeat(50_000) + "完整结尾";
   first.fake.skill.mockResolvedValueOnce(guide);
   expect(await web.app.nodes.callBrowser(first.id, { command: "skill", script: "" }, 5000)).toBe(guide);
@@ -156,21 +166,21 @@ it("routes through real node sockets, updates the catalog, and keeps approval on
 
   const pending = async () => (await web.state()).pending[0];
   await web.message("browser_fill", { target: "@21", text: "测试" }, false);
-  await expect.poll(pending).toMatchObject({ tool: "browser_fill" });
+  await expect.poll(pending, { timeout: 10_000 }).toMatchObject({ tool: "browser_fill", title: "browser fill", arguments: { target: "@21", text: "测试" } });
   expect(first.fake.page.fill).not.toHaveBeenCalled();
   await web.post("/api/permissions/" + (await pending())!.id, { decision: "deny" });
   await web.app.main.waitForIdle(context);
   expect(first.fake.page.fill).not.toHaveBeenCalled();
 
   await web.message("browser_click", { target: "@21", node: second.id }, false);
-  await expect.poll(pending).toMatchObject({ tool: "browser_click" });
+  await expect.poll(pending, { timeout: 10_000 }).toMatchObject({ tool: "browser_click" });
   expect(second.fake.page.click).not.toHaveBeenCalled();
   await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
   await web.app.main.waitForIdle(context);
   expect(second.fake.page.click).toHaveBeenCalledWith("@21");
 
   await web.message("browser_press", { key: "Enter" }, false);
-  await expect.poll(pending).toMatchObject({ tool: "browser_press" });
+  await expect.poll(pending, { timeout: 10_000 }).toMatchObject({ tool: "browser_press" });
   await first.stop();
   await expect.poll(web.locations).toEqual({ server: false, nodes: [second.id] });
   await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
@@ -191,7 +201,6 @@ it.each(["auto", "local", "off"] as const)("honors ALTER_BROWSER=%s", async mode
     expect(brainEgo.run).not.toHaveBeenCalled();
     return;
   }
-  await web.message("enable_tool", { capability: "browser" });
   await web.message("browser_snapshot");
   expect(web.inputs.at(-1)).toContain("Brain viewport");
   const mac = await web.connect("Mac", "node viewport");
@@ -208,7 +217,6 @@ it.each(["auto", "local", "off"] as const)("honors ALTER_BROWSER=%s", async mode
 
 it("reports a disconnect during a browser operation and cancels a timed-out RPC", async () => {
   const web = await fixture("auto", false);
-  await web.message("enable_tool", { capability: "browser" });
   await web.message("browser_snapshot");
   expect(web.inputs.at(-1)).toContain("没有在线的电脑提供浏览器");
   const cancelled = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
@@ -261,7 +269,7 @@ it("installs and switches on the node, registers MCP tools and routes collisions
   expect(web.inputs.at(-1)).toContain("playwrightInstalled");
   await web.message("browser_setup", { action: "install", node: first.id }, false);
   const pending = async () => (await web.state()).pending[0];
-  await expect.poll(pending).toMatchObject({ tool: "browser_setup" });
+  await expect.poll(pending, { timeout: 10_000 }).toMatchObject({ tool: "browser_setup" });
   expect(fakeInstall).not.toHaveBeenCalled();
   await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
   await web.app.main.waitForIdle(context);
@@ -280,8 +288,8 @@ it("installs and switches on the node, registers MCP tools and routes collisions
   expect(web.app.capabilities.toolActions.has("browser_guide")).toBe(true);
 
   const catalog = await (await web.read("/api/catalog")).json() as CatalogItem[];
-  expect(catalog.find(item => item.id === "browser-" + first.id)?.registers).toMatchObject({ mainTools: 3, taskTools: 3 });
-  expect(catalog.find(item => item.id === "browser-" + second.id)?.registers).toMatchObject({ mainTools: 11, taskTools: 11 });
+  expect(catalog.find(item => item.id === "browser-" + first.id)?.registers).toMatchObject({ mainTools: 0, taskTools: 3 });
+  expect(catalog.find(item => item.id === "browser-" + second.id)?.registers).toMatchObject({ mainTools: 0, taskTools: 11 });
   expect(catalog.find(item => item.id === "browser")?.registers).toMatchObject({ mainTools: 1, taskTools: 0 });
   const list = await (await web.read("/api/capabilities/tools")).json() as CapabilityTools[];
   expect(list.find(item => item.id === "browser-" + first.id)?.tools).toMatchObject([
@@ -294,7 +302,6 @@ it("installs and switches on the node, registers MCP tools and routes collisions
   expect(setupTools).toMatchObject([{ name: "browser_setup", usedBy: ["main"] }]);
   expect(setupTools?.[0]?.parameters.properties).not.toHaveProperty("extensionToken");
 
-  await web.message("enable_tool", { capability: "browser" });
   await web.message("browser_click", { node: "MCP", ref: "mcp-ref" });
   expect(web.inputs.at(-1)).toContain("attached:mcp-ref");
   expect(web.inputs.at(-1)).not.toContain(fakeToken);
@@ -306,7 +313,7 @@ it("installs and switches on the node, registers MCP tools and routes collisions
   );
 
   await web.message("browser_click", { node: second.id, target: "@21" }, false);
-  await expect.poll(pending).toMatchObject({ tool: "browser_click" });
+  await expect.poll(pending, { timeout: 10_000 }).toMatchObject({ tool: "browser_click" });
   await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
   await web.app.main.waitForIdle(context);
   expect(second.fake.page.click).toHaveBeenCalledWith("@21");
@@ -322,7 +329,7 @@ it("installs and switches on the node, registers MCP tools and routes collisions
 
   web.app.settings.set("off");
   await web.message("browser_tabs", { node: first.id, action: "new" }, false);
-  await expect.poll(pending).toMatchObject({ tool: "browser_tabs" });
+  await expect.poll(pending, { timeout: 10_000 }).toMatchObject({ tool: "browser_tabs" });
   const review = (await pending())!.id;
   const oldSnapshots = first.fake.page.snapshot.mock.calls.length;
   const ego = await put({ backend: "ego" });
@@ -376,13 +383,16 @@ it("returns usable node file receipts and recovery hints through the main sessio
       ] }),
     };
   });
-  await web.message("enable_tool", { capability: "browser" });
   const path = join(mac.dir, "workspace", "browser-output", "shot.png");
   await web.message("browser_take_screenshot", { node: mac.id, filename: "shot.png" });
-  const receipt = JSON.parse(web.inputs.at(-1)!).at(-1).content;
+  function lastReceipt() {
+    const content = JSON.parse(web.inputs.at(-1)!).at(-1).content;
+    return JSON.parse(JSON.parse(content).stdout);
+  }
+  const receipt = lastReceipt().output;
   expect(receipt).toContain(`[Screenshot](${path})`);
-  expect(receipt).toContain(JSON.stringify({ path, node: mac.id }));
-  expect(receipt).toContain("结果过长已截断，可用 browser_find");
+  expect(receipt).toContain("text ".repeat(3000));
+  expect(lastReceipt().files).toEqual([{ path, node: mac.id }]);
   await web.message("browser_snapshot", { node: mac.id });
   expect(web.inputs.at(-1)).toContain("ref 已过期，请先用 browser_snapshot 获取最新 ref 再操作。");
 
@@ -399,17 +409,17 @@ it("returns usable node file receipts and recovery hints through the main sessio
   const pending = async () => (await web.state()).pending[0];
   async function callWrite(tool: string, args: object = {}) {
     await web.message(tool, { node: mac.id, ...args }, false);
-    await expect.poll(pending).toMatchObject({ tool });
+    await expect.poll(pending, { timeout: 10_000 }).toMatchObject({ tool });
     await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
     await web.app.main.waitForIdle(context);
-    return JSON.parse(web.inputs.at(-1)!).at(-1).content;
+    return lastReceipt().output;
   }
   expect(await callWrite("browser_emulate_media", { media: null })).toContain('media parameters: {"media":null}');
   const drop = await callWrite("browser_drop");
   expect(drop).toContain("Drop target did not accept the drop");
   expect(drop).toMatch(/browser_file_upload.*browser_run_code_unsafe.*setInputFiles.*派发拖放事件/);
   expect(await callWrite("browser_tabs", { action: "select", index: 1 })).toMatch(
-    /^<external[^>]*>当前标签页：1 \[Second\]\(https:\/\/second\.test\/\) \[isolatedContext: work\]/);
+    /^当前标签页：1 \[Second\]\(https:\/\/second\.test\/\) \[isolatedContext: work\]/);
   expect(web.app.nodes.browserState(mac.id)?.tools.find(tool => tool.name === "browser_run_code_unsafe")?.description)
     .toMatch(/加载节点上已有的脚本文件。.*非空 filename.*忽略 code。执行结果直接回传。/);
 });
@@ -475,7 +485,7 @@ it("recommends installed supported browsers and shares automatic installation ac
   const third = await web.connect("Agent", "ego", undefined, agent.options);
   await web.message("browser_setup", { action: "use_existing", node: third.id, browser: "chrome" }, false);
   const pending = async () => (await web.state()).pending[0];
-  await expect.poll(pending).toMatchObject({ tool: "browser_setup" });
+  await expect.poll(pending, { timeout: 10_000 }).toMatchObject({ tool: "browser_setup" });
   expect(agent.install).not.toHaveBeenCalled();
   await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
   await web.app.main.waitForIdle(context);
@@ -535,7 +545,7 @@ it("opens the selected browser's extension page and preserves roots management a
   expect(open).toHaveBeenLastCalledWith(brave, detection.extensionUrl, expect.any(AbortSignal));
   await web.message("browser_setup", { node: mac.id, action: "open_extension", browser: "ego-lite" }, false);
   const pending = async () => (await web.state()).pending[0];
-  await expect.poll(pending).toMatchObject({ tool: "browser_setup" });
+  await expect.poll(pending, { timeout: 10_000 }).toMatchObject({ tool: "browser_setup" });
   expect(open).toHaveBeenCalledTimes(2);
   await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
   await web.app.main.waitForIdle(context);
@@ -572,14 +582,13 @@ it("configures a profile through PUT and browser_setup, and routes its MCP tools
 
   const pending = async () => (await web.state()).pending[0];
   async function approve(tool: string) {
-    await expect.poll(pending).toMatchObject({ tool });
+    await expect.poll(pending, { timeout: 10_000 }).toMatchObject({ tool });
     await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
     await web.app.main.waitForIdle(context);
   }
   await web.message("browser_setup", { action: "use_profile", node: mac.id, browser: chrome.id }, false);
   await approve("browser_setup");
   expect(loadConfig(mac.dir).browser).toEqual({ backend: "profile", browser: chrome.id });
-  await web.message("enable_tool", { capability: "browser" });
   await web.message("browser_navigate", { node: mac.id, url: "https://example.test/" }, false);
   await approve("browser_navigate");
   expect(web.inputs.at(-1)).toContain("profile-navigation:https://example.test/");
@@ -631,7 +640,7 @@ it("turns browsing off through PUT and browser_setup, retains detect, and reconc
   await put("ego");
   await web.message("browser_setup", { node: mac.id, action: "use_off" }, false);
   const pending = async () => (await web.state()).pending[0];
-  await expect.poll(pending).toMatchObject({ tool: "browser_setup" });
+  await expect.poll(pending, { timeout: 10_000 }).toMatchObject({ tool: "browser_setup" });
   await web.post("/api/permissions/" + (await pending())!.id, { decision: "once" });
   await web.app.main.waitForIdle(context);
   expect(state()).toMatchObject({ backend: "off", available: false, tools: [] });

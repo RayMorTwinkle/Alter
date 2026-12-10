@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { contentText } from "@earendil-works/pi-ai";
-import { answerUserPermission } from "./broker.ts";
+import { answerUserPermission, type ApprovalDecision } from "./broker.ts";
 import { gatewayConfig, loadRepoEnv } from "./config.ts";
 import { openAlter } from "./main.ts";
 import { createGatewayModels } from "./models.ts";
@@ -15,7 +15,10 @@ export async function observeChat(app: AlterApp, print: (text: string) => void) 
   function permissions(requests: PermissionRequest[]) {
     const pending = requests.filter(req => req.audience === "user");
     for (const req of pending) {
-      if (!shown.has(req.id)) print(`[用户审批] ${req.id} · ${req.taskId} · ${req.tool} ${JSON.stringify(req.arguments)}\n原因：${req.reason}\n/approve ${req.id} 或 /deny ${req.id}`);
+      if (!shown.has(req.id)) {
+        const options = req.choices?.includes("window") ? `、/approve-window ${req.id}、/approve-always ${req.id}` : "";
+        print(`[用户审批] ${req.id} · ${req.taskId} · ${req.title ?? req.tool} ${req.commandLine ?? JSON.stringify(req.arguments)}\n原因：${req.reason}\n/approve ${req.id}${options} 或 /deny ${req.id}`);
+      }
     }
     shown = new Set(pending.map(req => req.id));
   }
@@ -40,10 +43,11 @@ export async function chatCommand({ main, harness }: AlterApp, line: string, pri
   if (line === "/tasks") {
     const tasks = await harness.snapshot(Tasks, main.id, context);
     print(JSON.stringify(tasks?.byId ?? {}, null, 2));
-  } else if (/^\/(approve|deny)(?:\s|$)/.test(line)) {
+  } else if (/^\/(approve|approve-window|approve-always|deny)(?:\s|$)/.test(line)) {
     const [command, requestId, ...note] = line.split(/\s+/);
     if (!requestId) { print(`用法：${command} <id> [note]`); return; }
-    const answer = await answerUserPermission(main, { requestId, decision: command === "/approve" ? "once" : "deny", note: note.join(" ") || undefined });
+    const decisions: Record<string, ApprovalDecision> = { "/approve": "once", "/approve-window": "window", "/approve-always": "always", "/deny": "deny" };
+    const answer = await answerUserPermission(main, { requestId, decision: decisions[command!]!, note: note.join(" ") || undefined });
     print(contentText(answer.output));
   } else if (line) {
     await submitMessage(main, line, "cli");

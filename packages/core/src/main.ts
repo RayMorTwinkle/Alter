@@ -15,6 +15,7 @@ import { approvalClocks, builtinToolAction, createBroker, migrateRequests } from
 import { activeLease, LeaseHistory, Leases, leaseTarget, leaseWindow } from "./leases.ts";
 import { judge } from "./approval-model.ts";
 import { createBrainShell } from "./brain-shell.ts";
+import { commandCatalog, type CommandDeclaration } from "./commands.ts";
 import { compactionSettings, mainCompaction } from "./compaction.ts";
 import { blockedMainTool, createMainInterruption, interruptibleMainTool, interruptingMain, mainInterruptions, waitForMainAbort } from "./main-interruption.ts";
 import { openSettings } from "./settings.ts";
@@ -94,8 +95,10 @@ export async function openAlter(
   const skills = openSkills(skillsDir, settingsDir, admin, settings, now);
   await skills.refresh();
   if (plugins.some(plugin => plugin.capability.id === "brain")) throw new Error("Reserved capability: brain");
-  const brain = admin && settingsDir
-    ? createBrainShell(resolve(settingsDir), skillsDir, timeZone, settings, skills, (): ConversationId => main.id)
+  // The desktop launcher marks a user-owned process. The shared cloud launcher clears that marker.
+  const brain = (admin || process.env.ALTER_BRAIN_LOCAL === "1") && settingsDir && process.platform !== "win32"
+    ? createBrainShell(resolve(settingsDir), skillsDir, timeZone, settings, skills, (): ConversationId => main.id,
+      (): ReadonlyMap<string, CommandDeclaration> => capabilities.commands)
     : undefined;
   if (brain) plugins.push(brain);
   const capabilities = createCapabilityRegistry([...plugins, scheduler], options.demos ?? true);
@@ -116,14 +119,16 @@ export async function openAlter(
   });
   const prompt = memoryPrompt(memory, async tx => {
     const inventory = await nodes.list(tx);
-    const descriptions = await Promise.all(capabilities.manifests.filter(cap => cap.actions.length).map(async cap => {
+    const descriptions = await Promise.all(capabilities.manifests
+      .filter(cap => cap.actions.length && cap.id !== "brain" && !capabilities.commandCapabilities.has(cap.id)).map(async cap => {
       const location = await capabilities.locations(cap, inventory);
       const hosts = [...(location.server ? ["Brain"] : []),
         ...inventory.filter(node => location.nodes.includes(node.id)).map(node => node.name)];
       return leaseDescription(cap) + "（" + (hosts.length ? "在 " + hosts.join("、") + " 上" : "没有在线位置") + "）";
     }));
     return "可用能力有 " + descriptions.join("、") + "。" +
-      (leasing ? "一两步、结果短、需要对话上下文或用户正在等时，用 enable_tool 启用；可指定 action 单租只读工具。" : "") + await nodes.prompt(tx);
+      (leasing ? "一两步、结果短、需要对话上下文或用户正在等时，用 enable_tool 启用；可指定 action 单租只读工具。" : "") +
+      (brain ? await commandCatalog(tx, capabilities.commands.values()) : "") + await nodes.prompt(tx);
   });
   const mainInstructions = "你是用户的个人主动型助理，最大的特色是能完成用户现有的目标、尝试用户提到过的事、猜测用户可能需要什么并主动去做，给用户带来惊喜。" +
     "你是 Alter 的主助手，负责与用户对话，默认跟随用户的语言。每条输入的第一行标明来源：[用户消息 · 渠道 · 时间] 是用户本人说的话，一般都要回复；[系统消息 · 类型 · 时间] 是任务报告、巡检、定时安排、近况报告等框架唤醒，不是用户在说话。最后的正文就是发给用户的回复。直接回答问题、汇报结果。用户要求不用回，或巡检等主动回合没有值得提醒的事时，调用 stay_silent，本轮正文只作为网页静默草稿。" +
@@ -236,7 +241,8 @@ export async function openAlter(
   async function updateOffered(tx: Tx, id: ConversationId, lastUsed: Record<string, number>) {
     const offered = tools().filter(tool => {
       const { capability, action } = capabilities.toolActions.get(tool.name)!;
-      return forMainOnly(tool) || capability === "memory" || (leasing && activeLease(lastUsed, capability, action));
+      return forMainOnly(tool) || capability === "memory" ||
+        (leasing && !capabilities.commandCapabilities.has(capability) && activeLease(lastUsed, capability, action));
     });
     await configure(tx, id, { modelTools: [...controls, ...offered] });
   }
@@ -246,6 +252,11 @@ export async function openAlter(
     const history = await tx.doc(LeaseHistory, main.id);
     for (const key of Object.keys(leases.lastUsed)) {
       const [capability = "", action] = key.split("/");
+      if (capability === "brain" || capabilities.commandCapabilities.has(capability)) {
+        delete leases.lastUsed[key];
+        delete leases.records?.[key];
+        continue;
+      }
       const target = leaseTarget(capabilities, capability, action);
       const recordId = leases.records?.[key];
       const record = recordId && history.byId[recordId];
@@ -532,10 +543,10 @@ export async function openAlter(
     const sharedCore = new Set(plugins.filter(plugin => plugin === memory || plugin === brain).flatMap(plugin => plugin.tools.map(tool => tool.name)));
     const byName = new Map<string, CapabilityTool>();
     // Prefer the regular task's finish schema when the watch extension registers its own finish.
-    for (const [usedBy, extensions] of [["main", mainExtensions], ["task", [...taskExtensions, WatchTools]]] as const) {
+    for (const [usedBy, extensions] of [["main", [...mainExtensions, mainPluginTools]], ["task", [...taskExtensions, WatchTools]]] as const) {
       for (const { name: extensionName } of extensions) {
         for (const { name, description, parameters } of snapshot.extension(extensionName)?.tools ?? []) {
-          if (extensionName === extension.name && !sharedCore.has(name)) continue;
+          if ((extensionName === extension.name || extensionName === mainPluginTools.name) && !sharedCore.has(name)) continue;
           const existing = byName.get(name);
           if (existing) {
             if (!existing.usedBy.includes(usedBy)) existing.usedBy.push(usedBy);

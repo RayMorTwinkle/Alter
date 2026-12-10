@@ -84,7 +84,7 @@ async function* recordedResponses(app: AlterApp, taskId: string, task: TaskRecor
 
 function reviewStats(reviews: Record<string, Review>, askedUser: number, start: number, end: number) {
   const within = (at?: number) => at === undefined ? start === -Infinity : at >= start && at <= end;
-  const userDecisions = { once: 0, capability: 0, always: 0, deny: 0 };
+  const userDecisions = { once: 0, capability: 0, always: 0, deny: 0, window: 0 };
   const judgments = { inScope: 0, outOfScope: 0 };
   const counts = { user: 0, judge: 0, timeout: 0 };
   let expired = 0;
@@ -126,6 +126,10 @@ export async function stats(range: StatsRange, timeZone: string, { app, dir, fei
 
   const results = new Map(ledger?.entries.map(entry => [entry.taskId, entry]));
   const entries = audit?.entries ?? [];
+  const mainSession = { brainBash: 0, commandCalls: 0, dispatchTask: 0 };
+  for (const { at, kind } of Object.values(audit?.mainUsage ?? {})) {
+    if (includes(at)) mainSession[kind]++;
+  }
   type AuditEntry = (typeof entries)[number];
   function taskStats(taskId: string, task: TaskRecord) {
     const result = task.status === "completed" || task.status === "cancelled" ? results.get(taskId) : undefined;
@@ -248,7 +252,7 @@ export async function stats(range: StatsRange, timeZone: string, { app, dir, fei
   const calendarDays = days ?? 1 + (Date.parse(dates.format(at)) - Date.parse(dates.format(earliest))) / 86_400_000;
   const proactive = funnel(notices, timeZone, calendarDays, { at, hasExternalChannel });
   const silent = Object.keys(wakes?.silent ?? {}).filter(id => wakeDetails.has(id)).length;
-  return { range, timeZone, at, total, leases, silent, byRole: [...roles].map(([role, usage]) => ({ role, ...usage })),
+  return { range, timeZone, at, total, leases, silent, mainSession, byRole: [...roles].map(([role, usage]) => ({ role, ...usage })),
     byModel: [...models].map(([model, usage]) => ({ model, ...usage })),
     tasks: { count: taskRows.length, completed, terminal, successRate: terminal ? completed / terminal : null,
       items: taskRows.sort((a, b) => b.createdAt - a.createdAt) },

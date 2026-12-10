@@ -42,7 +42,7 @@ export type TimelineItem = {
 export type Attachment = { name: string; type: string; size: number; sha256: string; source: string; path?: string; url?: string };
 
 export type AlwaysAllowedCapabilities = { capabilities: string[] };
-export type ApprovalDecision = "once" | "capability" | "always" | "deny";
+export type ApprovalDecision = "once" | "capability" | "always" | "deny" | "window";
 export type HeartbeatSettings = { enabled: boolean; start: string; end: string };
 // User overrides from config/user.yaml; null means the Brain's computed cadence applies.
 export type HeartbeatCadence = { intervalHours: number | null; frequency: "more" | "default" | "less" | null };
@@ -81,6 +81,9 @@ export type PermissionRequest = {
   defaultAt?: number;
   deferred?: true;
   statement?: PermissionItem[];
+  choices?: ApprovalDecision[];
+  title?: string;
+  commandLine?: string;
   // Edits to user.yaml can only be approved once, by the user, after reading the diff.
   onceOnly?: true;
   preview?: { kind: "settings"; path: string; diff: string; fromLastValid?: boolean };
@@ -264,6 +267,7 @@ export type StatsWake = {
 export type StatsLatency = { samples: number; p50Ms: number | null; p95Ms: number | null };
 
 export type Stats = {
+  mainSession: { brainBash: number; commandCalls: number; dispatchTask: number };
   silent: number;
   range: StatsRange; timeZone: string; at: number; total: StatsUsage;
   byRole: (StatsUsage & { role: string })[]; byModel: (StatsUsage & { model: string })[];

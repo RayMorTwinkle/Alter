@@ -66,13 +66,14 @@ function card(request: PermissionRequest) {
   const args = JSON.stringify(request.arguments);
   const preview = request.preview;
   const summary = preview ? [preview.path, ...(preview.fromLastValid ? ["与上一份有效配置比较"] : []), preview.diff].join("\n") :
-    args.length > 500 ? args.slice(0, 499) + "…" : args;
-  const decisions = request.onceOnly ? ["once", "deny"] as const : choices;
-  const labels = { once: "允许这一次", capability: `本次允许${request.capability}全部功能`, always: `始终允许${request.capability}全部功能`, deny: "拒绝" };
+    request.commandLine ?? (args.length > 500 ? args.slice(0, 499) + "…" : args);
+  const decisions = request.choices ?? (request.onceOnly ? ["once", "deny"] as const : choices);
+  const labels = { once: request.choices ? "仅这次" : "允许这一次", window: "10 分钟内同意",
+    capability: `本次允许${request.capability}全部功能`, always: request.choices ? "始终同意" : `始终允许${request.capability}全部功能`, deny: "拒绝" };
   const items = request.statement?.map(item => `${item.isNew ? "【新增】" : ""}${[item.tool, item.target, item.purpose].filter(Boolean).join(" · ")}`) ?? [];
   return {
     config: { update_multi: true },
-    header: { title: plain(`审批 · ${request.tool}`) },
+    header: { title: plain(request.title ?? `审批 · ${request.tool}`) },
     elements: [
       { tag: "div", text: plain(`任务 ${request.taskId}\n${summary}${items.length ? "\n" + items.join("\n") : ""}`) },
       { tag: "action", actions: decisions.map(decision => ({

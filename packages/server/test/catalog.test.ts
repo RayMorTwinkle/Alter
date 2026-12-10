@@ -123,7 +123,7 @@ it("aggregates builtins, sources, Brain and node adapters, and community plugins
   expect(entries.get("mail")).toContainEqual(expect.objectContaining({ name: "mail_folders", effect: "read", usedBy }));
   expect(entries.get("feishu")).toContainEqual(expect.objectContaining({ name: "feishu_send", effect: "write", usedBy }));
   const browserTools = entries.get("browser-" + node.id);
-  expect(browserTools).toContainEqual(expect.objectContaining({ name: "browser_fill", effect: "write", usedBy }));
+  expect(browserTools).toContainEqual(expect.objectContaining({ name: "browser_fill", effect: "write", usedBy: ["task"] }));
   expect(entries.get("browser")).toMatchObject([{ name: "browser_setup", usedBy: ["main"] }]);
   expect(entries.get(source.id)).toEqual([]);
   expect(entries.get("sources")).toEqual([]);
@@ -138,9 +138,9 @@ it("aggregates builtins, sources, Brain and node adapters, and community plugins
   expect(entries.get("ext-example")).toEqual(pluginTools);
   const core = entries.get("core")!;
   const namesFor = (sessions: string[]) => core.filter(tool => tool.usedBy.join() === sessions.join()).map(tool => tool.name).sort();
-  expect(namesFor(["main"])).toEqual(mainTools);
+  expect(namesFor(["main"])).toEqual(["brain_bash", ...mainTools]);
   expect(namesFor(["task"])).toEqual(taskTools);
-  expect(namesFor(usedBy)).toEqual(["brain_bash", ...sharedTools]);
+  expect(namesFor(usedBy)).toEqual(sharedTools);
   expect(core).toHaveLength(mainTools.length + taskTools.length + sharedTools.length + 1);
   expect(core).toEqual(expect.arrayContaining([
     expect.objectContaining({ name: "enable_tool", description: expect.any(String), parameters: { type: "object", required: ["capability"],

@@ -20,7 +20,7 @@ export function brainEnv(env: NodeJS.ProcessEnv, user: User, origin: string) {
   const settings = instanceSettings(env, user, "node", origin + modelProxyPath);
   return Object.fromEntries(Object.entries(settings).filter(([key, value]) =>
     value !== undefined && /^ALTER_/.test(key) && !/KEY|SECRET|PASSWORD|TOKEN|FEISHU|MAIL|ADMIN/.test(key) &&
-    !/^ALTER_(?:DATA_DIR|GATEWAY_|INSTANCE_|WEB_|DESKTOP_|DEPLOY_|BRAIN_RUNTIME|RUNTIME)/.test(key)));
+    key !== "ALTER_BRAIN_LOCAL" && !/^ALTER_(?:DATA_DIR|GATEWAY_|INSTANCE_|WEB_|DESKTOP_|DEPLOY_|BRAIN_RUNTIME|RUNTIME)/.test(key)));
 }
 export type InstanceOptions = {
   adminPort: number; gatewayPort: number; secret: string; usersDir: string; env: NodeJS.ProcessEnv;
@@ -47,6 +47,7 @@ export function manageInstances(options: InstanceOptions) {
     const browser = options.env.ALTER_BROWSER === "off" || options.env.ALTER_BROWSER === "local" ? "off" : "node";
     const instance = target(user);
     const env: NodeJS.ProcessEnv = instanceSettings(options.env, user, browser, `http://127.0.0.1:${options.gatewayPort}${modelProxyPath}`);
+    delete env.ALTER_BRAIN_LOCAL;
     for (const key of Object.keys(env)) {
       if (/^ALTER_(FEISHU_|MAIL_|ADMIN_|WEB_PASSWORD$)/.test(key)) env[key] = "";
     }

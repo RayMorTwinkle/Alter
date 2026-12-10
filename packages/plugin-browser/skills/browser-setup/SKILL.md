@@ -32,28 +32,27 @@ Playwright 和 ego lite 提供各自的工具。切换后用 `enable_tool` 刷�
 
 1. 调用 `browser_setup({"node": "...", "action": "use_existing", "browser": "msedge"})`，将 `msedge` 换成用户选择的浏览器 ID。Playwright 没装时会自动先装到这台电脑上（几十 MB，告诉用户要等一会儿）。
 2. 调用 `browser_setup({"node": "...", "action": "open_extension"})`，在当前选定的浏览器里打开商店页。把返回的 `message` 转告用户，请用户点击添加扩展。也可提供 `browser` 指定检测到的浏览器，或让用户手动打开 `extensionUrl`。
-3. 用户说装好后，`enable_tool({"capability": "browser"})` 拿新的工具清单，带上 `node` 调一个只读工具（如 `browser_snapshot`）试连。第一次连接时扩展会弹窗让用户选一个标签页并确认，提前告诉用户。
+3. 用户说装好后，用 `brain_bash` 运行 `browser snapshot --node '电脑名'` 试连。第一次连接时扩展会弹窗让用户选一个标签页并确认，提前告诉用户。当前实例没有 `brain_bash` 时，派任务在指定节点试连。
 4. 试连成功后再 `detect` 一次，确认「扩展已连接」通过。
 5. 告诉用户：嫌每次确认麻烦，可以在扩展页复制令牌，贴到 Alter 的「节点 → 这台电脑 → 浏览器 → 扩展令牌」里，以后自动授权。**令牌不要发给你，也不要经过对话。**
 
 ## 4. 用独立配置（Playwright）
 
 1. 调用 `browser_setup({"node": "...", "action": "use_profile", "browser": "msedge"})`，使用用户选择的浏览器 ID。缺少 Playwright MCP 时会自动安装 MCP，浏览器使用节点上已安装的程序。
-2. 用 `enable_tool({"capability": "browser"})` 获取新的工具清单。
-3. 带上 `node` 调用 `browser_navigate` 打开一个页面试连。先告诉用户这会弹出 Alter 的浏览器窗口。
-4. 请用户在这个窗口登录需要的网站。独立配置及登录状态存放在节点本地的 `browser-profiles/<浏览器 ID>` 目录中，下次会继续使用。
+2. 用 `brain_bash` 运行 `browser navigate --node '电脑名' --url https://example.com` 打开一个页面试连。先告诉用户这会弹出 Alter 的浏览器窗口。当前实例没有 `brain_bash` 时，派任务试连。
+3. 请用户在这个窗口登录需要的网站。独立配置及登录状态存放在节点本地的 `browser-profiles/<浏览器 ID>` 目录中，下次会继续使用。
 5. 再调用 `detect`，确认 Playwright MCP 和浏览器两个检查项均通过。
 
 ## 5. 用 ego lite（备选）
 
-1. `egoAvailable` 为 true：调用 `browser_setup({"node": "...", "action": "use_ego"})`，再用 `browser_guide` 验证。
+1. `egoAvailable` 为 true：调用 `browser_setup({"node": "...", "action": "use_ego"})`，再用 `brain_bash` 运行 `browser guide --node '电脑名'` 验证。当前实例没有 `brain_bash` 时，派任务验证。
 2. 没装：先征得用户同意，派任务到这台电脑安装 ego lite（来源以 ego lite 官方说明为准，不用第三方镜像）。装好后 ego lite 会打开首次引导，必须由用户本人点完；引导结束才会注册 `ego-browser` 命令。之后在该电脑上运行 `ego-browser skill | tail -1`，最后一行以 `[ego-browser:skill] end of guide` 开头即为就绪，找不到命令时先试 `export PATH="$HOME/.local/bin:$PATH"`。最后回到第 1 条切换并验证。
 
 ## 说给用户听的要点
 
 - 浏览器在用户自己的电脑上运行，网页和登录状态不离开这台电脑；电脑关机或 Alter 桌面端退出时浏览器工具不可用。
 - 用现有浏览器时，Alter 操作的是用户正在用的浏览器：建议让它在单独的标签页里干活，用户别同时在那个标签页里操作。同一时间只能有一个任务用这个浏览器。
-- 需要登录、验证码、扫码的网站，由用户本人完成。沿用登录时请用户在对应标签页操作，独立配置时请用户在 Alter 打开的窗口操作，ego lite 用 `browser_handoff` 交给用户。
+- 需要登录、验证码、扫码的网站，由用户本人完成。沿用登录时请用户在对应标签页操作，独立配置时请用户在 Alter 打开的窗口操作，ego lite 用 `browser handoff` 交给用户。
 - 用户在设置页也能自己切换：「节点 → 这台电脑 → 浏览器」。
 
 ## 停用

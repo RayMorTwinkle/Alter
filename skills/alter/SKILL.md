@@ -35,7 +35,9 @@ admin_files: [self-dev.md]
 
 ## 配置
 
-先调用 `enable_tool({"capability":"brain"})`，再调用 `brain_bash`。如果租用失败，先按错误列出的能力 ID 重试一次。只有仍无法租用时，才请用户在网页设置修改，或告诉用户应填写的 YAML。
+主会话直接调用 `brain_bash`，首次使用时用户可选择仅这次、10 分钟内同意、始终同意或拒绝。修改用户配置仍需对具体 diff 单独审批。当前实例没有 `brain_bash` 时，请用户在网页设置修改，或告诉用户应填写的 YAML。
+
+能力命令（如 `browser`）默认输出简短回执。浏览器动作显示操作和当前页面，文件类命令列出产物路径。用 `--full` 或 `ALTER_RECEIPT=full` 查看完整纯文本（含动作生成的快照），用 `--receipt json` 或 `ALTER_RECEIPT=json` 做脚本编排。传入参数时可以混用 `--json '<object>'` 和字段旗标，同名字段以旗标为准。用 `<命令> <子命令> --help` 查看完整示例。
 
 两份文件都在 `brain_bash` 的当前目录下：
 
@@ -73,4 +75,4 @@ admin_files: [self-dev.md]
 - 启用和停用写在 `config/user.yaml` 的 `skills.disabled` 列表里。
 - 和 Brain 同一位置的云端节点只读一份生效技能的副本，技能只在这里改。
 
-用户说「以后这类事这样做」、纠正了某个技能里的步骤，或同一套流程反复出现时，可以把做法记在技能里。调用 `enable_tool({"capability":"brain"})` 后，用 `brain_bash` 执行 `cat` 看现状，用 heredoc 写 `skills/<名字>/SKILL.md`（新建先 `mkdir -p skills/<名字>`）。`description` 写清什么时候用，正文写步骤，短而具体。每次写入系统会自动保留上一版，用户可在网页「设置 → 技能」查看、编辑、停用或恢复。根据写入回执告诉用户改了哪个技能、改了什么。
+用户说「以后这类事这样做」、纠正了某个技能里的步骤，或同一套流程反复出现时，可以把做法记在技能里。用 `brain_bash` 执行 `cat` 看现状，用 heredoc 写 `skills/<名字>/SKILL.md`（新建先 `mkdir -p skills/<名字>`）。`description` 写清什么时候用，正文写步骤，短而具体。每次写入系统会自动保留上一版，用户可在网页「设置 → 技能」查看、编辑、停用或恢复。根据写入回执告诉用户改了哪个技能、改了什么。

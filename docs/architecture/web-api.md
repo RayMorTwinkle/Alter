@@ -145,7 +145,7 @@ type Task = {
 type PermissionRequest = {
   id: string;
   taskId: string;
-  // 主会话自己的租约审批使用 taskId = "main"，只出现在顶层 pending
+  // 主会话审批使用 taskId = "main"，只出现在顶层 pending
   audience: "user";
   capability: string;
   tool: string;
@@ -155,6 +155,9 @@ type PermissionRequest = {
   defaultAt?: number;         // 任务的默认决定时间
   deferred?: true;            // 调用已返回“暂未获批”，卡片仍可处理
   onceOnly?: true;            // 仅允许本次调用或拒绝
+  choices?: ("once" | "window" | "always" | "deny")[];  // Shell 使用卡的决定列表
+  title?: string;             // 卡片标题，如「主会话正在使用额外能力」或「browser click」
+  commandLine?: string;       // Shell 使用卡的纯文本命令预览，最多 500 字符
   preview?: { kind: "settings"; path: "config/user.yaml"; diff: string; fromLastValid: boolean };
   expiresAt: number;          // v1.1 新增，截止时间（Unix 毫秒）
 };
@@ -227,7 +230,7 @@ type TranscriptItem =
 | `GET` | `/api/state` | `{ timeline: TimelineItem[], tasks: Task[], pending: PermissionRequest[], ledger: LedgerEntry[], schedules: ScheduledTask[], notifications: Notification[], watches: Watch[], leases: { capability: string; idleTurns: number; window: number }[], busy: boolean, more?: { timeline?: string; tasks?: string; ledger?: string; notifications?: string } }` |
 | `GET` | `/api/history/:kind?before=<cursor>&limit=50` | `{ items, more?: string }`，按时间倒序读取实例保留的历史，见下文 |
 | `POST` | `/api/messages` | 请求 `{ text }` → `202 { id }`。消息打断仍在处理的主会话回合，并优先于已排队的系统唤醒。已开始的工具调用最多有 10 秒完成。 |
-| `POST` | `/api/permissions/:id` | 请求 `{ decision: "once" &#124; "capability" &#124; "always" &#124; "deny", note?: string }` → `204`。已处理或已到期返回 `409`。兼容旧决定 `task-full`（等同于 `capability`）和布尔字段 `allow`（`true` 等同于 `once`，`false` 等同于 `deny`） |
+| `POST` | `/api/permissions/:id` | 请求 `{ decision: "once" &#124; "capability" &#124; "window" &#124; "always" &#124; "deny", note?: string }` → `204`。决定不适用、已处理或已到期返回 `409`。`window` 仅用于 Shell 使用卡，从点击起 10 分钟内允许普通 Shell 使用。兼容旧决定 `task-full`（等同于 `capability`）和布尔字段 `allow`（`true` 等同于 `once`，`false` 等同于 `deny`） |
 | `GET` | `/api/tasks/:taskId/transcript` | `{ items: TranscriptItem[] }` |
 | `POST` | `/api/stop` | 停止主会话当前回合 → `204` |
 | `GET` | `/api/funnel?days=7` | `Funnel`（v1.8）。需要登录，默认 7 个本地日，支持 1–366 天。非法或重复的 `days` 返回 `400` |
@@ -309,13 +312,14 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 | `total`、`byRole[]`、`byModel[]`、`daily[].usage` | 按调用开始时间累加模型尝试。角色为可扩展字符串，如 `main`、`task`、`triage`、`goal`、`judge`、`watch`、`schedule`、`heartbeat` |
 | `tasks` | 按创建时间筛选任务，明细含截至采样时的用量、模型、思考强度、轮数、工具名与次数、耗时、审计条目、结果摘要、`continuedFrom` 和发起派单的 `wakeId`。成功率为完成数除以已结束数，失败和取消均计入分母，分母为零返回 `null` |
 | `silent` | 所选时间范围内显式调用 `stay_silent` 的主会话回合数，按唤醒时间归档，每轮计一次。 |
+| `mainSession` | `brainBash`、`commandCalls`、`dispatchTask` 分别统计所选时段内进入 Broker 的主会话 Shell、能力命令和派任务调用。按首次进入时间计，包含拒绝和暂缓。帮助和 CLI 参数校验在进入 Broker 前完成。上线前的记录不回填。 |
 | `wakes` | 按实际开始的主会话回合筛选。来源示例为 `user-web`、`user-feishu`、`user-cli`、`report`、`approval`、`schedule`、`watch`、`brain-update`。同一次唤醒内的工具循环和回退共用 ID。多条输入同时启动一个回合时取第一条来源。用量只合计该主会话回合；派单数由任务创建记录关联。单纯投递通知不产生唤醒 |
 | `approvals` | `decisions` 按窗口内的 Audit 时间分别计数，`park` 表示曾等待审批，`allow` 和 `deny` 包含自动策略决定。`pending` 为采样时待处理的请求。三种用户决定、模型放行、转问用户和最终过期分别计数，详见下文 |
 | `latency` | `firstToken` 与 `total` 各返回 `samples / p50Ms / p95Ms`。用毫秒最近秩计算，只纳入相应延迟已上报的尝试，无样本时分位数为 `null` |
 | `funnel`、`watchWakeAccuracy` | 漏斗复用 `/api/funnel` 的通知保留与投递规则。准确率为所选时段内调用 finish 的盯梢批次 / 唤醒批次，含到期收尾。无唤醒时为 `null` |
 | `topTasks`、`daily` | 费用可确定的任务按美元降序取前十，金额相同按任务 ID 排序。日序列还给出当日创建的任务数、其中已完成数、当日唤醒数 |
 
-**审批统计。** `userDecisions` 按 `once / task-full / deny` 统计，历史的按说明批准计入单次批准。`judgments` 按 `inScope / outOfScope` 统计模型判断。`modelAllowed / askedUser / userApproved / userDenied` 与审批统计接口口径一致，各事件按自己的时间归入窗口。无时间戳的旧用户决定仅计入 `all`。
+**审批统计。** `userDecisions` 按 `once / capability / always / deny / window` 统计，历史的按说明批准计入单次批准。`judgments` 按 `inScope / outOfScope` 统计模型判断。`modelAllowed / askedUser / userApproved / userDenied` 与审批统计接口口径一致，各事件按自己的时间归入窗口。无时间戳的旧用户决定仅计入 `all`。
 
 `byApprover` 的 `user` 计用户实际决定，`judge` 计模型直接放行，`timeout` 和 `timeouts` 统计软超时。软超时后用户补批会再产生一次用户决定；最终过期单独计入 `expired`。旧记录无法区分软超时与直接放行的部分不追溯归类。任务的 `reviews` 按请求 ID 关联用户选择、模型结论、暂缓或过期及时间；任务用量含关联的 judge 调用，任务工具和轮数只计执行任务的模型。
 
@@ -332,6 +336,7 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 {
   "range": "day",
   "silent": 1,
+  "mainSession": {"brainBash": 0, "commandCalls": 0, "dispatchTask": 0},
   "timeZone": "Asia/Taipei",
   "at": 1795399200000,
   "total": {"calls": 1, "input": 6, "output": 3, "cacheRead": 2, "cacheWrite": 0, "tokens": 11, "costUsd": null, "cacheHitRate": 0.25, "errors": 0, "aborted": 0, "fallbacks": 0, "retries": 0},
@@ -339,7 +344,7 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
   "byModel": [{"model": "offline/main", "calls": 1, "input": 6, "output": 3, "cacheRead": 2, "cacheWrite": 0, "tokens": 11, "costUsd": null, "cacheHitRate": 0.25, "errors": 0, "aborted": 0, "fallbacks": 0, "retries": 0}],
   "tasks": {"count": 0, "completed": 0, "terminal": 0, "successRate": null, "items": []},
   "wakes": {"count": 1, "bySource": {"user-web": 1}, "items": [{"wakeId": "wake-19", "wakeSource": "user-web", "wakeAt": 1795399200000, "usage": {"calls": 1, "input": 6, "output": 3, "cacheRead": 2, "cacheWrite": 0, "tokens": 11, "costUsd": null, "cacheHitRate": 0.25, "errors": 0, "aborted": 0, "fallbacks": 0, "retries": 0}, "dispatchedTasks": 0}]},
-  "approvals": {"decisions": {"park": 0, "allow": 0, "deny": 0}, "pending": [], "userDecisions": {"once": 0, "task-full": 0, "deny": 0}, "judgments": {"inScope": 0, "outOfScope": 0}, "byApprover": [{"approver": "user", "count": 0}, {"approver": "judge", "count": 0}, {"approver": "timeout", "count": 0}], "timeouts": 0, "expired": 0, "modelAllowed": 0, "askedUser": 0, "userApproved": 0, "userDenied": 0},
+  "approvals": {"decisions": {"park": 0, "allow": 0, "deny": 0}, "pending": [], "userDecisions": {"once": 0, "capability": 0, "always": 0, "deny": 0, "window": 0}, "judgments": {"inScope": 0, "outOfScope": 0}, "byApprover": [{"approver": "user", "count": 0}, {"approver": "judge", "count": 0}, {"approver": "timeout", "count": 0}], "timeouts": 0, "expired": 0, "modelAllowed": 0, "askedUser": 0, "userApproved": 0, "userDenied": 0},
   "funnel": {"timeZone": "Asia/Taipei", "days": [{"date": "2026-11-23", "triggered": 0, "passed": 0, "pushed": 0, "read": 0, "useful": 0, "useless": 0, "digests": 0, "reminders": 0}], "precision": null},
   "watchWakeAccuracy": null,
   "latency": {"firstToken": {"samples": 1, "p50Ms": 115, "p95Ms": 115}, "total": {"samples": 1, "p50Ms": 118, "p95Ms": 118}},
@@ -505,6 +510,8 @@ type SettingsHistoryEntry = {
 
 `brain_bash` 的设置写入和历史复制通过原有 `GET /api/state` 的 `pending` 与 `pending` SSE 事件发送审批请求。卡片渲染 `preview.diff` 为纯文本 unified diff；`preview.fromLastValid: true` 表示当前文件无效，diff 的旧侧使用上一份有效版本。`onceOnly: true` 时显示「仅本次允许」和「拒绝」，向 `POST /api/permissions/:id` 发送 `{"decision":"once"}` 或 `{"decision":"deny","note":"可选留言"}`。旧客户端提交的宽范围允许会按本次允许处理。网页设置和恢复按钮直接使用各自的写入 API。
 
+Shell 使用卡的 `title` 为「主会话正在使用额外能力」，正文显示纯文本 `commandLine`。`choices` 依次为 `once`（仅这次）、`window`（10 分钟内同意）、`always`（始终同意）和 `deny`（拒绝）。`always` 为 `brain` 写入现有的始终允许列表，可通过设置撤销。窗口期间，配置 diff 和能力命令的写入仍使用各自的审批。能力命令的审批卡可显示 `title`（如 `browser click`）和 `arguments`（具体调用参数），`tool` 保留原生工具 ID。
+
 配置工具调用等待用户决定或审批过期。`config.status` 为 `applied` 时，回执含 `approvedBy: "user"`、写入前有效快照的 `historyId`（无有效快照时为 `null`），以及以点分隔的生效变更键 `changed`。文件内容相同且无需写入时返回 `unchanged`。错误回执含 `reason` 和 `nextStep`，例如 `invalid` 表示提案校验失败，`conflict` 表示审批摘要缺失、文件或目标版本与预览不符，`denied` 表示用户拒绝，可带 `note`。`expired` 表示审批过期，`reverted` 表示通用 Bash 命令意外修改配置后已还原，`failed` 表示读写失败。审批拦截会把 JSON 回执附在工具错误文本里。
 
 `workspaceRoot` 默认是 `~/AlterWorkspace` 对应的绝对路径，可设置为绝对路径或以 `~/` 开头的路径。本地新任务首次使用时创建根目录和独立任务目录，本地 CLI 转接器在任务目录中启动命令。派单可指定既有目录作为 `cwd`，续接沿用原任务的目录。任务报告和账本文件引用最多添加 50 条新增或修改的文件绝对路径，报告正文标明余下数量。
@@ -567,9 +574,9 @@ type CapabilityTool = {
 type CapabilityTools = { id: string; tools: CapabilityTool[] };
 ```
 
-`name` 使用 Brain 注册工具时的完整名称。节点浏览器条目的 `id` 带节点后缀，工具名称仍为 `browser_*`。同名工具在不同节点可以有不同参数和审批效果，应以对应节点条目为准。Brain 条目中的 `browser_setup` 仅供主会话使用。`parameters` 保留完整的原始 JSON Schema，Playwright 工具会附加路由用的 `node` 参数。`effect` 是动作策略或工具声明中的效果，例如 `read`、`write`、`irreversible`。工具调用时仍按参数应用实际审批策略。`usedBy` 表示工具可面向主会话和任务，主会话按现有租用规则启用工具。
+`name` 使用 Brain 注册工具时的完整名称。节点浏览器条目的 `id` 带节点后缀，任务工具名称为 `browser_*`，`usedBy` 为 `["task"]`。主会话通过 `brain_bash` 调用 `browser`；节点配置通过主会话工具 `browser_setup`。同名工具在不同节点可以有不同参数和审批效果，应以对应节点条目为准。`parameters` 保留完整的原始 JSON Schema，Playwright 工具会附加路由用的 `node` 参数。`effect` 是动作策略或工具声明中的效果，例如 `read`、`write`、`irreversible`。工具调用时仍按参数应用实际审批策略。
 
-`core` 从当前实例为主会话、本地普通任务和盯梢任务注册的内置工具生成。其他目录条目已声明的同名工具保留在原条目。`usedBy` 标明注册在哪类会话。启用租用时才注册 `enable_tool`，管理员实例有数据目录时才注册 `brain_bash`。`sleep` 仅用于盯梢任务。清单中的 `finish` 展示普通任务的 `summary`、`refs` 和可选 `headline` 参数。盯梢任务使用同名工具的 `report` 和可选 `refs`。
+`core` 从当前实例为主会话、本地普通任务和盯梢任务注册的内置工具生成。其他目录条目已声明的同名工具保留在原条目。`usedBy` 标明注册在哪类会话。启用租用时才注册 `enable_tool`。有实例目录的独立、本地和云端管理员 Brain 在支持 Bash 的平台上为主会话默认注册 `brain_bash`。`sleep` 仅用于盯梢任务。清单中的 `finish` 展示普通任务的 `summary`、`refs` 和可选 `headline` 参数。盯梢任务使用同名工具的 `report` 和可选 `refs`。
 
 停用、未就绪和待批准的条目保留可取得的工具声明。节点仅上报工具名称时，响应使用空字符串作为 `description`，使用 `{}` 作为 `parameters`，并省略未知的 `effect`。消息来源和没有工具声明的条目返回 `tools: []`。当前状态和注册计数见 `/api/catalog`。
 
@@ -950,7 +957,7 @@ PUT 可附带 `extensionToken`。非空字符串写入节点的私有配置，�
 }
 ```
 
-`browser_setup({ node, action, browser? })` 支持按节点 ID 或名称操作。`detect` 为只读，`install` 安装节点本地固定版本 MCP，`use_ego`、`use_existing`、`use_profile` 和 `use_off` 切换后端。`open_extension` 打开所选浏览器的扩展页，和安装、切换操作一样按写入审批。`use_existing` 和 `use_profile` 要求提供 `browser`，并与 PUT 一样自动补装 MCP。配置时先用 `detect` 让用户指认浏览器。首次用 `existing` 调用 Playwright 工具时，扩展可要求用户确认和选择标签页。`use_profile` 成功后，用 `enable_tool` 刷新工具并调用 `browser_navigate` 打开窗口，请用户在其中登录。完成后可再次 GET 刷新检查项。扩展令牌由用户通过 PUT 或在节点本地配置。
+`browser_setup({ node, action, browser? })` 支持按节点 ID 或名称操作。`detect` 为只读，`install` 安装节点本地固定版本 MCP，`use_ego`、`use_existing`、`use_profile` 和 `use_off` 切换后端。`open_extension` 打开所选浏览器的扩展页，和安装、切换操作一样按写入审批。`use_existing` 和 `use_profile` 要求提供 `browser`，并与 PUT 一样自动补装 MCP。配置时先用 `detect` 让用户指认浏览器。首次用 `existing` 调用 Playwright 工具时，扩展可要求用户确认和选择标签页。`use_profile` 成功后，主会话可用 `browser navigate --node <名称或 ID> --url <网址>` 打开窗口，请用户在其中登录。完成后可再次 GET 刷新检查项。扩展令牌由用户通过 PUT 或在节点本地配置。
 
 用户可在 YAML 用 `nodes.<节点 ID 或名称>.browser` 提供同形的后端选择，只接受 `backend` 与可选的 `browser`。节点 ID 匹配优先；支持设置覆盖的节点会上报 `browser.override: boolean`。Brain 在后台下发，离线节点重连后应用。移除覆盖会回到本机保存的后端。在线节点已有 YAML 覆盖时，PUT 切换也会更新该覆盖并记历史；有无覆盖都可通过原接口提交节点扩展令牌。已有覆盖时，AI 通过带 diff 审批的 YAML 修改来切换后端，`browser_setup` 仍可检测及完成扩展设置。覆盖的应用状态通过 `nodes` SSE 或 GET 节点列表观察。
 

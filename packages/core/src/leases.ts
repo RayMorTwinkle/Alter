@@ -17,7 +17,7 @@ export const LeaseHistory = conversationDoc<{
 
 export function leaseTarget(registry: CapabilityRegistry, capability: unknown, action?: unknown) {
   const cap = registry.manifests.find(item => item.id === capability);
-  if (!cap || cap.id === "memory" || cap.id === "schedule") return;
+  if (!cap || cap.id === "memory" || cap.id === "schedule" || registry.commandCapabilities.has(cap.id)) return;
   const actions = cap.actions.filter(item => !item.mainOnly && (action === undefined || item.name === action));
   if (!actions.length) return;
   return { capability: cap.id, key: action === undefined ? cap.id : cap.id + "/" + action,
