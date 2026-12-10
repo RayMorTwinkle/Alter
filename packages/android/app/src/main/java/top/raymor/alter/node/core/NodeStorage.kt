@@ -62,6 +62,9 @@ internal fun origin(input: String): String {
     val url = requireNotNull(normalized.toHttpUrlOrNull()) { "请输入网关地址，例如 https://alter.example.com" }
     require(url.encodedUsername.isEmpty() && url.encodedPassword.isEmpty() && url.encodedPath == "/" &&
         url.query == null && url.fragment == null) { "网关地址只应包含协议、主机和端口" }
+    require(url.isHttps || url.host in setOf("127.0.0.1", "::1", "localhost")) {
+        "明文连接仅允许本机回环地址（127.0.0.1、localhost 或 [::1]），请使用 HTTPS 网关地址重新配对"
+    }
     return url.toString().removeSuffix("/")
 }
 
@@ -70,11 +73,12 @@ internal class NodeStorage(context: Context) {
     // Reuse the confirmations saved by the native settings page.
     private val uiPrefs = context.getSharedPreferences("ui", Context.MODE_PRIVATE)
     private val identity = prefs.getString("id", null) ?: UUID.randomUUID().toString().also {
-        check(prefs.edit().putString("id", it).commit())
+        prefs.edit().putString("id", it).apply()
     }
     val outbox = SourceOutbox(
         { prefs.getString("source_outbox", null) },
         { check(prefs.edit().putString("source_outbox", it).commit()) },
+        { prefs.edit().putString("source_outbox", it).apply() },
     )
 
     fun pairing(): Pairing? = prefs.getString("pairing", null)?.let {
@@ -118,14 +122,14 @@ internal class NodeStorage(context: Context) {
     }
 
     fun saveMetadata(pairing: Pairing) {
-        check(prefs.edit().putString("pairing", pairing.toJson().toString()).commit())
+        prefs.edit().putString("pairing", pairing.toJson().toString()).apply()
     }
 
     val confirmedVivo: Set<String> get() = uiPrefs.getStringSet(VIVO_CONFIRMED, emptySet()).orEmpty()
 
     fun setVivoConfirmed(id: String, confirmed: Boolean) {
         val next = if (confirmed) confirmedVivo + id else confirmedVivo - id
-        check(uiPrefs.edit().putStringSet(VIVO_CONFIRMED, next).commit())
+        uiPrefs.edit().putStringSet(VIVO_CONFIRMED, next).apply()
     }
 
     fun observeVivoConfirmations(onChange: () -> Unit): () -> Unit {
@@ -138,7 +142,7 @@ internal class NodeStorage(context: Context) {
 
     var hitEnabled: Boolean
         get() = prefs.getBoolean("hit_enabled", true)
-        set(value) { check(prefs.edit().putBoolean("hit_enabled", value).commit()) }
+        set(value) { prefs.edit().putBoolean("hit_enabled", value).apply() }
 
     fun updateOutages(online: Boolean, reason: String?, now: Long = System.currentTimeMillis()): Pair<List<Outage>, Double?> {
         // Tracking starts at the first successful connection; connecting before that is not an outage.

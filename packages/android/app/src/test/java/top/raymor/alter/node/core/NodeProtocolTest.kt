@@ -1,5 +1,6 @@
 package top.raymor.alter.node.core
 
+import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -8,10 +9,11 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import top.raymor.alter.node.hit.HitInventory
+import top.raymor.alter.node.hit.HitLink
 
 class NodeProtocolTest {
     @Test fun helloAdvertisesAndroidNativeReadToolsWithoutTasksOrSources() {
-        val hello = NodeProtocol.hello("local-id", "Tablet", "1.2.3", HitInventory.report(true, null))
+        val hello = NodeProtocol.hello("local-id", "Tablet", "1.2.3", HitInventory.report(true, HitLink(), "等待哈工大桥接"))
         val decoded = JSONObject(hello.toString())
         assertEquals("hello", decoded.getString("type"))
         assertEquals(1, decoded.getInt("protocol"))
@@ -19,10 +21,15 @@ class NodeProtocolTest {
         listOf("harnesses", "roots", "tasks", "sources").forEach { assertEquals(0, decoded.getJSONArray(it).length()) }
         val adapter = decoded.getJSONArray("adapters").getJSONObject(0)
         assertEquals("native", adapter.getString("kind"))
+        assertEquals("connecting", adapter.getString("state"))
+        assertEquals("等待哈工大桥接", adapter.getString("detail"))
+        assertEquals("error", HitInventory.report(true, HitLink(kind = "hook_error"), "自检失败").getJSONObject(0).getString("state"))
         assertEquals(listOf("hit_chats", "hit_messages", "hit_files", "hit_download"),
             adapter.getJSONArray("tools").objects().map { it.getString("name") })
         assertTrue(adapter.getJSONArray("tools").objects().all { it.getString("effect") == "read" &&
             it.getString("defaultEffect") == "read" && it.getJSONObject("inputSchema").getString("type") == "object" })
+        val download = adapter.getJSONArray("tools").getJSONObject(3).getJSONObject("inputSchema")
+        assertEquals(listOf("files", "chat"), download.getJSONArray("oneOf").objects().map { it.getJSONArray("required").getString(0) })
     }
 
     @Test fun decodesWelcomePingAndCallsAndEncodesReplies() {
@@ -61,7 +68,7 @@ class NodeProtocolTest {
         assertEquals(1_000L, backoff.take())
     }
 
-    @Test fun outboxReplaysAfterRestartAndDoesNotReuseAcknowledgedSequences() {
+    @Test fun outboxReplaysAfterRestartAndDoesNotReuseAcknowledgedSequences() = runTest {
         var disk: String? = null
         fun open() = SourceOutbox({ disk }, { disk = it })
         fun item(id: Int) = json("id" to "$id", "title" to "title $id")

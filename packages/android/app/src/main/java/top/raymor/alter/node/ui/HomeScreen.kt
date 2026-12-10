@@ -137,7 +137,7 @@ private fun WebApp(server: String, cookie: String?, nodeId: String?, node: NodeC
         factory = { ctx ->
             val cookies = CookieManager.getInstance()
             cookies.setAcceptCookie(true)
-            cookie?.split(";")?.map { it.trim() }?.filter { it.contains('=') }?.forEach { cookies.setCookie(server, it) }
+            cookie?.let { cookies.setCookie(server, it) }
             cookies.flush()
             WebView(ctx).apply {
                 // wrap_content makes Chromium size the page to its content, so `height: 100%` collapses to 0.

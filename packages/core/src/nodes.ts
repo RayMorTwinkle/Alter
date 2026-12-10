@@ -33,7 +33,8 @@ export class PairingError extends Error {}
 export { NodeRpcError as NodeSessionsError };
 export type NodePeer = { send(message: HubMessage): void; close(): void; open(): boolean };
 type RequestApproval = (tx: Tx, task: TaskRecord, message: ApprovalRequest) => Promise<void>;
-type NodeServices = { date: (at?: number) => string; receiveEvent: (tx: Tx, event: ExternalEvent) => Promise<void>; attachments: AttachmentStore };
+type NodeServices = { date: (at?: number) => string; localTime: (at: number) => string;
+  receiveEvent: (tx: Tx, event: ExternalEvent) => Promise<void>; attachments: AttachmentStore };
 
 const usageWindow = 30 * 24 * 60 * 60 * 1000;
 type Use = { count: number; recent: number };
@@ -98,7 +99,8 @@ export class NodeHub {
     settings: Pick<ReturnType<typeof openSettings>, "nodeOverrides" | "patchNodeBrowser">, services: NodeServices) {
     this.adapters = new NodeAdapters(replace, undefined, {
       offline: async (id, tx) => {
-        const read = async (tx: Tx) => offlineMessage((await tx.doc(Nodes, this.main().id)).records.find(node => node.id === id)?.lastSeen);
+        const read = async (tx: Tx) =>
+          offlineMessage((await tx.doc(Nodes, this.main().id)).records.find(node => node.id === id), services.localTime);
         return tx ? read(tx) : this.main().commit(read, context);
       },
       attachments: (id, adapter, ids) => this.main().commit(tx => Promise.all([...new Set(ids)].map(async attachmentId => {
@@ -141,7 +143,7 @@ export class NodeHub {
         ...(online && this.browserStates.has(node.id) && { browser: this.browserStates.get(node.id)! }),
         ...(online && adapters.length ? { adapters } : {}),
         ...(native.length && { nativeAdapters: native }),
-        ...(sources !== undefined && { sources: nodeSources(record, online, day) }) };
+        ...(sources !== undefined && { sources: nodeSources(record, online, day, this.services.localTime) }) };
     });
   }
   all() { return this.main().commit(tx => this.list(tx), context); }
@@ -161,7 +163,7 @@ export class NodeHub {
     const source = await this.main().commit(async tx => {
       for (const node of (await tx.doc(Nodes, this.main().id)).records) {
         const online = this.online(node.id), day = this.services.date();
-        const existing = nodeSources(node, online, day).find(source => source.id === id);
+        const existing = nodeSources(node, online, day, this.services.localTime).find(source => source.id === id);
         if (!existing) continue;
         const disabled = new Set(node.disabledSources);
         if (enabled) disabled.delete(existing.sourceId);
