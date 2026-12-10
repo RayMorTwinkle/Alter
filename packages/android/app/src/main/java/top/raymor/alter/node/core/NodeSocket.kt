@@ -26,7 +26,7 @@ internal class NodeSocket(
     private val database: NodeStorage,
     private val inventory: () -> JSONArray,
     private val sources: () -> JSONArray,
-    private val status: (Connection, String?) -> Unit,
+    private val status: (Connection, NodeMessage?) -> Unit,
     private val settings: () -> NodeSettings,
     private val applySettings: suspend (HubFrame.SettingsApply, Pairing) -> SettingsApplyResult,
     private val onNodeId: (Pairing, String) -> Unit,
@@ -70,13 +70,13 @@ internal class NodeSocket(
         if (rejected) return
         clear()
         backoff.reset()
-        status(Connection.Offline, text("网络切换", "網絡切換"))
+        status(Connection.Offline, NodeMessage("网络切换", "網絡切換"))
         connect(pairing)
     }
 
     fun networkLost() {
         val active = session ?: return
-        disconnect(active, text("网络连接已断开", "網絡連接已斷開"))
+        disconnect(active, NodeMessage("网络连接已断开", "網絡連接已斷開"))
     }
 
     fun report() {
@@ -100,11 +100,18 @@ internal class NodeSocket(
         }
     }
 
-    fun settingsChanged(force: Boolean = false) {
+    fun settingsChanged(force: Boolean = false, immediate: Boolean = false) {
         val active = session?.takeIf { it.online } ?: return
         if (active.applyingSettings) return // Its result is followed by a fresh snapshot.
         active.forceSettingsReport = active.forceSettingsReport || force
         active.settingsReport?.cancel()
+        if (immediate) {
+            active.settingsReport = null
+            val forceReport = active.forceSettingsReport
+            active.forceSettingsReport = false
+            reportSettings(active, force = forceReport)
+            return
+        }
         active.settingsReport = scope.launch {
             delay(1_000)
             active.settingsReport = null
@@ -141,10 +148,10 @@ internal class NodeSocket(
     }
 
     private fun connect(pairing: Pairing) {
-        val server = try { origin(pairing.server) } catch (e: IllegalArgumentException) {
+        val server = try { origin(pairing.server) } catch (e: InvalidOrigin) {
             // 旧版本可能保存过明文远程地址。连接前沿用桌面节点的 TLS 或回环限制。
             rejected = true
-            status(Connection.Offline, e.message)
+            status(Connection.Offline, e.reason)
             return
         }
         status(Connection.Connecting, null)
@@ -166,19 +173,19 @@ internal class NodeSocket(
                 scope.launch { if (session === active) receive(active, text) }
             }
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                scope.launch { disconnect(active, text("网关发送了无效的二进制节点消息", "網關發送了無效的二進制節點消息")) }
+                scope.launch { disconnect(active, NodeMessage("网关发送了无效的二进制节点消息", "網關發送了無效的二進制節點消息")) }
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 scope.launch {
                     val mismatch = NodeProtocol.protocolClose(code, reason)
-                    disconnect(active, mismatch ?: text("网关关闭节点连接（$code）", "網關關閉節點連接（$code）"), mismatch != null)
+                    disconnect(active, mismatch ?: NodeMessage("网关关闭节点连接（$code）", "網關關閉節點連接（$code）"), mismatch != null)
                 }
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 scope.launch {
                     val code = response?.code
-                    val reason = if (code == null) text("无法连接网关", "無法連接網關")
-                        else text("节点连接失败（HTTP $code）", "節點連接失敗（HTTP $code）")
+                    val reason = if (code == null) NodeMessage("无法连接网关", "無法連接網關")
+                        else NodeMessage("节点连接失败（HTTP $code）", "節點連接失敗（HTTP $code）")
                     disconnect(active, reason, code in listOf(401, 403))
                 }
             }
@@ -187,7 +194,7 @@ internal class NodeSocket(
             while (session === active) {
                 val remaining = 60_000 - (SystemClock.elapsedRealtime() - active.lastFrame)
                 if (remaining <= 0) {
-                    disconnect(active, text("60 秒未收到网关消息", "60 秒未收到網關消息"))
+                    disconnect(active, NodeMessage("60 秒未收到网关消息", "60 秒未收到網關消息"))
                     return@launch
                 }
                 delay(remaining)
@@ -195,7 +202,7 @@ internal class NodeSocket(
         }
     }
 
-    private fun disconnect(active: Session, reason: String, permanent: Boolean = false) {
+    private fun disconnect(active: Session, reason: NodeMessage, permanent: Boolean = false) {
         if (session !== active) return
         if (active.renaming) {
             finishRename(active)
@@ -213,13 +220,13 @@ internal class NodeSocket(
 
     private fun send(active: Session, message: org.json.JSONObject) {
         if (session === active && !active.renaming && !active.wire.send(message.toString())) {
-            disconnect(active, text("无法发送节点消息", "無法發送節點消息"))
+            disconnect(active, NodeMessage("无法发送节点消息", "無法發送節點消息"))
         }
     }
 
     private fun receive(active: Session, raw: String) {
         val frame = try { NodeProtocol.decode(raw) } catch (_: Exception) {
-            disconnect(active, text("网关发送了无效的节点协议消息", "網關發送了無效的節點協議消息"))
+            disconnect(active, NodeMessage("网关发送了无效的节点协议消息", "網關發送了無效的節點協議消息"))
             return
         }
         if (active.renaming && frame !is HubFrame.SourceAck) return
@@ -227,12 +234,12 @@ internal class NodeSocket(
         if (active.online) database.heartbeat(System.currentTimeMillis())
         when (frame) {
             is HubFrame.Rejected -> disconnect(active, frame.protocolMessage
-                ?: text("网关拒绝配对，请重新配对", "網關拒絕配對，請重新配對"), true)
+                ?: NodeMessage("网关拒绝配对，请重新配对", "網關拒絕配對，請重新配對"), true)
             is HubFrame.Ping -> send(active, NodeProtocol.pong(frame.at))
             is HubFrame.Welcome -> {
                 if (active.online) return
                 if (frame.userId != active.pairing.userId) {
-                    disconnect(active, text("网关返回的用户与节点凭证不符", "網關返回的用戶與節點憑證不符"), true)
+                    disconnect(active, NodeMessage("网关返回的用户与节点凭证不符", "網關返回的用戶與節點憑證不符"), true)
                     return
                 }
                 active.pluginReports = frame.pluginReports
@@ -305,7 +312,7 @@ internal class NodeSocket(
         connect(pairing)
     }
 
-    private fun text(hans: String, hant: String) = SettingsText().text(hans, hant)
+    private fun text(hans: String, hant: String) = SettingsText(preference = database.locale.tag).text(hans, hant)
 
     private fun startTool(active: Session, call: HubFrame.Call) {
         if (call.id in active.calls) return

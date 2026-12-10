@@ -72,12 +72,8 @@ internal const val OPEN_SETTINGS = "open-settings"
 internal const val CLEAR = "clear"
 internal val vivoSettingKeys = setOf("vivo_background", "vivo_autostart")
 
-internal class SettingsText(private val locale: Locale = Locale.getDefault()) {
-    private val simplified = locale.language == "zh" && when (locale.script) {
-        "Hans" -> true
-        "Hant" -> false
-        else -> locale.country in setOf("", "CN", "SG")
-    }
+internal class SettingsText(private val locale: Locale = Locale.getDefault(), preference: String? = null) {
+    private val simplified = isSimplifiedChinese(preference, locale)
 
     fun text(hans: String, hant: String) = if (simplified) hans else hant
 

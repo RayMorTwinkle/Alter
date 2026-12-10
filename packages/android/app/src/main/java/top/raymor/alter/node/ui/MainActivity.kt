@@ -17,12 +17,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= 33) registerForActivityResult(ActivityResultContracts.RequestPermission()) {}.launch(Manifest.permission.POST_NOTIFICATIONS)
         val node = Node.controller(this)
-        val s = strings()
         // Debug builds accept prefilled pairing fields for device tests (adb input mangles text through the IME).
         val prefill = if (top.raymor.alter.node.BuildConfig.DEBUG) intent.getStringExtra("server") to intent.getStringExtra("code") else null to null
         setContent {
             AlterTheme {
                 val state by node.state.collectAsState()
+                val s = strings(preference = state.locale)
                 if (state.paired) HomeScreen(node, s) else PairScreen(node, s, prefill)
             }
         }
