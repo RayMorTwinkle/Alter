@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
-import { configDir, directory, inside, loadConfig, loadRunConfig, lock, pair, saveConfig, unpair, Unpaired } from "./config.ts";
+import { configDir, directory, inside, loadConfig, loadRunConfig, lock, pair, readNodeStatus, saveConfig, unpair, Unpaired } from "./config.ts";
 import { loginDevice, pairDevice } from "./pairing.ts";
 import type { HarnessId } from "@alter/node-protocol";
 import { initializeLoginPath, prependSearchPath } from "@alter/task-workspace/login-path";
@@ -156,13 +156,13 @@ async function main([cmd, ...args]: string[]) {
     let c;
     try { c = loadConfig(dir); }
     catch (error) { if (!(error instanceof Unpaired)) throw error; }
-    let state = c?.token ? "已停止" : "未配对";
-    try { lock(dir, "run")(); } catch {
-      const file = path.join(dir, "status.json");
-      state = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).state : "正在启动";
-    }
+    let running = false;
+    try { lock(dir, "run")(); } catch { running = true; }
+    const status = readNodeStatus(dir);
+    const upgrade = c?.token ? status?.upgrade : undefined;
+    const state = running || upgrade ? status?.state ?? "正在启动" : c?.token ? "已停止" : "未配对";
     console.log(JSON.stringify({ nodeId: c?.nodeId, name: c?.name, server: c?.server, roots: c?.roots ?? [],
-      state, brain: brainStatus(dir) }, null, 2)); return;
+      state, upgrade, brain: brainStatus(dir) }, null, 2)); return;
   }
   if (cmd !== "run") throw new Error(help);
   const { runNode } = await import("./connection.ts");

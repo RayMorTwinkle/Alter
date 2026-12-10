@@ -8,7 +8,7 @@ import { Schedules } from "./scheduler.ts";
 import { Tasks } from "./state.ts";
 import { headlineFromSummary } from "./task-lifecycle.ts";
 
-export type HeartbeatReason = "inactive" | "disabled" | "outside-hours" | "busy" | "busy-timeout" | "recent-activity" | "unchanged" | "budget";
+export type HeartbeatReason = "inactive" | "disabled" | "outside-hours" | "busy" | "busy-timeout" | "recent-activity" | "unchanged" | "budget" | "offline";
 export type HeartbeatRun = {
   id: string; at: number; finishedAt: number | null; status: "ran" | "skipped" | "deferred"; skipReason: HeartbeatReason | null;
   explorationTaskId?: string; conclusion?: string; fallbackReason?: string;

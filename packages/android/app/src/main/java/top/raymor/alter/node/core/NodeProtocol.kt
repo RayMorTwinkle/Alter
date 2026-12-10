@@ -21,7 +21,7 @@ internal sealed interface HubFrame {
     data class SourceGap(val expected: Long) : HubFrame
     data class Manage(val id: String) : HubFrame
     data class SettingsApply(val seq: Long, val item: String, val value: Any?, val action: Any?) : HubFrame
-    data object Rejected : HubFrame
+    data class Rejected(val protocolMessage: String? = null) : HubFrame
     data object Ignored : HubFrame
 }
 
@@ -29,6 +29,32 @@ internal object NodeProtocol {
     const val VERSION = 1
     const val CONNECT = "/api/node/connect"
     const val ATTACHMENTS = "/api/node/attachments"
+    private const val PROTOCOL_MISMATCH = "PROTOCOL_VERSION_MISMATCH"
+
+    private fun upgradeMessage(upgrade: String?) = when (upgrade) {
+        "node" -> "Alter 服务器版本较新，请升级节点"
+        "server" -> "Alter 服务器版本较旧，请升级服务器"
+        else -> "Alter 协议版本不兼容"
+    }
+
+    fun protocolClose(code: Int, reason: String): String? {
+        if (code != 1008 || reason.substringBefore(':') != PROTOCOL_MISMATCH) return null
+        return upgradeMessage(reason.substringAfter(':', ""))
+    }
+
+    private fun protocolRejection(m: JSONObject): String? {
+        if (m.string("code") != PROTOCOL_MISMATCH) return null
+        val upgrade = m.string("upgrade")
+        if (upgrade == "node" || upgrade == "server") return upgradeMessage(upgrade)
+        // Older hubs supplied only the version numbers.
+        val version = (m.opt("serverProtocolVersion") as? Number)?.toDouble()
+        return upgradeMessage(when {
+            version == null || version < 0 || version > 9_007_199_254_740_991L || version % 1 != 0.0 -> null
+            version > VERSION -> "node"
+            version < VERSION -> "server"
+            else -> null
+        })
+    }
 
     fun decode(raw: String): HubFrame {
         val m = JSONObject(raw)
@@ -51,7 +77,7 @@ internal object NodeProtocol {
                 require(integer in 1L..9_007_199_254_740_991L && seq.toDouble() == integer.toDouble())
                 HubFrame.SettingsApply(integer, m.string("item").orEmpty(), m.opt("value"), m.opt("action"))
             }
-            "rejected" -> HubFrame.Rejected
+            "rejected" -> HubFrame.Rejected(protocolRejection(m))
             else -> HubFrame.Ignored
         }
     }

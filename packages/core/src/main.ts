@@ -209,7 +209,8 @@ export async function openAlter(
   const cancellation = createTaskCancellation(() => harness, nodes);
   const interruption = createMainInterruption(() => harness, now);
   const heartbeat = registerHeartbeat(scheduler, () => main, memory, () => plugins.find(p => typeof p.agenda === "function"),
-    explorationSources, budget, timeZone, () => settings.heartbeat, now, dispatch, cancellation.cancel);
+    explorationSources, budget, timeZone, () => settings.heartbeat, now, dispatch, cancellation.cancel,
+    () => gatewayPools.get(currentModels())?.reachable(mainModel.modelId, taskModel.modelId));
   let appliedHeartbeat = JSON.stringify(settings.heartbeat);
   let syncingSettings = Promise.resolve();
   const settingsListeners = new Set<() => void | Promise<void>>();

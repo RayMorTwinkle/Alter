@@ -9,7 +9,7 @@ type Instance = PluginWebExtensions & {
   refreshTools?(): Promise<AlterPlugin>;
   status(probe: boolean): PluginStatus | Promise<PluginStatus>;
 };
-export type PluginDefinition = { description: NativePluginDescription; enabled?: boolean; disabled?: boolean;
+export type PluginDefinition = { description: NativePluginDescription; enabled?: boolean; disabled?: boolean; statusHint?: string;
   /** Settings and setup endpoints may be used before the connection is configured. */
   setupWeb?(view: () => PluginView): PluginWebExtensions;
   /** Construct tool declarations without starting the plugin or using account credentials. */
@@ -46,7 +46,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
   const notify = () => { for (const listener of listeners) listener(); };
   let closed = false;
 
-  function manage({ description, enabled = true, disabled = false, open, setupWeb, declareTools }: PluginDefinition) {
+  function manage({ description, enabled = true, disabled = false, open, setupWeb, declareTools, statusHint }: PluginDefinition) {
     const { id, settings, skills } = description;
     const skillNames = [...new Set(skills?.map(folder => basename(folder)))];
     let status: PluginStatus = { state: "connecting" };
@@ -79,7 +79,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
         return [field.key, isPrivatePluginField(field) ? { set: !!v } : v ?? null];
       }));
       return { id, name: description.name, settings, provides: { ...description.provides, skills: skillNames },
-        enabled: isEnabled(), values, status };
+        enabled: isEnabled(), values, status: statusHint ? { ...status, hint: statusHint } : status };
     }
     function tools(): CapabilityTool[] {
       if (!toolDetails && declareTools) {

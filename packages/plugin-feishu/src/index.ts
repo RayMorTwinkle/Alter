@@ -238,5 +238,5 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
   return { id: "feishu", label: "飞书", start, pairing, isPaired: () => !!store.value.owner };
 }
 
-export { feishuDescription, feishuInstance, feishuGuide } from "./settings.ts";
+export { feishuDescription, feishuInstance, feishuGuide, feishuOneBrainHint } from "./settings.ts";
 export { feishuSetupWeb, feishuWeb } from "./web.ts";

@@ -13,19 +13,23 @@ export * from "./settings.ts";
 export const protocolVersion = 1;
 export const protocolVersionHeader = "x-alter-protocol-version";
 export const protocolMismatchStatus = 426;
+export const protocolMismatchCode = "PROTOCOL_VERSION_MISMATCH";
+export type ProtocolUpgrade = "node" | "server";
 export type ProtocolMismatch = {
-  code: "PROTOCOL_VERSION_MISMATCH"; error: string;
+  code: typeof protocolMismatchCode; error: string; upgrade?: ProtocolUpgrade;
   serverProtocolVersion: number; clientProtocolVersion: number | null;
 };
 export const protocolVersionNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
+export const protocolUpgradeMessage = (upgrade?: ProtocolUpgrade) => upgrade === "node" ? "Alter 服务器版本较新，请升级节点" :
+  upgrade === "server" ? "Alter 服务器版本较旧，请升级服务器" : "Alter 协议版本不兼容";
+
 export function protocolMismatch(serverVersion: number, clientVersion: unknown): ProtocolMismatch {
   const client = protocolVersionNumber(clientVersion) ? clientVersion : null;
-  const action = client !== null && client > serverVersion ? "请升级服务器" : "请升级 Alter 桌面端 / 节点";
+  const upgrade = client === null || client === serverVersion ? undefined : client < serverVersion ? "node" : "server";
   return {
-    code: "PROTOCOL_VERSION_MISMATCH",
-    error: `协议版本不兼容（服务器 v${serverVersion}，客户端 ${client === null ? "未知" : "v" + client}）。${action}`,
+    code: protocolMismatchCode, error: protocolUpgradeMessage(upgrade), ...(upgrade && { upgrade }),
     serverProtocolVersion: serverVersion, clientProtocolVersion: client,
   };
 }

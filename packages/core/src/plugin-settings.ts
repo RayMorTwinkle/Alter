@@ -11,7 +11,7 @@ export type NativePluginDescription = Omit<PluginDescription, "provides"> & {
   skills?: readonly string[];
 };
 export type PluginCheck = { id: string; label: string; ok: boolean; detail?: string };
-export type PluginStatus = { state: "off" | "needs-config" | "connecting" | "ok" | "error"; detail?: string; checks?: PluginCheck[] };
+export type PluginStatus = { state: "off" | "needs-config" | "connecting" | "ok" | "error"; detail?: string; checks?: PluginCheck[]; hint?: string };
 export type PluginView = PluginDescription & {
   enabled: boolean; values: Record<string, string | boolean | null | { set: boolean }>; status: PluginStatus;
 };

@@ -6,7 +6,7 @@ import { arr, bool, compile, int, lit, nullable, obj, oneOf, opt, str, unknown, 
 import { thinkingLevels, type gatewayConfig } from "./config.ts";
 import { capabilitySnapshot, modelOverrideSchema, openLegacyModelCapabilities, record, resolveCapabilities,
   upstreamCapabilities, writeModelJson, type ModelCapabilities, type ModelOverrides } from "./model-capabilities.ts";
-import { containsKey, fetchModel, modelId, ModelPoolError, noModel, requestModelJson, type ModelFetch } from "./model-upstream.ts";
+import { containsKey, fetchModel, modelEndpointReachable, modelId, ModelPoolError, modelProxyPath, noModel, requestModelJson, type ModelFetch } from "./model-upstream.ts";
 import { openModelsDev } from "./models-dev.ts";
 
 const idField = str({ minLength: 1, maxLength: 512 });
@@ -210,6 +210,31 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
 
   return {
     syncEnvironment, loadCatalog,
+    async reachable(mainModel: string, taskModel: string) {
+      const chains = effectiveChains();
+      const probes = new Map<string, Promise<boolean>>();
+      const deadline = AbortSignal.timeout(2500);
+      function probe(ref: ModelPoolRef) {
+        const { target } = resolveModel(ref)!;
+        const connection = connected(target);
+        const url = URL.parse(connection.baseUrl);
+        const path = url?.pathname.replace(/\/+$/, "") === modelProxyPath ? "/health" : "/models";
+        const key = JSON.stringify([connection.baseUrl, connection.apiKey]);
+        let pending = probes.get(key);
+        if (!pending) {
+          pending = modelEndpointReachable(ref.provider === "env" ? fetchModel : send, connection, path, deadline);
+          probes.set(key, pending);
+        }
+        return pending;
+      }
+      async function check(refs: ModelPoolRef[], id: string) {
+        const targets = id === "chain" ? refs : refs.filter(ref => ref.model === id).slice(0, 1);
+        const results = await Promise.all(targets.map(probe));
+        return !results.length || results.some(Boolean);
+      }
+      const results = await Promise.all([check(chains.main, mainModel), check(chains.task, taskModel)]);
+      return results.every(Boolean);
+    },
     candidates(role: keyof ModelPoolChains) {
       return effectiveChains()[role].map(ref => {
         const { target, item } = resolveModel(ref)!;

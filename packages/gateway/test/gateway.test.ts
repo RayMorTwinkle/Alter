@@ -546,10 +546,16 @@ test("token pairing and both device credential flows connect to the external Bra
     } finally { ws.close(); }
   }
   expect(await handshake(token)).toMatchObject({ type: "welcome", protocol: protocolVersion, userId: "admin", nodeId: id, ackSeq: {} });
-  expect(await handshake(token, undefined, { protocol: protocolVersion + 1 })).toMatchObject({
-    type: "rejected", code: "PROTOCOL_VERSION_MISMATCH", serverProtocolVersion: protocolVersion,
-    clientProtocolVersion: protocolVersion + 1, reason: expect.stringContaining("请升级服务器"),
-  });
+  for (const version of [0, protocolVersion + 1]) {
+    const upgrade = version < protocolVersion ? "node" : "server";
+    const frame = await handshake(token, async ws => {
+      const close = await new Promise<CloseEvent>(resolve => { ws.onclose = resolve; });
+      expect(close.code).toBe(1008);
+      expect(close.reason).toBe("PROTOCOL_VERSION_MISMATCH:" + upgrade);
+    }, { protocol: version });
+    expect(frame).toMatchObject({ type: "rejected", code: "PROTOCOL_VERSION_MISMATCH", serverProtocolVersion: protocolVersion,
+      clientProtocolVersion: version, upgrade, reason: upgrade === "node" ? "Alter 服务器版本较新，请升级节点" : "Alter 服务器版本较旧，请升级服务器" });
+  }
   expect(await handshake("admin.invalid")).toMatchObject({ type: "rejected", reason: "Invalid node token" });
   const bytes = Buffer.from([0, 255, 65, 0, 197]);
   function upload(bearer?: string) {
@@ -823,7 +829,8 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
       const notice = await waitRejected(path, credential, version);
       expect(notice.status).toBe(426);
       expect(JSON.parse(notice.body)).toMatchObject({ code: "PROTOCOL_VERSION_MISMATCH", serverProtocolVersion: protocolVersion,
-        clientProtocolVersion: version, error: expect.stringContaining(version < protocolVersion ? "请升级 Alter 桌面端 / 节点" : "请升级服务器") });
+        clientProtocolVersion: version, upgrade: version < protocolVersion ? "node" : "server",
+        error: expect.stringContaining(version < protocolVersion ? "请升级节点" : "请升级服务器") });
     }
   }
 

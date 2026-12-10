@@ -3,6 +3,7 @@ import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { defaultTimeZone, inputClock } from "../../core/src/clock.ts";
 import { resolveCapabilities } from "../../core/src/model-capabilities.ts";
+import { modelEndpointReachable } from "../../core/src/model-upstream.ts";
 import { body, json, jsonObject, readBody } from "../../server/src/http.ts";
 import { HttpError } from "../../server/src/static.ts";
 import { loginLimiter, type Accounts, type ModelSource, type TokenUsage, type User } from "./accounts.ts";
@@ -195,6 +196,15 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
         const { user, source } = await authenticate(req, ip);
         if (signal.aborted || res.destroyed) return;
         track(user);
+        if (path === modelProxyPath + "/health" && req.method === "GET") {
+          const own = accounts.ownModel(user.id);
+          const target = own ? { baseUrl: own.baseUrl, apiKey: keys.decrypt(user.id, own.encryptedKey) } :
+            planUrl && planKey ? { baseUrl: planUrl.href, apiKey: planKey } : undefined;
+          const reachable = target && await modelEndpointReachable(own ? ownFetch : fetch, target, "/models",
+            AbortSignal.any([signal, AbortSignal.timeout(2000)]));
+          if (!res.destroyed) res.writeHead(reachable ? 204 : 503, { "Cache-Control": "no-store" }).end();
+          return;
+        }
         if (path === modelProxyPath + "/models" && req.method === "GET") {
           const own = accounts.ownModel(user.id);
           const models = own ? [own.model] : planModels;

@@ -311,10 +311,43 @@ test.each([0, protocolVersion + 1])("surfaces the upgrade instruction when the s
     try {
       await expect(node.done).rejects.toThrow(mismatch.error);
       expect(version).toBe(String(protocolVersion));
-      expect(JSON.parse(readFileSync(path.join(f.dir, "status.json"), "utf8")).state).toBe(mismatch.error);
+      expect(JSON.parse(readFileSync(path.join(f.dir, "status.json"), "utf8"))).toMatchObject({ state: mismatch.error, upgrade: mismatch.upgrade });
+      const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+      const status = execFileSync(process.execPath, [cli, "status"], {
+        env: { ...process.env, ALTER_NODE_HOME: f.dir }, encoding: "utf8",
+      });
+      expect(JSON.parse(status)).toMatchObject({ state: mismatch.error, upgrade: mismatch.upgrade });
     } finally { await node.stop().catch(() => {}); }
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(f.base, { recursive: true, force: true });
+  }
+});
+
+test.each(["frame", "close"] as const)("keeps a protocol rejection from the %s without reconnecting", async kind => {
+  const f = workspace();
+  const hub = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(hub, "listening");
+  let handshakes = 0;
+  hub.on("connection", socket => {
+    handshakes++;
+    socket.once("message", () => {
+      if (kind === "frame") socket.send(JSON.stringify({
+        type: "rejected", code: "PROTOCOL_VERSION_MISMATCH", upgrade: "server",
+      }));
+      socket.close(1008, kind === "close" ? "PROTOCOL_VERSION_MISMATCH:server" : "");
+    });
+  });
+  try {
+    pair(f.dir, "http://127.0.0.1:" + (hub.address() as AddressInfo).port, "user.secret");
+    const node = runNode(f.dir, f.harnesses, { retryMs: 10, egoRunner: noEgo });
+    try {
+      await expect(node.done).rejects.toMatchObject({ upgrade: "server", message: "Alter 服务器版本较旧，请升级服务器" });
+      expect(handshakes).toBe(1);
+    } finally { await node.stop().catch(() => {}); }
+  } finally {
+    for (const socket of hub.clients) socket.terminate();
+    await new Promise<void>(resolve => hub.close(() => resolve()));
     rmSync(f.base, { recursive: true, force: true });
   }
 });
