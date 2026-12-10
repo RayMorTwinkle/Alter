@@ -331,12 +331,12 @@ internal class HitMirror(context: Context) : SQLiteOpenHelper(context, "hit-mirr
         "SELECT $FILE_COLUMNS FROM files WHERE chat_key = ? ORDER BY time DESC, number", arrayOf(chat.key),
     ).rows { readFile() }
 
-    fun file(ref: String): HitFile? {
-        val number = ref.removePrefix("#").toLongOrNull()
+    fun file(ref: String): LocatedHitFile? {
+        val number = hitFileNumber(ref)
         return readableDatabase.rawQuery(
-            "SELECT $FILE_COLUMNS FROM files WHERE " + if (number == null) "ref = ?" else "number = ?",
+            "SELECT $FILE_COLUMNS,chat_key FROM files WHERE " + if (number == null) "ref = ?" else "number = ?",
             arrayOf(number?.toString() ?: ref),
-        ).use { if (it.moveToFirst()) it.readFile() else null }
+        ).use { if (it.moveToFirst()) LocatedHitFile(it.readFile(), it.getString(9)) else null }
     }
 
     fun clear() = writableDatabase.transaction { clearTables(this) }

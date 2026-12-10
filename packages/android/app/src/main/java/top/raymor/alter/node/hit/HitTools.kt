@@ -29,6 +29,67 @@ import java.util.UUID
 
 private const val FILE_TOO_LARGE_GUIDANCE = "文件超过 25 MiB。请在哈工大 App 中手动下载。"
 
+internal data class FileFilter(val type: String?, val since: Long?, val query: String?)
+
+internal sealed interface HitDownloadRequest {
+    data class Explicit(val refs: List<String>, val chat: String?) : HitDownloadRequest
+    data class Batch(val chat: String, val filter: FileFilter) : HitDownloadRequest
+}
+
+internal fun downloadRequest(args: JSONObject): HitDownloadRequest {
+    val chat = text(args, "chat")
+    if (!args.has("files")) {
+        if (chat == null) throw HitFailure("INVALID_ARGS", "请在 files 中填写文件编号或引用，或填写 chat 按会话下载。")
+        return HitDownloadRequest.Batch(chat, fileFilter(args))
+    }
+    val files = args.optJSONArray("files")
+    if (files == null || files.length() == 0) {
+        throw HitFailure("INVALID_ARGS", "请在 files 中至少填写一个文件编号（如 #25）或文件引用。")
+    }
+    val refs = List(files.length()) { index ->
+        (files.opt(index) as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 4096 }
+            ?: throw HitFailure("INVALID_ARGS", "请把 files 的第 ${index + 1} 项改为有效的文件编号或引用，可用 hit_files 查询。")
+    }
+    return HitDownloadRequest.Explicit(refs, chat)
+}
+
+private fun text(args: JSONObject, name: String, required: Boolean = false): String? {
+    if (!args.has(name) && !required) return null
+    return (args.opt(name) as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 512 }
+        ?: throw HitFailure("INVALID_ARGS", "$name 需要 1–512 个字符")
+}
+
+private fun fileFilter(args: JSONObject): FileFilter {
+    val type = text(args, "type")
+    if (type != null && type !in HitInventory.types) throw HitFailure("INVALID_ARGS", "请使用工具说明中的文件类型")
+    return FileFilter(type, text(args, "since")?.let { parseTime(it, allowCursor = false).time }, text(args, "query"))
+}
+
+internal fun hitFileNumber(ref: String): Long? = ref.removePrefix("#").toLongOrNull()
+
+internal data class LocatedHitFile(val file: HitFile, val chatKey: String)
+internal data class ExplicitFileSelection(val files: List<HitFile>, val skipped: List<String>)
+
+internal fun selectExplicitFiles(refs: List<String>, chat: Chat?, lookup: (String) -> LocatedHitFile?): ExplicitFileSelection {
+    val skipped = mutableListOf<String>()
+    val files = refs.distinct().mapNotNull { ref ->
+        val located = lookup(ref)
+        when {
+            located == null -> {
+                skipped += "找不到文件 ${ref.take(80)}。请用 hit_files 或 hit_messages 刷新清单后重试。"
+                null
+            }
+            chat != null && hitFileNumber(ref) != null && located.chatKey != chat.key -> {
+                skipped += "文件 #${located.file.number} 属于会话 ${located.chatKey}，与指定的「${chat.name}」（${chat.key}）不一致。" +
+                    "请用 hit_files 查询指定会话的编号，或把 chat 改为 ${located.chatKey} 后重试。"
+                null
+            }
+            else -> located.file
+        }
+    }.distinctBy { it.ref }
+    return ExplicitFileSelection(files, skipped)
+}
+
 internal class HitTools(
     context: Context,
     private val wake: suspend () -> String?,
@@ -66,20 +127,21 @@ internal class HitTools(
 
     suspend fun execute(call: HubFrame.Call, pairing: Pairing, enabled: () -> Boolean): ToolOutput =
         withContext(Dispatchers.IO) {
+            val isDownload = call.tool == "hit_download"
+            fun fail(code: String, message: String): ToolOutput =
+                if (isDownload) output("失败。$message", "", true) else failure(code, message)
             if (call.adapter != HitInventory.ID || !enabled()) {
-                return@withContext failure("PLUGIN_OFF", "哈工大插件未启用。请在网页「设置 → 节点」启用后重试。")
+                return@withContext fail("PLUGIN_OFF", "哈工大插件未启用。请在网页「设置 → 节点」启用后重试。")
             }
             if (call.effect != null && call.effect != "read") {
-                return@withContext failure("EFFECT_MISMATCH",
+                return@withContext fail("EFFECT_MISMATCH",
                     "Brain 请求的效果与哈工大工具声明的只读权限不一致，节点未执行。请让用户在网页「设置 → 节点」检查插件，刷新工具列表后重试。")
             }
             var connection: BinderHit? = null
             val owner = Any()
             val result = try {
                 val args = call.args as? JSONObject ?: throw HitFailure("INVALID_ARGS", "工具参数必须是对象")
-                if (call.tool == "hit_download" && args.has("files") == args.has("chat")) {
-                    throw HitFailure("INVALID_ARGS", "files 或 chat 二选一。下载指定文件请填 files，按会话筛选请填 chat。")
-                }
+                val request = if (isDownload) downloadRequest(args) else null
                 if (call.tool == "hit_search") {
                     lockTool(owner)
                     if (!enabled()) throw HitFailure("PLUGIN_OFF", "哈工大插件未启用")
@@ -93,22 +155,22 @@ internal class HitTools(
                 val account = bridge.readyAccount()
                 if (!mutex.holdsLock(owner)) lockTool(owner)
                 if (!enabled()) {
-                    return@withContext failure("PLUGIN_OFF", "哈工大插件未启用。请在网页「设置 → 节点」启用后重试。")
+                    return@withContext fail("PLUGIN_OFF", "哈工大插件未启用。请在网页「设置 → 节点」启用后重试。")
                 }
                 mirror.ensureAccount(hitHash(account))
                 when (call.tool) {
                     "hit_chats" -> chatList(bridge, args)
                     "hit_messages" -> messages(bridge, args, deadline)
                     "hit_files" -> files(bridge, args, deadline)
-                    "hit_download" -> download(bridge, args, pairing, deadline)
+                    "hit_download" -> download(bridge, requireNotNull(request), pairing, deadline)
                     else -> failure("UNKNOWN_TOOL", "工具名称无法识别。请使用 hit_chats、hit_messages、hit_search、hit_files 或 hit_download。")
                 }
             } catch (e: CancellationException) { throw e }
-            catch (e: HitFailure) { failure(e.code, guidance(e)) }
-            catch (_: org.json.JSONException) { failure("INVALID_ARGS", "请按工具说明检查参数") }
+            catch (e: HitFailure) { fail(e.code, guidance(e)) }
+            catch (_: org.json.JSONException) { fail("INVALID_ARGS", "请按工具说明检查参数后重试。") }
             catch (e: Exception) {
                 android.util.Log.e("AlterHit", "tool ${call.tool} failed", e)
-                failure("NODE_ERROR", "节点处理失败。请在网页「设置 → 节点」查看哈工大插件状态后重试。")
+                fail("NODE_ERROR", "节点处理失败。请在网页「设置 → 节点」查看哈工大插件状态后重试。")
             } finally {
                 // 超时可能刚好发生在拿到锁之后，此时仍需释放这次调用持有的锁。
                 if (mutex.holdsLock(owner)) mutex.unlock(owner)
@@ -180,7 +242,9 @@ internal class HitTools(
             (notes + rows).filter { it.isNotBlank() }.joinToString("\n"))
     }
 
-    private fun resolve(directory: Directory, input: String): Chat = when (val match = matchChat(directory.chats, input)) {
+    private fun resolve(directory: Directory, input: String) = requireChat(matchChat(directory.chats, input))
+
+    private fun requireChat(match: ChatMatch): Chat = when (match) {
         is ChatMatch.Found -> match.chat
         is ChatMatch.Multiple -> throw HitFailure("AMBIGUOUS_CHAT", "请从候选中选一个会话 ID\n" + candidates(match.chats))
         is ChatMatch.Missing -> throw HitFailure("CHAT_NOT_FOUND", "请尝试相近会话的 ID 或运行 hit_chats\n" + candidates(match.suggestions))
@@ -216,13 +280,6 @@ internal class HitTools(
     }
 
     private data class FileSelection(val files: List<HitFile>, val warning: String?)
-    private data class FileFilter(val type: String?, val since: Long?, val query: String?)
-
-    private fun fileFilter(args: JSONObject): FileFilter {
-        val type = text(args, "type")
-        if (type != null && type !in HitInventory.types) throw HitFailure("INVALID_ARGS", "请使用工具说明中的文件类型")
-        return FileFilter(type, text(args, "since")?.let { parseTime(it, allowCursor = false).time }, text(args, "query"))
-    }
 
     private suspend fun selected(bridge: BinderHit, chat: Chat, filter: FileFilter, deadline: Long): FileSelection {
         val warnings = mutableListOf<HitFailure>()
@@ -281,38 +338,38 @@ internal class HitTools(
         return output(status, "${chat.name} · 本地匹配 ${result.files.size} 个文件\n${display.joinToString("\n")}$guide")
     }
 
-    private suspend fun download(bridge: BinderHit, args: JSONObject, pairing: Pairing, deadline: Long): ToolOutput {
-        val explicit = args.optJSONArray("files")
-        val requested = mutableListOf<String>()
+    private suspend fun download(bridge: BinderHit, request: HitDownloadRequest, pairing: Pairing, deadline: Long): ToolOutput {
         val skipped = mutableListOf<String>()
-        var syncWarning: String? = null
-        if (args.has("files") && explicit == null) throw HitFailure("INVALID_ARGS", "files 必须是文件编号或 fileRef 的数组")
-        val files = if (explicit != null) {
-            if (explicit.length() == 0) throw HitFailure("INVALID_ARGS", "files 至少需要一个文件编号或 fileRef")
-            for (i in 0 until explicit.length()) {
-                val ref = explicit.opt(i) as? String ?: throw HitFailure("INVALID_ARGS", "files 中每项必须是字符串")
-                requested += ref.trim().take(4096)
+        val selection = when (request) {
+            is HitDownloadRequest.Explicit -> {
+                val chat = request.chat?.takeIf { request.refs.any { hitFileNumber(it) != null } }
+                    ?.let { input ->
+                        val local = matchChat(mirror.localChats(), input)
+                        if (local is ChatMatch.Missing) resolve(directory(bridge), input) else requireChat(local)
+                    }
+                val explicit = selectExplicitFiles(request.refs, chat, mirror::file)
+                skipped += explicit.skipped
+                FileSelection(explicit.files, null)
             }
-            requested.distinct().mapNotNull { ref ->
-                mirror.file(ref) ?: run { skipped += "${ref.take(80)} [FILE_NOT_FOUND] 请先用 hit_files 或 hit_messages 刷新清单"; null }
-            }.distinctBy { it.ref }
-        } else {
-            val chat = resolve(directory(bridge), text(args, "chat", true)!!)
-            val selected = selected(bridge, chat, fileFilter(args), deadline)
-            syncWarning = selected.warning
-            selected.files
+            is HitDownloadRequest.Batch -> {
+                val chat = resolve(directory(bridge), request.chat)
+                selected(bridge, chat, request.filter, deadline)
+            }
         }
-        if (!cleaned) {
-            transferDir.listFiles()?.forEach { it.delete() }
-            cleaned = true
-        }
-        check(transferDir.isDirectory || transferDir.mkdirs())
+        val syncWarning = selection.warning
         val budget = BatchBudget()
-        val candidates = files.filter { file ->
+        val candidates = selection.files.filter { file ->
             if (file.size <= MAX_FILE_BYTES) true else {
-                skipped += "${fileLabel(file)} [FILE_TOO_LARGE] $FILE_TOO_LARGE_GUIDANCE"
+                skipped += "${fileLabel(file)}。$FILE_TOO_LARGE_GUIDANCE"
                 false
             }
+        }
+        if (candidates.isNotEmpty()) {
+            if (!cleaned) {
+                transferDir.listFiles()?.forEach { it.delete() }
+                cleaned = true
+            }
+            check(transferDir.isDirectory || transferDir.mkdirs())
         }
         val uploaded = mutableListOf<String>()
         val receipts = mutableListOf<String>()
@@ -327,7 +384,7 @@ internal class HitTools(
                 withTimeoutOrNull(remaining(deadline, 2_000)) { transfer(bridge, file, pairing, budget) }
             } catch (e: HitFailure) {
                 if (e.code == "IM_ACCOUNT_CHANGED") throw e
-                skipped += "${fileLabel(file)} [${e.code}] ${guidance(e)}"
+                skipped += "${fileLabel(file)}。${guidance(e)}"
                 continue
             }
             if (result == null) {
@@ -395,11 +452,6 @@ internal class HitTools(
     private fun flag(args: JSONObject, name: String): Boolean =
         if (args.has(name)) (args.opt(name) as? Boolean ?: throw HitFailure("INVALID_ARGS", "$name 必须是布尔值")) else false
     private fun time(args: JSONObject, name: String) = text(args, name)?.let(::parseTime)
-    private fun text(args: JSONObject, name: String, required: Boolean = false): String? {
-        if (!args.has(name) && !required) return null
-        return (args.opt(name) as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 512 }
-            ?: throw HitFailure("INVALID_ARGS", "$name 需要 1–512 个字符")
-    }
     private fun limit(args: JSONObject): Int {
         if (!args.has("limit")) return 30
         val value = args.opt("limit") as? Number
