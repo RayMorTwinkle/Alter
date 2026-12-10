@@ -5,9 +5,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test, vi } from "vitest";
 import { configDir, directory, inside, loadConfig, lock, pair, taskDirectory } from "../src/config.ts";
-import { commandCandidates, killTree, spawnTree } from "../src/spawn.ts";
+import { commandCandidates, killTree, probeExec, spawnTree } from "../src/spawn.ts";
 import { desktopCandidates, dsh } from "../src/executor-plugins/dsh.ts";
-import { ExecutorRegistry } from "../src/executor-plugin.ts";
+import { ExecutorRegistry, type DetectOptions } from "../src/executor-plugin.ts";
 import { executors } from "../src/executors.ts";
 import { Tasks } from "../src/tasks.ts";
 import { workspace } from "./helpers.ts";
@@ -126,6 +126,74 @@ test.skipIf(process.platform === "win32")("dsh reports missing Node.js and can f
   ]);
   expect(await registry.detect(env, undefined, { dsh: bundled }, { desktop })).toMatchObject([
     { state: "ready", executable: bundled, version: "1.2.3" },
+  ]);
+});
+
+test.skipIf(process.platform === "win32")("dsh diagnoses an old Node.js using the symlinked CLI's package engines", async () => {
+  const f = fixture();
+  const executable = path.join(f.bin, "dsh"), cli = path.join(f.base, "lib", "dsh", "dist", "bin", "dsh");
+  const manifest = path.join(f.base, "lib", "dsh", "package.json");
+  mkdirSync(path.dirname(cli), { recursive: true });
+  writeFileSync(cli, "#!/bin/sh\necho 'dsh 1.2.3'\n", { mode: 0o700 });
+  rmSync(executable);
+  symlinkSync(cli, executable);
+  writeFileSync(manifest, JSON.stringify({ engines: { node: ">=24.9.0" } }));
+  const node = path.join(f.bin, "node");
+  writeFileSync(node, "#!/bin/sh\necho v22.16.0\n", { mode: 0o700 });
+  const env = { HOME: f.base, PATH: f.bin };
+  const registry = new ExecutorRegistry([dsh]);
+  const options = { desktop: async () => [] };
+  const reason = "DeepSeek Harness 需要 Node.js 24.9 以上（当前 22.16.0）";
+  expect(await registry.detect(env, undefined, {}, options)).toMatchObject([
+    { executable, available: false, state: "needs_setup", reason, detail: reason },
+  ]);
+  writeFileSync(node, "#!/bin/sh\necho v24.9.0\n");
+  expect(await registry.detect(env, undefined, { dsh: executable }, options)).toMatchObject([
+    { executable, state: "ready", version: "1.2.3" },
+  ]);
+  writeFileSync(node, "#!/bin/sh\necho v22.16.0\n");
+  writeFileSync(manifest, JSON.stringify({ engines: { node: ">=24.9.0 <25" } }));
+  expect(await registry.detect(env, undefined, {}, options)).toMatchObject([{ state: "ready", version: "1.2.3" }]);
+});
+
+test.skipIf(process.platform === "win32")("dsh uses the highest compatible Node.js from version-manager bins", async () => {
+  const f = fixture();
+  writeFileSync(path.join(f.base, "package.json"), JSON.stringify({ engines: { node: ">=24.9.0" } }));
+  const executable = path.join(f.bin, "dsh");
+  writeFileSync(executable, '#!/bin/sh\nnode --version\n');
+  const pathNode = path.join(f.bin, "node");
+  const registry = new ExecutorRegistry([dsh]);
+  const env = { HOME: f.base, PATH: f.bin };
+  const versions = new Map<string, string>();
+  const installNode = (file: string, version: string) => {
+    versions.set(file, `v${version}`);
+    writeFileSync(file, `#!/bin/sh\necho v${version}\n`, { mode: 0o700 });
+  };
+  const options: DetectOptions = { desktop: async () => [], async exec(file, args, options) {
+    if (file === executable) return probeExec(file, args, options);
+    return { code: 0, stdout: versions.get(file) ?? "", stderr: "" };
+  } };
+  installNode(pathNode, "22.16.0");
+  for (const [dir, version] of [
+    [".local/share/fnm/aliases/default/bin", "24.9.0"],
+    [".local/share/fnm/node-versions/v24.10.0/installation/bin", "24.10.0"],
+    [".nvm/versions/node/v24.11.0/bin", "24.11.0"],
+    [".volta/bin", "25.0.0"],
+  ] as const) {
+    const nodeBin = path.join(f.base, dir);
+    mkdirSync(nodeBin, { recursive: true });
+    installNode(path.join(nodeBin, "node"), version);
+    expect(await registry.detect(env, undefined, {}, options)).toMatchObject([
+      { state: "ready", version, nodeBin },
+    ]);
+  }
+  rmSync(pathNode);
+  expect(await registry.detect(env, undefined, {}, options)).toMatchObject([
+    { state: "ready", version: "25.0.0" },
+  ]);
+  installNode(pathNode, "24.9.0");
+  expect(await registry.detect(env, undefined, {}, options)).toMatchObject([
+    { state: "ready", version: "24.9.0" },
   ]);
 });
 

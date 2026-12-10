@@ -35,7 +35,7 @@ Brain 自写包的兼容检查用清单 `schemaVersion`，SDK 和原生 `AlterPl
 
 - `detect(context)` 探测可执行文件、就绪状态和已安装版本。支持取消，诊断里省略凭证。
 - `start(task, sink, { dir, config, env })` 返回带 `message(text)` 和 `stop(interrupt)` 的 `RunningTask`。用 `sink.event` / `assistant` 报输出，`session` 报原生会话 ID，`approve` 请求审批，`turn` 报回合结果。见 `packages/node/src/adapters/types.ts`。
-- 需要系统 Node.js 的执行器可声明 `requiresSystemNode: true`。在探测版本、启动任务和查询会话时，用节点提供的 `context.env` 启动子进程。节点会清除 `ELECTRON_RUN_AS_NODE`，并从 `PATH` 移除 Electron 的 `node` 启动脚本目录。找不到系统 Node.js 时，`cliProbe` 会将依赖它的 CLI 报为 `needs_setup`（`需要安装 Node.js`）。自带运行时的桌面候选仍可探测。
+- 需要系统 Node.js 的执行器可声明 `requiresSystemNode: true`。探测版本、启动任务和查询会话时，用节点提供的 `context.env` 启动子进程。节点会清除 `ELECTRON_RUN_AS_NODE`，并从 `PATH` 移除 Electron 的 `node` 启动脚本目录。在 macOS 和 Linux 上，`cliProbe` 会检查 CLI 安装包中形如 `>=x.y.z` 的 `engines.node`。若 `PATH` 中的 Node.js 缺失或版本不符，会从 fnm、nvm 和 Volta 的常见目录中选择最高的兼容版本，并把它的 `bin` 目录放到该执行器的子进程 `PATH` 首位。若仍无合适版本，依赖系统 Node.js 的 CLI 会报为 `needs_setup` 并说明原因。自带运行时的桌面候选仍可探测。
 - `settings` 可声明 `modelSetting`、`pathSetting`，使用节点保存的覆盖值与路径编辑校验。需要原生会话历史时同时实现 `sessions.list` 和 `sessions.read`，用 `add` / `results` 收集列表，用 `onClose` 登记清理，`read` 返回 `{ cwd, inRoots, items }`。
 - 可选的 `preserveFailureText` 让宿主保存完整失败报告时保留原始转义换行。见 `packages/node/src/tasks.ts`。
 
