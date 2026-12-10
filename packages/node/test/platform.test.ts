@@ -3,9 +3,9 @@ import { once } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { configDir, directory, inside, loadConfig, lock, pair, taskDirectory } from "../src/config.ts";
-import { commandCandidates, spawnTree } from "../src/spawn.ts";
+import { commandCandidates, killTree, spawnTree } from "../src/spawn.ts";
 import { desktopCandidates } from "../src/executor-plugins/dsh.ts";
 import { executors } from "../src/executors.ts";
 import { Tasks } from "../src/tasks.ts";
@@ -125,6 +125,27 @@ test("the harness wrapper preserves argument boundaries and Unicode", async () =
   child.stdin.end();
   expect((await once(child, "close"))[0]).toBe(0);
   expect(JSON.parse(output)).toEqual(args);
+});
+
+test.skipIf(process.platform === "win32").each(["EPERM", "ESRCH"])("kills the child directly when the process group returns %s", async code => {
+  const child = spawnTree(process.execPath, ["-e", "setInterval(() => {}, 10000)"]);
+  const closed = once(child, "close");
+  const pid = child.pid!;
+  const signalProcess = process.kill;
+  const kill = vi.spyOn(process, "kill").mockImplementation((target, signal) => {
+    if (target === -pid) throw Object.assign(new Error(`kill ${code}`), { code });
+    return signalProcess(target, signal);
+  });
+  try {
+    await killTree(child);
+    expect(kill).toHaveBeenCalledWith(-pid, "SIGKILL");
+    expect(kill).toHaveBeenCalledWith(pid, "SIGKILL");
+    expect(await closed).toEqual([null, "SIGKILL"]);
+  } finally {
+    kill.mockRestore();
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await closed;
+  }
 });
 
 test("journal survives a torn tail, reports an interrupted host once and preserves the terminal ack", () => {

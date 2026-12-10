@@ -46,6 +46,35 @@ test("dsh v3 history uses the first human text and sorts by artifact mtime even 
   } finally { rmSync(f.base, { recursive: true, force: true }); }
 });
 
+test.skipIf(process.platform === "win32")("dsh ACP listing preserves its results when both cleanup signals are denied", async () => {
+  const f = workspace(), cwd = directory(f.root);
+  vi.stubEnv("DSH_HOME", path.join(f.base, ".dsh"));
+  const signalProcess = process.kill;
+  let childPid: number | undefined;
+  const denied = Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+  const kill = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (signal === "SIGKILL" && pid < 0) {
+      childPid = -pid;
+      throw denied;
+    }
+    if (signal === "SIGKILL" && pid === childPid) throw denied;
+    return signalProcess(pid, signal);
+  });
+  try {
+    pair(f.dir, "http://localhost", "user.test", undefined, [cwd]);
+    writeFileSync(path.join(cwd, "pages.json"), JSON.stringify([[{ sessionId: "saved", cwd }]]));
+    const request = { type: "sessions.list", requestId: "q", harness: "dsh" } as const;
+    const result = await listSessions(f.dir, f.harnesses, request, AbortSignal.timeout(20000));
+    expect(result.error).toBeUndefined();
+    expect(result.sessions).toEqual([{ sessionId: "saved", cwd, inRoots: true }]);
+    expect(kill).toHaveBeenCalledWith(childPid, "SIGKILL");
+  } finally {
+    kill.mockRestore();
+    if (childPid) signalProcess(childPid, "SIGKILL");
+    rmSync(f.base, { recursive: true, force: true });
+  }
+});
+
 test("Claude SDK lists a saved transcript from a temporary profile", async () => {
   const f = workspace(), cwd = directory(f.root);
   const profile = path.join(f.base, "claude-profile");

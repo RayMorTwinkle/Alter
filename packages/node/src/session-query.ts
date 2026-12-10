@@ -19,6 +19,7 @@ export function sessionQuery<T>(dir: string, registry: ExecutorRegistry, harness
   }
   return Promise.race([run(), aborted.promise]).finally(async () => {
     signal.removeEventListener("abort", abort);
-    await Promise.all(cleanup.map(close => close()));
+    // Cleanup must preserve the query's result or original error.
+    await Promise.allSettled(cleanup.map(async close => close()));
   });
 }
