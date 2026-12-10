@@ -414,7 +414,7 @@ it("acknowledges Android sources durably, reports duplicates and gaps, and sends
   expect(await phone.take("source.ack")).toMatchObject({ seq: 4, error: { code: "source_disabled" } });
   await phone.close();
   await expect.poll(async () => (await (await web.read("/api/sources")).json())[0]).toMatchObject({
-    online: false, enabled: false, status: { todayCount: 1, error: "节点离线，上次在线时间：" + new Date(at).toISOString() },
+    online: false, enabled: false, status: { todayCount: 1, error: expect.stringMatching(/^状态：设备「.+」离线。上次在线时间：2026-12-08 /) },
   });
   await web.close();
   const restarted = await web.reopen();
@@ -507,10 +507,10 @@ it("authenticates and limits node uploads, resolves attachment IDs for the main 
   await phone.take("tool.call");
   await phone.close();
   await web.app.main.waitForIdle(context);
-  expect(seen.at(-1)).toContain("节点离线，上次在线时间：" + new Date(at).toISOString());
+  expect(seen.at(-1)).toMatch(/状态：设备「.+」离线。上次在线时间：2026-12-08 .+请等设备上线后重试/);
   await web.post("/api/messages", { text: "download" });
   await web.app.main.waitForIdle(context);
-  expect(seen.at(-1)).toContain("节点离线，上次在线时间：" + new Date(at).toISOString());
+  expect(seen.at(-1)).toMatch(/状态：设备「.+」离线。上次在线时间：2026-12-08 .+请等设备上线后重试/);
   await web.close();
   const restarted = await web.reopen();
   expect(restarted.app.capabilities.toolActions.has(cap + "_download")).toBe(true);
