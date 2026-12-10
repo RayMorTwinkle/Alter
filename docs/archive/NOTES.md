@@ -1,5 +1,7 @@
 # Alter M0 运行时验证
 
+> 已归档的开发笔记。当前运行时、部署与接口见[架构总览](../architecture/overview.md)。
+
 在 Node 24.21.0 和 pi-durable 1.6.0 上，ADR-0001 的四项验证均已通过。15 个离线 faux 集成用例覆盖后台回投、审批挂起、SQLite 恢复和主会话租约。恢复测试分别使用正常关闭 Harness 和直接向子进程发送 `SIGKILL` 两种方式。
 
 ## 概念与 API

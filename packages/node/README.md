@@ -120,4 +120,4 @@ Ctrl+C 或 SIGTERM 会停止活跃任务并保存中断报告。POSIX 平台结�
 
 ## 验证范围
 
-`pnpm -C packages/node test` 使用临时配置、本地 WebSocket hub 和假代理进程，经过真实 SDK、stdio 和 MCP 工具调用。macOS 已验证这些路径，包括进程树退出。此前 Claude Code 与 Codex 已在 Windows 11 x64 实机验证 npm 命令探测、中文目录、junction、配置 ACL、进程树退出和报告回传。登录自启和真实账号任务的验证范围见 [Windows 验证记录](../../docs/node/windows.md#本机验证记录)。
+`pnpm -C packages/node test` 使用临时配置、本地 WebSocket hub 和假代理进程，经过真实 SDK、stdio 和 MCP 工具调用。macOS 已验证这些路径，包括进程树退出。此前 Claude Code 与 Codex 已在 Windows 11 x64 实机验证 npm 命令探测、中文目录、junction、配置 ACL、进程树退出和报告回传。登录自启和真实账号任务的验证范围见[归档的 Windows 验证记录](../../docs/archive/windows.md#本机验证记录)。

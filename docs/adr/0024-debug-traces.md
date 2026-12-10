@@ -1,8 +1,8 @@
 # ADR-0024 记录模型实际输入，解释自主调度
 
-- 状态｜已接受
-- 日期｜2026-11-25
-- 关联｜#132、ADR-0002、ADR-0019、ADR-0020
+- 状态：已接受
+- 日期：2026-11-25
+- 关联：#132、[ADR-0002](0002-main-session-control-plane-and-leases.md)、[ADR-0019](0019-model-capabilities-and-compaction.md)、[ADR-0020](0020-daily-report-threshold.md)
 
 ## 背景
 

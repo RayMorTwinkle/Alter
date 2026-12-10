@@ -1,6 +1,7 @@
 # ADR-0030 技能渐进式加载与 Alter 自我修改
 
 - 状态：已接受
+- 日期：2026-12-03
 - 关联：#189、[ADR-0002](0002-main-session-control-plane-and-leases.md)、[ADR-0016](0016-self-written-plugins.md)、[ADR-0026](0026-gateway-and-nodes.md)
 
 ## 决策

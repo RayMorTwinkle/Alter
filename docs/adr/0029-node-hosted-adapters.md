@@ -1,6 +1,8 @@
 # ADR-0029 用户节点托管工具转接器
 
-已接受，2026-11-26。关联 #172、[ADR-0023](0023-adapters.md) 和 [ADR-0026](0026-gateway-and-nodes.md)。
+- 状态：已接受
+- 日期：2026-11-26
+- 关联：#172、[ADR-0023](0023-adapters.md)、[ADR-0026](0026-gateway-and-nodes.md)
 
 ## 决策
 

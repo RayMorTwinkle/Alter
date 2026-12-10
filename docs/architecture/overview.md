@@ -1,84 +1,59 @@
 # 架构总览
 
-> 版本 v0（2026-11-22，设计阶段）。架构图随版本演进，旧版本保留在 git 历史中。
+Alter 分为 hub、Brain 和节点。Web 和各端 App 是用户访问 Brain 的入口。部署方式和默认单用户的设计见 [ADR-0037](../adr/0037-open-source-shape.md)。
 
 ```mermaid
-flowchart TB
-  subgraph Surfaces["Surface（指令入口）"]
-    Web["Web（主入口）"]
-    FeishuBot["飞书机器人"]
-    Future["以后：RayVoice / 听记"]
-  end
-
-  subgraph Main["主会话 Orchestrator"]
-    CP["控制面工具<br/>dispatch_task · task_status<br/>answer_permission_request · reply_user"]
-    Mem["记忆工具"]
-    Lease["租用工具<br/>enable_tool（30 轮滑动窗口）"]
-  end
-
-  subgraph Tasks["任务（子代理）"]
-    T1["fork 模式：带主会话上下文"]
-    T2["fresh 模式：只带任务说明"]
-  end
-
-  Broker["Capability Broker<br/>按副作用分级授权 · 审计 · 密钥注入"]
-
-  subgraph Plugins["插件"]
-    Email["邮箱"]
-    Browser["浏览器"]
-    Feishu["飞书 Connector"]
-    IM["微信 / QQ / WeLink"]
-    Cal["日程"]
-    Shell["shell / 文件"]
-  end
-
-  Store[("SQLite<br/>会话 · 任务 · 记忆 · 账本")]
-  Bus["事件总线 + 调度器<br/>新消息 · 定时 · 日程"]
-  Inbox["收件箱（不可信数据）"]
-
-  Surfaces -->|指令| Main
-  Main -->|派遣| Tasks
-  Main --> Lease --> Broker
-  Tasks --> Broker --> Plugins
-  Tasks -->|"finish(summary, refs)"| Store
-  Main <--> Store
-  Plugins -->|Connector 收到的消息| Inbox --> Bus
-  Bus -->|定时唤醒 / 事件摘要| Main
+flowchart LR
+  UI["Web / App"] --> Hub["hub<br/>账号、配对、路由"]
+  Hub <-->|"本地转发 / 远程中转"| Brain["Brain<br/>主会话、任务、记忆、巡检"]
+  Nodes["节点<br/>执行器、浏览器、设备插件"] <-->|"节点连接经 hub 路由"| Hub
+  Brain --> Store[("Brain 数据<br/>会话、账本、记忆、配置")]
+  Brain <--> Plugins["Brain 插件"]
 ```
 
-## 模块与对应 ADR
+## 三种角色
 
-| 模块 | 职责 | ADR |
+| 角色 | 职责 | 运行位置 |
 |---|---|---|
-| 运行时 | 基于 pi-durable 的会话、任务、持久化 | [0001](../adr/0001-build-on-pi-durable.md) |
-| 主会话 | 唯一对话入口，派任务，租用高频工具 | [0002](../adr/0002-main-session-control-plane-and-leases.md) |
-| Surface / Connector | 区分指令与数据 | [0003](../adr/0003-surface-vs-connector.md) |
-| Capability Broker | 统一能力清单与三档权限 | [0004](../adr/0004-capabilities-and-permission-tiers.md) |
-| 节点 | 运行电脑上的编程代理、浏览器和节点转接器 | [0031](../adr/0031-nodes-as-capability-hosts.md) |
-| 记忆 | 分层记忆与强制任务账本 | [0005](../adr/0005-memory-and-task-ledger.md) |
+| hub（网关） | 管理账号与配对，将页面、SSE 和节点连接路由到所属 Brain；现有网关也提供套餐模型代理 | SM 上的 Docker 服务，或自行部署的服务器 |
+| Brain | 运行主会话、保存对话和记忆、管理配置与技能、执行巡检、派单并处理审批 | SM 上的 Docker 服务，或在 Mac App 内运行 |
+| 节点 | 上报设备能力，接收工具调用或派给本机执行器的任务，回传结果 | Mac App、Windows 的 `alter-node`、原生 Android App；`alter-node` 也可运行在 Linux 容器中 |
 
-能力声明用 `runsOn` 指定执行位置，默认为 `server`，也可用 `node` 或 `both`。目录记录 Brain 是否可用以及在线节点 ID，主会话提示显示对应电脑名称。每种能力沿用一套工具和原有租约，节点上下线更新可用位置。已启用的能力没有执行位置时，调用返回明确错误。节点转接器仍按其各自的配置注册和收回工具。
+Brain 在本机时，主动连到 hub 建立中转，网页和其他设备仍使用 hub 地址访问它。一个账号在同一时间使用一个 Brain。当前新注册的普通账号不分配云端 Brain，未配对的 Mac App 首次登录时可启用本机 Brain。部署者可在 SM 上运行常开的 Brain。中转与迁移见 [ADR-0033](../adr/0033-local-brain-and-relay.md) 和[网关说明](gateway.md#本地-brain)，容器、端口和回滚见 [SM 部署手册](../../deploy/sm/README.md)。
 
-插件按 Brain 或节点的运行位置展示，并列出已注册的主会话工具、任务工具、消息来源和渠道。网页通过 [统一插件目录](web-api.md#统一插件目录239) 读取这些信息。CLI 转接器对每个命令注册一个工具，Broker 可以按实参中的子命令判断效果，逐工具覆写优先。GitHub 新预设使用运行位置的 `gh`。参见 [ADR-0035](../adr/0035-plugins-by-placement-and-registration.md)。
+默认单用户的部署引导和官方试用套餐按 [ADR-0037](../adr/0037-open-source-shape.md) 推进。当前 Brain 可在「设置 → 模型」添加供应商，分别设置主模型和任务模型的回退顺序。详见 [ADR-0038](../adr/0038-model-pool.md)。
 
-`dispatch_task` 省略 `runner` 时在 Brain 执行 Alter 任务，传 `runner: {}` 时自动选择节点和代理。浏览器通过同一套工具访问本机或在线节点，Broker 在 Brain 审批，批准的调用绑定到选定位置。参见[节点协议](node-protocol.md)。
+## 主会话、任务与主动提醒
 
-## 部署形态
+主会话接收用户指令，把多步工作派给任务会话。任务可在 Brain 内运行，也可指定由在线节点的执行器接手。Capability Broker 根据工具的副作用、授权范围和用户决定处理能力调用。结果和引用写入任务账本，并回到主会话。参见[派单与租约](../adr/0002-main-session-control-plane-and-leases.md)、[记忆与账本](../adr/0005-memory-and-task-ledger.md)、[审批规则](../adr/0021-permission-loosening.md)和[节点协议](node-protocol.md)。
 
-本地部署在 Mac 上用 launchd 运行网关与管理员 Brain。SM 部署用一个容器运行网关与管理员 Brain，监督脚本分别重启异常退出的进程，普通用户实例仍由网关按需启动。公网只经过网关，网关通过容器内回环访问管理员 Brain。
+日程、定时安排、盯梢和巡检可唤醒主会话。消息来源送来的外部记录进入分诊，可形成提醒、摘要或静默记录。参见[对话入口与消息来源](../adr/0003-surface-vs-connector.md)、[唤醒与通知](../adr/0012-main-wakeups-watch-and-notify.md)和[巡检](../adr/0015-check-in.md)。
 
-云端节点用同一镜像单独运行，通过网关连接所属账号，持有独立的节点状态和工作目录。用户电脑全部离线时，自动派单可交给在线的云端节点。SM 上的浏览器能力由在线的用户电脑提供。参见 [SM 部署手册](../../deploy/sm/README.md)。
+## 插件与设备
 
-## 主动功能（设计中）
+插件按运行位置分为 Brain 插件和节点插件。Brain 插件包括飞书、邮箱、日历、RSS 等。节点插件提供浏览器、设备本机的外部工具、Android 上的哈工大插件等。插件可以注册多种能力，包括主会话工具、任务工具、消息来源和对话渠道。[ADR-0037](../adr/0037-open-source-shape.md) 也将执行器纳入节点插件的注册设计。分类和注册规则见 [ADR-0035](../adr/0035-plugins-by-placement-and-registration.md)，运行位置可在网页「能力」页的[统一插件目录](web-api.md#统一插件目录)查看。
 
-| 类别 | 例子 |
+Mac 和 Windows 节点可以接收编码任务。Android 节点通过前台服务提供设备插件，以 WebView 显示对话页。节点管理入口在网页「设置 → 节点」。参见 [ADR-0031](../adr/0031-nodes-as-capability-hosts.md)、[ADR-0041](../adr/0041-android-node.md)和 [ADR-0042](../adr/0042-node-settings.md)。
+
+## 代码模块
+
+| 包 | 职责 |
 |---|---|
-| 目标驱动 | 用户最近要考试 → 搜往年题 |
-| 收件分诊 | 邮箱、微信、GitHub 通知里有没有重要的事 |
-| 动态监看 | 关注的仓库、黑客松、话题有无更新 |
-| 时间驱动 | 日程提醒，截止日前倒推准备 |
-| 跟进 | 交代的事未完成、对方未回复、PR 无人 review |
-
-通知分三级：立即打扰 / 每日摘要 / 静默记录；有安静时段与每日主动 token 预算。
-
-核心指标是**打扰精准率**：推送给用户的内容中，用户认为有用的比例。漏斗：触发 → 预过滤 → 推送 → 打开 → 采纳。
+| [gateway](../../packages/gateway) | hub 入口、账号、配对、Brain 中转和模型代理 |
+| [server](../../packages/server) | Brain 的 HTTP、SSE、节点连接与 Web API |
+| [core](../../packages/core) | pi-durable 集成、主会话、任务、审批、记忆、巡检和模型池 |
+| [web](../../packages/web) | 对话、任务、能力、节点与设置页面 |
+| [desktop](../../packages/desktop) | Mac App、节点 helper、桌面更新与本机 Brain 入口 |
+| [node](../../packages/node) | 桌面及容器节点、执行器、浏览器和节点转接器 |
+| [android](../../packages/android) | Android 节点、后台连接、WebView 和内置设备插件 |
+| [node-protocol](../../packages/node-protocol) | Brain 与节点之间的消息类型和协议 |
+| [adapters](../../packages/adapters) | MCP、CLI、OpenAPI 工具转接器 |
+| [task-workspace](../../packages/task-workspace) | Brain 与节点共用的任务工作区、产物清单和工作区提示 |
+| [plugin-sdk](../../packages/plugin-sdk) | 插件能力、工具、事件来源等契约 |
+| [plugin-runtime](../../packages/plugin-runtime) | 外部插件加载、执行与生命周期 |
+| [plugin-browser](../../packages/plugin-browser) | 浏览器能力及运行后端 |
+| [plugin-calendar](../../packages/plugin-calendar) | 本地日历与提醒 |
+| [plugin-feishu](../../packages/plugin-feishu) | 飞书对话渠道与用户账号连接 |
+| [plugin-mail](../../packages/plugin-mail) | 邮件读写与新邮件来源 |
+| [plugin-sources](../../packages/plugin-sources) | RSS 等模板化消息来源 |
+| [evals](../../packages/evals) | 离线演示及派单、审批与分诊评测 |

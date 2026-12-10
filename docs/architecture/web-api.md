@@ -60,7 +60,7 @@ Web 前端（`packages/web`）与服务端（`packages/server`）之间的接口
 - 主会话通过 `send_file` 发往网页的文件在时间线上产生独立的 `kind: "message"` 条目，`attachments` 中提供 `url`。使用同一会话请求 `GET <url>` 或 `HEAD <url>`。下载由当前实例鉴权，链接使用不可猜测的 ID，下载响应强制保存为文件。网页可以直接使用引用里的 URL，不需要传递或解析服务器路径。
 - 受管实例默认使用其数据目录下的 `workspace/`，只允许将工作区设置为该目录或其子目录。飞书机器人的文件和图片收发需要开启租户权限 `im:resource`。
 
-## 多用户网关（v1.29）
+## 多用户网关
 
 - 注册调用 `POST /gateway/register { username, password, invite }`，成功返回 `201`。随后调用 `POST /gateway/login { username, password }` 获得网关 Cookie。`GET /gateway/me`、登录与注册均返回 `{ id, username, role }`。`POST /gateway/logout` 返回 `204`。
 - 管理员通过 `GET /gateway/admin/users` 查看账号与实例状态、实际端口、RSS 和上次登录时间。`PATCH /gateway/admin/users/:id` 接受 `disabled?`、`role?`、`password?`。`POST /gateway/admin/users/:id/restart` 重启受管实例。
@@ -263,14 +263,14 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 
 游标是字符串，须原样传回同一种 `kind` 并由客户端进行 URL 编码。每页按时间倒序返回，游标边界不包含在下一页中。同一毫秒的记录也可以跨页。分页读取请求时的状态，任务结算、标记已读和通知淘汰等变化可能影响后续页。`limit` 默认 50，接受 1–100 的整数。非法、空值或重复的 `limit` 或 `before` 返回 `400`，未知 `kind` 返回 `404`。认证与其他 `/api` 接口相同。窗口之外的任务仍可通过 `/api/tasks/:taskId/transcript` 查看记录。
 
-## 后台服务（#110、#215）
+## 后台服务
 
 - `GET /api/service` 返回 `{ supported, autostart, keepAlive, preventSleep, managed }`，字段均为布尔值。`supported` 表示当前实例可管理 macOS 后台服务。`managed` 表示当前进程由 launchd 以 `top.raymor.alter` 标签启动。
 - `PUT /api/service` 接受 `autostart`（用户登录时启动）、`keepAlive`（异常退出后重启）、`preventSleep`（阻止系统因空闲而睡眠）的任意子集。三个开关默认关闭，保存在数据目录的 `service.json` 中。省略的字段保留原值。未知字段、非布尔字段或非对象请求体返回 `400`，在非 macOS 平台提交有效设置返回 `409`。
 - 容器管理员实例的 `GET /api/service` 增加 `runtime: "container"`，`supported` 表示监督进程可接收重启请求，`managed` 为 `true`。容器中的 `PUT` 返回 `409`。`POST /api/service/restart` 先返回 `204`，随后通知监督进程重启 Brain。
 - 成功写入返回 `200`，响应结构与 GET 相同。`managed` 描述发出响应的进程。需要切换时，服务在响应发出后重启，客户端重连后可再次 GET 确认。关闭登录启动和异常重启两个开关会移除 LaunchAgent，切回普通进程。单独修改 `preventSleep` 会即时启停 `caffeinate`，无需重连。
 
-## 定时任务（v1.13）
+## 定时任务
 
 主会话通过 `schedule_create` 创建，网页可查看、暂停、恢复和删除。时间戳均为 Unix 毫秒。`at` 接受 ISO 时间，无偏移量时使用用户时区。`every` 按创建时刻对齐，间隔至少 5 分钟。`daily` 使用本地 `HH:mm`，可附非空的星期数组（0 为周日）。`event` 以插件提供的事件开始或结束时间加有符号的分钟数计算，改期后更新，删除事件会取消关联安排并在时间线留下通知。
 
@@ -280,7 +280,7 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 
 新任务默认使用 `fresh` 上下文和 `restricted` 权限。`continue_from` 用于 `task`，继承原任务的会话、权限和约束。`wake` 将简报作为主会话自己的安排写入时间线，来源为 `schedule`。`/api/stats` 的定时调用计入 `byRole` 的 `schedule`，定时派单的任务明细含 `triggerSource: "scheduled"`。
 
-## 调用、任务与唤醒统计（v1.11）
+## 调用、任务与唤醒统计
 
 完整 TypeScript 返回类型见 [Stats](../../packages/web/src/types.ts)。`at` 是服务端采样时的 Unix 毫秒时间。窗口按用户配置时区的本地日期计算，包含今天，截至 `at`。`daily` 由早到晚补齐空日。`all` 从最早有记录的本地日期开始，空库返回今天一行。
 
@@ -359,7 +359,7 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 
 除飞书 OAuth 回调的 HTML 错误页外，API 错误响应体为 `{ error: string }`。
 
-## 主会话巡检（v1.12）
+## 主会话巡检
 
 从 v1.12 起，飞书发送成功或 Web SSE 投递的未读立即通知可随下一次唤醒进入模型上下文。同一通知跨渠道只附带一次，优先保留最近的 20 条，整个附带段最多 1500 字。明细只含通知 ID、来源和标题。
 
@@ -382,7 +382,7 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 
 主会话自行决定是否告知用户、派任务、开盯梢、另寻线索或什么都不做。主会话的最终正文写入立即通知。调用 `stay_silent` 后，本轮正文在网页上显示为静默草稿。巡检及其派单的请求按 `role: "heartbeat"` 计入每日主动预算，主会话的唤醒来源为 `heartbeat`。
 
-## 盯梢（v1.14）
+## 盯梢
 
 `GET /api/watches` 返回全部盯梢记录的数组。`GET /api/state` 和 SSE 首帧包含同一形状的 `watches` 字段。记录变化时 SSE 发送 `watches` 事件，数据为完整数组。
 
@@ -450,7 +450,7 @@ type ModelPoolProvider = {
 
 系统供应商 `env` 从当前进程环境读取，名称为「默认」。没有保存链时，从 `ALTER_MAIN_MODEL` 和 `ALTER_TASK_MODEL` 读取默认链，生成的条目省略 `thinking`。可刷新 `env` 的内存能力快照。密钥长度不超过四位时，响应只提供 `key.set`。配置原子保存到 Brain 数据目录的 `models.json`，供应商密钥单独加密保存到 `model-secrets.json`。旧的 `/api/models` 继续提供链上模型的能力和手动覆盖接口。
 
-## 设置与插件（v1.15）
+## 设置与插件
 
 以下接口沿用会话鉴权和 JSON 写入规则。字段类型见 `packages/web/src/types.ts`。
 
@@ -513,7 +513,7 @@ type SettingsHistoryEntry = {
 
 活跃盯梢保留原任务 ID 和拉取进度。来源插件重新配置后，下次补拉使用当前实例。停用期间拉取失败会记录 `pollError`，在观察期内重新启用且授权可用时，从上次成功拉取的位置继续。
 
-### 统一插件目录（#239）
+### 统一插件目录
 
 `GET /api/catalog` 采用现有网页会话鉴权，返回当前账号可见的内置插件、模板和节点消息来源、Brain 转接器、节点的转接器和浏览器，以及社区插件。节点来源和原生插件在离线期间依然列出。前端使用 `api.catalog()` 读取。详情和管理操作仍使用各类原有接口。
 
@@ -595,7 +595,7 @@ type SkillVersion = { id: string; at: number; by: "user" | "alter" };
 
 写入 `SKILL.md` 时，frontmatter 的 `name` 必须与路由名称一致。无效请求体、名称或路径、删除 `SKILL.md`、修改锁定技能返回 `400`。查无技能、附件或版本返回 `404`。直接修改内置技能、重复复制或用户配置存在解析错误时返回 `409`。附件超过 256 KB 或读取到二进制内容时返回 `415`。没有 `SKILL.md` 的无效目录和历史版本以空字符串返回 `content`。删除用户技能后仍可按名称查看与恢复其历史。
 
-## 模板消息来源（v1.16）
+## 模板消息来源
 
 所有接口沿用 Web 会话鉴权。写请求使用 JSON Content-Type。
 
@@ -632,7 +632,7 @@ JSON 请求头可引用本实例的命名密钥。例如：
 
 SSE 在连接、重连、实例配置或轮询状态变化时发送 `sources`，数据与 `GET /api/sources` 相同。增删或重命名实例也更新 `plugins` 事件，模板插件的 `provides.sources` 按创建顺序列出实例名称。
 
-## 自写插件（v1.18）
+## 自写插件
 
 | 方法 | 路径 | 输入与结果 |
 |---|---|---|
@@ -694,7 +694,7 @@ type ExtPluginView = {
 
 `ctx.http.request` 可通过 `secretHeaders` 中的 `${secret:名称}` 由宿主代填声明的密钥。代发拒绝请求参数中的密钥原文，并额外检查 URL、解码后的路径和查询及每次跳转的目标，不回传含密钥的响应正文。跨源跳转清除请求头，有请求体时不允许跨源跳转。代发限制公开 HTTPS 地址、超时、响应大小和频率，每插件每分钟最多 60 跳。只读调用限无请求体的 GET/HEAD。宿主记录代发决策，直连请求不经过这些检查。
 
-## 反馈闭环（v1.20）
+## 反馈闭环
 
 回访已暂停。历史题库中每次出题都有独立的 `id`，两个渠道使用同一个 ID 作答。`candidateId` 标识题库条目，`batch` 标识同组出题。时间戳单位为 Unix 毫秒。
 
@@ -722,7 +722,7 @@ type ExtPluginView = {
 
 飞书使用卡片 JSON 2.0 表单。提交按钮通过 `card.action.trigger` 回传整张表单，服务端核对已配对的用户和已发送卡片的消息 ID。[飞书表单容器](https://open.feishu.cn/document/feishu-cards/card-json-v2-components/containers/form-container)
 
-## v1.21 唤醒、定时安排与近况报告（#94）
+## 唤醒、定时安排与近况报告
 
 - `GET /api/schedules`、`GET /api/state` 和 `schedules` SSE 中的每项都提供 `type: "reminder" | "task" | "wake"`。保留同值的旧字段 `action` 供现有客户端读取。旧安排保留 ID、暂停状态和到期时间。三个类型分别直接通知、直接派任务、唤醒主会话。
 - 主会话通过 `schedule_create({ type, trigger, brief, thinking?, continue_from? })` 创建，`schedule_list({})` 查看，`schedule_set({ id, trigger?, brief?, thinking?, status? })` 修改。状态接受 `active | paused | deleted`。任务中断工具为 `task_stop`，可用 `dispatch_task` 的 `continue_from` 接续。
@@ -732,7 +732,7 @@ type ExtPluginView = {
 - 报告从通知中心取出游标之后仍保留的摘要，排除报告自身。任务模型低思考强度调用一次，忽略低价值通知、按主题合并为中文短句，每行末尾附经核对的来源 ID（优先用 `ref`）。模型失败、超时或格式无效时沿用原始摘要行。主会话可用只读工具 `digest_source({ ids: [...] })` 查看对应的来源、标题、完整正文、引用和时间。
 - `ALTER_DIGEST_TIME` 已废弃。目标复查和固定每日摘要停止调度，审批最终过期通过任务报告反馈。历史统计仍可含 goal 角色。
 
-## v1.22 主会话租用统计（#95）
+## 主会话租用统计
 
 `GET /api/state` 的 `leases[].capability` 在整组租用时为能力名（如 `mail`），单动作租用时为 `能力名/动作名`（如 `mail/read`）。
 
@@ -743,7 +743,7 @@ type ExtPluginView = {
 - `dispatchAfterLeaseRate` 是有效期内主会话成功执行过 `dispatch_task` 的租约占比，分子按租约去重。并存租约可关联同一派单，指标不判定派单原因。两项比例的分母均为 `count`，零分母返回 `null`。
 - 用 `wakeId` 和 `useWakeIds` 分别关联取得租约及实际使用工具的回合，按去重后的回合 ID 从 `wakes.items[].usage` 取主会话 token。派单次数、任务 token 和结果见 `tasks`。同一回合可能同时租用和派单。
 
-## v1.24 工具转接器（#122）
+## 工具转接器
 
 网页使用现有会话 Cookie。所有写请求带 `Content-Type: application/json`。
 
@@ -784,7 +784,7 @@ type AdapterView = Definition & {
 
 通用插件列表 `GET /api/plugins` 同时展示转接器。连接状态和启停变化也更新现有 `plugins` SSE。转接器管理页可通过 `GET /api/adapters` 重新读取快照。
 
-## v1.25 主会话默认回复与静默（#133）
+## 主会话默认回复与静默
 
 主会话成功结束时，框架将最后一条 assistant 答案中的文本块合成全文。非空且未静默时，只写入一条 `kind: "message"`、`level: "now"` 的通知。`body` 为全文，`title` 为首行前 60 个字符。中间工具轮的文字保留为草稿。最终答案为空或仅含空白时跳过投递。
 
@@ -794,7 +794,7 @@ type AdapterView = Definition & {
 
 `GET /api/stats` 的 `silent` 取代 `unreplied`。空正文不自动计为静默，重复调用按一轮统计，账本停止新增未回复记录。
 
-## v1.26 调试模式（#132）
+## 调试模式
 
 四个只读接口使用现有登录 Cookie，未登录返回 401，响应带有 `Cache-Control: no-store`。时间戳为 Unix 毫秒。读取调度说明不会触发模型调用或刷新用户活跃时间。
 
@@ -813,7 +813,7 @@ type AdapterView = Definition & {
 
 前端调用 `api.debugTraces(query?)`、`api.debugTrace(id)`、`api.debugPrompt(hash)` 和 `api.debugSchedule()`。调试数据随本机保留策略清理，默认保留 14 天。见 [ADR-0024](../adr/0024-debug-traces.md)。
 
-## v1.27 GitHub 转接器预设（#142）
+## GitHub 转接器预设
 
 | 方法与路径 | 请求体 | 成功响应 |
 |---|---|---|
@@ -846,7 +846,7 @@ type NodeSourceView = {
 
 `PATCH /api/sources/:id` 接受 `{"enabled":false}` 或 `{"enabled":true}`，返回 `200` 和更新后的视图。其他字段返回 `400`，未知来源返回 `404`，`DELETE` 返回 `405`。节点重发 `hello.sources` 负责新增、改名或撤下来源。
 
-## v1.28 我的电脑（#149）
+## 我的电脑
 
 节点管理沿用网页鉴权，响应禁止缓存。时间戳为 Unix 毫秒。
 
@@ -948,7 +948,7 @@ Chrome 的 macOS External Extensions JSON 和 Windows 外部注册可登记商�
 
 WebSocket 消息结构以 `packages/node-protocol/src/index.ts` 为准。任务开始消息只携带 brief 和执行参数，需要节点读取的背景须写入 brief；接续任务使用上次的原生会话 ID。
 
-## v1.30 节点代理已有会话
+## 节点代理已有会话
 
 `GET /api/nodes/:id/sessions?harness=dsh` 查询在线节点的已有会话。必填的 `harness` 接受 `claude-code`、`codex`、`opencode`、`dsh`（DeepSeek Harness）。可选查询参数 `cwd` 按节点上的目录筛选。节点资料中代理的 `available` 和 `sessions` 均为 true 时可查询。
 
@@ -975,7 +975,7 @@ WebSocket 消息结构以 `packages/node-protocol/src/index.ts` 为准。任务�
 
 前端用 `managed` 判断是否归入 Alter 任务分组，用存在的 `sessionId` 识别可切换接管的原生会话。已接管的原生会话可能还没有 `taskId`。未接管会话发送消息后会收到执行回执，继续按原 `session.key` 轮询 transcript 获取回覆和运行状态。发送消息仍需会话目录位于 roots 内。切换成功后按响应更新开关并刷新概览，显示最新的 `inRoots`。节点设置页可用 `GET /api/nodes` 获取更新后的 roots。
 
-## 用户节点转接器（#172）
+## 用户节点转接器
 
 管理员与普通用户均可管理自己配对的节点。API 通过网页会话鉴权。公网使用 HTTPS，创建、预设安装和补丁中的密钥只在请求期间经过 Brain，持久化由节点负责。宿主 `/api/adapters` 系列在普通用户实例返回 403。节点接口不启动宿主适配器。
 
