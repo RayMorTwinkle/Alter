@@ -18,14 +18,13 @@ internal object HitInventory {
     private const val since = "Inclusive local YYYY-MM-DD or YYYY-MM-DD HH:mm, or an ISO timestamp"
     private val query = string("Case-insensitive substring to match.")
     private val filters = arrayOf(
-        "type" to json("type" to "string", "enum" to JSONArray(types), "description" to "File category."),
         "since" to string("$since."), "query" to query,
     )
 
-    private fun tool(name: String, description: String, fields: JSONObject, vararg required: String, oneOf: JSONArray? = null) = json(
+    private fun tool(name: String, description: String, fields: JSONObject, vararg required: String) = json(
         "name" to name, "description" to description, "effect" to "read", "defaultEffect" to "read",
         "inputSchema" to json("type" to "object", "properties" to fields,
-            "required" to JSONArray(required.asList()), "additionalProperties" to false, "oneOf" to oneOf),
+            "required" to JSONArray(required.asList()), "additionalProperties" to false),
     )
 
     private fun tools() = JSONArray(listOf(
@@ -40,11 +39,10 @@ internal object HitInventory {
                 "before" to string("Exclusive local date/time, ISO timestamp, or a hit_search before cursor."),
                 "limit" to json("type" to "integer", "minimum" to 1, "maximum" to 200, "default" to 30)), "query"),
         tool("hit_files", "Find files across message attachments and group space in the HIT app on this Android device. Filter by file category, modification/message date and filename. Use the returned numbers or fileRefs with hit_download.",
-            json("chat" to chat, *filters), "chat"),
-        tool("hit_download", "Download files from the HIT app on this Android device to the Brain attachment library. Provide exactly one of files or chat. Pass fileRefs or #numbers returned by hit_files/hit_messages as files, or provide chat with optional type, since and query filters. Returns uploaded attachments and any remaining references for the next call.",
-            json("files" to json("type" to "array", "minItems" to 1, "items" to string("One stable fileRef or #number.")),
-                "chat" to chat, *filters),
-            oneOf = JSONArray(listOf(json("required" to JSONArray(listOf("files"))), json("required" to JSONArray(listOf("chat")))))),
+            json("chat" to chat, "type" to json("type" to "string", "enum" to JSONArray(types), "description" to "File category."), *filters), "chat"),
+        tool("hit_download", "Download files from the HIT app on this Android device to the Brain attachment library. Pass a non-empty files list of fileRefs or #numbers from hit_files/hit_messages. With files, optional chat verifies which conversation numbered files belong to. Without files, provide chat with optional type, since and query filters for batch download. Returns uploaded attachments and any remaining references for the next call.",
+            json("files" to json("type" to "array", "items" to string("One stable fileRef or #number.")),
+                "chat" to chat, "type" to string("Batch file category: ${types.joinToString()}."), *filters)),
     ))
 
     fun report(enabled: Boolean, link: HitLink, detail: String?) = JSONArray().put(json(

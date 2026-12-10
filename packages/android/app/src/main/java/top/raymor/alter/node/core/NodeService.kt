@@ -16,6 +16,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.Operation
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -103,9 +104,16 @@ class NodeService : Service() {
 
 class NodeBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_LOCKED_BOOT_COMPLETED) return
+        when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> Unit
+            else -> return
+        }
         Node.start(context)
-        if (Node.unlocked(context)) NodeWatchdog.schedule(context)
+        if (Node.unlocked(context)) {
+            val enqueued = NodeWatchdog.schedule(context)
+            val pending = goAsync()
+            enqueued.result.addListener({ pending.finish() }, ContextCompat.getMainExecutor(context))
+        }
     }
 }
 
@@ -118,9 +126,10 @@ class NodeWatchdog(context: Context, parameters: WorkerParameters) : CoroutineWo
     }
 
     companion object {
-        fun schedule(context: Context) {
+        internal fun schedule(context: Context): Operation {
+            // WorkManager's minimum repeat interval is 15 minutes. Keep recovery runnable offline.
             val job = PeriodicWorkRequestBuilder<NodeWatchdog>(15, TimeUnit.MINUTES).build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork("alter-node-watchdog", ExistingPeriodicWorkPolicy.KEEP, job)
+            return WorkManager.getInstance(context).enqueueUniquePeriodicWork("alter-node-watchdog", ExistingPeriodicWorkPolicy.KEEP, job)
         }
     }
 }

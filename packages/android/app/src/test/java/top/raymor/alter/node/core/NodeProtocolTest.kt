@@ -35,7 +35,12 @@ class NodeProtocolTest {
             it.getString("defaultEffect") == "read" && it.getJSONObject("inputSchema").getString("type") == "object" })
         val download = adapter.getJSONArray("tools").objects().single { it.getString("name") == "hit_download" }
             .getJSONObject("inputSchema")
-        assertEquals(listOf("files", "chat"), download.getJSONArray("oneOf").objects().map { it.getJSONArray("required").getString(0) })
+        assertFalse(download.has("oneOf"))
+        assertEquals(0, download.getJSONArray("required").length())
+        val properties = download.getJSONObject("properties")
+        assertEquals(setOf("files", "chat", "type", "since", "query"), properties.keys().asSequence().toSet())
+        assertEquals("array", properties.getJSONObject("files").getString("type"))
+        assertEquals("string", properties.getJSONObject("chat").getString("type"))
     }
 
     @Test fun decodesWelcomePingAndCallsAndEncodesReplies() {

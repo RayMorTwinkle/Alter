@@ -1,9 +1,12 @@
 package top.raymor.alter.node.hit
 
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import top.raymor.alter.node.core.json
 import java.time.Instant
 import java.time.ZoneId
 
@@ -12,6 +15,41 @@ class HitToolsTest {
     private val workshop = Chat("12", 2, "概率论习题群")
     private val friend = Chat("11", 1, "小明")
     private val chats = listOf(probability, workshop, friend)
+
+    @Test fun explicitDownloadsTakePrecedenceOverBatchFilters() {
+        val files = JSONArray(listOf(" #25 ", "file-ref"))
+        val args = json("chat" to "概率论", "files" to files, "type" to "unused", "since" to "unused")
+        assertEquals(HitDownloadRequest.Explicit(listOf("#25", "file-ref"), "概率论"), downloadRequest(args))
+        assertEquals(HitDownloadRequest.Explicit(listOf("#25", "file-ref"), null), downloadRequest(json("files" to files)))
+        assertEquals(HitDownloadRequest.Batch("概率论", FileFilter("pdf", 123, "课件")),
+            downloadRequest(json("chat" to "概率论", "type" to "pdf", "since" to "123", "query" to "课件")))
+    }
+
+    @Test fun invalidExplicitDownloadsExplainHowToFixTheRequest() {
+        assertTrue(assertThrows(HitFailure::class.java) { downloadRequest(json()) }.message.contains("填写 chat"))
+        val empty = assertThrows(HitFailure::class.java) {
+            downloadRequest(json("chat" to "概率论", "files" to JSONArray()))
+        }
+        assertTrue(empty.message.contains("至少填写一个文件编号"))
+        val invalidRef = assertThrows(HitFailure::class.java) {
+            downloadRequest(json("files" to JSONArray(listOf("  "))))
+        }
+        assertTrue(invalidRef.message.contains("用 hit_files 查询"))
+    }
+
+    @Test fun numberedFilesAreCheckedAgainstTheRequestedConversation() {
+        val sameChat = HitFile("slides", "课件.pdf", 40, 10, number = 26)
+        val otherChat = HitFile("homework", "作业.pdf", 60, 20, number = 25)
+        val lookup = mapOf("#25" to LocatedHitFile(otherChat, friend.key),
+            "#26" to LocatedHitFile(sameChat, probability.key), "homework" to LocatedHitFile(otherChat, friend.key))
+        val selection = selectExplicitFiles(listOf("#25", "#26", "#99"), probability, lookup::get)
+        assertEquals(listOf(sameChat), selection.files)
+        assertTrue(selection.skipped[0].contains("文件 #25 属于会话 1:11"))
+        assertTrue(selection.skipped[0].contains("把 chat 改为 1:11 后重试"))
+        assertTrue(selection.skipped[1].contains("用 hit_files 或 hit_messages 刷新清单"))
+        assertEquals(listOf(otherChat), selectExplicitFiles(listOf("#25"), null, lookup::get).files)
+        assertEquals(listOf(otherChat), selectExplicitFiles(listOf("homework"), probability, lookup::get).files)
+    }
 
     @Test fun matchesQualifiedIdAndExactNameBeforeSubstring() {
         assertEquals(ChatMatch.Found(friend), matchChat(chats, "1:11"))
