@@ -54,3 +54,14 @@ it("exposes Brain status and migration actions through IPC", async () => {
     ["desktop:brain-status"], ["desktop:brain-enable", "ABCD-EFGH"], ["desktop:brain-disable", true], ["desktop:brain-disable", undefined],
   ]);
 });
+
+it("exposes the hub selection and sign-out bridge", async () => {
+  await import("../src/preload.ts");
+  const bridge = expose.mock.calls[0]![1];
+  const hub = { server: "https://hub.example", official: false };
+  invoke.mockResolvedValueOnce(hub).mockResolvedValueOnce(hub).mockResolvedValueOnce(undefined);
+  expect(await bridge.hub()).toEqual(hub);
+  expect(await bridge.setHub(hub.server)).toEqual(hub);
+  await bridge.signOut();
+  expect(invoke.mock.calls).toEqual([["desktop:hub"], ["desktop:set-hub", hub.server], ["desktop:sign-out"]]);
+});

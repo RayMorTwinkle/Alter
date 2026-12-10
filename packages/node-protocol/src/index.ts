@@ -11,6 +11,24 @@ import type { SettingsApply, SettingsResult, SettingsState } from "./settings.ts
 export * from "./settings.ts";
 
 export const protocolVersion = 1;
+export const protocolVersionHeader = "x-alter-protocol-version";
+export const protocolMismatchStatus = 426;
+export type ProtocolMismatch = {
+  code: "PROTOCOL_VERSION_MISMATCH"; error: string;
+  serverProtocolVersion: number; clientProtocolVersion: number | null;
+};
+export const protocolVersionNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+export function protocolMismatch(serverVersion: number, clientVersion: unknown): ProtocolMismatch {
+  const client = protocolVersionNumber(clientVersion) ? clientVersion : null;
+  const action = client !== null && client > serverVersion ? "请升级服务器" : "请升级 Alter 桌面端 / 节点";
+  return {
+    code: "PROTOCOL_VERSION_MISMATCH",
+    error: `协议版本不兼容（服务器 v${serverVersion}，客户端 ${client === null ? "未知" : "v" + client}）。${action}`,
+    serverProtocolVersion: serverVersion, clientProtocolVersion: client,
+  };
+}
 export const sessionsReadCapability = "sessions.read";
 export const rootsAddCapability = "roots.add";
 export const sessionTranscriptMaxBytes = 64 * 1024 * 1024;
@@ -189,7 +207,7 @@ export type TaskStop = { type: "task.stop"; taskId: string; reason?: string };
 export type ApprovalAnswer = { type: "approval.answer"; taskId: string; requestId: string; decision: ApprovalDecision; note?: string };
 export type Ack = { type: "ack"; taskId: string; seq: number };
 export type Ping = { type: "ping"; at: number };
-export type Rejected = { type: "rejected"; reason: string };
+export type Rejected = { type: "rejected"; reason: string } & Partial<ProtocolMismatch>;
 /** Newest first; cwd filters to one directory, otherwise all directories on the node. */
 export type SessionsList = { type: "sessions.list"; requestId: string; harness: HarnessId; cwd?: string; limit?: number };
 /** Oldest first. since is an exclusive Unix-millisecond cursor; limit selects the newest matches. */

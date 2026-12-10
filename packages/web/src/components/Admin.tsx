@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { gatewayApi, peek } from "../api.ts";
 import { clock, compactNumber } from "../format.ts";
 import { useT } from "../i18n.tsx";
-import type { GatewayAdminUser, GatewayInvite, GatewayUsage } from "../types.ts";
+import type { GatewayAdminUser, GatewayInvite, GatewayMode, GatewayUsage } from "../types.ts";
 import { Sheet } from "./Sheets.tsx";
 import { Empty, ItemIcon, Section, SettingRow, Switch } from "./Ui.tsx";
 
@@ -186,7 +186,10 @@ export function AdminPanel({ selfId }: { selfId: string }) {
   const [showClosed, setShowClosed] = useState(false);
   const [copied, setCopied] = useState("");
   const [error, setError] = useState("");
+  const [mode, setMode] = useState<GatewayMode | null>(() => peek<{ mode: GatewayMode }>("/gateway/admin/mode")?.mode ?? null);
+  const [confirmMulti, setConfirmMulti] = useState(false);
   const load = () => {
+    gatewayApi.mode().then(next => setMode(next.mode), () => setMode("multi"));
     gatewayApi.users().then(setUsers, err => setError((err as Error).message));
     gatewayApi.usage().then(setUsage, () => {});
     gatewayApi.invites().then(setInvites, () => {});
@@ -201,6 +204,10 @@ export function AdminPanel({ selfId }: { selfId: string }) {
     return () => clearInterval(timer);
   }, []);
 
+  async function changeMode(next: GatewayMode) {
+    try { setMode((await gatewayApi.setMode(next)).mode); setConfirmMulti(false); }
+    catch (err) { setError((err as Error).message); }
+  }
   async function copy(code: string) {
     await navigator.clipboard.writeText(`${location.origin}/app?invite=${encodeURIComponent(code)}`).catch(() => {});
     setCopied(code);
@@ -241,8 +248,18 @@ export function AdminPanel({ selfId }: { selfId: string }) {
         <div className="stat-card"><span>{a.users}</span><b>{users?.length ?? "—"}</b><small>{a.running(running)}</small></div>
         <div className="stat-card"><span>{usage ? t.model.month(usage.month) : a.monthUsage}</span><b>{compactNumber(total)}</b><small>tokens</small></div>
         <div className={`stat-card${failing ? " alert" : ""}`}><span>{a.health}</span><b>{failing ? a.failingCount(failing) : a.healthy}</b><small>{a.instances}</small></div>
-        <div className="stat-card"><span>{t.invites}</span><b>{live.length}</b><small>{a.openInvites}</small></div>
+        {mode === "multi" && <div className="stat-card"><span>{t.invites}</span><b>{live.length}</b><small>{a.openInvites}</small></div>}
       </div>
+      {mode && (
+        <Section>
+          <ul className="list">
+            <SettingRow title={t.multi} hint={mode === "multi" ? t.multiHint : t.singleHint}>
+              <Switch checked={mode === "multi"} label={t.multi}
+                onChange={next => next ? setConfirmMulti(true) : void changeMode("single")} />
+            </SettingRow>
+          </ul>
+        </Section>
+      )}
       <Section title={t.users} count={users?.length}>
         {!users && !error && <p className="empty">…</p>}
         {users && (
@@ -251,7 +268,7 @@ export function AdminPanel({ selfId }: { selfId: string }) {
           </ul>
         )}
       </Section>
-      <Section title={t.invites} count={live.length || undefined} hint={a.invitesLead}
+      {mode === "multi" && <Section title={t.invites} count={live.length || undefined} hint={a.invitesLead}
         action={<button className="btn" onClick={() => setCreating(true)}><Plus /> {t.newInvite}</button>}>
         {live.length ? <ul className="list">{live.map(inviteRow)}</ul> : <Empty title={t.noInvites} />}
         {done.length > 0 && (
@@ -262,7 +279,17 @@ export function AdminPanel({ selfId }: { selfId: string }) {
             {showClosed && <ul className="list dimmed">{done.map(inviteRow)}</ul>}
           </>
         )}
-      </Section>
+      </Section>}
+      {confirmMulti && (
+        <Sheet title={t.multiConfirmTitle} onClose={() => setConfirmMulti(false)}>
+          <p className="sheet-text">{t.multiConfirm}</p>
+          <p className="sheet-text muted">{t.multiOff}</p>
+          <div className="form-actions">
+            <button className="btn primary" onClick={() => void changeMode("multi")}>{t.multiAgree}</button>
+            <button className="btn" onClick={() => setConfirmMulti(false)}>{t.hubCancel}</button>
+          </div>
+        </Sheet>
+      )}
       {selected && (
         <UserSheet key={selected.id} user={selected} usage={usageOf(selected.id)} self={selected.id === selfId} onClose={() => setOpenUser(null)}
           onChange={next => {

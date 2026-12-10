@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createGatewayModels, gatewayConfig, openAlter, openNodeSqliteStorage } from "@alter/core";
-import { attachmentUploadPath, connectPath, protocolVersion, type Hello } from "@alter/node-protocol";
+import { attachmentUploadPath, connectPath, protocolVersion, protocolVersionHeader, type Hello } from "@alter/node-protocol";
 import { unpackBrainArchive } from "@alter/node-protocol/brain-archive";
 import { relayClient, relayMaxPayload } from "@alter/node-protocol/relay";
 import { WebSocket as RelayWebSocket } from "ws";
@@ -89,22 +89,124 @@ function legacyCloud(database: string, id: string, port: number) {
   using db = new DatabaseSync(database);
   db.prepare("UPDATE users SET brain='cloud',port=? WHERE id=?").run(port, id);
 }
-async function fixture() {
+async function fixture({ setup = false, multi = !setup, official = false }: {
+  setup?: boolean; multi?: boolean; official?: boolean;
+} = {}) {
   const dir = await temp(), adminPort = await adminServer();
   const database = join(dir, "accounts.sqlite");
-  const accounts = await openAccounts(database, await unusedPort(), "admin", "password");
+  const accounts = await openAccounts(database, await unusedPort(), "admin", setup ? undefined : "password");
   cleanup.push(accounts.close);
+  if (multi) accounts.setMode((await accounts.login("admin", "password")).token, { mode: "multi", acceptDisclaimer: true });
   const instances = manageInstances({ adminPort, gatewayPort: 4300, env: {}, secret: "admin-secret", usersDir: dir,
     entry: join(import.meta.dirname, "fixtures/instance.mjs"), backoffMs: 100 });
   await writeFile(join(dir, "index.html"), "login app");
   await mkdir(join(dir, "site"));
   await writeFile(join(dir, "site/brain-offline.html"), await readFile(new URL("../../web/public/site/brain-offline.html", import.meta.url)));
-  const web = gatewayServer(accounts, instances, { env: { ALTER_GATEWAY_DATA: join(dir, "gateway") }, secret: "admin-secret", dist: dir,
+  const web = gatewayServer(accounts, instances, { env: { ALTER_GATEWAY_DATA: join(dir, "gateway"),
+    ALTER_OFFICIAL_HUB: official ? "1" : undefined }, secret: "admin-secret", dist: dir,
     desktopReleases: join(dir, "desktop"), pages: join(dir, "pages") });
   const port = await listen(web.server);
   cleanup.push(web.close);
   return { ...client(port), dir, accounts, instances, legacy: async (id: string) => legacyCloud(database, id, await unusedPort()) };
 }
+
+test("first-run setup is public, rate limited, and creates exactly one logged-in cloud administrator", async () => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  cleanup.push(() => log.mockRestore());
+  const { base, call } = await fixture({ setup: true, official: true });
+  const code = /首次设置码：([A-Z2-9]{4}-[A-Z2-9]{4})/.exec(String(log.mock.lastCall?.[0]))![1]!;
+  expect(await (await call("/gateway/setup")).json()).toEqual({ needsAdmin: true });
+  const info = await call("/gateway/info");
+  expect(info.headers.get("cache-control")).toBe("no-store");
+  expect(await info.json()).toEqual({ mode: "single", needsAdmin: true, protocolVersion, version: expect.any(String), official: true });
+  for (const route of ["/", "/app", "/gateway/login", "/gateway/desktop/app"]) {
+    const reply = await fetch(base + route, { redirect: "manual" });
+    expect(reply.status).toBe(302);
+    expect(reply.headers.get("location")).toBe("/setup");
+  }
+  expect(await (await call("/setup")).text()).toBe("login app");
+  for (const route of ["/gateway/me", "/api/state"]) {
+    const reply = await call(route);
+    expect(reply.status).toBe(401);
+    expect(await reply.json()).toEqual({ setup: true, error: "请先完成首次设置" });
+  }
+  const input = { code, username: "owner", password: "long-password" };
+  expect((await call("/gateway/login", "POST", input)).status).toBe(401);
+  for (let i = 0; i < 10; i++) {
+    const wrong = await call("/gateway/setup", "POST", { ...input, code: "invalid!" });
+    expect(wrong.status).toBe(403);
+  }
+  expect((await call("/gateway/setup", "POST", input)).status).toBe(429);
+  const source = { "X-Real-IP": "192.0.2.1", "X-Forwarded-Proto": "https" };
+  const setup = (name: string) => call("/gateway/setup", "POST", { ...input, username: name }, "", source);
+  const results = await Promise.all([setup("owner"), setup("second_owner")]);
+  expect(results.map(r => r.status).sort()).toEqual([201, 409]);
+  const created = results.find(r => r.status === 201)!;
+  const user = await created.json();
+  expect(user).toMatchObject({ id: expect.any(String), role: "admin", brain: { location: "cloud", online: true } });
+  const header = created.headers.get("set-cookie")!;
+  expect(header).toMatch(/HttpOnly; SameSite=Lax; Max-Age=31536000; Secure$/);
+  const cookie = header.split(";")[0]!;
+  expect(await (await call("/gateway/me", "GET", undefined, cookie)).json()).toEqual(user);
+  expect(await (await call("/gateway/setup")).json()).toEqual({ needsAdmin: false });
+  expect((await setup("third_owner")).status).toBe(409);
+  const brain = await call("/api/state", "GET", undefined, cookie);
+  expect(await brain.json()).toEqual({ rss: 123 });
+});
+
+test("only an admin can enable multi with a disclaimer; switching back preserves existing logins", async () => {
+  const { call, register, login } = await fixture({ multi: false });
+  const admin = await login("admin", "password");
+  const mode = "/gateway/admin/mode";
+  expect(await (await call("/gateway/info")).json()).toMatchObject({ mode: "single", needsAdmin: false, official: false });
+  expect((await call(mode)).status).toBe(401);
+  expect(await (await call(mode, "GET", undefined, admin)).json()).toEqual({ mode: "single" });
+  const registerBlocked = await call("/gateway/register", "POST", {});
+  expect(registerBlocked.status).toBe(403);
+  expect(await registerBlocked.json()).toEqual({ error: "这台服务器只供管理员使用" });
+  const inviteBlocked = await call("/gateway/admin/invites", "POST", {}, admin);
+  expect(inviteBlocked.status).toBe(403);
+  expect(await inviteBlocked.json()).toEqual({ error: "请先开启多账号模式，再创建邀请码" });
+  expect((await call(mode, "PUT", { mode: "unknown" }, admin)).status).toBe(400);
+  const disclaimer = await call(mode, "PUT", { mode: "multi", acceptDisclaimer: "true" }, admin);
+  expect(disclaimer.status).toBe(400);
+  expect((await disclaimer.json()).error).toContain("不推荐一台服务器给多人用");
+  expect(await (await call(mode, "PUT", { mode: "multi", acceptDisclaimer: true }, admin)).json()).toEqual({ mode: "multi" });
+  expect((await call("/gateway/register", "POST", { username: "no_invite", password: "password" })).status).toBe(400);
+  await register(admin, "roommate");
+  const user = await login("roommate", "password");
+  expect((await call(mode, "PUT", { mode: "single" }, user)).status).toBe(403);
+  expect(await (await call(mode, "PUT", { mode: "single" }, admin)).json()).toEqual({ mode: "single" });
+  expect((await call("/gateway/register", "POST", {})).status).toBe(403);
+  expect(await login("roommate", "password")).toBeTruthy();
+});
+
+test("container Brain starts without model or password env and serves the new administrator without a restart", async () => {
+  const dir = await temp(), adminPort = await unusedPort(), gatewayPort = await unusedPort();
+  const env = { PATH: process.env.PATH, HOME: dir, SHELL: "sh", ALTER_RUNTIME: "container",
+    ALTER_ROLE: "admin", ALTER_DATA_DIR: dir, ALTER_GATEWAY_DATA: join(dir, "gateway"),
+    ALTER_GATEWAY_PORT: String(gatewayPort), ALTER_ADMIN_INSTANCE: "http://127.0.0.1:" + adminPort,
+    ALTER_WEB_PORT: String(adminPort), ALTER_HEARTBEAT: "off" };
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  cleanup.push(() => log.mockRestore());
+  const web = await openGateway(env);
+  cleanup.push(web.close);
+  const code = /首次设置码：([A-Z2-9]{4}-[A-Z2-9]{4})/.exec(String(log.mock.lastCall?.[0]))![1]!;
+  const child = fork(join(import.meta.dirname, "../../server/src/main.ts"), [], {
+    execArgv: [], env, stdio: ["ignore", "pipe", "inherit", "ipc"],
+  });
+  const closed = once(child, "close");
+  cleanup.push(async () => { child.kill("SIGTERM"); await closed; });
+  await expect.poll(async () => (await fetch(`http://127.0.0.1:${adminPort}/healthz`).catch(() => undefined))?.status,
+    { timeout: 10_000 }).toBe(200);
+  const { call } = client(gatewayPort);
+  const setup = await call("/gateway/setup", "POST", { code, username: "owner", password: "long-password" });
+  expect(setup.status).toBe(201);
+  const cookie = setup.headers.get("set-cookie")!.split(";")[0]!;
+  const models = await call("/api/model-pool", "GET", undefined, cookie);
+  expect(models.status).toBe(200);
+  expect(await models.json()).toMatchObject({ providers: [] });
+}, 15_000);
 
 test("anonymous GET and HEAD serve the website at root and the SPA at /app", async () => {
   const { base, call, dir } = await fixture();
@@ -444,6 +546,10 @@ test("token pairing and both device credential flows connect to the external Bra
     } finally { ws.close(); }
   }
   expect(await handshake(token)).toMatchObject({ type: "welcome", protocol: protocolVersion, userId: "admin", nodeId: id, ackSeq: {} });
+  expect(await handshake(token, undefined, { protocol: protocolVersion + 1 })).toMatchObject({
+    type: "rejected", code: "PROTOCOL_VERSION_MISMATCH", serverProtocolVersion: protocolVersion,
+    clientProtocolVersion: protocolVersion + 1, reason: expect.stringContaining("请升级服务器"),
+  });
   expect(await handshake("admin.invalid")).toMatchObject({ type: "rejected", reason: "Invalid node token" });
   const bytes = Buffer.from([0, 255, 65, 0, 197]);
   function upload(bearer?: string) {
@@ -564,6 +670,7 @@ test("production gateway starts a real restricted server, reopens accounts and r
   const { call, login, register } = client(port);
   expect(await (await call("/p/fixture/")).text()).toBe("custom pages directory");
   const admin = await login("admin", "password");
+  expect((await call("/gateway/admin/mode", "PUT", { mode: "multi", acceptDisclaimer: true }, admin)).status).toBe(200);
   const user = await register(admin, "roommate");
   const database = join(env.ALTER_GATEWAY_DATA, "accounts.sqlite");
   legacyCloud(database, user.id, childPort);
@@ -690,8 +797,9 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
   expect(await (await call("/gateway/me", "GET", undefined, cookie)).json()).toMatchObject({ brain: { location: "local", online: false } });
   expect(await (await call("/gateway/admin/users", "GET", undefined, admin)).json()).toContainEqual(expect.objectContaining({ id: user.id, brain: "local" }));
 
-  const waitRejected = (path: string, credentials: string) => new Promise<{ status?: number; body: string }>((resolve, reject) => {
-    const ws = new RelayWebSocket(base.replace("http:", "ws:") + path, { headers: { Authorization: "Bearer " + credentials } });
+  const waitRejected = (path: string, credentials: string, version?: number) => new Promise<{ status?: number; body: string }>((resolve, reject) => {
+    const ws = new RelayWebSocket(base.replace("http:", "ws:") + path, { headers: { Authorization: "Bearer " + credentials,
+      ...(version !== undefined && { [protocolVersionHeader]: String(version) }) } });
     ws.on("error", reject);
     ws.on("unexpected-response", async (_req, response) => {
       resolve({ status: response.statusCode, body: Buffer.concat(await response.toArray()).toString() });
@@ -710,6 +818,14 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
   expect(html).not.toContain("还没有 Brain");
   expect(await waitRejected(connectPath, user.id + ".fake")).toEqual({ status: 503, body: message });
   expect((await waitRejected("/gateway/brain/connect", user.id + ".fake")).status).toBe(401);
+  for (const [path, credential] of [[connectPath, user.id + ".fake"], ["/gateway/brain/connect", token]] as const) {
+    for (const version of [0, protocolVersion + 1]) {
+      const notice = await waitRejected(path, credential, version);
+      expect(notice.status).toBe(426);
+      expect(JSON.parse(notice.body)).toMatchObject({ code: "PROTOCOL_VERSION_MISMATCH", serverProtocolVersion: protocolVersion,
+        clientProtocolVersion: version, error: expect.stringContaining(version < protocolVersion ? "请升级 Alter 桌面端 / 节点" : "请升级服务器") });
+    }
+  }
 
   const get = (path: string, auth = token) => fetch(base + "/gateway/brain/" + path, { headers: { Authorization: "Bearer " + auth } });
   expect((await get("export", user.id + ".fake")).status).toBe(401);

@@ -1,6 +1,6 @@
-# 多用户网关
+# 网关
 
-网关负责账号、邀请码、设备配对、中转和模型代理。初始管理员沿用服务器上的正式实例和已有数据。新注册的普通账号处于「未设置」，在 Mac App 首次登录后启用本地 Brain。已有云端账号继续使用原实例、端口和数据。见 [ADR-0034](../adr/0034-local-brain-first.md)。
+网关负责账号、邀请码、设备配对、中转和模型代理。新部署默认单用户。初始管理员使用服务器上的正式 Brain，已有账号保留原有实例和数据。多账号模式下，新注册的普通账号处于「未设置」，在 Mac App 首次登录后启用本地 Brain。见 [ADR-0037](../adr/0037-open-source-shape.md)。
 
 ## 在 SM 部署
 
@@ -16,7 +16,7 @@ pnpm --filter @alter/web build
 node packages/gateway/src/main.ts
 ```
 
-网关和正式实例都从仓库根目录加载可选的 `.env`，已导出的环境变量优先。首次部署需要配置模型和 `ALTER_WEB_PASSWORD`。正式实例需运行包含网关认证支持的 server 版本，沿用原有 launchd 配置、Web 密码和会话。网关可以先于正式实例启动。
+另开一个终端运行 `ALTER_AUTH=gateway node packages/server/src/main.ts` 启动正式 Brain，使用与网关相同的 `ALTER_GATEWAY_DATA`。网关和正式实例都从仓库根目录加载可选的 `.env`，已导出的环境变量优先。首次部署在网关日志读取设置码，打开 `http://127.0.0.1:4300/setup` 创建管理员，再从网页设置模型池。管理员创建后立即可以代理到已启动的 Brain，无需重启任一进程。保留旧 Web 密码环境变量的实例也可继续沿用原有 launchd 配置和会话。
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
@@ -28,7 +28,8 @@ node packages/gateway/src/main.ts
 | `ALTER_DESKTOP_RELEASES` | `<网关数据目录>/desktop` | Mac App 发布目录。相对路径从仓库根目录解析 |
 | `ALTER_ADMIN_INSTANCE` | `http://127.0.0.1:4317` | 本机已有管理员实例的 HTTP 地址 |
 | `ALTER_ADMIN_USERNAME` | `admin` | 初始管理员用户名，使用与注册相同的用户名格式 |
-| `ALTER_WEB_PASSWORD` | 首次初始化必填 | 用于创建网关初始账号。此后网关密码保存在账号库内，正式实例直连的密码仍从环境读取 |
+| `ALTER_WEB_PASSWORD` | 空 | 可选。首次启动时可用它创建管理员，空值启用设置码流程。直接用密码登录 Brain 时由 Brain 读取此环境变量 |
+| `ALTER_OFFICIAL_HUB` | 空 | 值为 `1` 时 `GET /gateway/info` 标记为官方 hub |
 | `ALTER_GATEWAY_SECRET` | 自动生成 | 网关与正式实例共享的密钥。显式配置时，两进程须使用相同值 |
 | `ALTER_INSTANCE_BASE_PORT` | `4400` | 晋升未设置 Brain 的账号时，从此处为该管理员分配受管实例端口，跳过网关和正式实例的端口。普通用户注册不占用端口 |
 | `ALTER_DEFAULT_TOKEN_QUOTA` | 10,000,000 token | 新注册普通账号的月度套餐额度，接受非负整数。空字符串或 `unlimited` 表示不限。已有账号保留原额度，管理员免限额 |
@@ -64,6 +65,7 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 
 ### 网页入口
 
+- 当尚无管理员时，网页入口（含 `/app` 和 `/gateway/desktop/app`）返回 `302 Location: /setup`，`/setup` 由网关直接提供 SPA。静态资源、私密页面和桌面下载仍可访问。普通应用 API 返回 `401 { "setup": true, "error": "请先完成首次设置" }`，包括 `GET /gateway/me` 和 `POST /gateway/login`。前端在启动时读取 `GET /gateway/info`，或识别 `401` 响应中的 `setup`，进入创建管理员表单。
 - `GET` 或 `HEAD /` 在无有效网关会话时优先提供 `packages/web/dist/site/index.html`，缺少官网文件时回退到 SPA。Brain 在线时转发到用户实例。
 - `GET` 或 `HEAD /app` 加载 SPA。无有效会话时由网关提供登录入口，Brain 在线时由用户实例提供应用入口。未设置或本地 Brain 离线时由网关返回对应的离线页。
 - 网关和实例的静态目录请求优先读取该目录下的 `index.html`。例如 `/site/` 可直接加载官网目录索引。缺少索引时沿用 SPA 回退。
@@ -75,7 +77,12 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 
 | 方法与路径 | 请求 | 成功响应 |
 | --- | --- | --- |
-| `POST /gateway/register` | `{ username, password, invite }` | `201`，返回身份。注册后调用登录获得会话 |
+| `GET /gateway/info` | 公开 | `200`，`{ mode, needsAdmin, protocolVersion, version, official }` |
+| `GET /gateway/setup` | 公开 | `200`，`{ needsAdmin }` |
+| `POST /gateway/setup` | 公开，`{ code, username, password }` | `201`，返回身份和 Brain 状态，设置登录 Cookie |
+| `GET /gateway/admin/mode` | 管理员 | `200`，`{ mode }` |
+| `PUT /gateway/admin/mode` | 管理员，`{ mode, acceptDisclaimer? }` | `200`，`{ mode }` |
+| `POST /gateway/register` | `{ username, password, invite }` | 多账号模式下 `201`，返回身份。注册后调用登录获得会话 |
 | `POST /gateway/login` | `{ username, password }` | `200`，返回身份和 Brain 状态，设置 Cookie |
 | `POST /gateway/device/login` | `{ username, password, name }` | `200`，返回设备凭证，设置 Cookie |
 | `POST /gateway/pairing-codes` | 已登录，`{}` | `201`，返回 `{ code, expiresAt }` |
@@ -86,14 +93,33 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 | `PATCH /gateway/admin/users/:id` | `{ disabled?, role?, password?, tokenQuota? }` | 更新后的用户及实例状态。仅修改额度时保留现有会话 |
 | `POST /gateway/admin/users/:id/restart` | `{}` | `204`，受管实例已就绪。对正式实例、停用账号和没有云端实例的账号返回 `409` |
 | `GET /gateway/admin/invites` | 管理员 | 邀请码数组 |
-| `POST /gateway/admin/invites` | `{ days? }`，正整数，默认 7 | `201`，新邀请码记录 |
+| `POST /gateway/admin/invites` | `{ days?, code?, maxUses? }`，默认有效期 7 天、随机码、可用 1 次 | `201`，新邀请码记录 |
 | `DELETE /gateway/admin/invites/:code` | 管理员 | `204`，撤销邀请码并保留记录 |
 
 用户名区分大小写，限 3–20 位英文字母、数字或下划线。注册密码至少 8 位。注册与消费邀请码在同一 SQLite 事务内完成。重名返回 `409`，邀请码过期、撤销或已使用返回 `400`。管理接口未登录返回 `401`，普通账号返回 `403`。
 
-用户记录的 `brain` 为 `none`（未设置）、`local`（本地）或 `cloud`（云端）。`port` 是持久化的云端端口，正式实例和没有分配云端端口的账号为 `null`。展示端口请读 `instance.port`。`instance` 包含 `managed`、`port`、`rss`（字节，无法取得时为 `null`）和 `status`（`stopped | starting | running | backoff | stopping | unavailable`）。列表读取不会启动空闲实例。邀请码记录包含 `code, createdBy, createdAt, expiresAt, usedBy, usedAt, revoked`。
+```ts
+type GatewayMode = "single" | "multi";
+type GatewayInfo = { mode: GatewayMode; needsAdmin: boolean; protocolVersion: number; version: string; official: boolean };
+type GatewaySetup = { needsAdmin: boolean };
+type GatewaySetupInput = { code: string; username: string; password: string };
+type GatewayIdentity = { id: string; username: string; role: "admin" | "user" };
+type GatewaySession = GatewayIdentity & { brain: { location: "none" | "cloud" | "local"; online: boolean } };
+type GatewayModeInput = { mode: "single" } | { mode: "multi"; acceptDisclaimer: true };
+type GatewayModeResponse = { mode: GatewayMode };
+type GatewayError = { error: string; setup?: true };
+```
+
+- `version` 取自 Brain 服务端包的版本。登录页按 `mode` 决定注册入口，按 `needsAdmin` 决定是否显示首次设置。网关的 `official` 取自 `ALTER_OFFICIAL_HUB=1`。
+- 首次设置码有 8 位，格式与配对码相同，可忽略大小写和中间连字符。网关只在启动日志输出明文，在库中存哈希，每次未初始化的启动都会换码。账号、会话和设置码消费在同一事务内提交。输入无效返回 `400`，设置码错误返回 `403`，管理员已存在或用户名已占用返回 `409`，同一 IP 一分钟尝试超过十次返回 `429`。
+- 首次迁移 `accounts.sqlite` 时，超过一个用户或存在任意邀请码记录（含已撤销、已过期或已用完）则设为 `multi`，其余设为 `single`。管理员切换到 `multi` 时必须提交 `acceptDisclaimer: true`，确认「不推荐一台服务器给多人用」。无效模式或未确认返回 `400`。
+- 单用户模式下注册返回 `403` 与「这台服务器只供管理员使用」，创建邀请码返回 `403` 与「请先开启多账号模式，再创建邀请码」。已有普通账号仍可登录，已有邀请码记录保留。多账号模式继续要求邀请码。
+
+用户记录的 `brain` 为 `none`（未设置）、`local`（本地）或 `cloud`（云端）。`port` 是持久化的云端端口，正式实例和没有分配云端端口的账号为 `null`。展示端口请读 `instance.port`。`instance` 包含 `managed`、`port`、`rss`（字节，无法取得时为 `null`）和 `status`（`stopped | starting | running | backoff | stopping | unavailable`）。列表读取不会启动空闲实例。邀请码记录包含 `code, createdBy, createdAt, expiresAt, usedBy, usedAt, revoked, uses, maxUses`。
 
 ### 设备配对
+
+节点和本地 Brain 的 WebSocket 升级请求发送 `X-Alter-Protocol-Version: 1`。网关对版本不匹配返回 HTTP `426`，响应为 `{ code: "PROTOCOL_VERSION_MISMATCH", error: string, serverProtocolVersion: number, clientProtocolVersion: number | null }`。无此请求头的旧 Brain 按 v1 处理。实例仍检查节点的 `hello.protocol`，不匹配时发送 `{ type: "rejected", reason, ...上面的版本错误字段 }` 后关闭连接。客户端较旧时提示「请升级 Alter 桌面端 / 节点」，服务器较旧时提示「请升级服务器」。
 
 两种设备入口都返回 `{ user, nodeToken?, nodeId?, sessionToken, server }`。账号未设置 Brain 时只建立网关会话，省略节点令牌和 ID，Mac App 随后启用本地 Brain。`user` 为 `{ id, username, role }`，`nodeId` 是 Brain 的节点记录 ID。`nodeToken` 用于节点连接。`sessionToken` 是普通网关会话，App 可以根据响应的 `Set-Cookie` 为内嵌网页设置会话。Cookie 名中的端口是网关监听端口。网关根据请求的 `Host` 和反代设置的 `X-Forwarded-Proto` 返回外部 `server` origin。
 

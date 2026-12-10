@@ -7,7 +7,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import { afterEach, expect, test, vi } from "vitest";
-import { rootsAddCapability, type ApprovalRequest, type HarnessId, type Hello, type HubMessage, type NodeMessage, type TaskEnd, type TaskStart } from "@alter/node-protocol";
+import { protocolMismatch, protocolVersion, protocolVersionHeader, rootsAddCapability, type ApprovalRequest, type HarnessId, type Hello, type HubMessage, type NodeMessage, type TaskEnd, type TaskStart } from "@alter/node-protocol";
 import type { EgoRunner } from "@alter/plugin-browser/ego";
 import { runNode } from "../src/connection.ts";
 import { configDir, directory, loadConfig, loadRunConfig, pair, saveConfig, unpair } from "../src/config.ts";
@@ -289,6 +289,32 @@ test("silent hub triggers reconnect and rejection terminates without leaking the
   } finally {
     for (const socket of hub.clients) socket.terminate();
     await new Promise<void>(resolve => hub.close(() => resolve()));
+    rmSync(f.base, { recursive: true, force: true });
+  }
+});
+
+test.each([0, protocolVersion + 1])("surfaces the upgrade instruction when the server requires protocol %i", async serverVersion => {
+  const f = workspace();
+  const server = createServer();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const mismatch = protocolMismatch(serverVersion, protocolVersion);
+  let version: string | string[] | undefined;
+  server.on("upgrade", (req, socket) => {
+    version = req.headers[protocolVersionHeader];
+    const body = JSON.stringify({ ...mismatch, error: "user.secret" });
+    socket.end(`HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+  });
+  try {
+    pair(f.dir, "http://127.0.0.1:" + (server.address() as AddressInfo).port, "user.secret");
+    const node = runNode(f.dir, f.harnesses, { egoRunner: noEgo });
+    try {
+      await expect(node.done).rejects.toThrow(mismatch.error);
+      expect(version).toBe(String(protocolVersion));
+      expect(JSON.parse(readFileSync(path.join(f.dir, "status.json"), "utf8")).state).toBe(mismatch.error);
+    } finally { await node.stop().catch(() => {}); }
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
     rmSync(f.base, { recursive: true, force: true });
   }
 });

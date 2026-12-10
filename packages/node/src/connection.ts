@@ -5,7 +5,7 @@ import { runEgo, screenshotView, type EgoRunner } from "@alter/plugin-browser/eg
 import { serveAdapterCli } from "./adapter-cli.ts";
 import path from "node:path";
 import WebSocket from "ws";
-import { browserFileOutputLimit, browserFilesCapability, browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, validNodeId, type BrowserCall, type BrowserState, type HubMessage, type NodeMessage } from "@alter/node-protocol";
+import { browserFileOutputLimit, browserFilesCapability, browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, protocolVersionHeader, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, validNodeId, type BrowserCall, type BrowserState, type HubMessage, type NodeMessage } from "@alter/node-protocol";
 import { readBrowserOutput } from "./browser-files.ts";
 import { loadBrain } from "./brain.ts";
 import { addRoot, atomicWrite, loadRunConfig, lock, Unpaired, type Platform } from "./config.ts";
@@ -13,6 +13,7 @@ import { detectHarnesses, type Detected } from "./spawn.ts";
 import { readSession } from "./session-read.ts";
 import { listSessions } from "./sessions.ts";
 import { Tasks } from "./tasks.ts";
+import { incompatibleProtocol, ProtocolVersionError, upgradeProtocolError } from "./protocol.ts";
 
 // A revoked or unknown token never recovers by retrying, so callers treat it as a final state.
 export class PairingRejected extends Error {}
@@ -54,7 +55,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
       shutdown.abort();
       await localCli?.then(close => close(), () => {});
       await Promise.all([tasks.shutdown(), adapters.close(), ...requests]);
-      status(unpaired ? "未配对" : error ? "配对被拒绝" : "已停止");
+      status(unpaired ? "未配对" : error instanceof ProtocolVersionError ? error.message : error ? "配对被拒绝" : "已停止");
     } catch (err) {
       done.reject(err);
     } finally {
@@ -69,7 +70,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     status("正在连接");
     const brain = loadBrain(dir);
-    const headers: Record<string, string> = { Authorization: "Bearer " + config.token };
+    const headers: Record<string, string> = { Authorization: "Bearer " + config.token, [protocolVersionHeader]: String(protocolVersion) };
     if (brain && config.server === `http://127.0.0.1:${brain.port}`) {
       headers["X-Alter-Gateway-Secret"] = brain.trustSecret;
       headers["X-Alter-User"] = brain.userId;
@@ -131,9 +132,15 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
       try { m = JSON.parse(raw.toString()); } catch { ws.close(1002); return; }
       if (!m || typeof m !== "object") { ws.close(1002); return; }
       heartbeat();
-      if (m.type === "rejected") { void stop(new PairingRejected("网关拒绝了节点配对")).catch(() => {}); return; }
+      if (m.type === "rejected") {
+        const mismatch = m.code === "PROTOCOL_VERSION_MISMATCH" && incompatibleProtocol(m.serverProtocolVersion);
+        void stop(mismatch || new PairingRejected("网关拒绝了节点配对")).catch(() => {});
+        return;
+      }
       if (m.type === "ping") { send({ type: "pong", at: m.at }); return; }
       if (m.type === "welcome" && !online) {
+        const mismatch = incompatibleProtocol(m.protocol);
+        if (mismatch) { void stop(mismatch).catch(() => {}); return; }
         if (m.protocol !== protocolVersion || m.userId !== parseNodeToken(config.token)?.userId ||
           (m.nodeId !== undefined && !validNodeId(m.nodeId)) ||
           !m.ackSeq || typeof m.ackSeq !== "object" || Array.isArray(m.ackSeq)) {
@@ -263,8 +270,11 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     });
     ws.on("error", () => {}); // close drives reconnect; never log request headers.
     ws.on("unexpected-response", (_req, res) => {
-      res.resume(); ws.terminate();
-      if (res.statusCode === 401 || res.statusCode === 403) void stop(new Error("节点身份验证失败")).catch(() => {});
+      void upgradeProtocolError(res).then(error => {
+        if (error) return stop(error);
+        if (res.statusCode === 401 || res.statusCode === 403) return stop(new Error("节点身份验证失败"));
+        ws.terminate();
+      }).catch(() => {});
     });
     ws.on("close", () => {
       disconnected.abort(); online = false; clearTimeout(idle); clearInterval(browserPoll);

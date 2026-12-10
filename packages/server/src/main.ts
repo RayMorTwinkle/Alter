@@ -30,6 +30,7 @@ async function start() {
   await initializeLoginPath();
   if (!managed && !development && process.env.ALTER_RUNTIME !== "container") loadRepoEnv();
   const password = process.env.ALTER_WEB_PASSWORD ?? "";
+  if (!password && process.env.ALTER_AUTH === undefined) process.env.ALTER_AUTH = "gateway";
   if (process.env.ALTER_AUTH !== "gateway" && !password) throw new Error("Missing ALTER_WEB_PASSWORD");
   const host = process.env.ALTER_WEB_HOST || "127.0.0.1";
   const port = Number(process.env.ALTER_WEB_PORT || 4317);

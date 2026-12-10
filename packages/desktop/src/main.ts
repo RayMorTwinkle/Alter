@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { parseNodeToken } from "../../node-protocol/src/index.ts";
 import { atomicWrite, configDir, loadConfig, pair, saveConfig, unpair } from "../../node/src/config.ts";
-import { brainStatus, disableBrain, enableBrain, hasPendingBrain, loadBrain } from "../../node/src/brain.ts";
+import { brainStatus, disableBrain, enableBrain, hasPendingBrain, loadBrain, pendingBrainServer } from "../../node/src/brain.ts";
 import { initializeLoginPath, prependSearchPath } from "@alter/task-workspace/login-path";
 import { installHarness, installPiOnStartup, listHarnesses, writeNodeShim } from "./harnesses.ts";
 import { defaultLabel, loadOptions, loadPendingRoots, nodeState, savePendingRoots, setRoots, startNode, stopNode, trayStatus,
@@ -14,6 +14,7 @@ import { startReplacement } from "./update-install.ts";
 import { createUpdater } from "./updater.ts";
 import { devLogin } from "./dev-login.ts";
 import { keepAlterInWindow } from "./navigation.ts";
+import { hubInfo, hubOrigin, loadHub, officialHub, saveHub } from "./hub.ts";
 
 const dir = configDir();
 const label = process.env.ALTER_DESKTOP_LABEL || defaultLabel;
@@ -40,11 +41,17 @@ function paired() {
   const config = storedConfig();
   return config?.token ? config : undefined;
 }
-let previousServer = "https://alter.raymor.top";
+let selectedHub = loadHub(dir);
 function server() {
+  if (process.env.ALTER_DESKTOP_SERVER) return new URL(process.env.ALTER_DESKTOP_SERVER).origin;
   let brainServer: string | undefined;
-  try { brainServer = loadBrain(dir)?.server; } catch { /* The Brain status handler reports invalid configuration. */ }
-  return previousServer = process.env.ALTER_DESKTOP_SERVER || brainServer || paired()?.server || previousServer;
+  try { brainServer = loadBrain(dir)?.server ?? pendingBrainServer(dir); }
+  catch { /* Brain commands report invalid configuration. */ }
+  return selectedHub = new URL(brainServer || paired()?.server || selectedHub || officialHub).origin;
+}
+function rememberHub(origin: string) {
+  saveHub(dir, origin);
+  selectedHub = origin;
 }
 const resource = (...parts: string[]) => path.join(app.isPackaged ? process.resourcesPath : __dirname, ...parts);
 
@@ -101,6 +108,8 @@ async function waitForBrain(id: string) {
       const user = await account(signal);
       if (user.id !== id) throw new Error("登录账号已变化");
       if (user.brain?.location === "local" && user.brain.online) return true;
+      const { error } = brainStatus(dir);
+      if (error) throw new Error(error);
       await delay(500, undefined, { signal });
     }
   } catch (error) {
@@ -191,6 +200,49 @@ async function activateBrain(code: string, userId?: string) {
 }
 
 function bridge(updates: ReturnType<typeof createUpdater>) {
+  handle("desktop:hub", () => hubInfo(server()));
+  handle("desktop:set-hub", (event, input: unknown) => {
+    if (event.senderFrame !== event.sender.mainFrame) throw new Error("请在 Alter 主窗口切换网关");
+    const next = hubOrigin(input), current = server();
+    if (pairing || changingBrain) throw new Error("正在配对或迁移 Brain，请完成后再切换网关");
+    const local = loadBrain(dir);
+    const brain = local?.server ?? pendingBrainServer(dir);
+    if (brain && new URL(brain).origin !== next) throw new Error("请先停用原网关的本地 Brain，再切换网关");
+    const config = paired();
+    const nodeServer = local && config?.server === `http://127.0.0.1:${local.port}` ? local.server : config?.server;
+    if (nodeServer && new URL(nodeServer).origin !== next) {
+      throw new Error("请先退出登录并解除原网关的节点配对，再切换网关");
+    }
+    if (process.env.ALTER_DESKTOP_SERVER && next !== current) {
+      throw new Error("请移除 ALTER_DESKTOP_SERVER 后重启 Alter，再切换网关");
+    }
+    rememberHub(next);
+    if (current !== next) {
+      const sender = event.sender;
+      setImmediate(() => {
+        if (!sender.isDestroyed() && server() === next)
+          void sender.loadURL(new URL("/app", next).href).catch(error => console.error("加载网关失败", error));
+      });
+    }
+    return hubInfo(next);
+  });
+  handle("desktop:sign-out", event => {
+    if (event.senderFrame !== event.sender.mainFrame) throw new Error("请在 Alter 主窗口退出登录");
+    return changeBrain(async () => {
+      await pairing?.catch(() => {});
+      if (loadBrain(dir) || pendingBrainServer(dir)) throw new Error("请先停用本地 Brain，再退出登录并解除配对");
+      const origin = server(), cookies = event.sender.session.cookies;
+      await gateway("/gateway/logout", {}, AbortSignal.timeout(5000)).catch(() => {});
+      for (const cookie of await cookies.get({ url: origin })) {
+        if (/^alter_gw_\d+$/.test(cookie.name)) await cookies.remove(origin, cookie.name);
+      }
+      if (paired()) {
+        await stopNode(label);
+        rememberHub(origin);
+        unpair(dir);
+      }
+    });
+  });
   handle("desktop:brain-status", () => brainStatus(dir));
   handle("desktop:brain-enable", (_event, code: unknown) => {
     if (typeof code !== "string" || !code.trim()) throw new Error("请输入配对码");
@@ -205,7 +257,7 @@ function bridge(updates: ReturnType<typeof createUpdater>) {
     if (discardLocal !== undefined && typeof discardLocal !== "boolean") throw new Error("无效的 Brain 迁移选项");
     return changeBrain(async () => {
       await pairing;
-      server();
+      rememberHub(server());
       await stopNode(label);
       try { await disableBrain(dir, discardLocal); }
       catch (error) {
@@ -318,7 +370,7 @@ function open(devUser?: string) {
       additionalArguments: [`--alter-desktop-version=${app.getVersion()}`] },
   });
   const origin = new URL(server()).origin;
-  keepAlterInWindow(win, origin);
+  keepAlterInWindow(win, server);
   void account().catch(() => undefined).then(user => {
     if (win.isDestroyed()) return;
     const route = user?.brain?.online === false ? "/gateway/desktop/app" : "/app";
@@ -365,7 +417,7 @@ function startTray() {
     if (tray.isDestroyed()) return;
     const items: MenuItemConstructorOptions[] = [
       { label: summary, enabled: false },
-      ...(brain?.enabled ? [{ label: brain.relay === "connected" ? "本地 Brain：在线" : "本地 Brain：中转断开", enabled: false }] : []),
+      ...(brain?.enabled ? [{ label: brain.error ?? (brain.relay === "connected" ? "本地 Brain：在线" : "本地 Brain：中转断开"), enabled: false }] : []),
       { type: "separator" },
       { label: "打开 Alter", click: () => showWindow() },
       { label: "本机设置…", click: () => showWindow("local") },

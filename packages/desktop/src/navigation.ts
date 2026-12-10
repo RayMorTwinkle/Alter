@@ -4,9 +4,9 @@ function openExternal(url: string) {
   void shell.openExternal(url).catch(error => console.error("打开外部链接失败", error));
 }
 
-export function keepAlterInWindow(win: BrowserWindow, origin: string) {
+export function keepAlterInWindow(win: BrowserWindow, origin: string | (() => string)) {
   const contents = win.webContents;
-  const isAlter = (url: string) => URL.parse(url)?.origin === origin;
+  const isAlter = (url: string) => URL.parse(url)?.origin === (typeof origin === "string" ? origin : origin());
   let originalUrl: string | undefined;
   let fallback: ReturnType<typeof setImmediate> | undefined;
   let child: BrowserWindow | undefined;

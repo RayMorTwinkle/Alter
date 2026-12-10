@@ -3,6 +3,7 @@ import type { BrainStatus } from "../../node/src/brain.ts";
 import type { HarnessInfo, HarnessProgress } from "./harnesses.ts";
 import type { Options } from "./helper.ts";
 import type { UpdateState } from "./updater.ts";
+import type { DesktopHub } from "./hub.ts";
 
 type View = "chat" | "local" | "nodes";
 const versionArg = "--alter-desktop-version=";
@@ -27,6 +28,9 @@ contextBridge.exposeInMainWorld("alterDesktop", {
     return () => { navigateListeners.delete(cb); };
   },
   signedIn: () => ipcRenderer.invoke("desktop:signed-in"),
+  hub: (): Promise<DesktopHub> => ipcRenderer.invoke("desktop:hub"),
+  setHub: (url: string): Promise<DesktopHub> => ipcRenderer.invoke("desktop:set-hub", url),
+  signOut: (): Promise<void> => ipcRenderer.invoke("desktop:sign-out"),
   pairWithCode: (code: string) => ipcRenderer.invoke("desktop:pair-code", code),
   node: {
     status: () => ipcRenderer.invoke("desktop:node-status"),

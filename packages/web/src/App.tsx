@@ -4,7 +4,7 @@ import { api, connect, gatewayApi, Unauthorized } from "./api.ts";
 import { AgendaPanel } from "./components/Agenda.tsx";
 import { Chat } from "./components/Chat.tsx";
 import { Login } from "./components/Login.tsx";
-import { GatewayLogin } from "./components/GatewayLogin.tsx";
+import { GatewayLogin, GatewaySetup } from "./components/GatewayLogin.tsx";
 import { AccountSheet } from "./components/Account.tsx";
 import { LocalPage, Onboarding } from "./components/LocalNode.tsx";
 import { desktop, desktopError } from "./desktop.ts";
@@ -20,12 +20,12 @@ import { SettingsPage, type SettingsSection } from "./components/Settings.tsx";
 import { CapabilitiesPage } from "./components/Capabilities.tsx";
 import { I18n, useT } from "./i18n.tsx";
 import { initialState, reduce, userPending, type Action } from "./store.ts";
-import type { ApprovalDecision, GatewayUser, HeartbeatView, HistoryKind } from "./types.ts";
+import type { ApprovalDecision, GatewayMode, GatewayUser, HeartbeatView, HistoryKind } from "./types.ts";
 import { defaultLocale, strings, type Locale } from "./strings.ts";
 import { Lead } from "./components/Ui.tsx";
 
 // "gateway-out" means a multi-user gateway sits in front and wants a username; "out" is the single-owner password page.
-type Auth = "checking" | "out" | "gateway-out" | "in";
+type Auth = "checking" | "out" | "gateway-out" | "in" | "setup";
 type Tab = "chat" | "tasks" | "agenda" | "memory" | "ledger";
 // Main-column views reached from the navigation; the right side panel belongs to the chat view.
 type View = "chat" | "tasks" | "computers" | "capabilities" | "settings" | "admin" | "account" | "mesh";
@@ -34,6 +34,7 @@ export function App() {
   const [locale, setLocale] = useState<Locale>(defaultLocale);
   const [auth, setAuth] = useState<Auth>("checking");
   const [user, setUser] = useState<GatewayUser | null>(null);
+  const [gatewayMode, setGatewayMode] = useState<GatewayMode>();
   const [setup, setSetup] = useState({ busy: false, error: "" });
   const t = strings[locale];
 
@@ -63,7 +64,10 @@ export function App() {
     void Promise.allSettled([api.service(), gatewayApi.me()]).then(([brain, gateway]) => {
       if (gateway.status === "fulfilled") return enter(gateway.value);
       if (brain.status === "fulfilled") return setAuth("in");
-      setAuth(gateway.reason instanceof Unauthorized ? "gateway-out" : brain.reason instanceof Unauthorized ? "out" : "in");
+      if (!(gateway.reason instanceof Unauthorized)) return setAuth(brain.reason instanceof Unauthorized ? "out" : "in");
+      // A fresh server asks for its administrator first; otherwise the mode decides whether sign-up is offered.
+      gatewayApi.info().then(info => { setGatewayMode(info.mode); setAuth(info.needsAdmin ? "setup" : "gateway-out"); },
+        () => setAuth("gateway-out"));
     });
   }, [enter]);
   const onSignedOut = useCallback(() => setAuth(user ? "gateway-out" : "out"), [user]);
@@ -73,7 +77,8 @@ export function App() {
     <I18n.Provider value={t}>
       {auth === "checking" && <div className="splash"><span className="wordmark large">Alter</span></div>}
       {auth === "out" && <Login onDone={() => setAuth("in")} />}
-      {auth === "gateway-out" && <GatewayLogin onDone={enter} />}
+      {auth === "setup" && <GatewaySetup onDone={enter} />}
+      {auth === "gateway-out" && <GatewayLogin mode={gatewayMode} onDone={enter} />}
       {auth === "in" && localSetup && (
         <LocalPage brainSetup={{ ...setup, retry: signInDesktop }} onLogout={() => void gatewayApi.logout().then(onSignedOut,
           error => setSetup({ busy: false, error: desktopError(error) }))} />

@@ -1425,3 +1425,15 @@ a.btn { display: inline-flex; align-items: center; gap: 4px; text-decoration: no
 .config-history-summary { flex: 1; min-width: 0; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .config-history-body { display: grid; gap: 10px; justify-items: start; margin-top: 10px; }
 .config-history-body .diff-block { width: 100%; box-sizing: border-box; }
+
+/* First-run setup and the desktop server choice under the login form. */
+.login-lead { font-size: 13px; line-height: 1.6; color: var(--muted); margin: -8px 0 0; }
+.hub-choice { display: grid; gap: 6px; border-top: 1px solid var(--fill); padding-top: 14px; }
+.hub-choice form { display: grid; gap: 10px; }
+.hub-line { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; font-size: 13px; color: var(--muted); margin: 0; }
+.hub-line b { color: var(--ink); font-weight: 500; }
+.hub-line small { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--fill); color: var(--muted); }
+.login-card .hub-line .text-btn { font-size: 13px; }
+.hub-warning { text-align: center; }
+.sheet-text { font-size: 14px; line-height: 1.7; margin: 0; }
+.sheet-text.muted { font-size: 13px; color: var(--muted); }

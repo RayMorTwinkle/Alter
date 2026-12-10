@@ -3,11 +3,12 @@ import { readFile, realpath } from "node:fs/promises";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { join } from "node:path";
-import { attachmentUploadPath, connectPath, nodeBearer } from "@alter/node-protocol";
+import { attachmentUploadPath, connectPath, nodeBearer, protocolMismatch, protocolMismatchStatus, protocolVersion, protocolVersionHeader } from "@alter/node-protocol";
+import serverPackage from "../../server/package.json" with { type: "json" };
 import { body, json, readCookie, requestOrigin } from "../../server/src/http.ts";
 import { gatewayDirectory, repoRoot, trustedGateway } from "../../server/src/gateway-trust.ts";
 import { HttpError, requestPath, serveStatic } from "../../server/src/static.ts";
-import { identity, loginLimiter, sessionLifetime, type Accounts, type User } from "./accounts.ts";
+import { identity, loginLimiter, sessionLifetime, setupRequired, type Accounts, type User } from "./accounts.ts";
 import { serveDesktop } from "./desktop.ts";
 import { brainOffline, type Instances } from "./instances.ts";
 import { brainConnectPath, brainRoutes } from "./brain.ts";
@@ -62,6 +63,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
   const models = modelProxy(accounts, instances, options);
   const limit = loginLimiter();
   const limitPairing = loginLimiter();
+  const limitSetup = loginLimiter();
   const streams = new Set<{ id: string; token: string; stream: ServerResponse | Duplex }>();
   function track(id: string, token: string, stream: ServerResponse | Duplex) {
     const entry = { id, token, stream };
@@ -136,6 +138,33 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     }
     const path = requestPath(target), token = session(req);
     if (method === "GET" && path === "/healthz") return res.writeHead(200).end();
+    const needsAdmin = accounts.needsAdmin();
+    const pageRequest = method === "GET" || method === "HEAD";
+    if (method === "GET" && (path === "/gateway/setup" || path === "/gateway/info")) {
+      res.setHeader("Cache-Control", "no-store");
+      return json(res, 200, path === "/gateway/setup" ? { needsAdmin } : {
+        mode: accounts.getMode(), needsAdmin, protocolVersion, version: serverPackage.version,
+        official: options.env.ALTER_OFFICIAL_HUB === "1",
+      });
+    }
+    if (needsAdmin) {
+      const gatewayPath = path === "/gateway" || path.startsWith("/gateway/");
+      const appPage = (!gatewayPath && path !== "/api" && !path.startsWith("/api/")) ||
+        path === "/gateway/desktop/app" || path === "/gateway/login";
+      if (pageRequest && appPage) {
+        if (path.startsWith("/assets/") || path.startsWith("/site/") || path === "/favicon.svg") {
+          return serveStatic(dist, path, res, false);
+        }
+        res.setHeader("Cache-Control", "no-store");
+        if (path === "/setup") return serveStatic(dist, "/index.html", res, false);
+        return res.writeHead(302, { Location: "/setup" }).end();
+      }
+      if (path !== "/gateway/setup" && path !== "/gateway/register" && path !== "/gateway/internal/cloud-node" &&
+          !path.startsWith("/gateway/desktop/")) {
+        res.setHeader("Cache-Control", "no-store");
+        return json(res, 401, { setup: true, error: setupRequired });
+      }
+    }
     if (path === "/gateway/internal/cloud-node") {
       if (method !== "POST" || options.env.ALTER_RUNTIME !== "container" ||
           !trustedGateway(req, { ALTER_GATEWAY_SECRET: options.secret })) throw new HttpError(404, "Unknown endpoint");
@@ -147,7 +176,6 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       res.setHeader("Cache-Control", "no-store");
       return json(res, 201, await createNodePairing(user, instance, "云端节点", requestOrigin(req), true));
     }
-    const pageRequest = method === "GET" || method === "HEAD";
     if (path === "/gateway/desktop/app" && pageRequest) {
       res.setHeader("Cache-Control", "no-store");
       return serveStatic(dist, "/index.html", res, false);
@@ -193,11 +221,25 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       return brain.download(req, res, path.endsWith(".tgz"));
     }
     if (path.startsWith("/gateway/admin/")) accounts.checkAdmin(token);
+    if (path === "/gateway/register" && method === "POST") accounts.checkRegistration();
+    if (path === "/gateway/admin/invites" && method === "POST") accounts.checkInviteCreation();
     if (path === "/gateway/pairing-codes" && method === "POST" && !current(token)) throw new HttpError(401, "Login required");
     if (method !== "GET" && !(path === "/gateway/pairing-codes" && method === "POST" &&
         !req.headers["content-type"] && !req.headers["transfer-encoding"] && !Number(req.headers["content-length"])) &&
         req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       throw new HttpError(415, "Content-Type must be application/json");
+    }
+    if (path === "/gateway/setup" && method === "POST") {
+      const success = limitSetup(undefined, clientIp(req), "首次设置尝试过多，请一分钟后重试");
+      const { user, token } = await accounts.setup(await body(req));
+      success();
+      instances.start(user);
+      res.setHeader("Set-Cookie", cookie(req, token));
+      return json(res, 201, userView(user));
+    }
+    if (path === "/gateway/admin/mode") {
+      if (method === "GET") return json(res, 200, { mode: accounts.getMode() });
+      if (method === "PUT") return json(res, 200, { mode: accounts.setMode(token, await body(req)) });
     }
     if (path === "/gateway/admin/usage" && method === "GET") return json(res, 200, models.adminUsage());
     if (path === "/gateway/register" && method === "POST") {
@@ -299,6 +341,15 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
   async function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
     if (req.method !== "GET" || req.headers.upgrade?.toLowerCase() !== "websocket") throw new HttpError(400, "Expected WebSocket upgrade");
     const path = requestPath(req.url ?? "/");
+    if (accounts.needsAdmin()) throw new HttpError(401, setupRequired);
+    if (path === brainConnectPath || path === connectPath) {
+      // Relays without a header use v1. Older nodes declare their version in hello.
+      const header = req.headers[protocolVersionHeader] ?? (path === brainConnectPath ? "1" : undefined);
+      if (header !== undefined && header !== String(protocolVersion)) {
+        const version = typeof header === "string" && /^\d+$/.test(header) ? Number(header) : null;
+        return failUpgrade(socket, protocolMismatchStatus, protocolMismatch(protocolVersion, version));
+      }
+    }
     if (path === brainConnectPath) return brain.upgrade(req, socket, head);
     if (path === attachmentUploadPath) throw new HttpError(405, "Method not allowed");
     if (path === "/gateway" || path.startsWith("/gateway/")) throw new HttpError(404, "Unknown endpoint");

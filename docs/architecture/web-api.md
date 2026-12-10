@@ -15,7 +15,7 @@ Web 前端（`packages/web`）与服务端（`packages/server`）之间的接口
 | `ALTER_APPROVAL_DEFAULT_MS` | `60000` | 任务审批的默认等待时间（毫秒） |
 | `ALTER_APPROVAL_MODEL` | `on` | 首次启动使用的审批模式，已保存的 settings.json 优先 |
 | `ALTER_USER_ID` | `admin` | 实例所属用户，也是节点 token 的路由前缀 |
-| `ALTER_WEB_PASSWORD` | 无（必填） | 单用户登录密码 |
+| `ALTER_WEB_PASSWORD` | 无 | 直连 Brain 的登录密码。未设置密码且未指定鉴权模式时，Brain 默认使用网关鉴权 |
 | `ALTER_FEISHU_APP_ID` / `ALTER_FEISHU_APP_SECRET` | 无 | 飞书凭证的环境变量后备值 |
 | `ALTER_FEISHU_REDIRECT_URI` | 当前 Web 访问地址下的 `/api/feishu/oauth/callback` | 与开放平台登记值完全一致 |
 | `ALTER_FEISHU_DOMAIN` | `feishu` | 国际版用 `lark` |
@@ -60,13 +60,33 @@ Web 前端（`packages/web`）与服务端（`packages/server`）之间的接口
 - 主会话通过 `send_file` 发往网页的文件在时间线上产生独立的 `kind: "message"` 条目，`attachments` 中提供 `url`。使用同一会话请求 `GET <url>` 或 `HEAD <url>`。下载由当前实例鉴权，链接使用不可猜测的 ID，下载响应强制保存为文件。网页可以直接使用引用里的 URL，不需要传递或解析服务器路径。
 - 受管实例默认使用其数据目录下的 `workspace/`，只允许将工作区设置为该目录或其子目录。飞书机器人的文件和图片收发需要开启租户权限 `im:resource`。
 
-## 多用户网关
+## 网关与首次设置
 
-- 注册调用 `POST /gateway/register { username, password, invite }`，成功返回 `201`。随后调用 `POST /gateway/login { username, password }` 获得网关 Cookie。`GET /gateway/me`、登录与注册均返回 `{ id, username, role }`。`POST /gateway/logout` 返回 `204`。
+```ts
+type GatewayMode = "single" | "multi";
+type GatewayInfo = { mode: GatewayMode; needsAdmin: boolean; protocolVersion: number; version: string; official: boolean };
+type GatewaySetup = { needsAdmin: boolean };
+type GatewaySetupInput = { code: string; username: string; password: string };
+type GatewayIdentity = { id: string; username: string; role: "admin" | "user" };
+type GatewaySession = GatewayIdentity & { brain: { location: "none" | "cloud" | "local"; online: boolean } };
+type GatewayModeInput = { mode: "single" } | { mode: "multi"; acceptDisclaimer: true };
+type GatewayModeResponse = { mode: GatewayMode };
+type GatewayError = { error: string; setup?: true };
+type DesktopHub = { server: string; official: boolean };
+```
+
+- 启动时调用公开的 `GET /gateway/info` 读取 `GatewayInfo`，并在 `mode === "single"` 时隐藏注册与邀请码相关入口。`needsAdmin` 为真时进入 `/setup`。公开的 `GET /gateway/setup` 返回 `GatewaySetup`。初始化前网关也会重定向页面，并为登录与会话探测返回 `401 { setup: true, error }`。
+- `POST /gateway/setup` 接收 `GatewaySetupInput`，成功返回 `201`、`GatewaySession` 和网关登录 Cookie。格式错误返回 `400`，设置码错误返回 `403`，已创建或用户名已使用返回 `409`，限流返回 `429`。成功后可进入 `/app` 使用服务器上的 Brain。
+- 管理员使用 `GET /gateway/admin/mode` 读取模式，使用 `PUT /gateway/admin/mode` 提交 `GatewayModeInput`，两者成功时返回 `200` 和 `GatewayModeResponse`。切到多账号时展示「不推荐一台服务器给多人用」，并在用户同意后提交。无效输入返回 `400`，未登录返回 `401`，非管理员返回 `403`。
+- 多账号注册调用 `POST /gateway/register { username, password, invite }`，成功返回 `201` 和 `GatewayIdentity`。单用户注册和创建邀请码返回 `403`。调用 `POST /gateway/login { username, password }` 获得网关 Cookie，登录和 `GET /gateway/me` 返回 `GatewaySession`。`POST /gateway/logout` 返回 `204`。
 - 管理员通过 `GET /gateway/admin/users` 查看账号与实例状态、实际端口、RSS 和上次登录时间。`PATCH /gateway/admin/users/:id` 接受 `disabled?`、`role?`、`password?`。`POST /gateway/admin/users/:id/restart` 重启受管实例。
 - `GET /gateway/admin/invites` 列出邀请码，`POST /gateway/admin/invites { days? }` 创建单次使用的邀请码，`DELETE /gateway/admin/invites/:code` 撤销邀请码。
 - 受管实例的 `GET /api/service` 额外返回 `restrictedCapabilities`。前端可据此隐藏 `browser`、`adapters`、`ext-plugins`、`cli`、`feishu` 和 `service` 的专属设置。受限接口返回 `403`。
 - 网页端请求函数见 `packages/web/src/api.ts` 导出的 `gatewayApi`。完整返回类型、状态码、节点升级路由和部署示例见[网关契约](gateway.md)。
+
+Mac App 通过 `window.alterDesktop` 暴露 `hub(): Promise<DesktopHub>`、`setHub(url: string): Promise<DesktopHub>` 和 `signOut(): Promise<void>`。使用前检测方法是否存在。桌面端将选定的 origin 保存在本机配置目录的 `desktop-hub.json`，以 `https://alter.raymor.top` 为官方 origin。允许 HTTPS、本机回环 HTTP，去掉 URL 中的路径、参数和片段。切换成功后主窗口加载目标 hub 的 `/app`。启动时 `ALTER_DESKTOP_SERVER` 优先，其次是已有 Brain 或节点绑定，再读已保存选择。该环境变量固定目标时，切换到其他 origin 会报错。
+
+切换 hub 与解除配对由主窗口调用。已有其他 hub 的 Brain 或未完成的 Brain 设置时，先停用或完成设置；已有其他 hub 的节点配对时，用 `signOut()` 退出并解除本机配对。后续登录可重新配对。方法失败时用 `desktopError(error)` 取中文提示。节点协议错误可从 `node.status().state` 读取；本地 Brain 中转协议错误可从 `brain.status().error` 读取。
 
 ## 数据类型
 
