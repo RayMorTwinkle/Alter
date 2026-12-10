@@ -2,14 +2,14 @@ import { createReadStream } from "node:fs";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
 import type { TranscriptItem } from "@alter/node-protocol";
-import { dshFrames, escapeSegment } from "./adapters/dsh-history.ts";
 import { sessionLocation } from "./config.ts";
+import type { ReadContext } from "./executor-plugin.ts";
 
 export function object(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
-const str = (value: unknown) => typeof value === "string" ? value : "";
-const blocks = (value: unknown) => Array.isArray(value) ? value.map(object) : [];
+export const str = (value: unknown) => typeof value === "string" ? value : "";
+export const blocks = (value: unknown) => Array.isArray(value) ? value.map(object) : [];
 export function atMs(value: unknown): number | undefined {
   const at = typeof value === "string" ? Date.parse(value) : value;
   if (typeof at === "number" && Number.isSafeInteger(at) && at >= 0) return at;
@@ -25,7 +25,7 @@ export function blockText(part: Record<string, unknown>) {
     (part.type === "resource_link" ? str(part.name) || str(part.uri) : "") ||
     (part.type === "image" || part.type === "input_image" ? "[图片]" : "");
 }
-function contentText(content: unknown) {
+export function contentText(content: unknown) {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) return blocks(content).map(blockText).filter(Boolean).join("\n");
   if (content && typeof content === "object") return JSON.stringify(content);
@@ -87,12 +87,12 @@ async function* files(dir: string, depth: number, matches: (filename: string, fo
   }
 }
 
-function parseRow(line: string) {
+export function parseRow(line: string) {
   try { return object(JSON.parse(line)); }
   catch { throw new Error("会话记录包含无效 JSON"); }
 }
 
-async function* jsonl(file: string, signal: AbortSignal) {
+export async function* jsonl(file: string, signal: AbortSignal) {
   const input = createReadStream(file, { encoding: "utf8", signal });
   let rest = "";
   for await (const chunk of input) {
@@ -108,138 +108,20 @@ async function* jsonl(file: string, signal: AbortSignal) {
   }
 }
 
-async function* dshJsonl(file: string, signal: AbortSignal) {
-  if (!file.endsWith(".zstd")) { yield* jsonl(file, signal); return; }
-  for await (const frame of dshFrames(file, signal)) {
-    for (const line of frame.split("\n")) if (line.trim()) yield parseRow(line);
-  }
+export function transcriptLocation(roots: string[], cwd: unknown) {
+  if (typeof cwd !== "string") throw new Error("会话没有可验证的工作目录");
+  return sessionLocation(roots, cwd);
 }
 
-function codexItem(log: Transcript, row: Record<string, unknown>) {
-  if (row.type !== "response_item") return;
-  const part = object(row.payload);
-  const at = atMs(row.timestamp);
-  switch (part.type) {
-    case "message": {
-      const content = contentText(part.content);
-      if (part.role === "user" && /^(?:<environment_context>|# AGENTS\.md instructions)/.test(content)) return;
-      log.message(part, at);
-      break;
-    }
-    case "agent_message":
-      log.text("assistant", contentText(part.content ?? part.message), at);
-      break;
-    case "reasoning":
-      log.text("thinking", contentText(part.summary) || contentText(part.content), at);
-      break;
-    case "function_call":
-    case "custom_tool_call":
-    case "local_shell_call":
-    case "tool_search_call":
-    case "image_generation_call":
-    case "web_search_call":
-      log.call(part.call_id ?? part.id, part.name ?? part.type, part.arguments ?? part.input ?? part.action, at);
-      break;
-    case "function_call_output":
-    case "tool_search_output":
-    case "custom_tool_call_output": {
-      const output = object(part.output);
-      log.result(part.call_id, undefined, output.content ?? part.output, output.success === false || part.is_error === true, at);
-      break;
-    }
-  }
-}
-
-function dshItem(log: Transcript, row: Record<string, unknown>) {
-  const data = object(row.data), at = atMs(row.time);
-  const message = object(data.message);
-  if (row.type === "user/message" && (!data.source || object(data.source).kind === "user")) log.message(data, at, "user");
-  if (row.type === "assistant/message") {
-    // Tool declarations are separate durable tool/call events.
-    const content = Array.isArray(message.content)
-      ? blocks(message.content).filter(part => part.type !== "toolCall" && part.type !== "tool_use" && part.type !== "tool-call")
-      : message.content;
-    log.message({ content }, at, "assistant");
-  }
-  if (row.type === "tool/call") log.call(data.callId, data.name, data.arguments, at);
-  if (row.type === "tool/result") {
-    log.result(message.toolCallId ?? message.callId, message.toolName ?? message.name, message.content,
-      message.isError === true || data.error !== undefined, at);
-  }
-}
-
-async function piMessages(rows: AsyncIterable<Record<string, unknown>>, log: Transcript) {
-  const entries = new Map<string, Record<string, unknown>>();
-  let leaf: Record<string, unknown> | undefined;
-  for await (const row of rows) {
-    if (typeof row.id === "string") {
-      entries.set(row.id, row);
-      leaf = row;
-    } else if (row.type === "message") { // Older pi logs predate the session tree.
-      log.message(object(row.message), atMs(row.timestamp));
-    }
-  }
-  const branch = [];
-  while (leaf) {
-    branch.push(leaf);
-    entries.delete(str(leaf.id));
-    leaf = entries.get(str(leaf.parentId));
-  }
-  for (const row of branch.reverse()) {
-    const message = object(row.message);
-    if (row.type === "message") log.message(message, atMs(message.timestamp) ?? atMs(row.timestamp));
-  }
-}
-
-type FileHarness = "claude-code" | "codex" | "dsh" | "pi";
-export async function fileTranscript(harness: FileHarness, stores: string[], sessionId: string, roots: string[], signal: AbortSignal, metadataOnly = false) {
-  const log = new Transcript();
-  const depth = { "claude-code": 1, codex: 3, dsh: 2, pi: 0 }[harness];
-  const matches = (name: string, folder: string) => {
-    if (harness === "claude-code") return name === sessionId + ".jsonl";
-    if (harness === "codex") return name.startsWith("rollout-") && name.endsWith("-" + sessionId + ".jsonl");
-    if (harness === "dsh") return folder === escapeSegment(sessionId) && /^session(?:\.v[0-4])?\.jsonl(?:\.zstd)?$/.test(name);
-    return name.endsWith(".jsonl");
-  };
+export async function findTranscript(
+  { signal, sessionId }: ReadContext, stores: string[], depth: number,
+  matches: (name: string, folder: string) => boolean,
+  parse: (rows: AsyncIterable<Record<string, unknown>>) => Promise<{ cwd: string; inRoots: boolean; items: TranscriptItem[] } | undefined>,
+  read = jsonl,
+) {
   for (const store of stores) for await (const file of files(store, depth, matches, signal)) {
-    const rows = harness === "dsh" ? dshJsonl(file, signal) : jsonl(file, signal);
-    // Leave the reader open after the header; for-await closes it when we return.
-    for await (const row of rows) {
-      const meta = harness === "codex" ? object(row.payload) : row;
-      const type = harness === "codex" ? "session_meta" : "session";
-      if (harness === "pi" && (row.type !== type || meta.id !== sessionId)) break;
-      if (harness === "codex" && row.type !== type) continue;
-      if (harness !== "claude-code" && (row.type !== type || meta.id !== sessionId)) break;
-      if (harness === "claude-code" && (meta.sessionId !== sessionId || typeof meta.cwd !== "string")) continue;
-      if (typeof meta.cwd !== "string") throw new Error("会话没有可验证的工作目录");
-      let reportedCwd = meta.cwd;
-      let location = sessionLocation(roots, reportedCwd);
-      function checkCwd(value: unknown) {
-        if (typeof value !== "string" || value === reportedCwd) return;
-        location = sessionLocation(roots, value);
-        reportedCwd = value;
-      }
-      if (metadataOnly && (harness === "pi" || harness === "dsh")) return { ...location, items: [] };
-      if (harness === "pi") await piMessages(rows, log);
-      else if (harness === "claude-code") {
-        function add(message: Record<string, unknown>) {
-          if (message.sessionId !== sessionId || message.isSidechain || message.isMeta) return;
-          checkCwd(message.cwd);
-          if (!metadataOnly) log.message(object(message.message), atMs(message.timestamp), message.type);
-        }
-        add(row);
-        for await (const message of rows) add(message);
-      } else {
-        for await (const message of rows) {
-          if (harness === "dsh") dshItem(log, message);
-          else {
-            if (message.type === "turn_context") checkCwd(object(message.payload).cwd);
-            if (!metadataOnly) codexItem(log, message);
-          }
-        }
-      }
-      return { ...location, items: log.items };
-    }
+    const match = await parse(read(file, signal));
+    if (match) return match;
   }
   throw new Error("找不到原生会话 " + sessionId);
 }

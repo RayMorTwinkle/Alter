@@ -1,9 +1,14 @@
-import type { ApprovalAnswer, HarnessId, TaskStart } from "@alter/node-protocol";
-import { compile, oneOf } from "@earendil-works/pi-schema";
+import { harnessIdPattern, type ApprovalAnswer, type HarnessId, type TaskStart } from "@alter/node-protocol";
+import { compile, str } from "@earendil-works/pi-schema";
 import { conversationDoc } from "./runtime.ts";
 
-export const harnessOrder = ["pi", "claude-code", "codex", "opencode", "dsh"] as const satisfies readonly HarnessId[];
-export const harnessSchema = oneOf(["claude-code", "codex", "opencode", "dsh", "pi"] as const);
+const harnessOrder: readonly HarnessId[] = ["pi", "claude-code", "codex", "opencode", "dsh"];
+export const isBuiltinHarness = (id: HarnessId) => harnessOrder.includes(id);
+export function harnessPriority(id: HarnessId) {
+  const index = harnessOrder.indexOf(id);
+  return index < 0 ? harnessOrder.length : index;
+}
+export const harnessSchema = str({ pattern: harnessIdPattern, minLength: 1, maxLength: 48 });
 export const validHarness = compile(harnessSchema);
 export type NodeRunner = { node: string; harness: HarnessId; session?: string; reason?: string;
   /** Older records omit picked and count as automatic selections. */

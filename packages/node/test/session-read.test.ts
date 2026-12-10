@@ -4,7 +4,8 @@ import { zstdCompressSync } from "node:zlib";
 import { afterEach, expect, test, vi } from "vitest";
 import { dshLog } from "../src/adapters/dsh-history.ts";
 import { directory, pair } from "../src/config.ts";
-import { acpTranscript, readSession } from "../src/session-read.ts";
+import { acpTranscript } from "../src/executor-plugins/opencode.ts";
+import { readSession } from "../src/session-read.ts";
 import { workspace } from "./helpers.ts";
 
 const at = Date.parse("2026-02-01T00:00:00.000Z");

@@ -1,6 +1,5 @@
 import { NodeBrowserRuntime, type BrowserRuntime } from "./browser.ts";
 import { nodeAdapters } from "./node-adapters.ts";
-import { piGatewayModelIds } from "./adapters/pi.ts";
 import { runEgo, screenshotView, type EgoRunner } from "@alter/plugin-browser/ego";
 import { serveAdapterCli } from "./adapter-cli.ts";
 import path from "node:path";
@@ -10,8 +9,9 @@ import { detectBrowsers } from "./browser-detect.ts";
 import { readBrowserOutput } from "./browser-files.ts";
 import { loadBrain } from "./brain.ts";
 import { addRoot, atomicWrite, loadRunConfig, lock, Unpaired, type Config, type Platform } from "./config.ts";
-import { applySetting, describeSettings, sameSettingsPeer, settingsKey } from "./settings.ts";
-import { detectHarnesses, type Detected } from "./spawn.ts";
+import { applySetting, describeSettings, inventorySettingChanged, sameSettingsPeer, settingsKey } from "./settings.ts";
+import { overrideValue, type Detected, type ExecutorRegistry } from "./executor-plugin.ts";
+import { executors } from "./executors.ts";
 import { readSession } from "./session-read.ts";
 import { listSessions } from "./sessions.ts";
 import { Tasks } from "./tasks.ts";
@@ -30,9 +30,10 @@ async function executeBrowser({ operation, timeoutMs }: BrowserCall, runner: Ego
   return runner(operation.script, { command: operation.command, timeoutMs, signal });
 }
 
-export function runNode(dir: string, detected: Detected[] | undefined, options: { retryMs?: number; idleMs?: number; timeoutMs?: number; listTimeoutMs?: number; egoRunner?: EgoRunner; browserRuntime?: Partial<BrowserRuntime>; ghVersion?: string } = {}) {
+export function runNode(dir: string, detected: Detected[] | undefined, options: { retryMs?: number; idleMs?: number; timeoutMs?: number; listTimeoutMs?: number; egoRunner?: EgoRunner; browserRuntime?: Partial<BrowserRuntime>; ghVersion?: string; registry?: ExecutorRegistry } = {}) {
   const release = lock(dir, "run");
   const harnesses = detected ?? [];
+  const registry = options.registry ?? executors;
   let socket: WebSocket | undefined, online = false, closing = false, retry: NodeJS.Timeout | undefined, idle: NodeJS.Timeout | undefined;
   const initial = options.retryMs ?? 1000;
   let delay = initial;
@@ -113,14 +114,13 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     let settingsTimer: NodeJS.Timeout | undefined;
     let reportedSettings: string | undefined, pendingSettings: string | undefined;
     let knownRoots = JSON.stringify(config.roots);
-    const harnessInventory = (current: Config) => JSON.stringify([current.paths ?? {}, current.models?.pi]);
     function reportSettings(current: Config) {
       clearTimeout(settingsTimer);
       pendingSettings = undefined;
       if (closing || ws.readyState !== WebSocket.OPEN) return;
       if (!sameSettingsPeer(current, config)) { ws.close(1000); return; }
       reportedSettings = settingsKey(current);
-      send({ type: "settings.state", settings: describeSettings(current, harnesses.filter(h => h.available).map(h => h.id), secureManagement) });
+      send({ type: "settings.state", settings: describeSettings(current, harnesses.filter(h => h.available).map(h => h.id), secureManagement, registry) });
     }
     const reportCurrentSettings = () => {
       try { reportSettings(loadRunConfig(dir)); } catch (error) { connectionError(error); }
@@ -141,9 +141,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     ws.on("open", () => {
       heartbeat();
       const signal = socketSignal;
-      const inventory = detected ?? detectHarnesses(process.env, signal, config.paths, {
-        piModels: signal => piGatewayModelIds(config, brain, signal), piModel: config.models?.pi,
-      });
+      const inventory = detected ?? registry.detect(process.env, signal, config.paths, { config, brain });
       void Promise.all([refreshBrowser(), inventory]).then(([, agents]) => {
         if (signal.aborted) return;
         if (agents !== harnesses) harnesses.splice(0, harnesses.length, ...agents);
@@ -153,7 +151,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
           ...(browserState && { browser: reportableBrowserState(), browserProfile: true, ...(secureManagement && { browserTokenWrite: true }) }),
           ...(options.ghVersion && { ghVersion: options.ghVersion }),
           nodeVersion: process.version, roots: config.roots, tasks: tasks.box.tasks(),
-          harnesses: harnesses.map(({ executable: _, ...h }) => ({ ...h, model: config.models?.[h.id] })) });
+          harnesses: harnesses.map(({ executable: _, ...h }) => ({ ...h, model: overrideValue(config.models, h.id) })) });
       }).catch(() => ws.terminate());
     });
     ws.on("message", raw => {
@@ -195,7 +193,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
           let current: Config;
           try {
             if (!browser) throw new Error("此节点不提供桌面设置");
-            current = applySetting(dir, config, m, browserIds, secureManagement, browserProfile);
+            current = applySetting(dir, config, m, browserIds, secureManagement, browserProfile, registry);
           } catch (error) {
             send({ ...reply, ok: false, error: error instanceof Error ? error.message.slice(0, 500) : "无法应用设置" });
             if (browser) reportCurrentSettings();
@@ -206,7 +204,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
           if (m.item === "browser.selection") void browser.refresh().catch(() => {});
           // Reannounce inventory for settings writes. Local config edits keep their existing restart semantics.
           if (m.item.startsWith("workspace.") && knownRoots !== JSON.stringify(current.roots) ||
-              (m.item.endsWith(".path") || m.item === "harness.pi.model") && harnessInventory(config) !== harnessInventory(current)) ws.close(1000);
+              inventorySettingChanged(registry, m.item, config, current)) ws.close(1000);
           break;
         }
         case "browser.cancel": browserCalls.get(m.callId)?.abort(); break;
@@ -282,7 +280,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
         case "sessions.list":
         case "sessions.read": {
           const signal = AbortSignal.any([shutdown.signal, disconnected.signal, AbortSignal.timeout(options.listTimeoutMs ?? 20000)]);
-          const query = m.type === "sessions.list" ? listSessions(dir, harnesses, m, signal) : readSession(dir, harnesses, m, signal);
+          const query = m.type === "sessions.list" ? listSessions(dir, harnesses, m, signal, registry) : readSession(dir, harnesses, m, signal, registry);
           const work = query.then(result => {
             if (closing || ws.readyState !== WebSocket.OPEN) return;
             const frame = JSON.stringify(result);
@@ -356,7 +354,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     void stop(unpaired ? undefined : new Error("无法根据本地配置重连"), unpaired).catch(() => {});
   }
   try {
-    tasks = new Tasks(dir, harnesses, entry => { if (online) send(entry); }, options.timeoutMs, options.ghVersion);
+    tasks = new Tasks(dir, harnesses, entry => { if (online) send(entry); }, options.timeoutMs, options.ghVersion, registry);
     adapters = nodeAdapters(dir);
     adapters.subscribe(report);
     void tasks.ready.then(() => { if (!closing) connect(); }).catch(connectionError);

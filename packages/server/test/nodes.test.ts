@@ -845,6 +845,22 @@ it("pings after 20 seconds, renews on pong, and disconnects a silent peer after 
   expect((await web.app.nodes.all())[0]?.online).toBe(false);
 });
 
+it("accepts reported executor plugin IDs for dispatch and session queries", async () => {
+  const web = await fixture();
+  const node = await socket(web, web.created.token);
+  const harness = "custom-executor";
+  await node.hello([], { harnesses: [{ id: harness, available: true, sessions: true }] });
+  await web.call("dispatch_task", { brief: "Use the registered plugin", runner: { node: web.created.id }, cwd: "/work" });
+  expect(await node.take("task.start")).toMatchObject({ harness });
+  const query = web.read(`/api/nodes/${web.created.id}/sessions?harness=${harness}`);
+  const request = await node.take("sessions.list");
+  expect(request).toMatchObject({ harness });
+  node.send({ type: "sessions.result", requestId: request.requestId, harness, sessions: [] });
+  const response = await query;
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual([]);
+});
+
 it("matches concurrent HTTP and tool session lists to their replies without task acknowledgments", async () => {
   const web = await fixture();
   const node = await socket(web, web.created.token);

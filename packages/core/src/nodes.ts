@@ -6,7 +6,7 @@ import { defineDocFamily } from "@earendil-works/pi-durable";
 import type { NodeAdapterReport, NodeAdapterToolReport, NodeAttachment, NodeSettings, SettingsChange, SettingsResult } from "@alter/node-protocol";
 import { harnessState, isPlaywrightBackend, isTranscriptItem, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, browserFilesCapability, browserFileMaxBytes, browserSelection, browserToolName, type BrowserDetection, type BrowserRequest, type BrowserOperation, type BrowserState, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { harnessOrder, harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
+import { harnessPriority, harnessSchema, isBuiltinHarness, NodeRuns, type NodeRunner } from "./node-state.ts";
 import { context, conversationDoc, defineTask, defineTool, reply, type Conversation, type JsonObject, type Tx } from "./runtime.ts";
 import { Tasks, type TaskRecord } from "./state.ts";
 import { endNodeTask } from "./tasks.ts";
@@ -239,9 +239,8 @@ export class NodeHub {
       }
     }
     const byHarness = usage(history, runner => runner.node === node.id && runner.picked === "explicit" ? runner.harness : undefined);
-    const harness = requested.harness ?? harnessOrder
-      .filter(id => node.harnesses.some(h => h.id === id && h.state === "ready"))
-      .sort((a, b) => compareUse(byHarness.get(a), byHarness.get(b)))[0];
+    const harness = requested.harness ?? node.harnesses.filter(h => h.state === "ready").map(h => h.id)
+      .sort((a, b) => compareUse(byHarness.get(a), byHarness.get(b)) || harnessPriority(a) - harnessPriority(b))[0];
     // An explicitly addressed node can queue a task before its first inventory arrives.
     const awaitingInventory = !node.online && node.lastSeen === null && !!requested.node && !!requested.harness;
     if (!harness || (!eligible(node) && !awaitingInventory)) return { error: needsSetup([node]) ??
@@ -383,6 +382,8 @@ export class NodeHub {
   async sessions(target: string, harness: HarnessId, cwd?: string, limit?: number) {
     const nodes = await this.all();
     const node = nodes.find(n => n.id === target) ?? nodes.find(n => n.name === target);
+    if (!isBuiltinHarness(harness) && !node?.harnesses.some(h => h.id === harness))
+      throw new NodeRpcError(400, "Invalid harness");
     if (!node) throw new NodeRpcError(404, "Unknown node: " + target);
     const peer = this.peers.get(node.id);
     if (!peer?.open()) throw new NodeRpcError(503, "电脑不在线");

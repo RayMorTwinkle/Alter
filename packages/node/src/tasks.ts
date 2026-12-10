@@ -9,11 +9,8 @@ import { inside, loadConfig, taskDirectory } from "./config.ts";
 import { listSessions } from "./sessions.ts";
 import { cliScript, reportSchema } from "./finish.ts";
 import { Outbox, type Entry } from "./outbox.ts";
-import type { Detected } from "./spawn.ts";
-import { acp } from "./adapters/acp.ts";
-import { claude } from "./adapters/claude.ts";
-import { codex } from "./adapters/codex.ts";
-import { startPi } from "./adapters/pi.ts";
+import { overrideValue, type Detected } from "./executor-plugin.ts";
+import { executors } from "./executors.ts";
 import type { Outcome, RunningTask, Sink } from "./adapters/types.ts";
 
 function effect(tool: string): Effect {
@@ -76,9 +73,11 @@ export class Tasks {
   readonly ready: Promise<void>;
 
   private ghVersion?: string;
-  constructor(dir: string, harnesses: Detected[], send: (entry: Entry) => void, timeoutMs = 4 * 60 * 60 * 1000, ghVersion?: string) {
+  private readonly registry: typeof executors;
+  constructor(dir: string, harnesses: Detected[], send: (entry: Entry) => void, timeoutMs = 4 * 60 * 60 * 1000, ghVersion?: string, registry = executors) {
     this.dir = dir; this.box = new Outbox(dir); this.harnesses = harnesses; this.send = send; this.timeoutMs = timeoutMs;
     this.ghVersion = ghVersion;
+    this.registry = registry;
     this.ready = this.recover();
   }
 
@@ -113,6 +112,7 @@ export class Tasks {
       return entry;
     };
     publish({ type: "task.event", kind: "status", text: "正在启动" });
+    const plugin = this.registry.get(task.harness);
     let handle: RunningTask | undefined, session: string | undefined, last = "", output = "", folder = "", reportFile = "";
     let cwd: string | undefined, baseline: WorkspaceSnapshot | undefined;
     const queue: string[] = [];
@@ -137,7 +137,7 @@ export class Tasks {
         }
         if (cwd && baseline !== undefined) Object.assign(result.report, await workspaceChanges(cwd, baseline));
         try {
-          await saveLongReport(result.report, task.harness === "pi" && result.reportSource === "failure");
+          await saveLongReport(result.report, plugin?.preserveFailureText && result.reportSource === "failure");
           publishArtifactBatches(result.report, publish);
           publish({ type: "task.end", ...result, cwd, nativeSessionId: session, usage: outcome.usage });
         }
@@ -185,7 +185,7 @@ export class Tasks {
       if (!["restricted", "auto", "full"].includes(task.permission) || typeof task.brief !== "string") throw new Error("任务参数无效");
       const config = loadConfig(this.dir);
       const harness = this.harnesses.find(h => h.id === task.harness);
-      if (!harness?.executable || harnessState(harness) !== "ready") throw new Error(harness?.reason ?? "代理不可用");
+      if (!plugin || !harness?.executable || harnessState(harness) !== "ready") throw new Error(harness?.reason ?? "代理不可用");
       const { executable } = harness;
       // A native session from outside Alter already has its own project directory.
       const requested = task.cwd ?? (task.resume ? await this.sessionDirectory(task) : undefined);
@@ -202,16 +202,15 @@ export class Tasks {
       if (closing) return;
       this.box.saveWorkspace(id, cwd, baseline);
       folder = mkdtempSync(path.join(tmpdir(), "alter-finish-")); reportFile = path.join(folder, "report.json");
-      const model = task.resume ? undefined : config.models?.[task.harness];
+      const model = task.resume ? undefined : overrideValue(config.models, task.harness);
       const brief = this.ghVersion && !task.userMessage ? task.brief + "\n\n环境里有 gh（GitHub CLI），需要时直接用；不熟悉的子命令先 `gh <命令> --help`。" : task.brief;
       const input = { ...task, brief, cwd, executable, model, finish: { command: process.execPath, args: [cliScript, "finish-mcp", reportFile] } };
-      handle = task.harness === "pi" ? startPi(input, sink, this.dir, config)
-        : { codex, "claude-code": claude, dsh: acp, opencode: acp }[task.harness].start(input, sink);
+      handle = plugin.start(input, sink, { dir: this.dir, config });
     } catch (err) { void stop({ status: "failed", reason: String(err) }); } })();
   }
 
   private async sessionDirectory(task: TaskStart) {
-    const found = await listSessions(this.dir, this.harnesses, { type: "sessions.list", requestId: task.taskId, harness: task.harness, limit: 500 }, AbortSignal.timeout(20_000))
+    const found = await listSessions(this.dir, this.harnesses, { type: "sessions.list", requestId: task.taskId, harness: task.harness, limit: 500 }, AbortSignal.timeout(20_000), this.registry)
       .catch(() => undefined);
     return found?.sessions.find(s => s.sessionId === task.resume)?.cwd;
   }

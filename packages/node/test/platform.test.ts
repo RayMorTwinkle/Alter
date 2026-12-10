@@ -5,7 +5,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test } from "vitest";
 import { configDir, directory, inside, loadConfig, lock, pair, taskDirectory } from "../src/config.ts";
-import { commandCandidates, desktopCandidates, detectHarnesses, spawnTree } from "../src/spawn.ts";
+import { commandCandidates, spawnTree } from "../src/spawn.ts";
+import { desktopCandidates } from "../src/executor-plugins/dsh.ts";
+import { executors } from "../src/executors.ts";
 import { Tasks } from "../src/tasks.ts";
 import { workspace } from "./helpers.ts";
 
@@ -85,12 +87,12 @@ test("realpath rejects symlinks and junctions that escape the root", () => {
 test("probes only the supplied executables, including .cmd shims on Windows", async () => {
   const f = fixture();
   if (process.platform === "win32") writeFileSync(path.join(f.bin, "claude.ps1"), "exit 1");
-  const detected = await detectHarnesses({ HOME: f.base, PATH: f.bin, PATHEXT: ".PS1;.CMD;.EXE",
+  const detected = await executors.detect({ HOME: f.base, PATH: f.bin, PATHEXT: ".PS1;.CMD;.EXE",
     ANTHROPIC_API_KEY: "fake", OPENAI_API_KEY: "fake" });
   expect(detected).toMatchObject([{ id: "claude-code", available: true, version: "1.2.3" },
     { id: "codex", available: true, version: "1.2.3" }, { id: "opencode", available: true, sessions: true, version: "1.2.3" },
     { id: "dsh", available: true, sessions: true, version: "1.2.3" }, { id: "pi", available: false }]);
-  expect((await detectHarnesses({ HOME: f.base, PATH: "" }, undefined, {}, { desktop: async () => [] }))
+  expect((await executors.detect({ HOME: f.base, PATH: "" }, undefined, {}, { desktop: async () => [] }))
     .every(h => h.state === "missing" && !h.available && h.detail)).toBe(true);
 });
 
@@ -98,20 +100,20 @@ test("falls back to a desktop app's bundled CLI and honours a configured path", 
   const f = fixture();
   const dsh = f.harnesses.find(h => h.id === "dsh")!.executable!;
   const offPath = async (id: string) => id === "dsh" ? [path.join(f.root, "missing"), dsh] : [];
-  const found = await detectHarnesses({ HOME: f.base, PATH: "" }, undefined, {}, { desktop: offPath });
+  const found = await executors.detect({ HOME: f.base, PATH: "" }, undefined, {}, { desktop: offPath });
   expect(found.find(h => h.id === "dsh")).toMatchObject({ available: true, executable: dsh });
   expect(found.find(h => h.id === "codex")?.available).toBe(false);
-  const configured = await detectHarnesses({ HOME: f.base, PATH: "", OPENAI_API_KEY: "fake" }, undefined,
+  const configured = await executors.detect({ HOME: f.base, PATH: "", OPENAI_API_KEY: "fake" }, undefined,
     { codex: dsh, opencode: path.join(f.root, "nope") }, { desktop: async () => [] });
   expect(configured.find(h => h.id === "codex")).toMatchObject({ available: true, executable: dsh });
   expect(configured.find(h => h.id === "opencode")?.detail).toContain("不存在");
 });
 
 test("desktop candidates point at the bundled DeepSeek Harness CLI", async () => {
-  expect(await desktopCandidates("dsh", { HOME: "/Users/me" }, "darwin")).toEqual([
+  expect(await desktopCandidates({ HOME: "/Users/me" }, "darwin")).toEqual([
     "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
     "/Users/me/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"]);
-  expect(await desktopCandidates("codex", {}, "darwin")).toEqual([]);
+  expect(await desktopCandidates({}, "linux")).toEqual([]);
 });
 
 test("the harness wrapper preserves argument boundaries and Unicode", async () => {
