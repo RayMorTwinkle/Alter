@@ -5,7 +5,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import { attachmentUploadPath, connectPath, protocolVersion, rootsAddCapability, type Hello, type HubMessage, type NodeAdapterSummary, type NodeMessage, type NodeSettings, type TaskEnd } from "@alter/node-protocol";
+import { attachmentUploadPath, connectPath, protocolVersion, type Hello, type HubMessage, type NodePluginReport, type NodeMessage, type NodeSettings, type TaskEnd } from "@alter/node-protocol";
 import { approvalStats, context, Events, maxAttachmentBytes, nodeCapability, Notifications, Tasks } from "@alter/core";
 import { defaultWorkspaceRoot } from "@alter/task-workspace";
 import { ScopeDoc } from "../../core/src/state.ts";
@@ -17,11 +17,11 @@ const device: Hello = { type: "hello", protocol: protocolVersion, nodeId: random
   platform: "linux", nodeVersion: "24", roots: ["/work"], harnesses: [
     { id: "codex", available: true }, { id: "dsh", available: true, sessions: true, model: "test-model" },
   ], tasks: [] };
-const native: NodeAdapterSummary<"native"> = { id: "reader", name: "消息插件", kind: "native", capabilityId: "reader",
-  enabled: true, state: "ok", effects: {}, tools: [{ name: "download", description: "Download an image", effect: "read", defaultEffect: "read" }] };
-const android: Partial<Hello> = { platform: "android", roots: [], harnesses: [], adapters: [native],
+const native: NodePluginReport = { id: "reader", name: "消息插件",
+  enabled: true, state: "ok", tools: [{ name: "download", description: "Download an image", effect: "read", defaultEffect: "read" }] };
+const android: Partial<Hello> = { platform: "android", roots: [], harnesses: [], plugins: [native],
   sources: [{ id: "inbox", name: "校内消息", adapterId: native.id }] };
-const phoneSettings = (enabled = true): NodeSettings => ({ groups: [{ id: "reader", title: "消息插件", pluginId: "reader", items: [
+const phoneSettings = (enabled = true): NodeSettings => ({ groups: [{ id: "reader", title: "消息插件", pluginId: "reader", scope: "device", items: [
   { id: "enabled", title: "启用", control: { type: "toggle", value: enabled } },
   { id: "storage", title: "本地记录", actions: [
     { id: "open", label: "打开系统设置", local: true }, { id: "clear", label: "清空", style: "danger", confirm: "清空记录？" },
@@ -253,6 +253,31 @@ it("uses an online cloud node only after every personal computer goes offline", 
   expect(androidSocket.frames.some(m => m.type === "task.start")).toBe(false);
 }, 20_000);
 
+it("keeps native inventory from legacy Android nodes and discards desktop adapters", async () => {
+  const web = await setup();
+  await web.login();
+  const phonePairing = (await web.app.nodes.create("Android"))!;
+  const phone = await socket(web, phonePairing.token);
+  const legacyPhone = { ...android, plugins: undefined,
+    adapters: [{ ...native, kind: "native", capabilityId: "reader", effects: {} }] };
+  await phone.hello([], legacyPhone);
+
+  const laptopPairing = (await web.app.nodes.create("Laptop"))!;
+  const laptop = await socket(web, laptopPairing.token);
+  const legacyLaptop = { capabilities: ["sessions.read", "roots.add"],
+    adapters: [{ ...native, kind: "cli", capabilityId: "reader", effects: {} }] };
+  await laptop.hello([], legacyLaptop);
+  const legacyState = { type: "adapters.state" as const, adapters: legacyLaptop.adapters };
+  laptop.send(legacyState as unknown as NodeMessage);
+  laptop.send({ type: "pong", at: Date.now() });
+
+  const nodes = await web.app.nodes.all();
+  expect(nodes.find(node => node.id === phonePairing.id)?.plugins).toMatchObject([{ id: native.id }]);
+  expect(nodes.find(node => node.id === laptopPairing.id)).toMatchObject({ online: true, capabilities: ["sessions.read"] });
+  expect(nodes.find(node => node.id === laptopPairing.id)).not.toHaveProperty("plugins");
+  expect(web.app.capabilities.toolActions.has(nodeCapability(laptopPairing.id, native.id) + "_download")).toBe(false);
+});
+
 it("rejects Android task inventories and ambiguous source declarations at the socket boundary", async () => {
   const web = await setup();
   for (const fields of [{ ...android, harnesses: device.harnesses }, { ...android, sources: [...android.sources!, ...android.sources!] }]) {
@@ -299,9 +324,18 @@ it("relays node settings, publishes fresh snapshots and surfaces node errors", a
   const list = async () => (await (await web.read("/api/nodes")).json())[0];
   expect(await list()).not.toHaveProperty("settings");
   expect((await web.post(path, { item: "enabled", value: false })).status).toBe(409);
-  phone.send({ type: "settings.state", settings: phoneSettings() });
+  phone.send({ type: "settings.state", settings: { groups: [
+    ...phoneSettings().groups,
+    { id: "legacy", title: "Legacy", items: [
+      { id: "workspace.add", title: "Add", control: { type: "text", value: "" } },
+      { id: "hit.source", title: "Triage", control: { type: "toggle", value: true } },
+    ] },
+  ] } });
   await feed.seen(e => e.event === "nodes" && e.data.some(node => node.id === pairing.id && node.settingsAt === now));
-  expect(await list()).toMatchObject({ settings: phoneSettings(), settingsAt: now });
+  const initialSettings = { groups: [...phoneSettings().groups, { id: "legacy", scope: "anywhere", items: [] }] };
+  expect(await list()).toMatchObject({ settings: initialSettings, settingsAt: now });
+  expect((await web.post(path, { item: "workspace.add", value: "/other" })).status).toBe(400);
+  expect((await web.post(path, { item: "hit.source", value: false })).status).toBe(400);
 
   const change = web.post(path, { item: "enabled", value: false });
   const apply = await phone.take("settings.apply");
@@ -310,7 +344,7 @@ it("relays node settings, publishes fresh snapshots and surfaces node errors", a
   const response = await change;
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ ok: true });
-  expect(await list()).toMatchObject({ settings: phoneSettings() });
+  expect(await list()).toMatchObject({ settings: initialSettings });
   now += 1000;
   phone.send({ type: "settings.state", settings: phoneSettings(false) });
   await feed.seen(e => e.event === "nodes" && e.data.some(node => node.id === pairing.id && node.settingsAt === now));
@@ -414,7 +448,7 @@ it("acknowledges Android sources durably, reports duplicates and gaps, and sends
   const feed = await stream(web.read);
   const pairing = (await web.app.nodes.create("Android"))!;
   const phone = await socket(web, pairing.token);
-  expect(await phone.hello([], android)).toMatchObject({ sourceAckSeq: 0, adapterRpc: true });
+  expect(await phone.hello([], android)).toMatchObject({ sourceAckSeq: 0, pluginReports: true });
   const [source] = await (await web.read("/api/sources")).json();
   expect(source).toMatchObject({ sourceId: "inbox", sourceName: "校内消息", name: "校内消息（Android）", adapterId: "reader", online: true });
   await feed.seen(e => e.event === "sources" && e.data.some(item => item.id === source.id));
@@ -423,11 +457,14 @@ it("acknowledges Android sources durably, reports duplicates and gaps, and sends
     expect.objectContaining({ id: nodeCapability(pairing.id, native.id), kind: "native", state: "ok" }),
   ]));
   expect(await (await web.read("/api/nodes")).json()).toMatchObject([{
-    id: pairing.id, platform: "android", harnesses: [], nativeAdapters: [{ kind: "native", id: "reader" }],
+    id: pairing.id, platform: "android", harnesses: [], plugins: [{ id: "reader", capabilityId: nodeCapability(pairing.id, "reader") }],
   }]);
   const event = (seq: number, id = "external-1", sourceId = "inbox", title = "课程有更新"): NodeMessage => ({
     type: "source.event", seq, sourceId, at, item: { id, title, body: "查看课程公告", url: "https://example.org/course", ref: "course/42" },
   });
+  phone.send({ type: "plugins.state", plugins: [{ ...native, detail: "Plugin state updated" }] });
+  await expect.poll(async () => (await web.app.nodes.all()).find(node => node.id === pairing.id)?.plugins)
+    .toMatchObject([{ id: native.id, detail: "Plugin state updated" }]);
   phone.send(event(2));
   expect(await phone.take("source.error")).toMatchObject({ code: "sequence_gap", seq: 2, expectedSeq: 1 });
   phone.send(event(1));
@@ -461,7 +498,8 @@ it("acknowledges Android sources durably, reports duplicates and gaps, and sends
   await restarted.login();
   expect(await (await restarted.read("/api/sources")).json()).toMatchObject([{ id: source.id, enabled: false, online: false }]);
   const reconnected = await socket(restarted, pairing.token);
-  expect(await reconnected.hello([], android)).toMatchObject({ sourceAckSeq: 4 });
+  const optedOut = { ...android, sources: [{ ...android.sources![0]!, defaultEnabled: false as const }] };
+  expect(await reconnected.hello([], optedOut)).toMatchObject({ sourceAckSeq: 4 });
   reconnected.send(event(4, "suppressed"));
   expect(await reconnected.take("source.ack")).toMatchObject({ seq: 4, error: { code: "duplicate_sequence" } });
   const enable = await fetch(restarted.base + "/api/sources/" + source.id, { method: "PATCH",
@@ -470,15 +508,28 @@ it("acknowledges Android sources durably, reports duplicates and gaps, and sends
   reconnected.send(event(5));
   expect(await reconnected.take("source.ack")).toMatchObject({ seq: 5, error: { code: "duplicate_item" } });
   expect((await listEvents(restarted.app))?.entries).toHaveLength(1);
+  await reconnected.close();
+  const enabledAgain = await socket(restarted, pairing.token);
+  await enabledAgain.hello([], optedOut);
+  expect(await (await restarted.read("/api/sources")).json()).toMatchObject([{ id: source.id, enabled: true }]);
+  enabledAgain.send(event(6, "resumed"));
+  expect(await enabledAgain.take("source.ack")).toEqual({ type: "source.ack", seq: 6 });
   const other = (await restarted.app.nodes.create("第二台安卓"))!;
   const secondNode = await socket(restarted, other.token);
-  expect(await secondNode.hello([], { ...android, nodeId: "second" })).toMatchObject({ sourceAckSeq: 0 });
+  expect(await secondNode.hello([], { ...optedOut, nodeId: "second" })).toMatchObject({ sourceAckSeq: 0 });
+  secondNode.send(event(1, "still-disabled"));
+  expect(await secondNode.take("source.ack")).toMatchObject({ seq: 1, error: { code: "source_disabled" } });
+  expect(await (await restarted.read("/api/sources")).json()).toMatchObject([{ enabled: true }, { enabled: false }]);
+  const secondSource = (await (await restarted.read("/api/sources")).json()).find((item: { id: string }) => item.id !== source.id);
+  const enableSecond = await fetch(restarted.base + "/api/sources/" + secondSource.id, { method: "PATCH",
+    headers: { "Content-Type": "application/json", cookie: restarted.sessionCookie() }, body: '{"enabled":true}' });
+  expect(enableSecond.status).toBe(200);
   const longTitle = "x" + "😀".repeat(110);
-  secondNode.send(event(1, "external-1", "inbox", longTitle));
-  expect(await secondNode.take("source.ack")).toEqual({ type: "source.ack", seq: 1 });
+  secondNode.send(event(2, "external-1", "inbox", longTitle));
+  expect(await secondNode.take("source.ack")).toEqual({ type: "source.ack", seq: 2 });
   const entries = (await listEvents(restarted.app))?.entries;
-  expect(entries).toHaveLength(2);
-  expect(entries?.[1]).toMatchObject({
+  expect(entries).toHaveLength(3);
+  expect(entries?.[2]).toMatchObject({
     title: "校内消息 · x" + "😀".repeat(95) + "…", summary: expect.stringContaining(longTitle),
   });
 });
@@ -1252,10 +1303,10 @@ it("continues native sessions verbatim and steers the established task from both
     conversationId: doc?.byId[started.taskId]?.conversationId });
 });
 
-it("takes over a native session, extends roots and reports until the user cancels an in-flight run", async () => {
+it("takes over a native session after local folder authorization and reports until cancellation", async () => {
   const web = await fixture();
-  const node = await socket(web, web.created.token);
-  await node.hello([], { capabilities: ["sessions.read", rootsAddCapability] });
+  let node = await socket(web, web.created.token);
+  await node.hello([], { capabilities: ["sessions.read"] });
   const sessionId = "takeover", title = "工作區清單", cwd = "/other/project";
   const key = `native:${web.created.id}:dsh:${Buffer.from(sessionId).toString("base64url")}`;
   const path = `/api/sessions/${key}`;
@@ -1279,11 +1330,18 @@ it("takes over a native session, extends roots and reports until the user cancel
   expect(await overview(false)).toMatchObject({ key, title, managed: false, inRoots: false });
   const takeover = web.post(path + "/managed", { managed: true });
   expect(await replyRead(false)).toMatchObject({ limit: 20 });
-  const roots = await node.take("roots.add");
-  expect(roots.cwd).toBe(cwd);
+  const denied = await takeover;
+  expect(denied.status).toBe(409);
+  expect(await denied.json()).toMatchObject({ error: expect.stringContaining("添加会话工作目录") });
   expect(web.modelInputs).toEqual([]);
-  node.send({ type: "roots.add.result", requestId: roots.requestId, roots: ["/work", cwd] });
-  const accepted = await takeover;
+  expect((await (await web.read("/api/nodes")).json())[0].roots).toEqual(["/work"]);
+
+  await node.close();
+  node = await socket(web, web.created.token);
+  await node.hello([], { capabilities: ["sessions.read"], roots: ["/work", cwd] });
+  const retry = web.post(path + "/managed", { managed: true });
+  await replyRead(true);
+  const accepted = await retry;
   expect(accepted.status).toBe(200);
   expect(await accepted.json()).toEqual({ managed: true });
   await web.app.main.waitForIdle(context);
@@ -1300,7 +1358,6 @@ it("takes over a native session, extends roots and reports until the user cancel
   expect((await repeat).status).toBe(200);
   await web.app.main.waitForIdle(context);
   expect(web.modelInputs).toHaveLength(1);
-  expect(node.frames.some(frame => frame.type === "roots.add")).toBe(false);
 
   async function start(text: string) {
     const response = web.post(path + "/messages", { text });
@@ -1362,12 +1419,12 @@ it("validates managed requests and preserves management across hub restarts", as
 
   const node = await socket(web, web.created.token);
   await node.hello([], { capabilities: ["sessions.read"] });
-  const unsupported = web.post(path, { managed: true });
+  const outsideTakeover = web.post(path, { managed: true });
   const outside = await node.take("sessions.read");
   node.send({ type: "sessions.read.result", requestId: outside.requestId, harness: "dsh", cwd: "/elsewhere", inRoots: false, items: [] });
-  const failed = await unsupported;
+  const failed = await outsideTakeover;
   expect(failed.status).toBe(409);
-  expect(await failed.json()).toEqual({ error: "节点版本不支持添加允许的文件夹，请更新节点" });
+  expect(await failed.json()).toEqual({ error: "请先在这台电脑本机添加会话工作目录，再接管会话。" });
   expect(web.modelInputs).toEqual([]);
 
   const takeover = web.post(path, { managed: true });

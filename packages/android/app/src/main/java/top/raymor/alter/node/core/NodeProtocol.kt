@@ -13,13 +13,12 @@ internal fun JSONObject.string(key: String): String? = (opt(key) as? String)?.ta
 internal fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
 
 internal sealed interface HubFrame {
-    data class Welcome(val userId: String, val sourceAck: Long, val nodeId: String? = null) : HubFrame
+    data class Welcome(val userId: String, val sourceAck: Long, val nodeId: String? = null, val pluginReports: Boolean = false) : HubFrame
     data class Ping(val at: Number) : HubFrame
     data class Call(val id: String, val adapter: String, val tool: String, val args: Any?, val effect: String?) : HubFrame
     data class Cancel(val id: String) : HubFrame
     data class SourceAck(val seq: Long, val errorCode: String? = null) : HubFrame
     data class SourceGap(val expected: Long) : HubFrame
-    data class Manage(val id: String) : HubFrame
     data class SettingsApply(val seq: Long, val item: String, val value: Any?, val action: Any?) : HubFrame
     data class Rejected(val protocolMessage: String? = null) : HubFrame
     data object Ignored : HubFrame
@@ -63,14 +62,13 @@ internal object NodeProtocol {
         return when (required("type")) {
             "welcome" -> {
                 require(number("protocol").toDouble() == VERSION.toDouble() && m.optJSONObject("ackSeq") != null)
-                HubFrame.Welcome(required("userId"), m.optLong("sourceAckSeq", 0), m.string("nodeId"))
+                HubFrame.Welcome(required("userId"), m.optLong("sourceAckSeq", 0), m.string("nodeId"), m.optBoolean("pluginReports"))
             }
             "ping" -> HubFrame.Ping(number("at"))
             "tool.call" -> HubFrame.Call(required("callId"), required("adapterId"), required("toolName"), m.opt("args"), m.string("expectedEffect"))
             "tool.cancel" -> HubFrame.Cancel(required("callId"))
             "source.ack" -> HubFrame.SourceAck(number("seq").toLong(), m.optJSONObject("error")?.string("code"))
             "source.error" -> HubFrame.SourceGap(number("expectedSeq").toLong())
-            "adapters.manage" -> HubFrame.Manage(required("requestId"))
             "settings.apply" -> {
                 val seq = number("seq")
                 val integer = seq.toLong()
@@ -82,10 +80,10 @@ internal object NodeProtocol {
         }
     }
 
-    fun hello(id: String, name: String, version: String, adapters: JSONArray, sources: JSONArray = JSONArray()) = json(
+    fun hello(id: String, name: String, version: String, plugins: JSONArray, sources: JSONArray = JSONArray()) = json(
         "type" to "hello", "protocol" to VERSION, "nodeId" to id, "name" to name,
         "platform" to "android", "nodeVersion" to version, "harnesses" to JSONArray(),
-        "roots" to JSONArray(), "tasks" to JSONArray(), "adapters" to adapters, "sources" to sources,
+        "roots" to JSONArray(), "tasks" to JSONArray(), "plugins" to plugins, "sources" to sources,
     )
 
     fun pong(at: Number) = json("type" to "pong", "at" to at)

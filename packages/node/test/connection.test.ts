@@ -7,7 +7,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import { afterEach, expect, test, vi } from "vitest";
-import { protocolMismatch, protocolVersion, protocolVersionHeader, rootsAddCapability, type ApprovalRequest, type HarnessId, type Hello, type HubMessage, type NodeMessage, type TaskEnd, type TaskStart } from "@alter/node-protocol";
+import { protocolMismatch, protocolVersion, protocolVersionHeader, type ApprovalRequest, type HarnessId, type Hello, type HubMessage, type NodeMessage, type TaskEnd, type TaskStart } from "@alter/node-protocol";
 import type { EgoRunner } from "@alter/plugin-browser/ego";
 import { runNode } from "../src/connection.ts";
 import { configDir, directory, loadConfig, loadRunConfig, pair, saveConfig, unpair } from "../src/config.ts";
@@ -64,7 +64,7 @@ test("hello, ping, roots and unavailable harness", async () => {
   const f = await setup();
   expect(f.connections).toEqual([{ path: "/api/node/connect", auth: "Bearer user.fake-secret" }]);
   expect(f.hello).toMatchObject({ protocol: 1, nodeId: f.config.nodeId, roots: f.config.roots, tasks: [] });
-  expect(f.hello.capabilities).toEqual(["sessions.read", rootsAddCapability, "browser.files"]);
+  expect(f.hello.capabilities).toEqual(["sessions.read", "browser.files"]);
   expect(JSON.stringify(f.hello)).not.toContain("executable");
   f.send({ type: "ping", at: 123 }); await until(() => f.messages.find(m => m.type === "pong" && m.at === 123));
   f.start("escape", "run", "codex", { cwd: f.base });
@@ -171,23 +171,15 @@ test("keeps a saved profile hidden from a hub that only negotiates legacy browse
   expect(f.connections).toHaveLength(1);
 });
 
-test("adds a verified root to the running node and retains it on reconnect", async () => {
+test("rejects adding a root through settings and picks up local authorization on reconnect", async () => {
   const f = await setup();
-  const project = path.join(f.base, "其他專案");
-  mkdirSync(project);
-  async function add(requestId: string, cwd: string) {
-    f.send({ type: "roots.add", requestId, cwd });
-    return until(() => f.messages.find(m => m.type === "roots.add.result" && m.requestId === requestId));
-  }
-  expect(await add("relative", ".")).toMatchObject({ error: "需要有效的绝对目录路径" });
-  expect(await add("missing", path.join(f.base, "missing"))).toMatchObject({ error: "会话工作目录不存在或无法访问" });
+  const project = directory(f.base);
+  f.send({ type: "settings.apply", seq: 1, item: "workspace.add", value: project });
+  expect(await until(() => f.messages.find(m => m.type === "settings.result" && m.seq === 1))).toMatchObject({ ok: false });
   expect(loadConfig(f.dir).roots).toEqual(f.config.roots);
-  const roots = [...f.config.roots, directory(project)];
-  expect(await add("append", project)).toEqual({ type: "roots.add.result", requestId: "append", roots });
-  expect(await add("repeat", project)).toMatchObject({ roots });
-  expect(loadConfig(f.dir)).toEqual({ ...f.config, roots });
-  f.start("now-allowed", "run", "codex", { cwd: project });
-  expect(await f.end("now-allowed")).toMatchObject({ status: "completed" });
+
+  const roots = [...f.config.roots, project];
+  saveConfig(f.dir, { ...loadConfig(f.dir), roots });
   f.reconnect({});
   const hello = await until(() => f.messages.filter(m => m.type === "hello")[1]);
   expect(hello.roots).toEqual(roots);
@@ -240,7 +232,7 @@ test("bootstraps cloud config once and sends cloud hello without probing a brows
 test("advertises ego on hello and executes a browser call on the node", async () => {
   const ego = vi.fn<EgoRunner>().mockResolvedValueOnce("ALTER_EGO_READY true\n").mockResolvedValueOnce("guide from this node");
   const f = await setup(undefined, 30, undefined, undefined, ego);
-  expect(f.hello.capabilities).toEqual(["sessions.read", rootsAddCapability, "browser.files", "browser"]);
+  expect(f.hello.capabilities).toEqual(["sessions.read", "browser.files", "browser"]);
   f.send({ type: "browser.call", callId: "guide", timeoutMs: 1000, operation: { command: "skill", script: "" } });
   expect(await until(() => f.messages.find(msg => msg.type === "browser.result"))).toEqual({
     type: "browser.result", callId: "guide", output: "guide from this node",
@@ -621,93 +613,13 @@ test("a timed out sessions.list replies with an error and releases its process",
   await until(() => processExited(pid) || undefined);
 });
 
-test("manages live node adapters through the socket and local CLI, redacts outputs and restores discovery on reconnect", async () => {
-  const f = await setup();
-  async function manage(m: import("@alter/node-protocol").AdapterManagement) {
-    const requestId = crypto.randomUUID();
-    f.send({ type: "adapters.manage", requestId, ...m });
-    return until(() => f.messages.filter(m => m.type === "adapters.manage.result").find(m => m.requestId === requestId));
-  }
-  async function call(expectedEffect: "read" | "write" | "irreversible", args: string[] = []) {
-    const callId = crypto.randomUUID();
-    f.send({ type: "tool.call", callId, adapterId: "local", toolName: "run", expectedEffect, args: { args } });
-    return until(() => f.messages.filter(m => m.type === "tool.result").find(m => m.callId === callId));
-  }
-  const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
-  async function command(...args: string[]) {
-    const proc = spawn(process.execPath, [cli, "adapter", ...args, "--dir", f.dir]);
-    let stdout = "", stderr = "";
-    proc.stdout.on("data", s => stdout += s); proc.stderr.on("data", s => stderr += s);
-    expect((await once(proc, "close"))[0], stderr).toBe(0);
-    return JSON.parse(stdout);
-  }
-  const secret = "example-private-key";
-  const payload = { id: "local", name: "Laptop", kind: "cli", config: { command: process.execPath,
-    help: "read token", env: { TOKEN: "{{secret:TOKEN}}" }, args: ["-p", "process.env.TOKEN", "--"],
-    effects: { read: [["view"]], irreversible: [["delete"]] } }, secrets: { TOKEN: secret } };
-  expect(await manage({ action: "create", payload })).toMatchObject({ ok: true, data: { state: "ok", tools: [{ effect: "write" }] } });
-  expect(await until(() => f.messages.find(m => m.type === "adapters.state" && m.adapterCliEffects?.local))).toMatchObject({
-    adapterCliEffects: { local: { effects: payload.config.effects } },
-  });
-  expect(await call("read", ["view"])).toMatchObject({ ok: true, content: expect.stringContaining("[redacted]") });
-  expect(await call("write", ["delete"])).toMatchObject({ ok: false, error: "Adapter tool changed" });
-  expect(await call("irreversible", ["delete"])).toMatchObject({ ok: true });
-  expect(await manage({ action: "list" })).toMatchObject({ data: [{ id: "local" }] });
-  expect(await manage({ action: "presets" })).toMatchObject({ data: [{ id: "github" }] });
-  expect(await manage({ action: "preset.create", presetId: "github", payload: { auth: "token" } })).toMatchObject({ status: 400 });
-  const oldPath = process.env.PATH;
-  process.env.PATH = f.bin;
-  try {
-    expect(await manage({ action: "preset.create", presetId: "github", payload: { auth: "token", token: secret } }))
-      .toMatchObject({ ok: true, data: { id: "github", kind: "cli", state: "error" } });
-    expect(await manage({ action: "remove", adapterId: "github" })).toMatchObject({ ok: true });
-  } finally {
-    if (oldPath === undefined) delete process.env.PATH;
-    else process.env.PATH = oldPath;
-  }
-  expect(await command("effect", "local", "run", "read")).toMatchObject({ effects: { run: "read" } });
-  expect(await call("write")).toMatchObject({ ok: false });
-  expect(await call("read")).toMatchObject({ ok: true, content: expect.stringContaining("[redacted]") });
-  expect(await command("disable", "local")).toMatchObject({ state: "off" });
-  expect(await command("enable", "local")).toMatchObject({ state: "ok" });
-  expect(await command("refresh", "local")).toMatchObject({ state: "ok" });
-  expect(await command("list")).toMatchObject([{ name: "Laptop" }]);
-  f.reconnect({});
-  await until(() => f.messages.filter(m => m.type === "hello")[1]?.adapters?.length || undefined);
-  expect(JSON.stringify(f.messages)).not.toContain(secret);
-  expect(f.messages.some(m => m.type === "adapters.state" && m.adapters.some(a => a.state === "connecting"))).toBe(true);
-  for (const name of ["adapters.json", "adapter-secrets.json", "adapter.key"]) {
-    const file = path.join(f.dir, name);
-    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
-    expect(readFileSync(file, "utf8")).not.toContain(secret);
-  }
-  await f.node.stop();
-  expect(await command("refresh", "local")).toMatchObject({ state: "ok", effects: { run: "read" } });
-  expect(await command("remove", "local")).toBeNull();
-  expect(await command("list")).toEqual([]);
-  const file = path.join(f.base, "definition.json");
-  writeFileSync(file, JSON.stringify(payload));
-  expect(await command("add", "--file", file)).toMatchObject({ id: "local", state: "ok" });
-  expect(await command("presets")).toMatchObject([{ id: "github" }]);
-}, 30_000);
-
-test("handshakes during slow discovery and aborts a running CLI on disconnect", async () => {
+test("ignores the adapters field in older configs and omits the legacy socket inventory", async () => {
   const f = await setup(undefined, 30, undefined, dir => {
-    const fixture = `const fs = require("node:fs");
-      if (process.argv.includes("--help")) {
-        const timer = setInterval(() => { if (fs.existsSync("ready")) { clearInterval(timer); console.log("help"); } }, 20);
-      } else { fs.writeFileSync("call.pid", String(process.pid)); setInterval(() => {}, 1000); }`;
-    writeFileSync(path.join(dir, "adapters.json"), JSON.stringify([{ id: "slow", name: "Slow discovery", kind: "cli",
-      config: { command: process.execPath, cwd: dir, args: ["-e", fixture, "--"] }, enabled: true, tools: [], effects: {} }]));
+    const file = path.join(dir, "config.json");
+    const config = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify({ ...config, adapters: { legacy: true } }));
   });
-  expect(f.hello.adapters).toMatchObject([{ state: "connecting" }]);
-  f.send({ type: "adapters.manage", requestId: "first", action: "list" });
-  writeFileSync(path.join(f.dir, "ready"), "");
-  await until(() => f.messages.find(m => m.type === "adapters.state" && m.adapters[0]?.state === "ok"));
-  f.send({ type: "tool.call", callId: "hang", adapterId: "slow", toolName: "run", args: { args: [] } });
-  const pidFile = path.join(f.dir, "call.pid");
-  const pid = await until(() => existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : undefined);
-  f.reconnect({});
-  await until(() => processExited(pid) || undefined);
-  expect(f.messages.some(m => m.type === "tool.result" && m.callId === "hang")).toBe(false);
+  expect(loadConfig(f.dir)).not.toHaveProperty("adapters");
+  expect(f.hello).not.toHaveProperty("adapters");
+  expect(f.hello).not.toHaveProperty("adapterCliEffects");
 });

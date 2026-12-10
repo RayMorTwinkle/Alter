@@ -21,7 +21,7 @@
 配置目录在 macOS 为 `~/Library/Application Support/alter-node/`，Windows 为 `%APPDATA%\alter-node\`，Linux 为 `~/.config/alter-node/`。`config.json` 保存节点令牌和稳定的本机 UUID，用作 `hello.nodeId`。网关返回的 `nodeId` 标识 Brain 的节点记录。网页会话令牌单独写入同目录的 `session`，POSIX 权限为 `0600`。
 
 1. `alter-node run` 打开 `wss://<域名>/api/node/connect`，请求头 `Authorization: Bearer <token>`。网关按 `userId` 转发（含 WebSocket upgrade），hub 校验 secret，失败回 `rejected` 并关闭。
-2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务以及可选的 `capabilities`、`browser`、`adapters`、`sources`、`adapterCliEffects` 和 `ghVersion`），hub 回 `welcome`（含配对记录 `nodeId`、各任务已确认的 `ackSeq`，声明来源时另有 `sourceAckSeq`）。设置 `ALTER_NODE_CLOUD=1` 的节点上报 `cloud: true`，仅使用 `/work` 作为任务根目录，也不探测浏览器。
+2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务以及可选的 `capabilities`、`browser`、`plugins`、`sources` 和 `ghVersion`），hub 回 `welcome`（含配对记录 `nodeId`、各任务已确认的 `ackSeq`，声明来源时另有 `sourceAckSeq`，声明插件时另有 `pluginReports: true`）。设置 `ALTER_NODE_CLOUD=1` 的节点上报 `cloud: true`，仅使用 `/work` 作为任务根目录，也不探测浏览器。
 3. hub 每 20 秒发送 `ping`，节点回 `pong`。60 秒无消息视为离线。节点断线后指数退避重连（1 秒起，上限 60 秒）。
 
 `welcome.nodeId` 对应 `GET /api/nodes` 中的 `id`，用于补全已有配对的 Brain 节点 ID。旧 Brain 可以省略此字段。`hello.nodeId` 是节点本机设备 ID。两个字段都使用 1–256 个 UTF-16 代码单元的字符串。
@@ -71,7 +71,7 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 - `hello.harnesses[].sessions` 为 true 表示节点能列出并续接该代理的会话。
 - hub 发 `sessions.list{requestId, harness, cwd?, limit?}`，节点回 `sessions.result`（新到旧，含标题、更新时间和 `inRoots`；失败给 `error`）。不进 seq/ack，断线由 hub 超时重问。
 - 上报 `browser.files` 能力的本机节点把浏览器截图、快照等输出写到节点工作区的 `browser-output/`，回执给出绝对路径和节点 ID。hub 可用浏览器操作 `read_output{path}` 读回其中的文件，供 `view_image`、`send_file` 使用，大小上限见 `browserFileMaxBytes`。上传和拖放可读取节点 roots、工作区与输出目录里的文件，临时副本保留到浏览器关闭。云端节点不开放此能力。
-- 已有会话被用户交给 Alter 时，若工作目录不在 roots 内，hub 可向上报 `roots.add` 能力的在线节点发 `roots.add{requestId,cwd}`。节点解析实际目录，在配置锁内原子更新 `config.json`，追加目录并保留其他 roots。随后回 `roots.add.result{requestId,roots}` 或 `roots.add.result{requestId,error}`。后续任务和会话查询直接读取更新后的配置。该请求按连接关联，等待上限为 25 秒。云端节点不开放此能力。
+- 接管已有会话要求工作目录已在 roots 内。用户通过该设备的本机设置授权目录，再发起接管。
 - 续接：`task.start.resume` 填该会话的 `sessionId`。ACP 代理用 `session/resume`（或 `session/load`），Claude 用 `resume`，Codex 用 `thread/resume`。会话正被原界面占用（如 dsh 的会话锁）时，任务以 `failed` 结束并写明原因。
 
 ## 审批
@@ -104,43 +104,20 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 - pi 以 `--tools` 限定工具，关闭扩展、MCP、技能与提示模板。`--no-approve` 忽略项目本地配置与资源。pi 1.8.0 的内置 `bash`、`edit`、`write` 直接执行，RPC 没有这些工具的审批请求。`extension_ui_request` 和 `extension_ui_response` 用于扩展对话框，例如同一 `id` 的 `confirmed: true` 或 `confirmed: false` 可答复扩展发起的确认。
 - restricted 禁用 `bash`，允许直接读取、编辑和写入文件，派单工具描述与任务报告会提示该行为。节点检查任务的起始工作目录是否在授权根目录内。pi 文件工具可使用绝对路径，访问范围由节点进程的操作系统权限决定。auto 与 full 也允许 `bash`。
 
-## 节点转接器（#172，协议 1 扩展）
+## 节点插件
 
-支持此功能的节点在 `hello.adapters` 中发送完整摘要数组，空数组也表示支持。支持它的 hub 在 `welcome` 返回 `adapterRpc: true`。节点收到确认后补发当前快照，覆盖握手期间完成的发现。旧节点可省略该字段，旧 hub 仍能接收 hello 并继续派发代理任务。远程转接器要求 WSS，本地回环地址也可用 WS。
+节点在 `hello.plugins` 发送原生插件摘要。Brain 在 `welcome` 返回 `pluginReports: true`，节点收到确认后发送当前快照，覆盖握手期间发生的状态变化。Brain 兼容旧安卓节点用原生条目上报的插件清单。
 
 | 方向 | 消息 | 语义 |
 |---|---|---|
-| 节点 → hub | `adapters.state {adapters, adapterCliEffects?}` | 完整替换在线快照。工具发现异步进行，状态为 off、connecting、ok 或 error。 |
-| hub → 节点 | `tool.call {callId, adapterId, toolName, args, expectedEffect?}` | 使用节点本地的转接器 ID 和工具名。Brain 携带 Broker 所见的效果，节点拒绝效果已变更的调用。 |
-| 节点 → hub | `tool.result {callId, ok, content?, isError?, error?, attachmentIds?}` | content 为脱敏后的文本。成功完成传输的工具仍可返回 isError。可选的 `attachmentIds` 引用同一节点和插件已上传的附件。 |
-| hub → 节点 | `tool.cancel {callId}` | 中止当前连接上的调用。节点也会在 WS 断开或本地截止时间到时中止。 |
-| hub → 节点 | `adapters.manage {requestId, action, adapterId?, presetId?, payload?}` | action 支持 list、presets、create、preset.create、patch、refresh、remove。创建与补丁采用 Web API 的请求体。 |
-| 节点 → hub | `adapters.manage.result {requestId, ok, data?, error?, status?}` | list 返回摘要数组，presets 返回目录，创建、修改、刷新返回摘要，删除返回 null。失败可附 HTTP 状态码。 |
+| 节点 → Brain | `plugins.state {plugins}` | 完整替换插件快照。 |
+| Brain → 节点 | `tool.call {callId, adapterId, toolName, args, expectedEffect?}` | `adapterId` 沿用协议 v1 字段名，值为节点上的插件 ID。节点校验 Broker 看到的效果。 |
+| 节点 → Brain | `tool.result {callId, ok, content?, isError?, error?, attachmentIds?}` | 返回调用结果，可引用同一节点和插件已上传的附件。 |
+| Brain → 节点 | `tool.cancel {callId}` | 取消本连接上的调用。 |
 
-转接器摘要含 `id, name, kind, capabilityId, enabled, state, detail?, tools, effects`。每个工具含 `name, description, effect, defaultEffect, inputSchema?`。配置、密钥和运行参数留在节点。hub 用配对记录 ID 派生实例内的 capabilityId；网页以 hub 返回的值为准。只有 enabled 且 state 为 ok 的工具才注册。注册沿用普通插件入口，主会话租约、任务工具、Broker 的只读放行、写操作审批和始终允许授权均沿用现有规则。
+摘要含 `id`、`name`、`enabled`、`state`、`detail?`、`tools`。`state` 可取 `off`、`connecting`、`ok`、`error`。工具含 `name`、`description?`、`effect?`、`defaultEffect?`、`inputSchema?`。Brain 为每个插件派生 `capabilityId`，启用且就绪的插件可注册带有 `effect` 的工具。离线时保留最后的插件快照，并在调用时提供设备名和最近在线时间。
 
-`kind` 支持 `mcp`、`cli`、`http` 和 `native`。原生插件由节点管理，Android 实现 `tool.call` / `tool.result` / `tool.cancel` 即可提供工具。原生插件的 `capabilityId` 可填本地插件 ID，Brain 会派生自己的标识符。Brain 保留上次声明的原生工具，离线调用返回「节点离线，上次在线时间：<ISO 8601>」。
-
-命令行规则通过可选的 `adapterCliEffects` 以节点转接器 ID 为键随快照上报，包含已配置的效果前缀和可选的 `ghApi: true`。Brain 和节点对同一参数计算效果，显式的逐工具覆写优先。节点按本地配置核对 `expectedEffect`，审批与执行之间发生效果变化时拒绝调用。旧 Brain 忽略新增字段，按静态效果发出的调用若与节点计算的效果不同，会被节点拒绝。
-
-以上 RPC 按当前认证连接关联，不进入任务日志、seq 或 ack。hub 等待最多 120 秒，断线、撤销或替换连接时立即结束等待。管理超时也可能已经保存配置，重连后先查询摘要。节点默认保存 `adapters.json`、AES-256-GCM 加密的 `adapter-secrets.json` 与随机本机密钥 `adapter.key`，POSIX 权限为 0600。
-
-### 本机管理
-
-`alter-node adapter presets` 列出预设。`adapter add` 从标准输入或 `--file FILE` 读取 JSON，适用于所有三种转接器和两种 MCP 传输。以下示例保存一个包装本机 Git 的 CLI 转接器。
-
-```sh
-echo '{"id":"git","name":"Git","kind":"cli","config":{"command":"git","help":"Run git with an argv array"}}' | alter-node adapter add
-echo '{"auth":"gh"}' | alter-node adapter add --preset github
-alter-node adapter list
-alter-node adapter effect git run irreversible
-alter-node adapter disable git
-alter-node adapter enable git
-alter-node adapter refresh git
-alter-node adapter remove git
-```
-
-所有子命令接受 `--dir DIR`。运行中的守护进程通过私有本地套接字处理命令。守护进程停止时，CLI 获取同一写锁保存更改，下次启动自动加载。离线 list 展示已保存的工具，启用项的 connecting 状态表示尚未在当前进程建立连接。
+调用只关联当前认证连接。Brain 等待最多 120 秒，连接断开、被替换或撤销时结束等待。
 
 ## 节点设置（ADR-0042，协议 1 扩展）
 
@@ -150,7 +127,7 @@ alter-node adapter remove git
 | Brain → 节点 | `settings.apply {seq, item, value}` 或 `settings.apply {seq, item, action}` | `item` 和 `action` 使用上报的 ID。`value` 随控件类型取布尔值或字符串。 |
 | 节点 → Brain | `settings.result {seq, ok, error?}` | 原样返回请求的 `seq`，`ok` 为布尔值，失败时可附错误文案。随后发送新的 `settings.state`。 |
 
-`NodeSettings` 由 `groups` 数组组成，最多 20 组。每个 `SettingGroup` 含 `id`、`title`、`hint?`、`pluginId?` 和最多 40 项的 `items`。`pluginId` 使用插件目录中的 ID。每个 `SettingItem` 含 `id`、`title`、`titleSmall?`、`detail?`、`state?`、`control?` 和 `actions?`。`state` 可取 `ok`、`warn`、`error` 或 `unknown`。`control` 为 `{type: "toggle", value: boolean}` 或 `{type: "text", value: string, placeholder?: string}`。
+`NodeSettings` 由 `groups` 数组组成，最多 20 组。每个 `SettingGroup` 含 `id`、`title`、`scope?`、`hint?`、`pluginId?` 和最多 40 项的 `items`。`pluginId` 使用所属插件的本地 ID，对应 `plugins[].id`。`scope` 可取 `anywhere` 或 `device`，省略时按 `anywhere`。该字段只控制界面摆放。每个 `SettingItem` 含 `id`、`title`、`titleSmall?`、`detail?`、`state?`、`control?` 和 `actions?`。`state` 可取 `ok`、`warn`、`error` 或 `unknown`。`control` 为 `{type: "toggle", value: boolean}` 或 `{type: "text", value: string, placeholder?: string}`。
 
 每个设置项最多有 4 个 `SettingAction`。动作含 `id`、`label`、`style?`、`confirm?` 和 `local?`。`style` 可取 `primary`、`plain` 或 `danger`。`confirm` 提供确认文案，`local: true` 的动作由设备上的原生桥执行，Brain 拒绝转发。分组 ID 和设置项 ID 各自在节点快照内唯一，动作 ID 在所属设置项内唯一。所有 ID 长 1–256 个 UTF-16 代码单元，所有文本长至多 500 个 UTF-16 代码单元。WebSocket 帧沿用 1 MiB 的传输上限。
 
@@ -158,7 +135,7 @@ Brain 在内存中保存最新快照及接收时间 `settingsAt`，断线期间�
 
 ## 节点消息来源（ADR-0041）
 
-在 `hello` 中声明 `sources?: { id: string; name: string; adapterId: string }[]`。列表是完整快照，最多 128 项。来源 `id` 在同一配对节点内唯一且稳定，`name` 是显示名，`adapterId` 是所属插件的本地 ID（小写字母、数字或连字符，1–48 字符）。来源 ID 及显示名最多 256 个 UTF-16 代码单元。调整声明后重新连接并发送完整列表。Brain 在断线期间保留上次的声明和停用状态。
+在 `hello` 中声明 `sources?: { id: string; name: string; adapterId: string; defaultEnabled?: false }[]`。列表是完整快照，最多 128 项。来源 `id` 在同一配对节点内唯一且稳定，`name` 是显示名，`adapterId` 是所属插件的本地 ID（小写字母、数字或连字符，1–48 字符）。来源 ID 及显示名最多 256 个 UTF-16 代码单元。调整声明后重新连接并发送完整列表。Brain 在断线期间保留上次声明与用户开关。`defaultEnabled: false` 用于保留旧安卓端的分诊停用选择，用户改动以 Brain 的来源开关为准。
 
 ```json
 {"type":"source.event","seq":1,"sourceId":"inbox","at":1796716800000,
@@ -189,7 +166,7 @@ X-Alter-Filename: %E6%88%AA%E5%9B%BE.png
 Content-Type: image/png
 ```
 
-`X-Alter-Adapter-Id` 是最近一次 `hello.adapters` 或 `adapters.state` 声明的本地插件 ID。`X-Alter-Filename` 是 UTF-8 百分号编码的文件名，解码后最多 512 个 UTF-16 代码单元。客户端可提供 `Content-Type` 或省略，让附件库根据内容及扩展名推断。每个文件上限为 25 MiB（26,214,400 字节），支持分块传输。成功返回 `201` 和 `{id, name, type, size, sha256, source}`。其中 `id` 是附件 UUID，`name` 是入库后的文件名，`size` 是字节数，`sha256` 为小写十六进制，`source` 为本地插件 ID。
+`X-Alter-Adapter-Id` 是最近一次 `hello.plugins` 或 `plugins.state` 声明的本地插件 ID。`X-Alter-Filename` 是 UTF-8 百分号编码的文件名，解码后最多 512 个 UTF-16 代码单元。客户端可提供 `Content-Type` 或省略，让附件库根据内容及扩展名推断。每个文件上限为 25 MiB（26,214,400 字节），支持分块传输。成功返回 `201` 和 `{id, name, type, size, sha256, source}`。其中 `id` 是附件 UUID，`name` 是入库后的文件名，`size` 是字节数，`sha256` 为小写十六进制，`source` 为本地插件 ID。
 
 错误响应为 `{error: string}`。令牌无效或已吊销返回 `401`，请求头无效返回 `400`，未声明的插件返回 `404`，超限返回 `413`，multipart 或非 identity 内容编码返回 `415`。
 

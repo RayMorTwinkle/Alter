@@ -1,6 +1,6 @@
 import type { AlterPlugin, CapabilityTool } from "@alter/core";
 import { existingToolParameters } from "@alter/plugin-browser";
-import { browserToolName, type BrowserToolReport, type NodeAdapterToolReport } from "@alter/node-protocol";
+import { browserToolName, type BrowserToolReport, type NodePluginToolReport } from "@alter/node-protocol";
 
 function detail(name: string, description = "", parameters: Record<string, unknown> = {}, effect?: string): CapabilityTool {
   return { name, description, parameters, ...(effect !== undefined && { effect }), usedBy: ["main", "task"] };
@@ -17,7 +17,7 @@ export function pluginTools({ capability, tools, command }: Pick<AlterPlugin, "c
   });
 }
 
-export function declaredTools(id: string, tools: readonly NodeAdapterToolReport[], actionName = (name: string) => name): CapabilityTool[] {
+export function declaredTools(id: string, tools: readonly NodePluginToolReport[], actionName = (name: string) => name): CapabilityTool[] {
   return tools.map(tool => detail(id + "_" + actionName(tool.name), tool.description, tool.inputSchema, tool.effect ?? tool.defaultEffect));
 }
 

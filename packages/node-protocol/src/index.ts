@@ -4,7 +4,6 @@
 import type { BrowserRequest, BrowserState } from "./browser.ts";
 export * from "./browser.ts";
 
-import type { CliEffectRules } from "./cli-effects.ts";
 export { cliEffectFor, validCliEffects, type CliEffectRules, type CliEffects } from "./cli-effects.ts";
 
 import type { SettingsApply, SettingsResult, SettingsState } from "./settings.ts";
@@ -34,7 +33,6 @@ export function protocolMismatch(serverVersion: number, clientVersion: unknown):
   };
 }
 export const sessionsReadCapability = "sessions.read";
-export const rootsAddCapability = "roots.add";
 export const sessionTranscriptMaxBytes = 64 * 1024 * 1024;
 
 /** Path the node opens a WebSocket to, relative to the gateway origin. */
@@ -42,7 +40,7 @@ export const connectPath = "/api/node/connect";
 export const attachmentUploadPath = "/api/node/attachments";
 export const maxToolAttachments = 32;
 export const validNodeId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 256;
-export const validNodeAdapterId = (value: unknown): value is string => typeof value === "string" && /^[a-z0-9-]{1,48}$/.test(value);
+export const validNodePluginId = (value: unknown): value is string => typeof value === "string" && /^[a-z0-9-]{1,48}$/.test(value);
 export const validNodeAttachmentId = (value: unknown): value is string =>
   typeof value === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value);
 export const nodeBearer = (authorization?: string) => /^Bearer ([^\s]+)$/i.exec(authorization ?? "")?.[1];
@@ -97,23 +95,22 @@ export type Usage = { inputTokens?: number; outputTokens?: number; cacheReadToke
 // ---- node → hub ----------------------------------------------------------
 
 export type NodeAdapterToolSummary = { name: string; description: string; effect: Effect; defaultEffect: Effect; inputSchema?: Record<string, unknown> };
-export type NodeAdapterKind = "mcp" | "cli" | "http" | "native";
-/** The default covers the adapters managed by the desktop editor. Native plugins are declared by the node. */
-export type NodeAdapterSummary<Kind extends NodeAdapterKind = Exclude<NodeAdapterKind, "native">> = {
-  id: string; name: string; kind: Kind; capabilityId: string; enabled: boolean;
+/** Legacy Web UI type. Node adapter management and inventory have been removed. */
+export type NodeAdapterSummary = {
+  id: string; name: string; kind: "mcp" | "cli" | "http"; capabilityId: string; enabled: boolean;
   state: "off" | "connecting" | "ok" | "error"; detail?: string; tools: NodeAdapterToolSummary[]; effects: Record<string, Effect>;
 };
-export type NodeAdapterToolReport = Pick<NodeAdapterToolSummary, "name"> & Partial<Omit<NodeAdapterToolSummary, "name">>;
-export type NodeAdapterReport = Omit<NodeAdapterSummary<NodeAdapterKind>, "tools"> & { tools: NodeAdapterToolReport[] };
-export type AdapterManagement = {
-  action: "list" | "presets" | "create" | "preset.create" | "patch" | "refresh" | "remove";
-  adapterId?: string; presetId?: string; payload?: Record<string, unknown>;
+export type NodePluginToolReport = {
+  name: string; description?: string; effect?: Effect; defaultEffect?: Effect; inputSchema?: Record<string, unknown>;
 };
-export type AdapterManagementResult = { type: "adapters.manage.result"; requestId: string; ok: boolean; data?: unknown; error?: string; status?: number };
+export type NodePluginReport = {
+  id: string; name: string; enabled: boolean;
+  state: "off" | "connecting" | "ok" | "error"; detail?: string; tools: NodePluginToolReport[];
+};
 export type ToolResult = { type: "tool.result"; callId: string; ok: boolean; content?: string; isError?: boolean; error?: string; attachmentIds?: string[] };
 export type NodeAttachment = { id: string; name: string; type: string; size: number; sha256: string; source: string };
 
-export type NodeSource = { id: string; name: string; adapterId: string };
+export type NodeSource = { id: string; name: string; adapterId: string; defaultEnabled?: false };
 export type SourceItem = { id: string; title: string; body?: string; url?: string; ref?: string; publishedAt?: string; repo?: string; type?: string };
 export type SourceEvent = { type: "source.event"; seq: number; sourceId: string; at: number; item: SourceItem };
 export type SourceAck = { type: "source.ack"; seq: number; error?: {
@@ -140,9 +137,8 @@ export type Hello = {
   browser?: BrowserState;
   browserProfile?: true;
   browserTokenWrite?: true;
-  adapters?: NodeAdapterReport[];
+  plugins?: NodePluginReport[];
   sources?: NodeSource[];
-  adapterCliEffects?: Record<string, CliEffectRules>;
   capabilities?: string[];
   ghVersion?: string;
   cloud?: boolean;
@@ -185,14 +181,11 @@ export type SessionsResult = { type: "sessions.result"; requestId: string; harne
 export type SessionsReadResult = { type: "sessions.read.result"; requestId: string; harness: HarnessId; items: TranscriptItem[];
   cwd?: string; inRoots?: boolean; error?: string };
 export type SessionsReadChunk = { type: "sessions.read.chunk"; requestId: string; harness: HarnessId; data: string };
-export type RootsAddResult = { type: "roots.add.result"; requestId: string } &
-  ({ roots: string[]; error?: never } | { roots?: never; error: string });
-
-export type NodeMessage = { type: "browser.state"; browser: BrowserState } | { type: "adapters.state"; adapters: NodeAdapterReport[]; adapterCliEffects?: Hello["adapterCliEffects"] } | AdapterManagementResult | ToolResult | BrowserResult | Hello | SourceEvent | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk | RootsAddResult | SettingsState | SettingsResult;
+export type NodeMessage = { type: "browser.state"; browser: BrowserState } | { type: "plugins.state"; plugins: NodePluginReport[] } | ToolResult | BrowserResult | Hello | SourceEvent | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk | SettingsState | SettingsResult;
 
 // ---- hub → node ----------------------------------------------------------
 
-export type Welcome = { type: "welcome"; adapterRpc?: boolean; browserRpc?: boolean; browserProfile?: true; protocol: number; userId: string;
+export type Welcome = { type: "welcome"; pluginReports?: true; browserRpc?: boolean; browserProfile?: true; protocol: number; userId: string;
   /** Brain pairing record ID, also used by /api/nodes. */
   nodeId?: string;
   ackSeq: Record<string, number>; sourceAckSeq?: number };
@@ -218,11 +211,8 @@ export type Rejected = { type: "rejected"; reason: string } & Partial<ProtocolMi
 export type SessionsList = { type: "sessions.list"; requestId: string; harness: HarnessId; cwd?: string; limit?: number };
 /** Oldest first. since is an exclusive Unix-millisecond cursor; limit selects the newest matches. */
 export type SessionsRead = { type: "sessions.read"; requestId: string; harness: HarnessId; sessionId: string; since?: number; limit?: number };
-/** Approve one existing directory without replacing any other configured roots. */
-export type RootsAdd = { type: "roots.add"; requestId: string; cwd: string };
-
 export type ToolCall = { type: "tool.call"; callId: string; adapterId: string; toolName: string; args: unknown; expectedEffect?: Effect };
-export type HubMessage = ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | (AdapterManagement & { type: "adapters.manage"; requestId: string }) | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | SourceAck | SourceSequenceError | Ping | Rejected | SessionsList | SessionsRead | RootsAdd | SettingsApply;
+export type HubMessage = ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | SourceAck | SourceSequenceError | Ping | Rejected | SessionsList | SessionsRead | SettingsApply;
 
 /** Node tokens are `<userId>.<secret>`; the gateway routes by userId, the instance verifies the secret. */
 export function parseNodeToken(token: string): { userId: string; secret: string } | undefined {

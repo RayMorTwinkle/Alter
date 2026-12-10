@@ -78,6 +78,7 @@ export function loadConfig(dir: string, env = process.env): Config {
       validBrowser(c.browser) &&
       (c.skillsDir === undefined || typeof c.skillsDir === "string" && !!c.skillsDir.trim()) &&
       c.roots.every((r: unknown) => typeof r === "string" && path.isAbsolute(r))) {
+      delete c.adapters;
       return env.ALTER_NODE_CLOUD === "1" ? { ...c, roots: [cloudRoot] } : c;
     }
   } catch { /* JSON parser errors can quote a fragment of the token. */ }
@@ -118,22 +119,6 @@ export function inside(root: string, cwd: string, platform = process.platform) {
   if (platform === "win32") { root = windowsPath(root); cwd = windowsPath(cwd); }
   const rel = api.relative(root, cwd);
   return !api.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + api.sep);
-}
-
-export function addRoot(dir: string, cwd: string, token: string) {
-  if (process.env.ALTER_NODE_CLOUD === "1") throw new Error("云端节点的允许目录固定为 /work");
-  if (typeof cwd !== "string" || !path.isAbsolute(cwd) || cwd.includes("\0")) throw new Error("需要有效的绝对目录路径");
-  const release = lock(dir, "config");
-  try {
-    const config = loadConfig(dir);
-    if (config.token !== token) throw new Error("节点配对已变更");
-    let root: string;
-    try { root = directory(cwd); } catch { throw new Error("会话工作目录不存在或无法访问"); }
-    if (config.roots.some(existing => inside(existing, root))) return config.roots;
-    const roots = [...config.roots, root];
-    saveConfig(dir, { ...config, roots });
-    return roots;
-  } finally { release(); }
 }
 
 export function taskDirectory(roots: string[], requested = roots[0]) {

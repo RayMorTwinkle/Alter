@@ -520,7 +520,7 @@ export async function openAlter(
     replacing = work.catch(() => {});
     return work;
   }
-  try { await nodes.restoreAdapters(); }
+  try { await nodes.restorePlugins(); }
   catch (error) { await shutdown(); throw error; }
   const borrowSource = async (plugin: string, name: string, args: JsonObject, signal: AbortSignal) => {
     const tool = tools().find(t => t.name === name && !forMainOnly(t));

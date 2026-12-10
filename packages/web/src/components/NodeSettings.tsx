@@ -1,103 +1,101 @@
-import { Cloud, Desktop, DeviceTabletCamera, FolderSimple, Laptop } from "@phosphor-icons/react";
-import { useEffect, useRef, useState } from "react";
+import { FolderSimple, PuzzlePiece } from "@phosphor-icons/react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api.ts";
 import { clock } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import { desktop } from "../desktop.ts";
-import type { AdapterPreset, Node, SettingAction, SettingGroup, SettingItem } from "../types.ts";
+import type { Node, SettingAction, SettingGroup, SettingItem } from "../types.ts";
 import { LocalNodeSettings } from "./LocalNode.tsx";
-import { NodeAdapters, platformName } from "./Nodes.tsx";
 import { NodeBrowser } from "./NodeBrowser.tsx";
 import { Empty, ItemIcon, Section, SettingRow, Switch } from "./Ui.tsx";
 
 // The Android app injects this into pages from its paired server; device-only actions (root fixes, system settings) run through it.
 type AndroidBridge = { nodeId: string; run(item: string, action: string): Promise<string | null> };
-const androidBridge = () => (globalThis as { AlterNode?: AndroidBridge }).AlterNode;
+export const androidBridge = () => (globalThis as { AlterNode?: AndroidBridge }).AlterNode;
 
-const nodeIcon = (node: Node) => node.cloud ? Cloud : node.platform === "android" ? DeviceTabletCamera : node.platform === "win32" ? Desktop : Laptop;
 
-// Settings → Nodes: one card per node holding everything you can change on it. Android nodes describe their own settings;
-// this Mac's folders and background behaviour come from the desktop bridge; adapters and browser work for any online node.
-export function NodeSettingsPanel({ nodes, focus, onRefresh }: { nodes: Node[] | null; focus?: string; onRefresh: () => void }) {
-  const t = useT().nodeSettings;
-  const [presets, setPresets] = useState<AdapterPreset[]>([]);
-  const [localName, setLocalName] = useState<string | null>(null);
-  const here = androidBridge()?.nodeId;
-  useEffect(() => {
-    api.nodeAdapterPresets().then(setPresets, () => {});
-    desktop?.node.status().then(status => setLocalName(status.name), () => {});
-  }, []);
-  useEffect(() => {
-    if (focus) document.getElementById(`node-settings-${focus}`)?.scrollIntoView({ block: "start" });
-  }, [focus, nodes === null]);
+const deviceOnly = (group: SettingGroup) => group.scope === "device";
 
-  if (!nodes) return null;
-  if (!nodes.length) return <Empty title={t.none} />;
-  const isHere = (node: Node) => node.id === here || (!!desktop && node.name === localName);
-  const ordered = [...nodes].sort((a, b) => Number(isHere(b)) - Number(isHere(a)) || Number(b.online) - Number(a.online));
-  return <>
-    <p className="group-hint">{t.lead}</p>
-    {ordered.map(node => (
-      <NodeCard key={node.id} node={node} here={isHere(node)} mac={!!desktop && node.name === localName}
-        android={node.id === here} presets={presets} onRefresh={onRefresh} />
-    ))}
-  </>;
-}
-
-function NodeCard({ node, here, mac, android, presets, onRefresh }: {
-  node: Node; here: boolean; mac: boolean; android: boolean; presets: AdapterPreset[]; onRefresh: () => void;
-}) {
+// A node's detail, the same from any device: its connection, what it offers, and the settings that are safe to change remotely.
+// Settings only the device itself can change (keep-alive, permissions, adding folders) live in Settings → This device.
+export function NodeDetailBody({ node, agents, onRemoved }: { node: Node; agents?: ReactNode; onRemoved: () => void }) {
   const all = useT();
   const t = all.nodeSettings;
   const n = all.nodes;
   const [error, setError] = useState("");
-  const Icon = nodeIcon(node);
-  const meta = [platformName(node.platform), here && t.thisDevice, node.online ? t.online : t.offline].filter(Boolean).join(" · ");
+  const android = node.id === androidBridge()?.nodeId;
+  const groups = (node.settings?.groups ?? []).filter(group => !deviceOnly(group));
+  // Connection (status, uptime, outages) leads, the agents and their models follow together, then the rest in the node's order.
+  const pick = (id: string) => groups.filter(g => g.id === id);
+  const rest = groups.filter(g => g.id !== "connection" && g.id !== "harness");
   async function remove() {
     if (!confirm(n.removeConfirm(node.name))) return;
-    try { await api.deleteNode(node.id); onRefresh(); } catch (err) { setError((err as Error).message); }
+    try { await api.deleteNode(node.id); onRemoved(); } catch (err) { setError((err as Error).message); }
   }
-  return (
-    <div className="node-settings" id={`node-settings-${node.id}`}>
-      <div className="node-settings-head">
-        <ItemIcon icon={Icon} state={node.online ? "on" : "off"} />
-        <span className="list-main">
-          <span className="list-title"><b>{node.name}</b></span>
-          <span className="list-meta">{meta}</span>
-        </span>
-      </div>
-      {node.settings && !node.online && node.settingsAt && <p className="group-hint">{t.snapshot(clock(node.settingsAt))}</p>}
-      {/* In the Mac app, this Mac's folders use the native picker below instead of typed paths. */}
-      {node.settings?.groups.filter(group => !(mac && group.id.startsWith("workspace")))
-        .map(group => <Group key={group.id} node={node} group={group} android={android} />)}
-      {mac && <LocalNodeSettings />}
-      {!mac && !node.settings && node.platform !== "android" && !node.cloud && (
-        <Section title={t.folders} count={node.roots.length || undefined} hint={t.macElsewhere}>
-          {node.roots.length ? (
-            <ul className="list">
-              {node.roots.map(root => (
-                <li key={root} className="list-row">
-                  <ItemIcon icon={FolderSimple} state="on" />
-                  <span className="list-main"><span className="list-title"><b className="mono">{root}</b></span></span>
-                </li>
-              ))}
-            </ul>
-          ) : <Empty title={n.noRoots} />}
-        </Section>
-      )}
-      {node.platform === "android" && !node.settings && <Empty title={t.noSettings} />}
-      {node.online && !node.cloud && node.platform !== "android" && <NodeBrowser node={node} />}
-      {node.platform !== "android" && (node.online || (node.adapters && node.adapters.length > 0)) && <NodeAdapters node={node} presets={presets} onMutated={onRefresh} />}
-      <Section title={n.dangerZone}>
+  return <>
+    {node.settings && !node.online && node.settingsAt && <p className="group-hint">{t.snapshot(clock(node.settingsAt))}</p>}
+    {pick("connection").map(group => <Group key={group.id} node={node} group={group} android={android} />)}
+    {agents}
+    {pick("harness").map(group => <Group key={group.id} node={node} group={group} android={android} />)}
+    {!!node.plugins?.length && (
+      <Section title={t.plugins}>
         <ul className="list">
-          <SettingRow title={n.removeTitle} hint={n.removeHint}>
-            <button className="btn quiet danger" onClick={() => void remove()}>{n.remove}</button>
-          </SettingRow>
+          {node.plugins.map(plugin => (
+            <li key={plugin.id} className="list-row">
+              <ItemIcon icon={PuzzlePiece} state={plugin.state === "error" ? "alert" : plugin.enabled && plugin.state === "ok" ? "on" : "off"} />
+              <span className="list-main">
+                <span className="list-title"><b>{all.pluginNames[plugin.id] ?? plugin.name}</b></span>
+                <span className="list-meta">{[plugin.enabled ? all.settings.states[plugin.state] ?? plugin.state : all.settings.states.off,
+                  plugin.tools.length > 0 && all.shell.counts.tools(plugin.tools.length), plugin.detail].filter(Boolean).join(" · ")}</span>
+              </span>
+            </li>
+          ))}
         </ul>
-        {error && <p className="form-error">{error}</p>}
+        {!android && <p className="group-hint">{t.pluginsHint(node.name)}</p>}
       </Section>
-    </div>
-  );
+    )}
+    {rest.map(group => <Group key={group.id} node={node} group={group} android={android} />)}
+    {!node.settings && node.platform !== "android" && !node.cloud && (
+      <Section title={t.folders} count={node.roots.length || undefined} hint={t.foldersReadonly}>
+        {node.roots.length ? (
+          <ul className="list">
+            {node.roots.map(root => (
+              <li key={root} className="list-row">
+                <ItemIcon icon={FolderSimple} state="on" />
+                <span className="list-main"><span className="list-title"><b className="mono">{root}</b></span></span>
+              </li>
+            ))}
+          </ul>
+        ) : <Empty title={n.noRoots} />}
+      </Section>
+    )}
+    {node.platform === "android" && !node.settings && <Empty title={t.noSettings} />}
+    {node.online && !node.cloud && node.platform !== "android" && <NodeBrowser node={node} />}
+    <Section title={n.dangerZone}>
+      <ul className="list">
+        <SettingRow title={n.removeTitle} hint={n.removeHint}>
+          <button className="btn quiet danger" onClick={() => void remove()}>{n.remove}</button>
+        </SettingRow>
+      </ul>
+      {error && <p className="form-error">{error}</p>}
+    </Section>
+  </>;
+}
+
+// Settings → This device: only inside the Mac or Android app, only for the device it runs on.
+export function LocalSettingsPanel({ nodes }: { nodes: Node[] | null }) {
+  const t = useT().nodeSettings;
+  const [localName, setLocalName] = useState<string | null>(null);
+  const here = androidBridge()?.nodeId;
+  useEffect(() => { desktop?.node.status().then(status => setLocalName(status.name), () => {}); }, []);
+  const node = nodes?.find(n => here ? n.id === here : !!desktop && n.name === localName);
+  const groups = (node?.settings?.groups ?? []).filter(deviceOnly);
+  return <>
+    <p className="group-hint">{t.localLead}</p>
+    {desktop && <LocalNodeSettings />}
+    {node && groups.map(group => <Group key={group.id} node={node} group={group} android={!!here} />)}
+    {here && nodes && !node && <Empty title={t.noSettings} />}
+  </>;
 }
 
 function Group({ node, group, android }: { node: Node; group: SettingGroup; android: boolean }) {

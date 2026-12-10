@@ -1,5 +1,5 @@
-import { CaretLeft, FolderSimple, GearSix, Plus, TerminalWindow, X } from "@phosphor-icons/react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { FolderSimple, Plus, TerminalWindow, X } from "@phosphor-icons/react";
+import { useEffect, useRef, useState } from "react";
 import { gatewayApi } from "../api.ts";
 import { desktop, desktopError, type DesktopBrainStatus, type DesktopNodeStatus, type DesktopOptions, type HarnessInfo, type UpdateState } from "../desktop.ts";
 import { useT } from "../i18n.tsx";
@@ -236,7 +236,44 @@ function LocalBrain({ setup }: { setup?: BrainSetup }) {
   );
 }
 
-// This Mac's folders and background behaviour, shown in Settings → Nodes; only the Mac app can change them.
+// Whether this Mac's node process runs, with start / stop / repair.
+function NodeProcess() {
+  const all = useT();
+  const t = all.local;
+  const { status, error, setError, refresh } = useNodeStatus();
+  const [busy, setBusy] = useState(false);
+  const node = bridge().node;
+  async function act(work: () => Promise<unknown>) {
+    setBusy(true);
+    setError("");
+    try { await work(); await refresh(); }
+    catch (err) { setError(desktopError(err)); }
+    finally { setBusy(false); }
+  }
+  if (!status?.paired) return null;
+  const state = nodeState(status);
+  const line = {
+    online: t.connectedTo(new URL(status.server).host), connecting: t.startingNode, stopped: t.stopped, rejected: t.rejected,
+    unpaired: t.unpaired, upgrade: status.state ?? t.needsUpgrade,
+  }[state];
+  return (
+    <Section title={t.process}>
+      <ul className="list">
+        <SettingRow title={state === "online" ? all.nodes.online : { connecting: t.startingNode, stopped: t.stopped, rejected: t.repair, unpaired: t.unpaired, upgrade: t.needsUpgrade }[state]}
+          hint={line}>
+          {state === "rejected" && node.repair
+            ? <button className="btn primary" disabled={busy} onClick={() => void act(() => node.repair!())}>{t.repair}</button>
+            : status.pid
+            ? <button className="btn quiet" disabled={busy} onClick={() => void act(() => node.stop())}>{t.stop}</button>
+            : <button className="btn primary" disabled={busy} onClick={() => void act(() => node.start())}>{t.start}</button>}
+        </SettingRow>
+      </ul>
+      {error && <p className="form-error">{error}</p>}
+    </Section>
+  );
+}
+
+// Settings → This device in the Mac app: the node process, folders, background behaviour, the local Brain and updates.
 export function LocalNodeSettings() {
   const t = useT().local;
   const { status, setStatus, error, setError, refresh } = useNodeStatus();
@@ -251,6 +288,7 @@ export function LocalNodeSettings() {
   if (!status) return null;
   return <>
     {error && <p className="form-error">{error}</p>}
+    <NodeProcess />
     {status.paired && (
       <Section title={t.roots} count={status.roots.length} hint={t.foldersHint}>
         <Folders roots={status.roots} onChange={roots => setStatus({ ...status, roots })} />
@@ -266,56 +304,22 @@ export function LocalNodeSettings() {
         </SettingRow>
       </ul>
     </Section>
+    {bridge().brain && <LocalBrain />}
+    <Updates />
   </>;
 }
 
-// The Mac app's "This Mac" page: what Alter can do on this computer, then the controls behind it.
-export function LocalPage({ onBack, children, brainSetup, onLogout, harnesses, onOpenSettings }: {
-  onBack?: () => void; children?: ReactNode; brainSetup?: BrainSetup; onLogout?: () => void; harnesses?: NodeHarness[]; onOpenSettings?: () => void;
-}) {
+// The Mac app's page while its Brain is being set up at sign-in: progress, retry and sign-out.
+export function LocalPage({ brainSetup, onLogout }: { brainSetup?: BrainSetup; onLogout?: () => void }) {
   const all = useT();
   const t = all.local;
-  const { status, error, setError, refresh } = useNodeStatus();
-  const [busy, setBusy] = useState(false);
-  const node = bridge().node;
-
-  async function act(work: () => Promise<unknown>) {
-    setBusy(true);
-    setError("");
-    try { await work(); await refresh(); }
-    catch (err) { setError(desktopError(err)); }
-    finally { setBusy(false); }
-  }
-  const state = nodeState(status);
-  const line = {
-    online: status ? t.connectedTo(new URL(status.server).host) : "",
-    connecting: t.startingNode, stopped: t.stopped, rejected: t.rejected, unpaired: t.unpaired, upgrade: status?.state ?? t.needsUpgrade,
-  }[state];
-
+  const { status } = useNodeStatus();
   return (
     <section className="page wide local-page">
-      {onBack && <button className="text-btn back" onClick={onBack}><CaretLeft />{all.shell.back}</button>}
-      <header className="page-head detail-head">
-        <h1>{status?.name ?? t.thisComputer}<span className={`status-pill${state === "online" ? " on" : state === "rejected" || state === "upgrade" ? " alert" : ""}`}>
-          {state === "online" ? all.nodes.online : { connecting: t.startingNode, stopped: t.stopped, rejected: t.repair, unpaired: t.unpaired, upgrade: t.needsUpgrade }[state]}</span>
-          {status?.paired && (
-            state === "rejected" && node.repair
-              ? <button className="btn primary head-action" disabled={busy} onClick={() => void act(() => node.repair!())}>{t.repair}</button>
-              : status.pid
-              ? <button className="btn quiet head-action" disabled={busy} onClick={() => void act(() => node.stop())}>{t.stop}</button>
-              : <button className="btn primary head-action" disabled={busy} onClick={() => void act(() => node.start())}>{t.start}</button>
-          )}
-          {onOpenSettings && <button className="btn quiet head-action" onClick={onOpenSettings}><GearSix />{all.nodeSettings.open}</button>}
-        </h1>
-        <p className="page-lead">{state === "rejected" ? t.rejected : line}</p>
-      </header>
-      {error && <p className="form-error">{error}</p>}
+      <header className="page-head detail-head"><h1>{status?.name ?? t.thisComputer}</h1></header>
       <div className="page-body">
         {brainSetup && <LocalBrain setup={brainSetup} />}
-        <Section title={t.harnesses} hint={t.harnessesHint}><Agents states={harnesses} /></Section>
-        {!brainSetup && bridge().brain && <LocalBrain />}
-        {children}
-        <Updates />
+        <Section title={t.harnesses} hint={t.harnessesHint}><Agents /></Section>
         {onLogout && <div className="form-actions start"><button className="btn" disabled={brainSetup?.busy} onClick={onLogout}>{all.gw.logout}</button></div>}
       </div>
     </section>

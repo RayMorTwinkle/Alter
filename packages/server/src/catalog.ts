@@ -1,4 +1,4 @@
-import { nodeAdapterActionName, type AlterApp, type CapabilityTools, type CatalogItem } from "@alter/core";
+import { nodePluginActionName, type AlterApp, type CapabilityTools, type CatalogItem } from "@alter/core";
 import { isPlaywrightBackend } from "@alter/node-protocol";
 import type { WebPluginManager } from "./plugins.ts";
 import { createBrowserPlugin } from "@alter/plugin-browser";
@@ -68,11 +68,10 @@ async function catalogEntries(app: AlterApp, plugins?: WebPluginManager) {
       registers: registers(enabled && status.state === "ok" ? tools.length : 0), ...(status.detail && { detail: status.detail }) },
       () => declaredTools(id, tools));
   }
-  for (const node of nodes) for (const { capabilityId: id, name, kind, enabled, state, tools, detail } of app.nodes.adapters.inventory(node.id)) {
-    if (!node.online && kind !== "native") continue;
-    add({ id, name, kind, placement: placementFor(node), enabled, online: node.online, state: !node.online && enabled ? "error" : stateFor(state),
+  for (const node of nodes) for (const { capabilityId: id, name, enabled, state, tools, detail } of node.plugins ?? []) {
+    add({ id, name, kind: "native", placement: placementFor(node), enabled, online: node.online, state: !node.online && enabled ? "error" : stateFor(state),
       registers: registers(enabled && state === "ok" ? tools.filter(tool => tool.effect !== undefined).length : 0), ...(detail && { detail }) },
-      () => declaredTools(id, tools, name => nodeAdapterActionName(id, name)));
+      () => declaredTools(id, tools, name => nodePluginActionName(id, name)));
   }
   const ext = plugins?.ext;
   const community = new Map(ext?.views().map(view => [view.id, view]));

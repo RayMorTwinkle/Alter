@@ -656,8 +656,7 @@ test("token pairing and both device credential flows connect to the external Bra
     expect(response.status).toBe(201);
     expect(await response.json()).toMatchObject({ id: expect.any(String), name: "测试.bin", size: bytes.length,
       sha256: createHash("sha256").update(bytes).digest("hex"), source: "reader" });
-  }, { platform: "android", adapters: [{ id: "reader", name: "Reader", kind: "native",
-    capabilityId: "reader", enabled: true, state: "ok", tools: [], effects: {} }] })).toMatchObject({ type: "welcome" });
+  }, { platform: "android", plugins: [{ id: "reader", name: "Reader", enabled: true, state: "ok", tools: [] }] })).toMatchObject({ type: "welcome" });
   const request = { username: "owner", password: "password", name: "Laptop" };
   expect((await call("/gateway/device/login", "POST", { ...request, password: "wrong" })).status).toBe(401);
   const outgoing = httpRequest(base + "/gateway/device/login", {
@@ -798,39 +797,18 @@ test("production gateway starts a real restricted server, reopens accounts and r
   await expect.poll(async () => (await (await call("/gateway/me/model", "GET", undefined, cookie)).json()).usage.inputTokens,
     { timeout: 5000 }).toBeGreaterThan(0);
   expect(upstream.requests.length).toBeGreaterThan(0);
-  const node = fork(join(import.meta.dirname, "fixtures/adapter-node.mjs"), [], { execArgv: [] });
+  const node = fork(join(import.meta.dirname, "fixtures/paired-node.mjs"), [], { execArgv: [] });
   const ended = once(node, "exit");
   cleanup.push(async () => { if (node.connected) node.disconnect(); await ended; });
   node.send({ server, token, dir: join(dir, "laptop") });
-  const root = "/api/nodes/" + id + "/adapters";
-  await expect.poll(async () => (await (await call(root, "GET", undefined, cookie)).json()).online, { timeout: 5000 }).toBe(true);
-  expect(await (await call("/api/nodes/adapter-presets", "GET", undefined, cookie)).json()).toMatchObject([{ id: "github" }]);
-  const value = "node-only-example-secret";
-  const payload = { id: "echo", name: "Echo", kind: "cli", config: { command: process.execPath, help: "echo",
-    env: { TOKEN: "{{secret:TOKEN}}" } }, secrets: { TOKEN: value } };
-  const result = await call(root, "POST", payload, cookie);
-  expect(result.status).toBe(201);
-  const summary = await result.json();
-  expect(summary).toMatchObject({ id: "echo", state: "ok", capabilityId: expect.stringMatching(/^node-/) });
-  expect(summary).not.toHaveProperty("config");
-  expect(JSON.stringify(summary)).not.toContain(value);
-  expect(await (await call(root, "GET", undefined, cookie)).json()).toMatchObject({ online: true, adapters: [summary] });
-  expect((await call(root + "/presets/github", "POST", { auth: "invalid" }, cookie)).status).toBe(400);
-  expect((await call(root + "/presets/absent", "POST", {}, cookie)).status).toBe(404);
-  expect((await call(root + "/echo/refresh", "POST", {}, cookie)).status).toBe(200);
-  expect(await (await call(root + "/echo", "PATCH", { enabled: false }, cookie)).json()).toMatchObject({ state: "off" });
-  const other = await register(admin, "neighbor");
-  legacyCloud(database, other.id, childPort + 1);
-  const otherCookie = await login(other.username, "password");
-  expect((await call(root, "GET", undefined, otherCookie)).status).toBe(404);
-  expect((await call(root + "/echo", "DELETE", {}, otherCookie)).status).toBe(404);
-  expect((await call(root + "/echo", "DELETE", {}, cookie)).status).toBe(204);
-  expect((await call(root + "/echo", "DELETE", {}, cookie)).status).toBe(404);
-  node.disconnect(); await ended;
-  const brain = join(dir, "users", user.id);
-  const files = await readdir(brain, { withFileTypes: true, recursive: true });
-  expect(files.map(f => f.name)).not.toContain("adapters.json");
-  for (const f of files.filter(f => f.isFile())) expect((await readFile(join(f.parentPath, f.name))).includes(Buffer.from(value))).toBe(false);
+  await expect.poll(async () => (await (await call("/api/nodes", "GET", undefined, cookie)).json())
+    .some((node: { id: string; online: boolean }) => node.id === id && node.online), { timeout: 5000 }).toBe(true);
+  const removed = "/api/nodes/" + id + "/adapters";
+  for (const path of ["/api/nodes/adapter-presets", removed])
+    expect((await call(path, "GET", undefined, cookie)).status).toBe(404);
+  expect((await call(removed, "POST", {}, cookie)).status).toBe(404);
+  node.disconnect();
+  await ended;
   const secretPath = join(env.ALTER_GATEWAY_DATA, "secret");
   const secret = await readFile(secretPath, "utf8");
   expect((await stat(secretPath)).mode & 0o777).toBe(0o600);

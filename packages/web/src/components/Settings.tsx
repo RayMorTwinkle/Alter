@@ -4,7 +4,8 @@ import { useT } from "../i18n.tsx";
 import { DebugPanel } from "./Debug.tsx";
 import { HeartbeatPanel } from "./Heartbeat.tsx";
 import { Models } from "./Models.tsx";
-import { NodeSettingsPanel } from "./NodeSettings.tsx";
+import { androidBridge, LocalSettingsPanel } from "./NodeSettings.tsx";
+import { desktop } from "../desktop.ts";
 import { ModelAccount } from "./ModelAccount.tsx";
 import { AlwaysAllowed } from "./AlwaysAllowed.tsx";
 import { Service } from "./Service.tsx";
@@ -15,11 +16,9 @@ import { DiffBlock, Section, SettingRow, Switch } from "./Ui.tsx";
 
 export type SettingsSection = "models" | "safety" | "proactive" | "nodes" | "usage" | "advanced" | "general";
 
-export function SettingsPage({ section: initial = "models", onToggleLocale, user = null, heartbeat = null, onHeartbeatChange, nodes = null, focusNode, onNodesRefresh }: {
+export function SettingsPage({ section: initial = "models", onToggleLocale, user = null, heartbeat = null, onHeartbeatChange, nodes = null }: {
   section?: SettingsSection;
   nodes?: Node[] | null;
-  focusNode?: string;
-  onNodesRefresh?: () => void;
   onToggleLocale: () => void;
   user?: GatewayUser | null;
   heartbeat?: HeartbeatView | null;
@@ -44,7 +43,8 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
   }
   // A cloud-managed instance is restricted: its owner neither runs host services nor chooses models, the gateway does.
   const managed = restricted.includes("service");
-  const sections: SettingsSection[] = ["models", "safety", "proactive", "nodes", "usage", "advanced", "general"];
+  // "This device" exists only inside the Mac or Android app; a plain browser has no device of its own.
+  const sections: SettingsSection[] = ["models", "safety", "proactive", ...(desktop || androidBridge() ? ["nodes" as const] : []), "usage", "advanced", "general"];
 
   return (
     <section className="page wide">
@@ -95,7 +95,7 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
             )}
             <HeartbeatPanel view={heartbeat} onChange={onHeartbeatChange ?? (() => {})} />
           </>}
-          {section === "nodes" && <NodeSettingsPanel nodes={nodes} focus={focusNode} onRefresh={() => onNodesRefresh?.()} />}
+          {section === "nodes" && <LocalSettingsPanel nodes={nodes} />}
           {section === "usage" && <StatsPanel />}
           {section === "advanced" && <>
             {!managed && <Service />}

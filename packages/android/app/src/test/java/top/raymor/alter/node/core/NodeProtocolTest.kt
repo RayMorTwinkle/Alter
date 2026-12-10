@@ -24,16 +24,17 @@ class NodeProtocolTest {
         listOf("harnesses", "roots", "tasks").forEach { assertEquals(0, decoded.getJSONArray(it).length()) }
         val declared = decoded.getJSONArray("sources").getJSONObject(0)
         for (key in listOf("id", "name", "adapterId")) assertEquals(source.getString(key), declared.getString(key))
-        val adapter = decoded.getJSONArray("adapters").getJSONObject(0)
-        assertEquals("native", adapter.getString("kind"))
-        assertEquals("connecting", adapter.getString("state"))
-        assertEquals("等待哈工大桥接", adapter.getString("detail"))
+        val plugin = decoded.getJSONArray("plugins").getJSONObject(0)
+        assertEquals(HitInventory.ID, plugin.getString("id"))
+        assertFalse(decoded.has("adapters"))
+        assertEquals("connecting", plugin.getString("state"))
+        assertEquals("等待哈工大桥接", plugin.getString("detail"))
         assertEquals("error", HitInventory.report(true, HitLink(kind = "hook_error"), "自检失败").getJSONObject(0).getString("state"))
         assertEquals(listOf("hit_chats", "hit_messages", "hit_search", "hit_files", "hit_download"),
-            adapter.getJSONArray("tools").objects().map { it.getString("name") })
-        assertTrue(adapter.getJSONArray("tools").objects().all { it.getString("effect") == "read" &&
+            plugin.getJSONArray("tools").objects().map { it.getString("name") })
+        assertTrue(plugin.getJSONArray("tools").objects().all { it.getString("effect") == "read" &&
             it.getString("defaultEffect") == "read" && it.getJSONObject("inputSchema").getString("type") == "object" })
-        val download = adapter.getJSONArray("tools").objects().single { it.getString("name") == "hit_download" }
+        val download = plugin.getJSONArray("tools").objects().single { it.getString("name") == "hit_download" }
             .getJSONObject("inputSchema")
         assertFalse(download.has("oneOf"))
         assertEquals(0, download.getJSONArray("required").length())
@@ -70,7 +71,7 @@ class NodeProtocolTest {
             NodeProtocol.decode("""{"type":"welcome","protocol":1,"userId":"u","ackSeq":[]}""")
         }
         assertEquals(HubFrame.Ignored, NodeProtocol.decode("""{"type":"task.start"}"""))
-        assertEquals(0, NodeProtocol.hello("n", "test", "1", JSONArray()).getJSONArray("adapters").length())
+        assertEquals(0, NodeProtocol.hello("n", "test", "1", JSONArray()).getJSONArray("plugins").length())
     }
 
     @Test fun protocolRejectionTellsTheStatusLineWhichSideToUpgrade() {

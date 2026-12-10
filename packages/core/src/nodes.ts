@@ -1,10 +1,10 @@
-import { NodeAdapters, NodeRpcError } from "./node-adapters.ts";
+import { NodePlugins } from "./node-plugins.ts";
 import { NodeBrowser } from "./node-browser.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { defineDocFamily } from "@earendil-works/pi-durable";
-import type { NodeAdapterReport, NodeAdapterToolReport, NodeAttachment, NodeSettings, SettingsChange, SettingsResult } from "@alter/node-protocol";
-import { harnessState, isPlaywrightBackend, isTranscriptItem, parseNodeToken, protocolVersion, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, browserFilesCapability, browserFileMaxBytes, browserSelection, browserToolName, type BrowserDetection, type BrowserRequest, type BrowserOperation, type BrowserState, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
+import type { NodePluginReport, NodePluginToolReport, NodeAttachment, NodeSettings, SettingsChange, SettingsResult } from "@alter/node-protocol";
+import { harnessState, isPlaywrightBackend, isTranscriptItem, parseNodeToken, protocolVersion, sessionsReadCapability, sessionTranscriptMaxBytes, type ApprovalRequest, browserFilesCapability, browserFileMaxBytes, browserSelection, browserToolName, type BrowserDetection, type BrowserRequest, type BrowserOperation, type BrowserState, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { harnessPriority, harnessSchema, isBuiltinHarness, NodeRuns, type NodeRunner } from "./node-state.ts";
 import { context, conversationDoc, defineTask, defineTool, reply, type Conversation, type JsonObject, type Tx } from "./runtime.ts";
@@ -15,21 +15,25 @@ import { acceptSourceEvent, nodeSources, offlineMessage, type NodeSourceState } 
 import { localAttachment, type Attachment, type AttachmentStore } from "./attachments.ts";
 import type { ExternalEvent } from "./capabilities.ts";
 
-type StoredAdapter = Omit<NodeAdapterReport, "tools"> & {
-  tools: (Omit<NodeAdapterToolReport, "inputSchema"> & { inputSchema?: JsonObject })[];
+type StoredPlugin = Omit<NodePluginReport, "tools"> & {
+  tools: (Omit<NodePluginToolReport, "inputSchema"> & { inputSchema?: JsonObject })[];
 };
 type NodeRecord = NodeSourceState & Pick<Hello, "name" | "harnesses" | "roots" | "cloud" | "ghVersion"> & {
   id: string; hash: string; deviceId?: string; platform: Hello["platform"] | null; createdAt: number; lastSeen: number | null;
-  nativeAdapters?: StoredAdapter[]; adapterIds?: string[];
+  plugins?: StoredPlugin[];
+  // Persisted by earlier versions of the Brain.
+  nativeAdapters?: StoredPlugin[]; adapterIds?: string[];
 };
-// The socket validated these reports after decoding the JSON frame.
-const nativeAdapters = (reports: NodeAdapterReport[] = []) => reports.filter(adapter => adapter.kind === "native") as StoredAdapter[];
 const Nodes = conversationDoc<{ records: NodeRecord[] }>("paired-nodes", () => ({ records: [] }));
 const NodeAttachments = defineDocFamily<{ file?: Attachment }, null>({ kind: "alter.node-attachment", version: 1,
   family: true, scope: "session", initial: () => ({}), checkpointWhen: () => false });
 const attachmentKey = (node: string, adapter: string, id: string) => JSON.stringify([node, adapter, id]);
 const hash = (secret: string) => createHash("sha256").update(secret).digest();
 export class PairingError extends Error {}
+class NodeRpcError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) { super(message); this.status = status; }
+}
 export { NodeRpcError as NodeSessionsError };
 export type NodePeer = { send(message: HubMessage): void; close(): void; open(): boolean };
 type RequestApproval = (tx: Tx, task: TaskRecord, message: ApprovalRequest) => Promise<void>;
@@ -58,7 +62,6 @@ export class NodeHub {
   private pendingSessions = new Map<string, { peer: NodePeer; harness: HarnessId; resolve: (result: SessionsResult) => void }>();
   private pendingReads = new Map<string, { peer: NodePeer; harness: HarnessId; chunks: string[]; size: number;
     resolve: (result: SessionsReadResult) => void; reject: (error: Error) => void }>();
-  private pendingRoots = new Map<string, { peer: NodePeer; resolve: () => void; reject: (error: Error) => void }>();
   private settingsReports = new Map<string, { settings: NodeSettings; settingsAt: number }>();
   private settingsListeners = new Set<() => void>();
   private settingsSeq = 0;
@@ -69,7 +72,7 @@ export class NodeHub {
   private now: () => number;
   private requestApproval: RequestApproval;
   private settings?: Pick<ReturnType<typeof openSettings>, "nodeOverrides" | "patchNodeBrowser">;
-  readonly adapters: NodeAdapters;
+  readonly plugins: NodePlugins;
   private browser = new NodeBrowser();
   private browserTokenWriters = new WeakSet<NodePeer>();
   private browserProfilePeers = new WeakSet<NodePeer>();
@@ -95,9 +98,9 @@ export class NodeHub {
   private labels = new Map<string, string>();
   private sourceListeners = new Set<() => void>();
   private readonly services: NodeServices;
-  constructor(main: () => Conversation, now: () => number, requestApproval: RequestApproval, replace: ConstructorParameters<typeof NodeAdapters>[0],
+  constructor(main: () => Conversation, now: () => number, requestApproval: RequestApproval, replace: ConstructorParameters<typeof NodePlugins>[0],
     settings: Pick<ReturnType<typeof openSettings>, "nodeOverrides" | "patchNodeBrowser">, services: NodeServices) {
-    this.adapters = new NodeAdapters(replace, undefined, {
+    this.plugins = new NodePlugins(replace, {
       offline: async (id, tx) => {
         const read = async (tx: Tx) =>
           offlineMessage((await tx.doc(Nodes, this.main().id)).records.find(node => node.id === id), services.localTime);
@@ -127,11 +130,9 @@ export class NodeHub {
     const { records } = await tx.doc(Nodes, this.main().id);
     const day = this.services.date();
     return records.map(record => {
-      const { hash, deviceId, nativeAdapters, adapterIds, sourceAckSeq, disabledSources, sourceStats, sources, ...node } = record;
+      const { hash, deviceId, plugins, nativeAdapters, adapterIds, sourceAckSeq, disabledSources, enabledSources, sourceStats, sources, ...node } = record;
       const online = this.online(node.id);
-      const inventory = this.adapters.list(node.id);
-      const adapters = inventory.filter(adapter => adapter.kind !== "native");
-      const native = inventory.filter(adapter => adapter.kind === "native");
+      const inventory = this.plugins.inventory(node.id);
       const capabilities = online ? this.advertised.get(node.id) : undefined;
       const harnesses = node.harnesses.map(h => {
         const state = harnessState(h);
@@ -141,18 +142,18 @@ export class NodeHub {
         ...this.settingsReports.get(node.id),
         ...(capabilities?.length && { capabilities: [...capabilities] }),
         ...(online && this.browserStates.has(node.id) && { browser: this.browserStates.get(node.id)! }),
-        ...(online && adapters.length ? { adapters } : {}),
-        ...(native.length && { nativeAdapters: native }),
+        ...(inventory.length && { plugins: inventory }),
         ...(sources !== undefined && { sources: nodeSources(record, online, day, this.services.localTime) }) };
     });
   }
   all() { return this.main().commit(tx => this.list(tx), context); }
   private online(id: string) { return this.peers.get(id)?.open() === true; }
-  async restoreAdapters() {
+  async restorePlugins() {
     const records = await this.main().commit(async tx => (await tx.doc(Nodes, this.main().id)).records
-      .filter(node => node.nativeAdapters?.length)
-      .map(node => ({ id: node.id, name: node.name, adapters: JSON.stringify(node.nativeAdapters) })), context);
-    for (const { id, name, adapters } of records) await this.adapters.update(id, name, undefined, JSON.parse(adapters));
+      .filter(node => (node.plugins ?? node.nativeAdapters)?.length)
+      .map(node => ({ id: node.id, name: node.name, plugins: JSON.stringify((node.plugins ?? node.nativeAdapters)!.map(
+        ({ id, name, enabled, state, detail, tools }) => ({ id, name, enabled, state, detail, tools }))) })), context);
+    for (const { id, name, plugins } of records) await this.plugins.update(id, name, undefined, JSON.parse(plugins));
   }
   subscribeSources(listener: () => void) {
     this.sourceListeners.add(listener);
@@ -166,9 +167,16 @@ export class NodeHub {
         const existing = nodeSources(node, online, day, this.services.localTime).find(source => source.id === id);
         if (!existing) continue;
         const disabled = new Set(node.disabledSources);
-        if (enabled) disabled.delete(existing.sourceId);
-        else disabled.add(existing.sourceId);
+        const explicitlyEnabled = new Set(node.enabledSources);
+        if (enabled) {
+          disabled.delete(existing.sourceId);
+          explicitlyEnabled.add(existing.sourceId);
+        } else {
+          disabled.add(existing.sourceId);
+          explicitlyEnabled.delete(existing.sourceId);
+        }
         node.disabledSources = [...disabled];
+        node.enabledSources = [...explicitlyEnabled];
         return { ...existing, enabled };
       }
     }, context);
@@ -179,7 +187,7 @@ export class NodeHub {
     await this.main().commit(async tx => {
       const node = (await tx.doc(Nodes, this.main().id)).records.find(node => node.id === id);
       if (!node) throw new NodeRpcError(401, "Unauthorized node");
-      if (!node.adapterIds?.includes(input.source)) throw new NodeRpcError(404, "节点未声明此插件或转接器");
+      if (!(node.plugins ?? node.nativeAdapters)?.some(plugin => plugin.id === input.source)) throw new NodeRpcError(404, "节点未声明此插件");
     }, context);
     const attachmentId = randomUUID();
     const file = await this.services.attachments.receive(input, file => this.main().commit(async tx => {
@@ -370,15 +378,6 @@ export class NodeHub {
       throw new NodeRpcError(message.includes("超时") ? 504 : 502, message);
     }
   }
-  async manageAdapters(id: string, command: AdapterManagement) {
-    const node = (await this.all()).find(node => node.id === id);
-    if (!node) throw new NodeRpcError(404, "Unknown node");
-    if (node.platform === "android" || node.nativeAdapters?.some(adapter => adapter.id === command.adapterId))
-      throw new NodeRpcError(409, "原生插件由节点管理");
-    const peer = this.peers.get(id);
-    if (!peer?.open()) throw new NodeRpcError(409, "Node is offline");
-    return this.adapters.manage(id, peer, command);
-  }
   async sessions(target: string, harness: HarnessId, cwd?: string, limit?: number) {
     const nodes = await this.all();
     const node = nodes.find(n => n.id === target) ?? nodes.find(n => n.name === target);
@@ -430,28 +429,6 @@ export class NodeHub {
     }
   }
 
-  async addRoot(id: string, cwd: string) {
-    const node = (await this.all()).find(n => n.id === id);
-    if (!node) throw new NodeRpcError(404, "找不到这台电脑");
-    const peer = this.peers.get(id);
-    if (!peer?.open()) throw new NodeRpcError(409, "电脑不在线，无法添加允许的文件夹");
-    if (node.cloud) throw new NodeRpcError(409, "云端节点的允许目录固定为 /work");
-    if (!this.advertised.get(id)?.includes(rootsAddCapability)) throw new NodeRpcError(409, "节点版本不支持添加允许的文件夹，请更新节点");
-
-    const requestId = randomUUID();
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      await new Promise<void>((resolve, reject) => {
-        timer = setTimeout(() => reject(new NodeRpcError(504, "添加允许的文件夹超时")), 25_000);
-        this.pendingRoots.set(requestId, { peer, resolve, reject });
-        peer.send({ type: "roots.add", requestId, cwd });
-      });
-    } finally {
-      clearTimeout(timer);
-      this.pendingRoots.delete(requestId);
-    }
-  }
-
   subscribeSettings(listener: () => void) {
     this.settingsListeners.add(listener);
     return () => { this.settingsListeners.delete(listener); };
@@ -492,9 +469,6 @@ export class NodeHub {
   private disconnectRequests(peer: NodePeer) {
     for (const read of this.pendingReads.values()) {
       if (read.peer === peer) read.reject(new NodeRpcError(503, "电脑已断线"));
-    }
-    for (const pending of this.pendingRoots.values()) {
-      if (pending.peer === peer) pending.reject(new NodeRpcError(409, "电脑已断线，无法确认允许的文件夹"));
     }
     for (const pending of this.pendingSettings.values()) {
       if (pending.peer === peer) pending.reject(new NodeRpcError(409, "节点连接已断开，无法确认设置结果"));
@@ -551,14 +525,14 @@ export class NodeHub {
       const peer = this.peers.get(id);
       if (peer) { peer.close(); await this.detach(id, peer, true); }
       else if (removed) {
-        await this.adapters.update(id, "");
+        await this.plugins.update(id, "");
         this.reportSources();
       }
       return removed;
     });
   }
   private async detach(id: string, peer: NodePeer, revoked = false) {
-    this.adapters.disconnect(peer);
+    this.plugins.disconnect(peer);
     this.browser.disconnect(peer);
     this.disconnectRequests(peer);
     this.advertised.delete(id);
@@ -567,8 +541,7 @@ export class NodeHub {
     this.peers.delete(id);
     const label = this.labels.get(id) ?? "";
     this.labels.delete(id);
-    const native = revoked ? [] : this.adapters.inventory(id).filter(adapter => adapter.kind === "native");
-    await this.adapters.update(id, label, undefined, native.length ? native : undefined);
+    await this.plugins.update(id, label, undefined, revoked ? undefined : this.plugins.inventory(id));
     this.reportSources();
     await this.reportBrowser();
   }
@@ -597,9 +570,11 @@ export class NodeHub {
         if (!node || (node.deviceId && node.deviceId !== hello.nodeId)) throw new PairingError("Invalid pairing");
         if (node.deviceId && node.name !== hello.name) node.name = hello.name;
         Object.assign(node, { deviceId: hello.nodeId, platform: hello.platform, harnesses: hello.harnesses, roots: hello.roots, lastSeen: this.now() });
-        node.nativeAdapters = nativeAdapters(hello.adapters);
-        node.adapterIds = hello.adapters?.map(adapter => adapter.id) ?? [];
-        if (hello.sources) node.sources = hello.sources.map(({ id, name, adapterId }) => ({ id, name, adapterId }));
+        node.plugins = (hello.plugins ?? []) as StoredPlugin[];
+        delete node.nativeAdapters;
+        delete node.adapterIds;
+        if (hello.sources) node.sources = hello.sources.map(({ id, name, adapterId, defaultEnabled }) =>
+          ({ id, name, adapterId, ...(defaultEnabled === false && { defaultEnabled }) }));
         else delete node.sources;
         if (hello.ghVersion) node.ghVersion = hello.ghVersion;
         else delete node.ghVersion;
@@ -634,16 +609,16 @@ export class NodeHub {
           }
         }
         return { label: node.name, cloud: node.cloud,
-          replies: [{ type: "welcome", ...(hello.adapters && { adapterRpc: true }), ...(!node.cloud && hello.browser && {
+          replies: [{ type: "welcome", ...(hello.plugins && { pluginReports: true }), ...(!node.cloud && hello.browser && {
             browserRpc: true, ...(hello.browserProfile && { browserProfile: true }),
           }), userId: this.userId, nodeId: node.id, protocol: protocolVersion, ackSeq,
           ...(hello.sources && { sourceAckSeq: node.sourceAckSeq ?? 0 }) }, ...answers] satisfies HubMessage[] };
       }, context);
       if (!peer.open()) return;
       const previous = this.peers.get(id);
-      if (previous) { this.adapters.disconnect(previous); this.browser.disconnect(previous); this.disconnectRequests(previous); previous.close(); }
+      if (previous) { this.plugins.disconnect(previous); this.browser.disconnect(previous); this.disconnectRequests(previous); previous.close(); }
       this.peers.set(id, peer);
-      this.advertised.set(id, [...new Set(hello.capabilities)].filter(cap => !cloud || cap !== "browser"));
+      this.advertised.set(id, [...new Set(hello.capabilities)].filter(cap => cap !== "roots.add" && (!cloud || cap !== "browser")));
       this.browserStates.delete(id);
       this.browserRetry.delete(id);
       if (hello.browser && !cloud) {
@@ -655,7 +630,7 @@ export class NodeHub {
       this.sentStops.set(peer, new Set());
       for (const msg of replies) peer.send(msg);
       this.reconcileBrowserOverrides();
-      await this.adapters.update(id, label, peer, hello.adapters, hello.adapterCliEffects);
+      await this.plugins.update(id, label, peer, hello.plugins);
       this.reportSources();
       await this.reportBrowser();
       if (hello.platform !== "android") await this.drain(id, ended);
@@ -707,7 +682,11 @@ export class NodeHub {
     return this.serial(async () => {
       if (this.peers.get(id) !== peer) throw new Error("Stale connection");
       if (msg.type === "settings.state") {
-        this.settingsReports.set(id, { settings: msg.settings, settingsAt: this.now() });
+        const groups = msg.settings.groups.map(group => ({
+          ...group, scope: group.scope ?? "anywhere",
+          items: group.items.filter(item => item.id !== "workspace.add" && item.id !== "hit.source"),
+        }));
+        this.settingsReports.set(id, { settings: { groups }, settingsAt: this.now() });
         for (const listener of this.settingsListeners) listener();
         return;
       }
@@ -717,16 +696,15 @@ export class NodeHub {
         return;
       }
       const main = this.main();
-      if (msg.type === "adapters.state") {
+      if (msg.type === "plugins.state") {
         await main.commit(async tx => {
           const node = (await tx.doc(Nodes, main.id)).records.find(node => node.id === id)!;
-          node.nativeAdapters = nativeAdapters(msg.adapters);
-          node.adapterIds = msg.adapters.map(adapter => adapter.id);
+          node.plugins = msg.plugins as StoredPlugin[];
           node.lastSeen = this.now();
         }, context);
-        return this.adapters.update(id, this.labels.get(id)!, peer, msg.adapters, msg.adapterCliEffects);
+        return this.plugins.update(id, this.labels.get(id)!, peer, msg.plugins);
       }
-      if (msg.type === "adapters.manage.result" || msg.type === "tool.result") return this.adapters.receive(peer, msg);
+      if (msg.type === "tool.result") return this.plugins.receive(peer, msg);
       if (msg.type === "source.event") {
         const reply = await main.commit(async tx => {
           const node = (await tx.doc(Nodes, main.id)).records.find(node => node.id === id)!;
@@ -765,17 +743,6 @@ export class NodeHub {
             pending.resolve({ ...msg, items });
           } catch { pending.reject(new NodeRpcError(502, "节点返回无效的会话记录")); }
         }
-        return;
-      }
-      if (msg.type === "roots.add.result") {
-        const pending = this.pendingRoots.get(msg.requestId);
-        if (pending?.peer !== peer) return;
-        if (msg.error !== undefined) { pending.reject(new NodeRpcError(502, msg.error)); return; }
-        await main.commit(async tx => {
-          const node = (await tx.doc(Nodes, main.id)).records.find(n => n.id === id);
-          if (node) node.roots = msg.roots;
-        }, context);
-        pending.resolve();
         return;
       }
       if (msg.type === "pong") return main.commit(tx => this.touch(tx, id), context);

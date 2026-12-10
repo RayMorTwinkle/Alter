@@ -9,12 +9,12 @@ it("lists only online providers at the locations allowed by a capability", async
   const nodes = [
     { id: "online", online: true, capabilities: ["browser"] },
     { id: "offline", online: false, capabilities: ["browser"] },
-    { id: "adapter-host", online: true, adapters: [{ capabilityId: "adapter", enabled: true, state: "ok" }] },
+    { id: "plugin-host", online: true, plugins: [{ capabilityId: "plugin", enabled: true, state: "ok" }] },
   ];
   expect(await registry.locations(browser, nodes)).toEqual({ server: true, nodes: [] });
   expect(await registry.locations({ ...browser, runsOn: "both" }, nodes)).toEqual({ server: true, nodes: ["online"] });
   expect(await registry.locations({ ...browser, runsOn: "node" }, nodes.slice(1))).toEqual({ server: false, nodes: [] });
-  expect(await registry.locations({ id: "adapter", runsOn: "node", actions: [] }, nodes)).toEqual({ server: false, nodes: ["adapter-host"] });
+  expect(await registry.locations({ id: "plugin", runsOn: "node", actions: [] }, nodes)).toEqual({ server: false, nodes: ["plugin-host"] });
 });
 
 it("binds browser chunks to their original peer and cancels a pending call at the deadline", async () => {

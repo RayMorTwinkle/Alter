@@ -1,14 +1,12 @@
 import { NodeBrowserRuntime, type BrowserRuntime } from "./browser.ts";
-import { nodeAdapters } from "./node-adapters.ts";
 import { runEgo, screenshotView, type EgoRunner } from "@alter/plugin-browser/ego";
-import { serveAdapterCli } from "./adapter-cli.ts";
 import path from "node:path";
 import WebSocket from "ws";
-import { browserFileOutputLimit, browserFilesCapability, browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, protocolVersionHeader, rootsAddCapability, sessionsReadCapability, sessionTranscriptMaxBytes, validNodeId, validSettingsApply, type BrowserCall, type BrowserState, type HubMessage, type NodeMessage, type ProtocolUpgrade } from "@alter/node-protocol";
+import { browserFileOutputLimit, browserFilesCapability, browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, protocolVersionHeader, sessionsReadCapability, sessionTranscriptMaxBytes, validNodeId, validSettingsApply, type BrowserCall, type BrowserState, type HubMessage, type NodeMessage, type ProtocolUpgrade } from "@alter/node-protocol";
 import { detectBrowsers } from "./browser-detect.ts";
 import { readBrowserOutput } from "./browser-files.ts";
 import { loadBrain } from "./brain.ts";
-import { addRoot, atomicWrite, loadRunConfig, lock, Unpaired, type Config, type Platform } from "./config.ts";
+import { atomicWrite, loadRunConfig, lock, Unpaired, type Config, type Platform } from "./config.ts";
 import { applySetting, describeSettings, inventorySettingChanged, sameSettingsPeer, settingsKey } from "./settings.ts";
 import { overrideValue, type Detected, type ExecutorRegistry } from "./executor-plugin.ts";
 import { executors } from "./executors.ts";
@@ -46,10 +44,6 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
   const egoRunner = options.egoRunner ?? runEgo;
   const cloud = process.env.ALTER_NODE_CLOUD === "1";
   let tasks: Tasks;
-  let adapters: ReturnType<typeof nodeAdapters>;
-  let localCli: Promise<() => void>;
-  let reportAdapters = false;
-  const report = () => { if (online && reportAdapters) send({ type: "adapters.state", ...adapters.inventory() }); };
   let checkPairing: NodeJS.Timeout | undefined;
   let observeSettings: ((config: Config) => void) | undefined;
   async function stop(error?: Error, unpaired = false) {
@@ -58,8 +52,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     clearTimeout(retry); clearTimeout(idle); clearInterval(checkPairing);
     try {
       shutdown.abort();
-      await localCli?.then(close => close(), () => {});
-      await Promise.all([tasks.shutdown(), adapters.close(), ...requests]);
+      await Promise.all([tasks.shutdown(), ...requests]);
       if (error instanceof ProtocolVersionError) status(error.message, error.upgrade);
       else status(unpaired ? "未配对" : error ? "配对被拒绝" : "已停止");
     } catch (err) {
@@ -84,7 +77,6 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     const ws = new WebSocket(url, { headers, handshakeTimeout: 15000 });
     socket = ws;
     const disconnected = new AbortController();
-    const calls = new Map<string, AbortController>();
     const browserCalls = new Map<string, AbortController>();
     const socketSignal = AbortSignal.any([shutdown.signal, disconnected.signal]);
     let browserState: BrowserState | undefined, browserRpc = false, browserProfile = false;
@@ -113,7 +105,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     const browserIds = () => (options.browserRuntime?.detect ?? detectBrowsers)().filter(browser => browser.supported).map(browser => browser.id);
     let settingsTimer: NodeJS.Timeout | undefined;
     let reportedSettings: string | undefined, pendingSettings: string | undefined;
-    let knownRoots = JSON.stringify(config.roots);
+    const knownRoots = JSON.stringify(config.roots);
     function reportSettings(current: Config) {
       clearTimeout(settingsTimer);
       pendingSettings = undefined;
@@ -146,8 +138,8 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
         if (signal.aborted) return;
         if (agents !== harnesses) harnesses.splice(0, harnesses.length, ...agents);
         send({ type: "hello", protocol: protocolVersion, nodeId: config.nodeId, name: config.name, platform: process.platform as Platform,
-          ...(cloud && { cloud: true }), ...(secureManagement && adapters.inventory()), capabilities: [sessionsReadCapability,
-            ...(!cloud ? [rootsAddCapability, browserFilesCapability] : []), ...(browser?.egoAvailable ? ["browser"] : [])],
+          ...(cloud && { cloud: true }), capabilities: [sessionsReadCapability,
+            ...(!cloud ? [browserFilesCapability] : []), ...(browser?.egoAvailable ? ["browser"] : [])],
           ...(browserState && { browser: reportableBrowserState(), browserProfile: true, ...(secureManagement && { browserTokenWrite: true }) }),
           ...(options.ghVersion && { ghVersion: options.ghVersion }),
           nodeVersion: process.version, roots: config.roots, tasks: tasks.box.tasks(),
@@ -174,7 +166,6 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
           void stop(new Error("welcome 的协议、用户、节点 ID 或确认序号无效")).catch(() => {}); return;
         }
         online = true; delay = initial; status("在线"); tasks.replay(m.ackSeq);
-        reportAdapters = secureManagement && m.adapterRpc === true; report();
         browserRpc = m.browserRpc === true;
         browserProfile = browserRpc && m.browserProfile === true;
         if (browserProfile && browserState?.backend === "profile") reportBrowser();
@@ -259,24 +250,6 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
           void work.finally(() => { requests.delete(work); browserCalls.delete(m.callId); }).catch(() => {});
           break;
         }
-        case "tool.cancel": calls.get(m.callId)?.abort(); break;
-        case "tool.call":
-        case "adapters.manage": {
-          if (!secureManagement) { ws.close(1008); return; }
-          reportAdapters = true;
-          const controller = new AbortController();
-          if (m.type === "tool.call") {
-            if (calls.has(m.callId)) { ws.close(1002); return; }
-            calls.set(m.callId, controller);
-          }
-          const signal = AbortSignal.any([shutdown.signal, disconnected.signal, controller.signal, AbortSignal.timeout(120_000)]);
-          const work = (m.type === "tool.call" ? adapters.call(m, signal) : adapters.managementResult(m, signal)).then(result => {
-            if (!closing && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(result));
-          });
-          requests.add(work);
-          void work.finally(() => { requests.delete(work); if (m.type === "tool.call") calls.delete(m.callId); }).catch(() => {});
-          break;
-        }
         case "sessions.list":
         case "sessions.read": {
           const signal = AbortSignal.any([shutdown.signal, disconnected.signal, AbortSignal.timeout(options.listTimeoutMs ?? 20000)]);
@@ -300,20 +273,6 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
           });
           requests.add(work);
           void work.finally(() => requests.delete(work)).catch(() => {});
-          break;
-        }
-        case "roots.add": {
-          const { requestId, cwd } = m;
-          if (typeof requestId !== "string" || !requestId || requestId.length > 256) { ws.close(1002); return; }
-          const reply = { type: "roots.add.result", requestId } as const;
-          let result: NodeMessage;
-          try {
-            const roots = addRoot(dir, cwd, config.token);
-            knownRoots = JSON.stringify(roots);
-            result = { ...reply, roots };
-          }
-          catch (error) { result = { ...reply, error: error instanceof Error ? error.message : String(error) }; }
-          send(result);
           break;
         }
         case "task.start": tasks.start(m); break;
@@ -355,8 +314,6 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
   }
   try {
     tasks = new Tasks(dir, harnesses, entry => { if (online) send(entry); }, options.timeoutMs, options.ghVersion, registry);
-    adapters = nodeAdapters(dir);
-    adapters.subscribe(report);
     void tasks.ready.then(() => { if (!closing) connect(); }).catch(connectionError);
     checkPairing = setInterval(() => {
       try {
@@ -364,9 +321,6 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
         observeSettings?.(config);
       } catch (error) { connectionError(error); }
     }, 1000).unref();
-    void adapters.start().catch(() => {});
-    localCli = serveAdapterCli(dir, adapters);
-    void localCli.catch(() => console.warn("Local adapter CLI socket unavailable. Use the web API or stop the daemon before editing."));
   } catch (err) { clearInterval(checkPairing); release(); throw err; }
   return { stop: () => stop(), done: done.promise };
 }

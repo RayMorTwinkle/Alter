@@ -14,6 +14,10 @@ it("validates settings snapshots, limits and unambiguous IDs", () => {
   const groups = Array.from({ length: 20 }, (_, i) => ({ ...group, id: `group-${i}`, items: i === 0 ? items : [] }));
   expect(validSettingsState(state(groups))).toBe(true);
   expect(validSettingsState(state([]))).toBe(true);
+  for (const scope of ["anywhere", "device", undefined])
+    expect(validSettingsState(state([{ ...group, scope }]))).toBe(true);
+  for (const scope of ["local", null, true])
+    expect(validSettingsState(state([{ ...group, scope }]))).toBe(false);
   expect(validSettingsState(state([...groups, { ...group, id: "extra", items: [] }]))).toBe(false);
   expect(validSettingsState(state([{ ...group, items: [...items, item] }]))).toBe(false);
   expect(validSettingsState(state([{ ...group, items: [] }, group]))).toBe(false);

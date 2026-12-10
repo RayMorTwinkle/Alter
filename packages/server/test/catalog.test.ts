@@ -34,7 +34,7 @@ it("lists only the core tools registered for the current instance", async () => 
   ].sort());
 });
 
-it("aggregates builtins, sources, Brain and node adapters, and community plugins without exposing config", async () => {
+it("aggregates builtins, sources, Brain adapters and node plugins, and community plugins without exposing config", async () => {
   vi.stubEnv("ALTER_ROLE", "admin");
   cleanup.push(() => { vi.unstubAllEnvs(); });
   const upstream = createServer((req, res) => {
@@ -89,11 +89,11 @@ it("aggregates builtins, sources, Brain and node adapters, and community plugins
     $defs: { key: { type: "string", minLength: 1, examples: ["north"] } }, required: ["key"], additionalProperties: false };
   const longName = "lookup_" + "x".repeat(54);
   await web.app.nodes.hello(node.id, peer, { type: "hello", protocol: 1, nodeId: "catalog-laptop", name: "Reported name",
-    platform: "linux", nodeVersion: "24", roots: [], harnesses: [], tasks: [], capabilities: ["browser"], adapters: [
-      { id: "echo", kind: "mcp", name: "Remote", capabilityId: "reported", enabled: true, state: "ok", effects: {},
+    platform: "linux", nodeVersion: "24", roots: [], harnesses: [], tasks: [], capabilities: ["browser"], plugins: [
+      { id: "echo", name: "Remote", enabled: true, state: "ok",
         tools: [{ name: longName, effect: "read", defaultEffect: "read", description: "Lookup", inputSchema: nodeSchema }] },
-      { id: "http", kind: "http", name: "Offline API", capabilityId: "reported-http", enabled: true, state: "error",
-        detail: "Connection failed", effects: {}, tools: [] },
+      { id: "http", name: "Offline API", enabled: true, state: "error",
+        detail: "Connection failed", tools: [] },
     ] });
   const brain = { type: "brain" }, placement = { type: "node", nodeId: node.id, nodeName: "Laptop" };
   const tools = { mainTools: 1, taskTools: 1, sources: 0, channels: 0, skills: 0 };
@@ -109,8 +109,8 @@ it("aggregates builtins, sources, Brain and node adapters, and community plugins
     expect.objectContaining({ id: source.id, kind: "source", name: "News", placement: brain, state: "ok",
       registers: { mainTools: 0, taskTools: 0, sources: 1, channels: 0, skills: 0 } }),
     expect.objectContaining({ id: adapter.capabilityId, kind: "cli", placement: brain, state: "ok", registers: tools }),
-    expect.objectContaining({ id: nodeCapability(node.id, "echo"), kind: "mcp", placement, state: "ok", registers: tools }),
-    expect.objectContaining({ id: nodeCapability(node.id, "http"), kind: "http", placement, state: "error", detail: "Connection failed" }),
+    expect.objectContaining({ id: nodeCapability(node.id, "echo"), kind: "native", placement, state: "ok", registers: tools }),
+    expect.objectContaining({ id: nodeCapability(node.id, "http"), kind: "native", placement, state: "error", detail: "Connection failed" }),
     expect.objectContaining({ id: "ext-example", name: "Example", description: "Example description", kind: "community",
       placement: brain, state: "ok", registers: tools }),
   ]));
@@ -159,7 +159,10 @@ it("aggregates builtins, sources, Brain and node adapters, and community plugins
   expect((await disable("/api/adapters/echo")).status).toBe(200);
   expect((await disable("/api/plugins/calendar")).status).toBe(200);
   await web.app.nodes.disconnect(node.id, peer);
-  expect((await list()).every(p => p.placement.type === "brain")).toBe(true);
+  expect((await list()).filter(p => p.placement.type === "node")).toMatchObject([
+    { id: remoteId, kind: "native", online: false, state: "error" },
+    { id: nodeCapability(node.id, "http"), kind: "native", online: false, state: "error" },
+  ]);
   const inactive = await inventory();
   expect(inactive.get("calendar")).toEqual(calendar);
   expect(inactive.get("browser")).toEqual(entries.get("browser"));

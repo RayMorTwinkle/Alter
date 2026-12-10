@@ -42,6 +42,7 @@ internal class NodeSocket(
     private class Session(val pairing: Pairing) {
         lateinit var wire: WebSocket
         var online = false
+        var pluginReports = false
         var lastFrame = SystemClock.elapsedRealtime()
         var watchdog: Job? = null
         val calls = mutableMapOf<String, Job>()
@@ -79,12 +80,12 @@ internal class NodeSocket(
     }
 
     fun report() {
-        session?.takeIf { it.online }?.let { send(it, json("type" to "adapters.state", "adapters" to inventory())) }
+        session?.takeIf { it.online && it.pluginReports }?.let { send(it, json("type" to "plugins.state", "plugins" to inventory())) }
     }
 
     val sourceReady: Boolean
         get() = session?.let { it.online && !it.renaming && it.sourceDeclaration == sources().toString() &&
-            it.sourceDeclaration != "[]" } == true
+            it.sourceDeclaration != "[]" && (it.pluginReports || !database.hitSourceWasDisabled) } == true
 
     fun flushSources() {
         if (sourceReady) session?.let { replaySources(it, it.sentSourceSeq) }
@@ -234,6 +235,7 @@ internal class NodeSocket(
                     disconnect(active, text("网关返回的用户与节点凭证不符", "網關返回的用戶與節點憑證不符"), true)
                     return
                 }
+                active.pluginReports = frame.pluginReports
                 active.online = true
                 backoff.reset()
                 database.heartbeat(System.currentTimeMillis())
@@ -266,8 +268,6 @@ internal class NodeSocket(
                     send(active, NodeProtocol.settingsResult(frame.seq, text("节点忙，请重试", "節點忙，請重試")))
                     reportSettings(active, force = true)
                 }
-                is HubFrame.Manage -> send(active, json("type" to "adapters.manage.result", "requestId" to frame.id,
-                    "ok" to false, "status" to 409, "error" to "请在网页「设置 → 节点」管理此设备上的哈工大插件"))
                 else -> Unit
             }
         }

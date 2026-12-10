@@ -4,7 +4,7 @@ import { api } from "../api.ts";
 import { useT } from "../i18n.tsx";
 import { Sheet } from "./Sheets.tsx";
 import { Empty, ItemIcon, Section, SettingRow, Switch } from "./Ui.tsx";
-import type { AdapterConfig, AdapterCreate, AdapterEffect, AdapterKind, AdapterPatch, AdapterPreset, AdapterPresetAuth, AdapterPresetCreate, AdapterPresetVariant, AdapterView, NodeAdapterSummary, NodeAdapterToolSummary } from "../types.ts";
+import type { AdapterConfig, AdapterCreate, AdapterEffect, AdapterKind, AdapterPatch, AdapterPreset, AdapterPresetAuth, AdapterPresetCreate, AdapterPresetVariant, AdapterView, NodeAdapterToolSummary } from "../types.ts";
 
 const effects: AdapterEffect[] = ["read", "write", "irreversible"];
 export type AdapterDisplay = Pick<AdapterView, "id" | "name" | "kind" | "capabilityId" | "enabled" | "effects"> & {
@@ -15,7 +15,6 @@ export type AdapterDisplay = Pick<AdapterView, "id" | "name" | "kind" | "capabil
 export const hostAdapterDisplay = (adapter: AdapterView): AdapterDisplay => ({
   ...adapter, state: adapter.status.state, detail: adapter.status.detail,
 });
-export const nodeAdapterDisplay = (adapter: NodeAdapterSummary): AdapterDisplay => adapter;
 const lines = (text: string) => text.split("\n").map(line => line.trim()).filter(Boolean);
 // "KEY=value" for env and secrets, "Key: value" for HTTP headers.
 function pairs(text: string, separator: string) {

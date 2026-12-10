@@ -142,20 +142,16 @@ internal class NodeStorage(context: Context) {
 
     var hitEnabled: Boolean
         get() = prefs.getBoolean("hit_enabled", true)
-        set(value) { setHitToggle("hit_enabled", value) }
+        set(value) {
+            if (hitEnabled == value) return
+            val edit = prefs.edit().putBoolean("hit_enabled", value)
+            if (!value) edit.putLong("hit_source_generation", hitSourceGeneration + 1)
+            check(edit.commit())
+        }
 
-    var hitSourceEnabled: Boolean
-        get() = prefs.getBoolean("hit_source_enabled", true)
-        set(value) { setHitToggle("hit_source_enabled", value) }
-
+    // Carry forward the old opt-out as a default. The Brain owns subsequent source changes.
+    val hitSourceWasDisabled: Boolean get() = !prefs.getBoolean("hit_source_enabled", true)
     val hitSourceGeneration: Long get() = prefs.getLong("hit_source_generation", 0)
-
-    private fun setHitToggle(key: String, value: Boolean) {
-        if (prefs.getBoolean(key, true) == value) return
-        val edit = prefs.edit().putBoolean(key, value)
-        if (!value) edit.putLong("hit_source_generation", hitSourceGeneration + 1)
-        check(edit.commit())
-    }
 
     fun updateOutages(online: Boolean, reason: String?, now: Long = System.currentTimeMillis()): Pair<List<Outage>, Double?> {
         // Tracking starts at the first successful connection; connecting before that is not an outage.

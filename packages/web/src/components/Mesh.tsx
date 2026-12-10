@@ -245,9 +245,9 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
         children: [], facts: [[m.f.version, h.version ?? "—"], [m.f.state, h.available ? m.ready : (h.reason ?? h.detail ?? m.unavailable)]],
         jump: { node: node.id }, jumpLabel: m.openNode,
       }));
-      const adapters: MNode[] = (node.adapters ?? []).map(a => ({
-        id: `node:${node.id}:a:${a.id}`, label: a.name, level: 3, kind: m.kinds.adapter, state: a.state === "error" ? "alert" : a.enabled && a.state === "ok" ? "on" : "off",
-        children: [], facts: [[m.f.type, a.kind.toUpperCase()], [m.f.tools, String(a.tools.length)], ...(a.detail ? [[m.f.detail, a.detail] as Fact] : [])],
+      const nodePlugins: MNode[] = (node.plugins ?? []).map(p => ({
+        id: `node:${node.id}:p:${p.id}`, label: all.pluginNames[p.id] ?? p.name, level: 3, kind: m.kinds.plugin, state: p.state === "error" ? "alert" : p.enabled && p.state === "ok" ? "on" : "off",
+        children: [], facts: [[m.f.tools, String(p.tools.length)], ...(p.detail ? [[m.f.detail, p.detail] as Fact] : [])],
         jump: { node: node.id }, jumpLabel: m.openNode,
       }));
       const caps: MNode[] = (node.capabilities ?? []).map(c => ({
@@ -257,7 +257,7 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
       return {
         id: `node:${node.id}`, label: node.name, sub: node.online ? (node.cloud ? m.cloud : m.online) : m.offline, level: 2, icon: Desktop,
         busy: active.some(task => task.status === "running" && (task.runner?.node === node.id || task.runner?.node === node.name)),
-        kind: m.kinds.node, state: stateOf(node.online), children: [...harnesses, ...caps, ...adapters], count: harnesses.length + adapters.length,
+        kind: m.kinds.node, state: stateOf(node.online), children: [...harnesses, ...caps, ...nodePlugins], count: harnesses.length + nodePlugins.length,
         facts: [[m.f.state, node.online ? m.online : node.lastSeen ? m.lastSeen(clock(node.lastSeen)) : m.offline],
           [m.f.platform, node.platform ?? "—"], [m.f.folders, node.roots?.length ? node.roots.join("\n") : "—"],
           [m.f.agents, (node.harnesses ?? []).filter(h => h.available).map(h => all.nodes.harnessNames[h.id] ?? h.id).join("、") || "—"]],

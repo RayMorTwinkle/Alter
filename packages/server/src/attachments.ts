@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { pipeline } from "node:stream/promises";
 import { AttachmentTooLarge, maxAttachmentBytes, submitMessage, type AlterApp } from "@alter/core";
-import { nodeBearer, validNodeAdapterId } from "@alter/node-protocol";
+import { nodeBearer, validNodePluginId } from "@alter/node-protocol";
 import { json } from "./http.ts";
 import { HttpError } from "./static.ts";
 
@@ -35,7 +35,7 @@ export async function uploadNodeAttachment(app: AlterApp, req: IncomingMessage, 
   if (!node) throw new HttpError(401, "Unauthorized node");
   const source = req.headers["x-alter-adapter-id"];
   const encoded = req.headers["x-alter-filename"];
-  if (!validNodeAdapterId(source) || typeof encoded !== "string") throw new HttpError(400, "Expected X-Alter-Adapter-Id and X-Alter-Filename");
+  if (!validNodePluginId(source) || typeof encoded !== "string") throw new HttpError(400, "Expected X-Alter-Adapter-Id and X-Alter-Filename");
   let name: string;
   try { name = decodeURIComponent(encoded); }
   catch { throw new HttpError(400, "X-Alter-Filename must be a percent-encoded UTF-8 filename"); }

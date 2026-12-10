@@ -93,9 +93,9 @@ export type AlterPlugin = {
 };
 
 export const ToolLocations = conversationDoc<{ byTask: Record<string, string>; revisions?: Record<string, string> }>("tool-locations", () => ({ byTask: {} }));
-type LocatedAdapter = { capabilityId: string; enabled: boolean; state: string };
+type LocatedPlugin = { capabilityId: string; enabled: boolean; state: string };
 type CapabilityNode = { id: string; online: boolean; cloud?: boolean; capabilities?: string[];
-  adapters?: LocatedAdapter[]; nativeAdapters?: LocatedAdapter[] };
+  plugins?: LocatedPlugin[] };
 
 // Demos keep the CLI and offline tests self-contained. A real host turns them off so a
 // simulated send is never an alternative to a real one.
@@ -147,7 +147,7 @@ export function createCapabilityRegistry(plugins: readonly AlterPlugin[] = [], d
     const server = capability.runsOn !== "node" && (await providers.get(capability.id)?.serverAvailable?.() ?? true);
     const eligible = capability.runsOn === "node" || capability.runsOn === "both"
       ? nodes.filter(node => node.online && (!node.cloud || capability.id !== "browser") && (node.capabilities?.includes(capability.id) ||
-        [...node.adapters ?? [], ...node.nativeAdapters ?? []].some(a => a.enabled && a.state === "ok" && a.capabilityId === capability.id))) : [];
+        node.plugins?.some(plugin => plugin.enabled && plugin.state === "ok" && plugin.capabilityId === capability.id))) : [];
     return { server, nodes: eligible.map(node => node.id) };
   }
   const selector = (id: string) => providers.get(id)?.selectLocation;
