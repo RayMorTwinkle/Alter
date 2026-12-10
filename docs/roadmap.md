@@ -40,7 +40,7 @@
 | A3 | 协议版本不兼容时界面提示「请升级 X」；断网时巡检不跑；设置页提示「一个飞书应用只配一个 Brain」 | ADR-0037 | ✅ 本 PR | S | — |
 | A4 | 能力改为命令行，主会话 bash 默认开启，批准一次 10 分钟有效；验收用主会话试用全部命令 | ADR-0040 | ✅ 第一期本 PR（browser 命令；其余能力命令后续） | L | — |
 | A5 | 执行器（Claude Code / Codex / dsh / pi）做成节点插件 | ADR-0037 | ✅ 本 PR（`packages/node/src/executor-plugins/`，插件 API v1） | M | A4 |
-| A6 | 插件开发规范 `skills/alter/plugins.md`：两类插件、可注册的能力、外部推送协议、API 版本 | ADR-0037 | 未开始 | S | A4、A5 |
+| A6 | 插件开发规范 `skills/alter/plugins.md`：两类插件、可注册的能力、外部推送协议、API 版本 | ADR-0037 | ✅ 本 PR | S | A4、A5 |
 
 ### 第三批：M5 渠道
 
