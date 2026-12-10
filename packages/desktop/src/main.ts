@@ -102,7 +102,8 @@ function ensurePi() {
 let pairing: Promise<boolean | void> | undefined;
 let changingBrain: Promise<void> | undefined;
 async function waitForBrain(id: string) {
-  const signal = AbortSignal.timeout(60_000);
+  // Covers a runtime install after a Brain update (up to 120 s) plus startup.
+  const signal = AbortSignal.timeout(180_000);
   try {
     for (;;) {
       const user = await account(signal);
