@@ -5,11 +5,15 @@ import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { configDir, directory, inside, loadConfig, loadRunConfig, lock, pair, readNodeStatus, saveConfig, unpair, Unpaired } from "./config.ts";
 import { loginDevice, pairDevice } from "./pairing.ts";
-import type { HarnessId } from "@alter/node-protocol";
 import { initializeLoginPath, prependSearchPath } from "@alter/task-workspace/login-path";
-import { detectGh, harnessCommands } from "./spawn.ts";
+import { detectGh } from "./spawn.ts";
+import { overrideValue, settingMap } from "./executor-plugin.ts";
 
-const help = `alter-node login --server <url> --username <用户名> [--name <名称>] [--root <目录> ...]
+async function help() {
+  const { executors } = await import("./executors.ts");
+  const harnessHelp = (field: keyof typeof settingMap) => Array.from(executors.values())
+    .filter(plugin => plugin.settings.some(setting => setting.field === field)).map(plugin => plugin.id).join("|");
+  return `alter-node login --server <url> --username <用户名> [--name <名称>] [--root <目录> ...]
 alter-node pair --server <url> (--token <token> | --code <配对码>) [--name <名称>] [--root <目录> ...]
 alter-node unpair
 alter-node brain enable --server <url> --code <配对码> [--name <名称>]
@@ -24,9 +28,10 @@ add reads a create or preset JSON object from stdin by default.
 Online commands use the running local node. Offline changes apply on next start.
 alter-node status
 alter-node roots list | add <目录> | remove <目录>
-alter-node harness model <claude-code|codex|opencode|dsh|pi> [<值>|--clear]
-alter-node harness path <claude-code|codex|opencode|dsh|pi> [<可执行文件>|--clear]
+alter-node harness model <${harnessHelp("model")}> [<值>|--clear]
+alter-node harness path <${harnessHelp("path")}> [<可执行文件>|--clear]
 alter-node install-service | uninstall-service`;
+}
 
 async function readPassword() {
   const terminal = !!process.stdin.isTTY;
@@ -47,7 +52,7 @@ async function readPassword() {
 
 async function main([cmd, ...args]: string[]) {
   const dir = configDir();
-  if (!cmd || cmd === "--help") { console.log(help); return; }
+  if (!cmd || cmd === "--help") { console.log(await help()); return; }
   if (cmd === "adapter") {
     const { adapterCli } = await import("./adapter-cli.ts");
     console.log(JSON.stringify(await adapterCli(args, dir), null, 2));
@@ -64,7 +69,7 @@ async function main([cmd, ...args]: string[]) {
     if (action === "enable") {
       const { values: { server, code, name } } = parseArgs({ args: flags,
         options: { server: { type: "string" }, code: { type: "string" }, name: { type: "string" } } });
-      if (!server || !code) throw new Error(help);
+      if (!server || !code) throw new Error(await help());
       await enableBrain(dir, { server, code, name });
       console.log("已启用本地 Brain。运行 alter-node run 保持本地 Brain 和中转在线。");
       return;
@@ -75,7 +80,7 @@ async function main([cmd, ...args]: string[]) {
       console.log("Brain 已改回云端，请重新配对节点。");
       return;
     }
-    throw new Error(help);
+    throw new Error(await help());
   }
   if (cmd === "unpair" && !args.length) { unpair(dir); console.log("已解绑节点"); return; }
   if (cmd === "pair" || cmd === "login") {
@@ -107,18 +112,18 @@ async function main([cmd, ...args]: string[]) {
     console.log("已保存配对配置", c.name, c.nodeId); return;
   }
   if (cmd === "harness") {
+    const { executors } = await import("./executors.ts");
     const [op, id, value] = args;
-    if ((op !== "model" && op !== "path") || !id || !Object.hasOwn(harnessCommands, id) || args.length > 3 || value?.trim() === "") throw new Error(help);
-    const harness = id as HarnessId;
+    if ((op !== "model" && op !== "path") || !id || !executors.get(id)?.settings.some(setting => setting.field === op) || args.length > 3 || value?.trim() === "") throw new Error(await help());
     const release = lock(dir, "config");
     try {
       const c = loadConfig(dir);
-      const field = op === "model" ? "models" : "paths";
-      if (value === undefined) { console.log(c[field]?.[harness] ?? (op === "model" ? "使用代理默认模型" : "自动查找")); return; }
+      const field = settingMap[op];
+      if (value === undefined) { console.log(overrideValue(c[field], id) ?? (op === "model" ? "使用代理默认模型" : "自动查找")); return; }
       const map = c[field] ??= {};
-      if (value === "--clear") delete map[harness];
+      if (value === "--clear") delete map[id];
       else if (op === "path" && !existsSync(path.resolve(value))) throw new Error("文件不存在：" + value);
-      else map[harness] = op === "path" ? path.resolve(value) : value;
+      else map[id] = op === "path" ? path.resolve(value) : value;
       saveConfig(dir, c);
     } finally { release(); }
     return;
@@ -129,7 +134,7 @@ async function main([cmd, ...args]: string[]) {
     try {
       const c = loadConfig(dir);
       if (op === "list" && args.length === 1) { console.log(c.roots.join("\n")); return; }
-      if (args.length !== 2 || !arg || (op !== "add" && op !== "remove")) throw new Error(help);
+      if (args.length !== 2 || !arg || (op !== "add" && op !== "remove")) throw new Error(await help());
       const root = op === "add" ? directory(arg) : path.resolve(arg);
       const paths = [root];
       if (op === "remove" && existsSync(root)) paths.push(realpathSync.native(root));
@@ -144,7 +149,7 @@ async function main([cmd, ...args]: string[]) {
     const { serveFinish } = await import("./finish.ts");
     await serveFinish(args[0]); return;
   }
-  if (args.length) throw new Error(help);
+  if (args.length) throw new Error(await help());
   if (cmd === "install-service" || cmd === "uninstall-service") {
     const { configureService } = await import("./service.ts");
     configureService(cmd === "install-service");
@@ -164,7 +169,7 @@ async function main([cmd, ...args]: string[]) {
     console.log(JSON.stringify({ nodeId: c?.nodeId, name: c?.name, server: c?.server, roots: c?.roots ?? [],
       state, upgrade, brain: brainStatus(dir) }, null, 2)); return;
   }
-  if (cmd !== "run") throw new Error(help);
+  if (cmd !== "run") throw new Error(await help());
   const { runNode } = await import("./connection.ts");
   const { loadBrain, superviseBrain } = await import("./brain.ts");
   const controller = new AbortController();

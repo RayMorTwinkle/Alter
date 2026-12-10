@@ -1,13 +1,10 @@
 /// <reference path="./cross-spawn.d.ts" />
 import { constants, accessSync, statSync } from "node:fs";
-import { access } from "node:fs/promises";
 import { execFile, type ChildProcess, type ChildProcessWithoutNullStreams, type StdioOptions } from "node:child_process";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify, stripVTControlCharacters } from "node:util";
-import type { Harness, HarnessId } from "@alter/node-protocol";
 import crossSpawn from "cross-spawn";
-import { harnessReadiness, isFile, type ProbeExec } from "./harness-readiness.ts";
 
 export function* commandCandidates(name: string, env = process.env, platform = process.platform) {
   const win = platform === "win32", api = win ? path.win32 : path.posix;
@@ -58,7 +55,11 @@ export function parseHarnessVersion(output: string) {
   return stripVTControlCharacters(output).match(/\bv?(\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?)/i)?.[1];
 }
 
-const probeExec: ProbeExec = (file, args, { env, signal, cwd, discardOutput }) => {
+export type ProbeExec = (file: string, args: string[], options: {
+  env: NodeJS.ProcessEnv; signal: AbortSignal; cwd?: string; discardOutput?: boolean;
+}) => Promise<{ code: number | null; stdout: string; stderr: string }>;
+
+export const probeExec: ProbeExec = (file, args, { env, signal, cwd, discardOutput }) => {
   signal.throwIfAborted();
   const child = spawnTree(file, args, cwd, env, discardOutput ? "ignore" : ["ignore", "pipe", "pipe"]);
   return new Promise((resolve, reject) => {
@@ -78,7 +79,7 @@ const probeExec: ProbeExec = (file, args, { env, signal, cwd, discardOutput }) =
   });
 };
 
-async function boundedProbe<T>(ms: number, parent: AbortSignal | undefined, probe: (signal: AbortSignal) => Promise<T>) {
+export async function boundedProbe<T>(ms: number, parent: AbortSignal | undefined, probe: (signal: AbortSignal) => Promise<T>) {
   const deadline = AbortSignal.timeout(ms);
   const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
   signal.throwIfAborted();
@@ -103,101 +104,4 @@ export async function detectGh(env = process.env, signal?: AbortSignal) {
   if (!executable) return;
   try { return await probeHarnessVersion(executable, env, signal); }
   catch { return; }
-}
-
-export type Detected = Harness & { executable?: string };
-export const harnessCommands = { "claude-code": "claude", codex: "codex", opencode: "opencode", dsh: "dsh", pi: "pi" } satisfies Record<HarnessId, string>;
-
-// Windows installers record where they put the app; the DeepSeek Harness desktop installer lets
-// users pick any folder, so the uninstall entry is the only reliable pointer.
-async function windowsInstallDirs(displayName: string, env: NodeJS.ProcessEnv, signal: AbortSignal) {
-  const reg = path.win32.join(env.SystemRoot || "C:\\Windows", "System32", "reg.exe");
-  const run = async (args: string[]) => {
-    signal.throwIfAborted();
-    try { return (await promisify(execFile)(reg, args, { env, signal, windowsHide: true })).stdout; }
-    catch (error) {
-      if ((error as { code?: string | number }).code === 1) return ""; // Registry key not present.
-      throw error;
-    }
-  };
-  const dirs: string[] = [];
-  for (const hive of ["HKCU", "HKLM"]) {
-    const found = await run(["query", hive + "\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", "/s", "/f", displayName, "/d", "/e"]);
-    for (const key of found.split(/\r?\n/).filter(line => /^HKEY_/.test(line))) {
-      const values = await run(["query", key.trim()]);
-      const value = (name: string) => values.match(new RegExp("^\\s*" + name + "\\s+REG_\\w+\\s+(.+)$", "m"))?.[1]?.trim();
-      const location = value("InstallLocation")?.replace(/^"(.*)"$/, "$1");
-      const icon = value("DisplayIcon")?.replace(/,\d+$/, "").replace(/^"(.*)"$/, "$1");
-      const dir = location || (icon && path.win32.dirname(icon));
-      if (dir) dirs.push(dir);
-    }
-  }
-  return dirs;
-}
-
-// Desktop apps that bundle a CLI outside PATH. Most people install DeepSeek Harness as the desktop
-// app, and the npm build of dsh is unreliable on Windows.
-export async function desktopCandidates(id: HarnessId, env = process.env, platform = process.platform, signal = AbortSignal.timeout(5000)) {
-  if (id !== "dsh") return [];
-  if (platform === "win32") {
-    const defaults = [env.LOCALAPPDATA && path.win32.join(env.LOCALAPPDATA, "Programs", "DeepSeek Harness"),
-      env.ProgramFiles && path.win32.join(env.ProgramFiles, "DeepSeek Harness")].filter(Boolean) as string[];
-    return [...await windowsInstallDirs("DeepSeek Harness", env, signal), ...defaults]
-      .map(dir => path.win32.join(dir, "resources", "runtime", "cli", "bin", "dsh.cmd"));
-  }
-  if (platform === "darwin") {
-    return ["/Applications", env.HOME && path.posix.join(env.HOME, "Applications")].filter(Boolean)
-      .map(dir => path.posix.join(dir!, "DeepSeek Harness.app", "Contents", "Resources", "runtime", "cli", "bin", "dsh"));
-  }
-  return [];
-}
-
-export async function detectHarnesses(env = process.env, signal?: AbortSignal,
-  paths: Partial<Record<HarnessId, string>> = {}, options: {
-    desktop?: typeof desktopCandidates; exec?: ProbeExec; platform?: NodeJS.Platform;
-    piModels?: (signal: AbortSignal) => Promise<string[]>; piModel?: string;
-  } = {}): Promise<Detected[]> {
-  const { desktop = desktopCandidates, exec = probeExec, platform = process.platform, piModels, piModel } = options;
-  const commands = Object.entries(harnessCommands) as [HarnessId, string][];
-  return Promise.all(commands.map(async ([id, command]) => {
-    const configured = paths[id];
-    let stage = "路径";
-    const detected: Detected = { id, available: false };
-    try {
-      const executable = await boundedProbe(5000, signal, async signal => {
-        if (configured) return await isFile(configured) ? configured : undefined;
-        for (const file of commandCandidates(command, env, platform)) {
-          signal.throwIfAborted();
-          if (!await isFile(file)) continue;
-          try { await access(file, platform === "win32" ? constants.F_OK : constants.X_OK); }
-          catch (error) {
-            if (["EACCES", "EPERM", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
-            throw error;
-          }
-          return file;
-        }
-        for (const file of await desktop(id, env, platform, signal)) {
-          signal.throwIfAborted();
-          if (await isFile(file)) return file;
-        }
-      });
-      if (!executable) {
-        const reason = configured ? "指定的路径不存在：" + configured : "未安装 " + command;
-        return { ...detected, state: "missing", reason, detail: reason };
-      }
-      detected.executable = executable;
-      stage = "版本";
-      detected.version = await probeHarnessVersion(executable, env, signal, exec);
-      detected.sessions = true;
-      stage = "配置";
-      const status = await boundedProbe(3000, signal, signal => harnessReadiness(id, executable, { env, platform, exec, signal, piModels, piModel }));
-      return { ...detected, ...status, available: status.state === "ready",
-        ...(status.reason && status.state !== "ready" && { detail: status.reason }) };
-    } catch (error) {
-      const timeout = error instanceof Error && error.name === "TimeoutError";
-      const failure = timeout ? "探测超时" : "探测失败";
-      const reason = id === "pi" && stage === "配置" ? "没有可用模型（网关模型列表" + failure + "）" : command + " " + stage + failure;
-      return { ...detected, state: "needs_setup", reason, detail: reason };
-    }
-  }));
 }

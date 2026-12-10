@@ -47,7 +47,9 @@ export const validNodeAttachmentId = (value: unknown): value is string =>
   typeof value === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value);
 export const nodeBearer = (authorization?: string) => /^Bearer ([^\s]+)$/i.exec(authorization ?? "")?.[1];
 
-export type HarnessId = "claude-code" | "codex" | "opencode" | "dsh" | "pi";
+// Executor IDs are registered by the node and reported in hello.
+export const harnessIdPattern = "^[a-z0-9][a-z0-9-]{0,47}$";
+export type HarnessId = string;
 export type HarnessState = "ready" | "needs_setup" | "missing";
 export type Permission = "restricted" | "auto" | "full";
 export type Effect = "read" | "write" | "irreversible";

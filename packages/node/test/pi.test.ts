@@ -5,10 +5,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Harness } from "@alter/node-protocol";
 import { expect, test } from "vitest";
-import { piGatewayModelIds } from "../src/adapters/pi.ts";
 import { directory, saveConfig } from "../src/config.ts";
 import { listSessions } from "../src/sessions.ts";
-import { detectHarnesses } from "../src/spawn.ts";
+import { executors } from "../src/executors.ts";
 import { Tasks } from "../src/tasks.ts";
 import { until, workspace } from "./helpers.ts";
 
@@ -41,8 +40,8 @@ async function setup(onTestFinished: (fn: () => Promise<void>) => void) {
   saveConfig(f.dir, config);
   const agent = path.join(f.dir, "pi-agent"), tracePath = path.join(agent, "test-trace.jsonl");
   const trace = () => existsSync(tracePath) ? readFileSync(tracePath, "utf8").trimEnd().split("\n").map(line => JSON.parse(line)) : [];
-  const [harness] = (await detectHarnesses({ HOME: f.base, PATH: f.bin, PATHEXT: ".CMD", ANTHROPIC_API_KEY: "fake" }, undefined, {},
-    { desktop: async () => [], piModels: signal => piGatewayModelIds(config, undefined, signal) })).filter(h => h.id === "pi");
+  const [harness] = (await executors.detect({ HOME: f.base, PATH: f.bin, PATHEXT: ".CMD", ANTHROPIC_API_KEY: "fake" }, undefined, {},
+    { desktop: async () => [], config })).filter(h => h.id === "pi");
   expect(harness).toMatchObject({ id: "pi", state: "ready", available: true, sessions: true, version: "1.8.0", executable,
     models: ["proxy/first", "proxy/second"] } satisfies Harness & { executable: string });
   expect(modelRequests.splice(0)).toEqual([{ url: "/gateway/llm/v1/models", authorization: "Bearer " + token }]);

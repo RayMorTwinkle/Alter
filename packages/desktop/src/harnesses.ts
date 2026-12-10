@@ -5,16 +5,16 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { prependSearchPath } from "@alter/task-workspace/login-path";
 import { inside, type Config } from "../../node/src/config.ts";
-import { detectHarnesses, harnessCommands, probeHarnessVersion, resolveCommand } from "../../node/src/spawn.ts";
+import { probeHarnessVersion, resolveCommand } from "../../node/src/spawn.ts";
+import { executors } from "../../node/src/executors.ts";
 
-type HarnessId = keyof typeof harnessCommands;
+type HarnessId = string;
 export type HarnessInfo = { id: HarnessId; name: string; installed: boolean; version: string | null; path: string | null;
   managed: boolean; installable: boolean };
 export type HarnessProgress = { id: string; line: string };
 
-const names: Record<HarnessId, string> = {
-  "claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", dsh: "DeepSeek Harness", pi: "内置 pi",
-};
+const displayName = (id: HarnessId) => id === "pi" ? "内置 pi" : executors.get(id)?.name ?? id;
+
 // The app installs only its built-in pi, pinned to the version the adapter is tested with.
 // Other agents are used when the user already has them.
 export const harnessPackages: Partial<Record<HarnessId, string>> = { pi: "@earendil-works/pi-coding-agent@1.8.0" };
@@ -40,8 +40,8 @@ function harnessEnvironment(tools: string, nodeHome?: string) {
 
 export async function listHarnesses(tools: string, paths?: Config["paths"], nodeHome?: string): Promise<HarnessInfo[]> {
   const env = harnessEnvironment(tools, nodeHome);
-  return (await detectHarnesses(env, undefined, paths)).map(({ id, executable, version }) => ({
-    id, name: names[id], installed: !!executable, version: version ?? null, path: executable ?? null,
+  return (await executors.detect(env, undefined, paths)).map(({ id, executable, version }) => ({
+    id, name: displayName(id), installed: !!executable, version: version ?? null, path: executable ?? null,
     managed: !!executable && inside(tools, executable), installable: Object.hasOwn(harnessPackages, id),
   }));
 }
@@ -64,7 +64,7 @@ function runNpm(id: HarnessId, pkg: string, { tools, program, npmCli, progress }
     child.on("error", (error: NodeJS.ErrnoException) => reject(new Error(`无法启动内置 npm（${error.code ?? "进程错误"}）`)));
     child.on("close", (code, signal) => {
       if (code === 0) resolve();
-      else reject(new Error(`安装 ${names[id]} 失败（${errorCode ?? signal ?? `退出码 ${code}`}），请查看安装输出`));
+      else reject(new Error(`安装 ${displayName(id)} 失败（${errorCode ?? signal ?? `退出码 ${code}`}），请查看安装输出`));
     });
   });
 }
@@ -74,10 +74,12 @@ const installing = new Set<HarnessId>();
 let installQueue = Promise.resolve();
 
 export async function installHarness(input: unknown, options: InstallOptions) {
-  if (typeof input !== "string" || !Object.hasOwn(harnessCommands, input)) throw new Error("未知的代理类型");
-  const id = input as HarnessId, pkg = harnessPackages[id];
-  if (!pkg) throw new Error(`${names[id]} 需要手动安装`);
-  if (installing.has(id)) throw new Error(`${names[id]} 已在安装队列中`);
+  const plugin = typeof input === "string" ? executors.get(input) : undefined;
+  if (!plugin) throw new Error("未知的代理类型");
+  const { id, command } = plugin;
+  const pkg = Object.hasOwn(harnessPackages, id) ? harnessPackages[id] : undefined;
+  if (!pkg || !command) throw new Error(`${displayName(id)} 需要手动安装`);
+  if (installing.has(id)) throw new Error(`${displayName(id)} 已在安装队列中`);
 
   installing.add(id);
   const install = installQueue.then(async () => {
@@ -89,14 +91,14 @@ export async function installHarness(input: unknown, options: InstallOptions) {
     const bin = path.join(tools, "bin");
     const env = { ...process.env, PATH: prependSearchPath(bin) };
     await runNpm(id, pkg, options, env);
-    const file = resolveCommand(harnessCommands[id], { PATH: bin });
-    if (!file) throw new Error(`npm 已结束，但 App 工具目录中找不到 ${names[id]} 的可执行文件`);
+    const file = resolveCommand(command, { PATH: bin });
+    if (!file) throw new Error(`npm 已结束，但 App 工具目录中找不到 ${displayName(id)} 的可执行文件`);
     try { await probeHarnessVersion(file, env); }
-    catch { throw new Error(`已安装 ${names[id]}，但无法读取版本，请检查安装输出`); }
+    catch { throw new Error(`已安装 ${displayName(id)}，但无法读取版本，请检查安装输出`); }
     try { await refresh(); }
     catch (error) {
       console.error("安装后重启节点失败", error);
-      throw new Error(`已安装 ${names[id]}，但无法重启本机节点，请重试启动节点`);
+      throw new Error(`已安装 ${displayName(id)}，但无法重启本机节点，请重试启动节点`);
     }
   }).finally(() => { installing.delete(id); });
   installQueue = install.catch(() => {});

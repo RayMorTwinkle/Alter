@@ -3,10 +3,9 @@ import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
 import { parseBrowserSelection, type HarnessId, type NodeSettings, type SettingGroup, type SettingItem, type SettingsChange } from "@alter/node-protocol";
 import { directory, loadRunConfig, lock, saveConfig, type Config } from "./config.ts";
-import { harnessCommands } from "./spawn.ts";
+import { overrideValue, settingMap, type ExecutorPlugin, type ExecutorRegistry, type ExecutorSetting } from "./executor-plugin.ts";
+import { executors } from "./executors.ts";
 
-const harnessNames = { "claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", dsh: "DeepSeek Harness", pi: "pi" } satisfies Record<HarnessId, string>;
-const harnessIds = Object.keys(harnessCommands) as HarnessId[];
 const rootId = (root: string) => "workspace.root." + createHash("sha256").update(root).digest("hex");
 const clip = (value: string, limit = 500) => value.length > limit ? value.slice(0, limit - 1) + "…" : value;
 
@@ -18,7 +17,24 @@ export function settingsKey(config: Config) {
   return JSON.stringify([config.roots, config.browser?.backend, config.browser?.browser, config.models, config.paths]);
 }
 
-export function describeSettings(config: Config, installed: HarnessId[], secure: boolean): NodeSettings {
+const harnessSettingId = (id: string, field: ExecutorSetting["field"]) => `harness.${id}.${field}`;
+
+function harnessSetting(registry: ExecutorRegistry, item: string) {
+  const match = /^harness\.([a-z0-9-]+)\.(model|path)$/.exec(item);
+  if (!match) return;
+  const plugin = registry.get(match[1]!);
+  const setting = plugin?.settings.find(setting => setting.field === match[2]);
+  if (plugin && setting) return { id: plugin.id, setting, map: settingMap[setting.field] };
+}
+
+export function inventorySettingChanged(registry: ExecutorRegistry, item: string, before: Config, after: Config) {
+  if (!harnessSetting(registry, item)?.setting.refreshInventory) return false;
+  const modelPlugins = Array.from(registry.values()).filter(plugin => plugin.settings.some(setting => setting.field === "model" && setting.refreshInventory));
+  const inventoryKey = (config: Config) => JSON.stringify([config.paths ?? {}, ...modelPlugins.map(plugin => overrideValue(config.models, plugin.id))]);
+  return inventoryKey(before) !== inventoryKey(after);
+}
+
+export function describeSettings(config: Config, installed: HarnessId[], secure: boolean, registry = executors): NodeSettings {
   const roots: SettingItem[] = [{ id: "workspace.add", title: "添加目录", control: { type: "text", value: "", placeholder: "节点上的绝对目录路径" } }];
   const uniqueRoots = new Set(config.roots);
   // Reserve two protocol groups and leave room in the socket frame for the other settings.
@@ -37,25 +53,30 @@ export function describeSettings(config: Config, installed: HarnessId[], secure:
       ...(i + 40 >= roots.length && uniqueRoots.size >= roots.length && { hint: "其余目录可在节点本机管理。" }) });
   }
   // The browser keeps its own richer section (backend cards, checks, extension token); only folders and agents go here.
-  const harnessItem = (id: HarnessId, field: "models" | "paths"): SettingItem => {
-    const model = field === "models", saved = config[field]?.[id] ?? "";
+  const harnessItem = (plugin: ExecutorPlugin, field: ExecutorSetting["field"]): SettingItem => {
+    const model = field === "model", saved = overrideValue(config[settingMap[field]], plugin.id) ?? "";
     const placeholder = model ? "使用代理默认模型" : "自动查找可执行文件";
     const editable = model || secure;
-    return { id: `harness.${id}.${model ? "model" : "path"}`, title: `${harnessNames[id]} ${model ? "模型" : "可执行路径"}`,
+    return { id: harnessSettingId(plugin.id, field), title: `${plugin.name} ${model ? "模型" : "可执行路径"}`,
       ...(!editable || saved.length > 500 ? { detail: clip(saved || placeholder) } : {}),
       ...(editable && { control: { type: "text", value: saved.length > 500 ? "" : saved, placeholder },
         ...(saved && { actions: [{ id: "clear", label: "恢复默认" }] }) }),
     };
   };
-  // Only agents found on this computer (or already configured) are listed; a path row appears once a path was set.
-  const shown = harnessIds.filter(id => installed.includes(id) || config.models?.[id] || config.paths?.[id]);
-  if (shown.length) groups.push({ id: "harness", title: "编程代理", ...(!secure && { hint: "可执行路径需通过 HTTPS 或本机回环连接修改。" }),
-    items: shown.flatMap(id => [harnessItem(id, "models"), ...(config.paths?.[id] ? [harnessItem(id, "paths")] : [])]) });
+  // Only ready or configured executors are listed. An executable path row appears once a path was set.
+  const items: SettingItem[] = [];
+  for (const plugin of registry.values()) {
+    if (!installed.includes(plugin.id) && !plugin.settings.some(({ field }) => overrideValue(config[settingMap[field]], plugin.id))) continue;
+    for (const { field } of plugin.settings) {
+      if (field === "model" || overrideValue(config.paths, plugin.id)) items.push(harnessItem(plugin, field));
+    }
+  }
+  if (items.length) groups.push({ id: "harness", title: "编程代理", ...(!secure && { hint: "可执行路径需通过 HTTPS 或本机回环连接修改。" }), items });
   return { groups };
 }
 
 export function applySetting(dir: string, peer: Config, change: SettingsChange,
-  browserIds: () => string[], secure: boolean, profile: boolean) {
+  browserIds: () => string[], secure: boolean, profile: boolean, registry = executors) {
   const release = lock(dir, "config");
   try {
     const config = loadRunConfig(dir);
@@ -81,10 +102,9 @@ export function applySetting(dir: string, peer: Config, change: SettingsChange,
       const { extensionToken } = config.browser ?? {};
       config.browser = { ...selection, ...(extensionToken && { extensionToken }) };
     } else {
-      const match = /^harness\.([\w-]+)\.(model|path)$/.exec(change.item);
-      if (!match || !Object.hasOwn(harnessCommands, match[1]!) || (value === undefined && change.action !== "clear"))
-        throw new Error("无效的设置项、动作或值");
-      const id = match[1] as HarnessId, field = match[2] === "model" ? "models" : "paths";
+      const match = harnessSetting(registry, change.item);
+      if (!match || (value === undefined && change.action !== "clear")) throw new Error("无效的设置项、动作或值");
+      const { id, map: field } = match;
       if (field === "paths") {
         if (!secure) throw new Error("可执行路径需通过 HTTPS 或本机回环连接修改");
         if (value) {

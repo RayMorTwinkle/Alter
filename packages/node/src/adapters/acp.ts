@@ -1,4 +1,6 @@
-import type { Effect } from "@alter/node-protocol";
+import type { Effect, NativeSession, Permission as TaskPermission } from "@alter/node-protocol";
+import { sessionQueryDirectory } from "../config.ts";
+import type { ListContext } from "../executor-plugin.ts";
 import { stdioRpc } from "./rpc.ts";
 import type { HarnessAdapter } from "./types.ts";
 
@@ -9,20 +11,6 @@ type ToolCall = { toolCallId: string; name?: string; title?: string; kind?: stri
 type Update = { sessionUpdate: "agent_message_chunk" | "agent_thought_chunk"; messageId?: string; content: { type: string; text?: string } }
   | (ToolCall & { sessionUpdate: "tool_call" | "tool_call_update" });
 type Permission = { sessionId: string; toolCall: ToolCall; options: { kind: string; optionId: string }[] };
-
-export function acpArgs(harness: string) { return harness === "dsh" ? ["--profile", "acp"] : ["acp"]; }
-
-// Both agents allow most actions by their own rules, so the permission tier has to be set
-// when the process starts or Alter never sees a request. Resumed sessions keep their own mode.
-export function permissionEnv(harness: string, permission: "restricted" | "auto" | "full", base = process.env): NodeJS.ProcessEnv {
-  if (harness === "dsh") return { ...base, DSH_PERMISSION_MODE: { restricted: "read-only", auto: "workspace-write", full: "danger-full-access" }[permission] };
-  if (harness === "opencode") {
-    const ask = { restricted: { edit: "ask", bash: "ask", webfetch: "ask" }, auto: { edit: "allow", bash: "ask", webfetch: "ask" },
-      full: { edit: "allow", bash: "allow", webfetch: "allow" } }[permission];
-    return { ...base, OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission: ask }) };
-  }
-  return base;
-}
 
 export async function initializeAcp(rpc: ReturnType<typeof stdioRpc>) {
   const init = await rpc.request<{ protocolVersion: number; agentCapabilities?: Capabilities }>("initialize", {
@@ -39,8 +27,9 @@ function toolEffect(kind?: string): Effect {
   return "irreversible";
 }
 
-export const acp: HarnessAdapter = {
-  start(task, sink) {
+// Set the permission tier at launch so Alter sees approval requests. Resumed sessions keep their own mode.
+export function acpAdapter(args: string[], permissionEnv: (permission: TaskPermission) => NodeJS.ProcessEnv): HarnessAdapter["start"] {
+  return (task, sink) => {
     let sessionId = "", stopping = false, canClose = false;
     let prompt: Promise<{ stopReason: string }> | undefined;
     let permissions = new AbortController();
@@ -79,13 +68,13 @@ export const acp: HarnessAdapter = {
         }
       }
     }
-    const rpc = stdioRpc(task.executable, acpArgs(task.harness), task.cwd, true, async (method, params, request) => {
+    const rpc = stdioRpc(task.executable, args, task.cwd, true, async (method, params, request) => {
       if (request && method === "session/request_permission") return permission(params as Permission);
       if (!request && method === "session/update" && prompt && !stopping) {
         const p = params as { sessionId: string; update: Update };
         if (p.sessionId === sessionId) update(p.update);
       }
-    }, permissionEnv(task.harness, task.permission));
+    }, permissionEnv(task.permission));
     async function message(text: string) {
       if (stopping) return;
       tools.clear(); body = ""; lastId = undefined;
@@ -135,5 +124,28 @@ export const acp: HarnessAdapter = {
       const grace = prompt ?? (canClose && sessionId ? rpc.request("session/close", { sessionId }) : undefined);
       await rpc.close(grace);
     } };
-  },
-};
+  };
+}
+
+type AcpRow = Omit<NativeSession, "updatedAt"> & { updatedAt?: string };
+
+export async function listAcpSessions(args: string[], { executable, roots, cwd, signal, onClose, add, results }: ListContext,
+  prepare?: (row: NativeSession) => Promise<void>) {
+  const rpc = stdioRpc(executable, args, sessionQueryDirectory(roots), true);
+  onClose(() => rpc.close());
+  if (!(await initializeAcp(rpc)).sessionCapabilities?.list) throw new Error("代理不支持 session/list");
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    signal.throwIfAborted();
+    const page: { sessions: AcpRow[]; nextCursor?: string } = await rpc.request("session/list", { cwd, cursor });
+    for (const s of page.sessions) {
+      const time = Date.parse(s.updatedAt ?? "");
+      await add({ sessionId: s.sessionId, cwd: s.cwd, title: s.title, updatedAt: Number.isFinite(time) ? time : undefined }, prepare);
+    }
+    cursor = page.nextCursor;
+    if (cursor && seen.has(cursor)) throw new Error("代理返回重复分页游标");
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  return results();
+}

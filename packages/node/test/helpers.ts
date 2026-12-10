@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, vi } from "vitest";
-import type { Detected } from "../src/spawn.ts";
+import type { Detected } from "../src/executor-plugin.ts";
 
 // Each integration test can launch several Windows CLIs, ACL utilities and SDK processes.
 if (process.platform === "win32") vi.setConfig({ testTimeout: 30000 });

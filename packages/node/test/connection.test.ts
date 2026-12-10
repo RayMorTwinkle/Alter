@@ -13,6 +13,7 @@ import { runNode } from "../src/connection.ts";
 import { configDir, directory, loadConfig, loadRunConfig, pair, saveConfig, unpair } from "../src/config.ts";
 import { workspace, until } from "./helpers.ts";
 import { detectGh, killTree } from "../src/spawn.ts";
+import { apiVersion, ExecutorRegistry, modelSetting, type ExecutorPlugin } from "../src/executor-plugin.ts";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
@@ -24,7 +25,7 @@ function processExited(pid: number) {
   }
 }
 const noEgo: EgoRunner = async () => { throw new Error("ego-browser unavailable"); };
-async function setup(timeoutMs?: number, retryMs = 30, listTimeoutMs?: number, prepare?: (dir: string) => void, egoRunner = noEgo, ghVersion?: string) {
+async function setup(timeoutMs?: number, retryMs = 30, listTimeoutMs?: number, prepare?: (dir: string) => void, egoRunner = noEgo, ghVersion?: string, registry?: ExecutorRegistry) {
   const f = workspace();
   const hub = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(hub, "listening");
@@ -42,7 +43,7 @@ async function setup(timeoutMs?: number, retryMs = 30, listTimeoutMs?: number, p
     });
   });
   prepare?.(f.dir);
-  const node = runNode(f.dir, f.harnesses, { retryMs, timeoutMs, listTimeoutMs, egoRunner, ghVersion });
+  const node = runNode(f.dir, registry ? undefined : f.harnesses, { retryMs, timeoutMs, listTimeoutMs, egoRunner, ghVersion, registry });
   cleanup.push(async () => {
     await node.stop();
     for (const s of hub.clients) s.terminate();
@@ -71,6 +72,56 @@ test("hello, ping, roots and unavailable harness", async () => {
   f.start("missing", "run", "opencode");
   expect((await f.end("missing")).report.summary).toContain("不可用");
   expect(existsSync(path.join(f.root, "trace.jsonl"))).toBe(false);
+});
+
+test("a registered executor supplies hello, settings, native history and task execution", async () => {
+  const registry = new ExecutorRegistry();
+  const plugin: ExecutorPlugin = {
+    apiVersion, id: "test-executor", name: "Test executor", version: "1.0.0", settings: [modelSetting],
+    async detect() {
+      return { available: true, state: "ready", executable: process.execPath, version: "2.3.4" };
+    },
+    start(task, sink) {
+      sink.session("test-session");
+      sink.assistant(`${task.model}: ${task.brief}`);
+      sink.turn({ status: "completed" });
+      return { message() {}, async stop() {} };
+    },
+    sessions: {
+      async list({ roots, add, results }) {
+        await add({ cwd: roots[0]!, sessionId: "test-session", title: "Example" });
+        return results();
+      },
+      async read({ roots, sessionId, metadataOnly }) {
+        if (sessionId !== "test-session") throw new Error("Unknown session");
+        return { cwd: roots[0]!, inRoots: true, items: metadataOnly ? [] : [{ at: 1, kind: "assistant", text: "Example" }] };
+      },
+    },
+  };
+  registry.register(plugin);
+  expect(() => registry.register(plugin)).toThrow("Duplicate executor plugin");
+  const incompatible = { ...plugin, apiVersion: apiVersion + 1 } as ExecutorPlugin;
+  expect(() => registry.register(incompatible)).toThrow("Unsupported executor plugin API version");
+  const f = await setup(undefined, 30, undefined, undefined, noEgo, undefined, registry);
+
+  expect(f.hello.harnesses).toEqual([{ id: plugin.id, available: true, state: "ready", version: "2.3.4", sessions: true }]);
+  const settings = await until(() => f.messages.find(m => m.type === "settings.state"));
+  expect(settings.settings.groups.find(group => group.id === "harness")?.items).toMatchObject([
+    { id: "harness.test-executor.model", title: "Test executor 模型", control: { type: "text", value: "" } },
+  ]);
+  f.send({ type: "settings.apply", seq: 1, item: "harness.test-executor.model", value: "test-model" });
+  expect(await until(() => f.messages.find(m => m.type === "settings.result" && m.seq === 1))).toMatchObject({ ok: true });
+  expect(loadConfig(f.dir).models).toEqual({ [plugin.id]: "test-model" });
+
+  f.start("plugin-task", "run", plugin.id, { cwd: f.root });
+  expect(await f.end("plugin-task")).toMatchObject({ status: "completed", nativeSessionId: "test-session",
+    reportSource: "last_message", report: { summary: "test-model: run" } });
+  f.send({ type: "sessions.list", requestId: "plugin-list", harness: plugin.id });
+  expect(await until(() => f.messages.find(m => m.type === "sessions.result" && m.requestId === "plugin-list")))
+    .toMatchObject({ sessions: [{ cwd: directory(f.root), inRoots: true, sessionId: "test-session" }] });
+  f.send({ type: "sessions.read", requestId: "plugin-read", harness: plugin.id, sessionId: "test-session" });
+  expect(await until(() => f.messages.find(m => m.type === "sessions.read.result" && m.requestId === "plugin-read")))
+    .toMatchObject({ items: [{ at: 1, kind: "assistant", text: "Example" }] });
 });
 
 test("keeps a saved profile hidden from a hub that only negotiates legacy browser RPC", async () => {

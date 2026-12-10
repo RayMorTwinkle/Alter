@@ -1,8 +1,9 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
-import type { ProbeExec } from "../src/harness-readiness.ts";
-import { detectHarnesses } from "../src/spawn.ts";
+import type { ProbeExec } from "../src/spawn.ts";
+import type { Config } from "../src/config.ts";
+import { executors } from "../src/executors.ts";
 import { workspace } from "./helpers.ts";
 
 function fixture(onTestFinished: (fn: () => void) => void) {
@@ -19,13 +20,16 @@ function fixture(onTestFinished: (fn: () => void) => void) {
   return { env, paths, write };
 }
 
+const config = { server: "http://localhost", token: "user.test", nodeId: "test", name: "test", roots: [],
+  models: { pi: "missing/pi" } } satisfies Config;
+
 const output = (stdout: string, code = 0) => ({ code, stdout, stderr: "" });
 
 test("distinguishes missing executables and missing setup without reading credentials", async ({ onTestFinished }) => {
   const { env, paths, write } = fixture(onTestFinished);
   write(".codex/config.toml", "# comment\nmodel = 'gpt-current' # default\n[profiles.other]\nmodel = 'other'");
   const exec = vi.fn<ProbeExec>(async (_file, args) => output(args[0] === "models" ? "opencode/free-model" : "1.2.3"));
-  const probe = () => detectHarnesses(env, undefined, paths, { platform: "linux", exec });
+  const probe = () => executors.detect(env, undefined, paths, { platform: "linux", exec });
   expect(await probe()).toMatchObject([
     { state: "needs_setup", available: false, reason: "未登录 Claude Code", sessions: true },
     { state: "needs_setup", available: false, reason: "未登录 Codex", models: ["gpt-current"] },
@@ -40,7 +44,7 @@ test("distinguishes missing executables and missing setup without reading creden
   expect(detected.slice(0, 4).every(h => h.state === "ready" && h.available)).toBe(true);
   expect(detected[3]!.reason).toBeUndefined();
   expect(exec.mock.calls.every(([, args]) => ["--version", "models"].includes(args[0]!))).toBe(true);
-  const missing = await detectHarnesses(env, undefined, {}, { desktop: async () => [], exec });
+  const missing = await executors.detect(env, undefined, {}, { desktop: async () => [], exec });
   expect(missing.every(h => h.state === "missing" && !h.available && h.reason)).toBe(true);
 });
 
@@ -50,8 +54,10 @@ test("checks the macOS keychain by service and reports the configured model cata
     if (file === "/usr/bin/security") return output("");
     return output(args[0] === "models" ? "openai/gpt-test\nopenai/gpt-test\nlocal/model" : "1.2.3");
   });
-  const detected = await detectHarnesses({ ...env, OPENAI_API_KEY: "fake" }, undefined, paths, {
-    platform: "darwin", exec, piModels: async () => ["test/pi"], piModel: "missing/pi",
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ data: [{ id: "test/pi" }] }));
+  onTestFinished(() => { fetch.mockRestore(); });
+  const detected = await executors.detect({ ...env, OPENAI_API_KEY: "fake" }, undefined, paths, {
+    platform: "darwin", exec, config,
   });
   expect(exec).toHaveBeenCalledWith("/usr/bin/security", ["find-generic-password", "-s", "Claude Code-credentials"],
     expect.objectContaining({ discardOutput: true }));
@@ -68,7 +74,9 @@ test("reports failed and timed-out checks as needs_setup", async ({ onTestFinish
     if (args[0] === "models") return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
     return output("1.2.3");
   };
-  const detected = await detectHarnesses(env, undefined, paths, { platform: "darwin", exec, piModels: async () => { throw new Error("private detail"); } });
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("private detail"));
+  onTestFinished(() => { fetch.mockRestore(); });
+  const detected = await executors.detect(env, undefined, paths, { platform: "darwin", exec, config });
   expect(detected[0]).toMatchObject({ state: "needs_setup", available: false, reason: "claude 配置探测失败" });
   expect(detected[2]).toMatchObject({ state: "needs_setup", available: false, reason: "opencode 配置探测超时" });
   expect(detected[4]).toMatchObject({ state: "needs_setup", available: false, reason: "没有可用模型（网关模型列表探测失败）" });
