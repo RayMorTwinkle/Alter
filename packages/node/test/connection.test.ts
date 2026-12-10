@@ -11,9 +11,10 @@ import { protocolMismatch, protocolVersion, protocolVersionHeader, rootsAddCapab
 import type { EgoRunner } from "@alter/plugin-browser/ego";
 import { runNode } from "../src/connection.ts";
 import { configDir, directory, loadConfig, loadRunConfig, pair, saveConfig, unpair } from "../src/config.ts";
-import { workspace, until } from "./helpers.ts";
+import { script, workspace, until } from "./helpers.ts";
 import { detectGh, killTree } from "../src/spawn.ts";
 import { apiVersion, ExecutorRegistry, modelSetting, type ExecutorPlugin } from "../src/executor-plugin.ts";
+import { dsh } from "../src/executor-plugins/dsh.ts";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
@@ -72,6 +73,32 @@ test("hello, ping, roots and unavailable harness", async () => {
   f.start("missing", "run", "opencode");
   expect((await f.end("missing")).report.summary).toContain("不可用");
   expect(existsSync(path.join(f.root, "trace.jsonl"))).toBe(false);
+});
+
+test.skipIf(process.platform === "win32")("dsh uses system Node for version, ACP history and tasks under the Electron helper", async () => {
+  const { base, bin } = workspace();
+  const shim = path.join(base, "tools bin"), alias = path.join(base, "alias"), nodeBin = path.join(base, "system bin");
+  cleanup.push(async () => { vi.unstubAllEnvs(); rmSync(base, { recursive: true, force: true }); });
+  mkdirSync(shim); mkdirSync(alias); mkdirSync(nodeBin);
+  writeFileSync(path.join(shim, "node"), `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec '/usr/bin/false' "$@"\n`, { mode: 0o700 });
+  symlinkSync(path.join(shim, "node"), path.join(alias, "node"));
+  symlinkSync(process.execPath, path.join(nodeBin, "node"));
+  writeFileSync(path.join(bin, "dsh"), `#!/bin/sh\n[ -z "\${ELECTRON_RUN_AS_NODE+x}" ] || exit 91\nexec /usr/bin/env node ${JSON.stringify(script)} dsh "$@"\n`);
+  vi.stubEnv("PATH", [shim, alias, bin, nodeBin, "/usr/bin", "/bin"].join(path.delimiter));
+  vi.stubEnv("ELECTRON_RUN_AS_NODE", "1");
+  vi.stubEnv("HOME", base);
+  vi.stubEnv("ALTER_TEST_FINISH_ELECTRON", "1");
+  const f = await setup(undefined, 30, undefined, undefined, noEgo, undefined, new ExecutorRegistry([dsh]));
+  expect(f.hello.harnesses).toMatchObject([{ id: "dsh", state: "ready", version: "1.2.3", sessions: true }]);
+
+  const cwd = directory(f.root);
+  writeFileSync(path.join(cwd, "pages.json"), JSON.stringify([[{ cwd, sessionId: "saved" }]]));
+  f.send({ type: "sessions.list", requestId: "dsh-list", harness: "dsh" });
+  expect(await until(() => f.messages.find(m => m.type === "sessions.result" && m.requestId === "dsh-list")))
+    .toMatchObject({ sessions: [{ cwd, sessionId: "saved" }] });
+
+  f.start("dsh-task", "finish-ok", "dsh", { cwd });
+  expect(await f.end("dsh-task")).toMatchObject({ status: "completed", report: { summary: "结构化报告" } });
 });
 
 test("a registered executor supplies hello, settings, native history and task execution", async () => {
@@ -406,7 +433,8 @@ test.each(["frame", "close"] as const)("keeps a protocol rejection from the %s w
 test("CLI run advertises detected shims, reports live status and drains on shutdown", async () => {
   const f = workspace(), cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
   const env = { ...process.env, HOME: f.base, USERPROFILE: f.base, APPDATA: f.base,
-    PATH: f.bin + path.delimiter + path.dirname(process.execPath), TEST_LOGIN_PATH: f.bin + ":/usr/bin:/bin",
+    PATH: f.bin + path.delimiter + path.dirname(process.execPath),
+    TEST_LOGIN_PATH: [f.bin, path.dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
     ANTHROPIC_API_KEY: "fake", OPENAI_API_KEY: "fake" };
   if (process.platform === "darwin") {
     const shell = path.join(f.base, "login-shell");

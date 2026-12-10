@@ -126,12 +126,8 @@ export function createSessionsApi(app: AlterApp) {
           else if (row.title === row.sessionId) row.title = task.brief.trim() || row.title;
           continue;
         }
-        let computer = byNode.get(node);
-        if (!computer) {
-          computer = { node, name: node!, online: false, harnesses: [] };
-          byNode.set(node, computer);
-          computers.push(computer);
-        }
+        const computer = byNode.get(node);
+        if (!computer) continue;
         let group = computer.harnesses.find(h => h.harness === harness);
         if (!group) {
           group = { harness, available: false, sessions: [] };

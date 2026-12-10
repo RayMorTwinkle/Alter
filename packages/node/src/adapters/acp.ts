@@ -1,8 +1,7 @@
 import type { Effect, NativeSession, Permission as TaskPermission } from "@alter/node-protocol";
 import { sessionQueryDirectory } from "../config.ts";
-import type { ListContext } from "../executor-plugin.ts";
+import type { ExecutorPlugin, ListContext } from "../executor-plugin.ts";
 import { stdioRpc } from "./rpc.ts";
-import type { HarnessAdapter } from "./types.ts";
 
 type Capabilities = { loadSession?: boolean; sessionCapabilities?: { list?: object; resume?: object; close?: object } };
 type ConfigOption = { id: string; options?: { value?: string; options?: { value: string }[] }[] };
@@ -28,8 +27,8 @@ function toolEffect(kind?: string): Effect {
 }
 
 // Set the permission tier at launch so Alter sees approval requests. Resumed sessions keep their own mode.
-export function acpAdapter(args: string[], permissionEnv: (permission: TaskPermission) => NodeJS.ProcessEnv): HarnessAdapter["start"] {
-  return (task, sink) => {
+export function acpAdapter(args: string[], permissionEnv: (permission: TaskPermission, base: NodeJS.ProcessEnv) => NodeJS.ProcessEnv): ExecutorPlugin["start"] {
+  return (task, sink, { env }) => {
     let sessionId = "", stopping = false, canClose = false;
     let prompt: Promise<{ stopReason: string }> | undefined;
     let permissions = new AbortController();
@@ -74,7 +73,7 @@ export function acpAdapter(args: string[], permissionEnv: (permission: TaskPermi
         const p = params as { sessionId: string; update: Update };
         if (p.sessionId === sessionId) update(p.update);
       }
-    }, permissionEnv(task.permission));
+    }, permissionEnv(task.permission, env));
     async function message(text: string) {
       if (stopping) return;
       tools.clear(); body = ""; lastId = undefined;
@@ -90,7 +89,10 @@ export function acpAdapter(args: string[], permissionEnv: (permission: TaskPermi
       const capabilities = await initializeAcp(rpc);
       if (stopping) return;
       canClose = !!capabilities.sessionCapabilities?.close;
-      const params = { cwd: task.cwd, mcpServers: [{ name: "alter", ...task.finish, env: [] }] };
+      // The finish server runs Alter's own helper, which can still be an Electron executable.
+      const finishEnv = process.env.ELECTRON_RUN_AS_NODE === "1" && env.ELECTRON_RUN_AS_NODE !== "1"
+        ? [{ name: "ELECTRON_RUN_AS_NODE", value: "1" }] : [];
+      const params = { cwd: task.cwd, mcpServers: [{ name: "alter", ...task.finish, env: finishEnv }] };
       let result: { sessionId?: string; configOptions?: ConfigOption[] };
       if (task.resume) {
         const method = capabilities.sessionCapabilities?.resume ? "session/resume" : capabilities.loadSession ? "session/load" : undefined;
@@ -129,9 +131,9 @@ export function acpAdapter(args: string[], permissionEnv: (permission: TaskPermi
 
 type AcpRow = Omit<NativeSession, "updatedAt"> & { updatedAt?: string };
 
-export async function listAcpSessions(args: string[], { executable, roots, cwd, signal, onClose, add, results }: ListContext,
+export async function listAcpSessions(args: string[], { executable, env, roots, cwd, signal, onClose, add, results }: ListContext,
   prepare?: (row: NativeSession) => Promise<void>) {
-  const rpc = stdioRpc(executable, args, sessionQueryDirectory(roots), true);
+  const rpc = stdioRpc(executable, args, sessionQueryDirectory(roots), true, undefined, env);
   onClose(() => rpc.close());
   if (!(await initializeAcp(rpc)).sessionCapabilities?.list) throw new Error("代理不支持 session/list");
   const seen = new Set<string>();

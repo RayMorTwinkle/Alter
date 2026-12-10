@@ -1,5 +1,5 @@
 /// <reference path="./cross-spawn.d.ts" />
-import { constants, accessSync, statSync } from "node:fs";
+import { constants, accessSync, closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { execFile, type ChildProcess, type ChildProcessWithoutNullStreams, type StdioOptions } from "node:child_process";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -17,13 +17,36 @@ export function* commandCandidates(name: string, env = process.env, platform = p
   }
 }
 
-export function resolveCommand(name: string, env = process.env) {
-  for (const file of commandCandidates(name, env)) {
+export function resolveCommand(name: string, env = process.env, platform = process.platform) {
+  for (const file of commandCandidates(name, env, platform)) {
     try {
-      accessSync(file, process.platform === "win32" ? constants.F_OK : constants.X_OK);
+      accessSync(file, platform === "win32" ? constants.F_OK : constants.X_OK);
       if (statSync(file).isFile()) return file;
     } catch { /* next PATH entry */ }
   }
+}
+
+function isElectronNodeShim(file: string) {
+  try {
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      if (!fstatSync(fd).isFile()) return false;
+      // Match the launcher written by the desktop app, including through symlinks.
+      const prefix = Buffer.alloc(512);
+      return /^#![^\n]*\n\s*ELECTRON_RUN_AS_NODE=1\s+exec\s/.test(prefix.toString("utf8", 0, readSync(fd, prefix)));
+    } finally { closeSync(fd); }
+  } catch { return false; }
+}
+
+export function systemNodeEnv(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): NodeJS.ProcessEnv {
+  const { ELECTRON_RUN_AS_NODE: _, ...child } = env;
+  const api = platform === "win32" ? path.win32 : path.posix;
+  const pathKey = env.PATH === undefined && env.Path !== undefined ? "Path" : "PATH";
+  child[pathKey] = (env[pathKey] ?? "").split(api.delimiter).filter(entry => {
+    if (platform === "win32") return api.isAbsolute(entry.replace(/^"(.*)"$/, "$1"));
+    return api.isAbsolute(entry) && !isElectronNodeShim(api.join(entry, "node"));
+  }).join(api.delimiter);
+  return child;
 }
 
 export function spawnTree(command: string, args: string[], cwd: string | undefined, env: NodeJS.ProcessEnv, stdio: StdioOptions): ChildProcess;

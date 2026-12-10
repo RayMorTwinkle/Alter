@@ -127,7 +127,7 @@ it("automatically places computer tasks by eligible node and recent use while ke
   expect(web.modelInputs.some(input => input.includes("laptop / dsh，按最常用在线电脑选择"))).toBe(true);
 }, 20_000);
 
-it("fails every queued task when an offline computer is removed", async () => {
+it("fails every queued task when an offline computer is removed and omits it from sessions", async () => {
   const web = await fixture();
   const laptop = await socket(web, web.created.token);
   await laptop.hello([]);
@@ -135,11 +135,16 @@ it("fails every queued task when an offline computer is removed", async () => {
   await web.dispatch("第一件");
   await web.dispatch("第二件");
   expect((await web.state()).tasks.filter(t => t.status === "queued")).toHaveLength(2);
+  const before = await (await web.read("/api/sessions")).json();
+  expect(before.computers[0]).toMatchObject({ node: web.created.id, name: device.name, online: false,
+    harnesses: [expect.objectContaining({ harness: "codex", sessions: [expect.any(Object), expect.any(Object)] }), expect.any(Object)] });
   const removed = await fetch(web.base + "/api/nodes/" + web.created.id, { method: "DELETE",
     headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: "{}" });
   expect(removed.status).toBe(204);
   await web.app.main.waitForIdle(context);
   expect((await web.state()).tasks.map(t => t.status)).toEqual(["failed", "failed"]);
+  const after = await (await web.read("/api/sessions")).json();
+  expect(after.computers).toEqual([expect.objectContaining({ node: null, name: "Brain" })]);
 });
 
 it("picks the online computer when two share a name", async () => {

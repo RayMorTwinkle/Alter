@@ -37,9 +37,11 @@ export async function runAcp({ provider, args, trace, report }) {
         reply({});
         continue;
       }
-      [server] = p.mcpServers;
-      assert.equal(server.name, "alter");
-      assert.deepEqual(server.env, []);
+      const [{ name, command, args, env }] = p.mcpServers;
+      assert.equal(name, "alter");
+      assert.deepEqual(env, process.env.ALTER_TEST_FINISH_ELECTRON === "1"
+        ? [{ name: "ELECTRON_RUN_AS_NODE", value: "1" }] : []);
+      server = { command, args, env: Object.fromEntries(env.map(({ name, value }) => [name, value])) };
       if (p.sessionId) text("旧会话正文", "old");
       reply({ ...(!p.sessionId && { sessionId }), configOptions });
       notify({ sessionUpdate: "available_commands_update", availableCommands: [] });
@@ -50,7 +52,7 @@ export async function runAcp({ provider, args, trace, report }) {
       assert.equal(p.sessionId, sessionId);
       prompt = m.id; brief = p.prompt[0].text;
       if (brief.startsWith("ask-") || brief === "finish-ask") {
-        if (brief === "finish-ask") await report({ command: server.command, args: server.args });
+        if (brief === "finish-ask") await report(server);
         const kind = brief === "finish-ask" ? "execute" : brief.slice(4);
         const toolCall = { toolCallId: "tool", kind, title: "原生工具", rawInput: { command: "test" } };
         notify({ ...toolCall, sessionUpdate: "tool_call" });
@@ -71,7 +73,7 @@ export async function runAcp({ provider, args, trace, report }) {
       notify({ sessionUpdate: "tool_call", toolCallId: "read", title: "读文件", kind: "read", rawInput: { path: "a" } });
       notify({ sessionUpdate: "tool_call_update", toolCallId: "read", status: "completed", content: [{ type: "content", content: { type: "text", text: "文件内容" } }] });
       text("正文 ", "last"); text(brief, "last");
-      if (brief.startsWith("finish")) await report({ command: server.command, args: server.args });
+      if (brief.startsWith("finish")) await report(server);
       if (brief === "finish-crash") process.exit(9);
       end(["refusal", "max_tokens", "cancelled"].includes(brief) ? brief : "end_turn");
     } else if (m.id === "approval") {
