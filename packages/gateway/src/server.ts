@@ -60,7 +60,8 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
 }) {
   const { dist = join(repoRoot, "packages/web/dist"), desktopReleases = join(gatewayDirectory({}), "desktop"),
     pages = join(gatewayDirectory({}), "pages") } = options;
-  const models = modelProxy(accounts, instances, options);
+  const official = options.env.ALTER_OFFICIAL_HUB === "1";
+  const models = modelProxy(accounts, instances, options, official);
   const limit = loginLimiter();
   const limitPairing = loginLimiter();
   const limitSetup = loginLimiter();
@@ -144,7 +145,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       res.setHeader("Cache-Control", "no-store");
       return json(res, 200, path === "/gateway/setup" ? { needsAdmin } : {
         mode: accounts.getMode(), needsAdmin, protocolVersion, version: serverPackage.version,
-        official: options.env.ALTER_OFFICIAL_HUB === "1",
+        official,
       });
     }
     if (needsAdmin) {
@@ -214,6 +215,11 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     if (path.startsWith("/gateway/desktop/")) return serveDesktop(req, res, path.slice("/gateway/desktop".length), desktopReleases);
     if (path === modelProxyPath || path.startsWith(modelProxyPath + "/")) return models.proxy(req, res, path, clientIp(req), user => track(user.id, "", res));
     if (path === "/gateway/me/model") return models.account(req, res, () => current(token));
+    if (path === "/gateway/quota" && method === "GET") {
+      const user = current(token);
+      if (!user) throw new HttpError(401, "Login required");
+      return json(res, 200, models.quota(user));
+    }
     if (path === "/gateway/brain/cloud" && method === "POST") return brain.cloud(req, () => current(token));
     if (path === "/gateway/brain/cancel-setup" && method === "POST") return brain.cancelSetup(req, res);
     if (path === "/gateway/brain/export" && method === "GET") return brain.exportData(req, res);
