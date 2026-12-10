@@ -441,28 +441,37 @@ export type GatewayRole = "admin" | "user";
 export type BrainLocation = { location: "none" | "cloud" | "local"; online: boolean };
 export type GatewayUser = { id: string; username: string; role: GatewayRole; brain?: BrainLocation };
 export type GatewayMode = "single" | "multi";
-export type GatewayInfo = { mode: GatewayMode; needsAdmin: boolean; protocolVersion: number; version: string; official: boolean };
+export type GatewayInfo = {
+  mode: GatewayMode; needsAdmin: boolean; protocolVersion: number; version: string; official: boolean; openRegistration: boolean;
+};
+export type PlanStage = { hours: number | null; window: "stage" | "day" | "month"; limit: number | null };
+export type GatewayPlan = { id: string; name: string; stages: PlanStage[] };
+export type GatewaySettings = { registration: "open" | "invite"; defaultPlanId: string };
 export type GatewayInstance = {
   port: number | null; managed: boolean; rss: number | null;
   status: "starting" | "running" | "backoff" | "stopping" | "stopped" | "unavailable";
 };
 export type GatewayAdminUser = Omit<GatewayUser, "brain"> & {
-  disabled: boolean; createdAt: number; lastLoginAt: number | null; port: number | null; instance: GatewayInstance;
+  disabled: boolean; createdAt: number; lastLoginAt: number | null; port: number | null; planId: string | null; instance: GatewayInstance;
   brain?: BrainLocation["location"];
 };
-export type GatewayUserPatch = { disabled?: boolean; role?: GatewayRole; password?: string; tokenQuota?: number | null };
+export type GatewayUserPatch = {
+  disabled?: boolean; role?: GatewayRole; password?: string; planId?: string | null;
+};
 export type ModelUsage = { inputTokens: number; outputTokens: number; requests: number };
 export type GatewayModel = {
   mode: "plan" | "own"; own: { baseUrl: string; model: string; keyHint: string } | null;
   usage: ModelUsage & { month: string; byModel: (ModelUsage & { model: string })[] }; quota: number | null;
-  allowance?: Allowance;
+  allowance: Allowance;
 };
-// Today's share of a hub plan; limit, remaining and resetsAt are null when unlimited.
 export type Allowance = {
-  plan: "trial-first-day" | "trial-daily" | "daily" | "monthly" | "unlimited";
+  plan: "trial-first-day" | "trial-daily" | "stage" | "daily" | "monthly" | "unlimited";
+  planId: string | null; planName: string; stageLabel: string;
   limit: number | null; used: number; remaining: number | null; resetsAt: number | null; timeZone: string;
 };
-export type GatewayUsage = { month: string; users: (ModelUsage & { id: string; username: string; role: GatewayRole; mode: "plan" | "own"; quota: number | null })[] };
+export type GatewayUsage = { month: string; users: (ModelUsage & {
+  id: string; username: string; role: GatewayRole; mode: "plan" | "own"; quota: number | null; allowance: Allowance;
+})[] };
 export type GatewayInvite = {
   code: string; createdBy: string; createdAt: number; expiresAt: number; usedBy: string | null; usedAt: number | null; revoked: boolean; uses: number; maxUses: number;
 };

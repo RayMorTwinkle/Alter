@@ -9,6 +9,7 @@ import { SettingRow } from "./Ui.tsx";
 function resetText(t: ReturnType<typeof useT>["gw"]["model"], allowance: Allowance) {
   const at = allowance.resetsAt!;
   if (allowance.plan === "trial-first-day") return t.firstDayEnds(clock(at));
+  if (allowance.plan === "stage") return t.stageEnds(clock(at));
   const reset = new Date(at), midnight = new Date();
   midnight.setHours(24, 0, 0, 0);
   return Math.abs(reset.getTime() - midnight.getTime()) < 60_000 ? t.resetsTomorrow : t.resetsAt(clock(at));
@@ -34,7 +35,7 @@ export function ModelAccount() {
 
   const { usage, quota } = model;
   // Daily and trial plans are shown as today's allowance; a monthly quota keeps the month view.
-  const day = model.mode === "plan" && model.allowance?.limit != null && model.allowance.plan !== "monthly" ? model.allowance : null;
+  const day = model.mode === "plan" && model.allowance.limit != null && model.allowance.plan !== "monthly" ? model.allowance : null;
   const used = day ? day.used : usage.inputTokens + usage.outputTokens;
   const share = day ? Math.min(day.used / day.limit!, 1) : quota ? Math.min(used / quota, 1) : null;
   const ready = form && /^https?:\/\/\S+$/.test(form.baseUrl.trim()) && form.apiKey.trim() && form.model.trim();
@@ -49,8 +50,8 @@ export function ModelAccount() {
             ? <button className="btn quiet" disabled={busy} onClick={() => { if (confirm(t.removeConfirm)) void run(() => gatewayApi.removeModel()); }}>{t.remove}</button>
             : <button className="btn" onClick={() => setForm({ baseUrl: "", apiKey: "", model: "" })}>{t.useOwn}</button>)}
         </SettingRow>
-        <SettingRow title={day ? (day.plan === "trial-first-day" ? t.firstDayLeft : t.left)(compactNumber(day.remaining ?? 0)) : t.used(compactNumber(used))}
-          hint={day ? `${t.plans[day.plan] ?? ""} · ${resetText(t, day)}`
+        <SettingRow title={day ? (day.plan === "trial-first-day" ? t.firstDayLeft : day.plan === "stage" ? t.stageLeft : t.left)(compactNumber(day.remaining ?? 0)) : t.used(compactNumber(used))}
+          hint={day ? [day.planName, day.stageLabel, day.resetsAt !== null && resetText(t, day)].filter(Boolean).join(" · ")
             : `${t.month(usage.month)} · ${model.mode === "own" || quota === null ? t.unlimited : t.of(compactNumber(quota))} · ${t.requests(usage.requests)}`}>
           {share !== null && model.mode === "plan" && (
             <span className={`usage-meter${meterClass}`}>

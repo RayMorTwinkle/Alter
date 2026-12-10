@@ -4,8 +4,9 @@ import { linkSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { loadRepoEnv } from "../../core/src/config.ts";
 import { gatewayDirectory, readGatewaySecret, repoRoot } from "../../server/src/gateway-trust.ts";
-import { defaultTokenQuota, openAccounts } from "./accounts.ts";
+import { openAccounts } from "./accounts.ts";
 import { manageInstances } from "./instances.ts";
+import { defaultTokenQuota } from "./plans.ts";
 import { gatewayServer } from "./server.ts";
 
 function port(value: string) {
@@ -51,7 +52,7 @@ export async function openGateway(env: NodeJS.ProcessEnv) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const secret = sharedSecret(env, dir);
   const accounts = await openAccounts(join(dir, "accounts.sqlite"), basePort, env.ALTER_ADMIN_USERNAME || "admin",
-    env.ALTER_WEB_PASSWORD, [adminPort, listenPort], tokenQuota);
+    env.ALTER_WEB_PASSWORD, [adminPort, listenPort], tokenQuota, env.ALTER_OFFICIAL_HUB === "1" && env.ALTER_OFFICIAL_TRIAL === "1");
   const instances = manageInstances({ env, usersDir: join(dirname(dir), "users"), secret, adminPort, gatewayPort: listenPort });
   const desktopReleases = resolve(repoRoot, env.ALTER_DESKTOP_RELEASES || join(dir, "desktop"));
   const pages = resolve(repoRoot, env.ALTER_GATEWAY_PAGES || join(dir, "pages"));

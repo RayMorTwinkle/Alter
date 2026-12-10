@@ -1,4 +1,4 @@
-import type { GatewayAdminUser, GatewayInfo, GatewayInvite, GatewayMode, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage, BrowserDetection, BrowserPatch } from "./types.ts";
+import type { GatewayAdminUser, GatewayInfo, GatewayInvite, GatewayMode, GatewayPlan, GatewaySettings, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage, BrowserDetection, BrowserPatch } from "./types.ts";
 import type { Node, NodeAdapterSummary, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery, SettingsChange } from "./types.ts";
 import type { Action } from "./store.ts";
 import type { CapabilityTools, CatalogItem, ModelPool, ModelProvider, HistoryKind, HistoryPage, SkillDetail, SkillHistoryEntry, SkillSummary } from "./types.ts";
@@ -33,7 +33,8 @@ async function request<T>(path: string, init?: { method?: string; body?: unknown
 export const gatewayApi = {
   login: (username: string, password: string) => request<GatewayUser>("/gateway/login", { body: { username, password } }),
   logout: () => request<void>("/gateway/logout", { body: {} }),
-  register: (username: string, password: string, invite: string) => request<GatewayUser>("/gateway/register", { body: { username, password, invite } }),
+  register: (username: string, password: string, invite: string) =>
+    request<GatewayUser>("/gateway/register", { body: invite ? { username, password, invite } : { username, password } }),
   me: () => request<GatewayUser>("/gateway/me"),
   info: () => request<GatewayInfo>("/gateway/info"),
   setup: (code: string, username: string, password: string) => request<GatewayUser>("/gateway/setup", { body: { code, username, password } }),
@@ -47,6 +48,12 @@ export const gatewayApi = {
   users: () => request<GatewayAdminUser[]>("/gateway/admin/users"),
   updateUser: (id: string, patch: GatewayUserPatch) => request<GatewayAdminUser>(`/gateway/admin/users/${encodeURIComponent(id)}`, { method: "PATCH", body: patch }),
   restartUser: (id: string) => request<void>(`/gateway/admin/users/${encodeURIComponent(id)}/restart`, { body: {} }),
+  settings: () => request<GatewaySettings>("/gateway/admin/settings"),
+  saveSettings: (patch: Partial<GatewaySettings>) => request<GatewaySettings>("/gateway/admin/settings", { method: "PATCH", body: patch }),
+  plans: () => request<GatewayPlan[]>("/gateway/admin/plans"),
+  createPlan: (plan: Omit<GatewayPlan, "id">) => request<GatewayPlan>("/gateway/admin/plans", { body: plan }),
+  updatePlan: (id: string, plan: Omit<GatewayPlan, "id">) => request<GatewayPlan>(`/gateway/admin/plans/${encodeURIComponent(id)}`, { method: "PATCH", body: plan }),
+  deletePlan: (id: string) => request<void>(`/gateway/admin/plans/${encodeURIComponent(id)}`, { method: "DELETE", body: {} }),
   invites: () => request<GatewayInvite[]>("/gateway/admin/invites"),
   createInvite: (days?: number, code?: string, maxUses?: number) => request<GatewayInvite>("/gateway/admin/invites", { body: { days, code, maxUses } }),
   revokeInvite: (code: string) => request<void>(`/gateway/admin/invites/${encodeURIComponent(code)}`, { method: "DELETE", body: {} }),

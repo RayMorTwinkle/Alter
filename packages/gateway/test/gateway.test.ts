@@ -7,6 +7,7 @@ import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { json as readJson } from "node:stream/consumers";
 import { createGatewayModels, gatewayConfig, openAlter, openNodeSqliteStorage } from "@alter/core";
 import { attachmentUploadPath, connectPath, protocolVersion, protocolVersionHeader, type Hello } from "@alter/node-protocol";
 import { unpackBrainArchive } from "@alter/node-protocol/brain-archive";
@@ -118,7 +119,8 @@ test("first-run setup is public, rate limited, and creates exactly one logged-in
   expect(await (await call("/gateway/setup")).json()).toEqual({ needsAdmin: true });
   const info = await call("/gateway/info");
   expect(info.headers.get("cache-control")).toBe("no-store");
-  expect(await info.json()).toEqual({ mode: "single", needsAdmin: true, protocolVersion, version: expect.any(String), official: true });
+  expect(await info.json()).toEqual({ mode: "single", needsAdmin: true, protocolVersion, version: expect.any(String),
+    official: true, openRegistration: false });
   for (const route of ["/", "/app", "/gateway/login", "/gateway/desktop/app"]) {
     const reply = await fetch(base + route, { redirect: "manual" });
     expect(reply.status).toBe(302);
@@ -158,7 +160,7 @@ test("only an admin can enable multi with a disclaimer; switching back preserves
   const { call, register, login } = await fixture({ multi: false });
   const admin = await login("admin", "password");
   const mode = "/gateway/admin/mode";
-  expect(await (await call("/gateway/info")).json()).toMatchObject({ mode: "single", needsAdmin: false, official: false });
+  expect(await (await call("/gateway/info")).json()).toMatchObject({ mode: "single", needsAdmin: false, official: false, openRegistration: false });
   expect((await call(mode)).status).toBe(401);
   expect(await (await call(mode, "GET", undefined, admin)).json()).toEqual({ mode: "single" });
   const registerBlocked = await call("/gateway/register", "POST", {});
@@ -172,6 +174,13 @@ test("only an admin can enable multi with a disclaimer; switching back preserves
   expect(disclaimer.status).toBe(400);
   expect((await disclaimer.json()).error).toContain("不推荐一台服务器给多人用");
   expect(await (await call(mode, "PUT", { mode: "multi", acceptDisclaimer: true }, admin)).json()).toEqual({ mode: "multi" });
+  expect(await (await call("/gateway/info")).json()).toMatchObject({ mode: "multi", openRegistration: true });
+  expect((await call("/gateway/register", "POST", { username: "no_invite", password: "password" })).status).toBe(201);
+  expect((await call("/gateway/register", "POST", { username: "bad_invite", password: "password", invite: "missing" })).status).toBe(400);
+  const settings = "/gateway/admin/settings";
+  expect(await (await call(settings, "PATCH", { registration: "invite" }, admin)).json())
+    .toEqual({ registration: "invite", defaultPlanId: "monthly-10m" });
+  expect(await (await call("/gateway/info")).json()).toMatchObject({ mode: "multi", openRegistration: false });
   expect((await call("/gateway/register", "POST", { username: "no_invite", password: "password" })).status).toBe(400);
   await register(admin, "roommate");
   const user = await login("roommate", "password");
@@ -179,6 +188,78 @@ test("only an admin can enable multi with a disclaimer; switching back preserves
   expect(await (await call(mode, "PUT", { mode: "single" }, admin)).json()).toEqual({ mode: "single" });
   expect((await call("/gateway/register", "POST", {})).status).toBe(403);
   expect(await login("roommate", "password")).toBeTruthy();
+});
+
+test("open registration caps attempts per IP, including successful signups", async () => {
+  const { call } = await fixture();
+  const path = "/gateway/register";
+  const ip = { "X-Real-IP": "192.0.2.30" };
+  const input = { username: "new_user", password: "password" };
+  expect((await call(path, "POST", input, "", ip)).status).toBe(201);
+  for (let i = 0; i < 9; i++) expect((await call(path, "POST", {}, "", ip)).status).toBe(400);
+  expect((await call(path, "POST", { ...input, username: "second_user" }, "", ip)).status).toBe(429);
+  expect((await call(path, "POST", { ...input, username: "second_user" }, "", { "X-Real-IP": "192.0.2.31" })).status).toBe(201);
+});
+
+test("admin plan and settings routes validate and enforce plan references", async () => {
+  const { call, login, register } = await fixture();
+  const admin = await login("admin", "password");
+  const member = await register(admin, "member");
+  const session = await login(member.username, "password");
+  const plans = "/gateway/admin/plans", settings = "/gateway/admin/settings";
+  const user = "/gateway/admin/users/" + member.id;
+  expect((await call(plans)).status).toBe(401);
+  expect((await call(plans, "GET", undefined, session)).status).toBe(403);
+  expect((await call(settings, "PATCH", { registration: "invite" }, session)).status).toBe(403);
+  expect(await (await call(plans, "GET", undefined, admin)).json()).toMatchObject([
+    { id: "official-trial", name: "官方试用", stages: [
+      { hours: 24, window: "stage", limit: 3_000_000 },
+      { hours: 360, window: "day", limit: 1_000_000 },
+      { hours: null, window: "day", limit: 300_000 },
+    ] },
+    { id: "monthly-10m", name: "每月 1000 万", stages: [{ hours: null, window: "month", limit: 10_000_000 }] },
+    { id: "unlimited", name: "不限量", stages: [{ hours: null, window: "stage", limit: null }] },
+  ]);
+  const daily = { hours: null, window: "day", limit: 3 };
+  for (const stages of [[], [daily, daily], [{ ...daily, hours: 1 }], [{ ...daily, hours: 0 }, daily],
+    [{ ...daily, hours: 1e15 }, daily], [{ ...daily, window: "week" }], [{ ...daily, limit: -1 }],
+    [{ ...daily, limit: 1.5 }], [{ hours: null, window: "day" }]]) {
+    expect((await call(plans, "POST", { name: "Invalid", stages }, admin)).status).toBe(400);
+  }
+  expect((await call(plans, "POST", { name: " ", stages: [daily] }, admin)).status).toBe(400);
+  const stages = [{ hours: 1.5, window: "stage", limit: null }, daily];
+  const created = await call(plans, "POST", { name: " 自定义 ", stages }, admin);
+  expect(created.status).toBe(201);
+  const plan = await created.json();
+  expect(plan).toEqual({ id: expect.any(String), name: "自定义", stages });
+  const resource = plans + "/" + plan.id;
+  expect((await call(resource, "PATCH", { stages: [] }, admin)).status).toBe(400);
+  expect(await (await call(resource, "PATCH", { name: "每日 3 token" }, admin)).json())
+    .toEqual({ ...plan, name: "每日 3 token" });
+  expect((await call(plans + "/official-trial", "PATCH", { name: "试用" }, admin)).status).toBe(200);
+  expect((await call(plans + "/unknown", "PATCH", { name: "Unknown" }, admin)).status).toBe(404);
+  expect((await call(plans + "/monthly-10m", "DELETE", undefined, admin)).status).toBe(409);
+  expect((await call(settings, "PATCH", { registration: "closed", defaultPlanId: plan.id }, admin)).status).toBe(400);
+  expect((await call(settings, "PATCH", { defaultPlanId: null }, admin)).status).toBe(400);
+  expect((await call(settings, "PATCH", { defaultPlanId: "missing" }, admin)).status).toBe(400);
+  expect(await (await call(settings, "GET", undefined, admin)).json())
+    .toEqual({ registration: "open", defaultPlanId: "monthly-10m" });
+  expect((await call(user, "PATCH", { planId: 12 }, admin)).status).toBe(400);
+  expect((await call(user, "PATCH", { planId: "missing" }, admin)).status).toBe(400);
+  expect((await call(user, "PATCH", { tokenQuota: 30 }, admin)).status).toBe(400);
+  expect(await (await call(user, "PATCH", { planId: plan.id }, admin)).json()).toMatchObject({ planId: plan.id });
+  expect((await call(resource, "DELETE", undefined, admin)).status).toBe(409);
+  expect(await (await call("/gateway/quota", "GET", undefined, session)).json())
+    .toMatchObject({ planId: plan.id, planName: "每日 3 token" });
+  expect(await (await call(settings, "PATCH", { defaultPlanId: "unlimited" }, admin)).json())
+    .toEqual({ registration: "open", defaultPlanId: "unlimited" });
+  const inherited = await (await call(user, "PATCH", { planId: null }, admin)).json();
+  expect(inherited.planId).toBeNull();
+  expect(inherited).not.toHaveProperty("tokenQuota");
+  expect(await (await call("/gateway/quota", "GET", undefined, session)).json())
+    .toMatchObject({ planId: "unlimited", limit: null });
+  expect((await call(resource, "DELETE", undefined, admin)).status).toBe(204);
+  expect((await call(resource, "DELETE", undefined, admin)).status).toBe(404);
 });
 
 test("container Brain starts without model or password env and serves the new administrator without a restart", async () => {
@@ -450,8 +531,12 @@ test("HTTP, incremental SSE, session and node WebSocket proxying and child recov
   expect(result.headers["x-alter-gateway-secret"]).toMatch(/^[0-9a-f]{64}$/);
   const forwarded = await (await call("/echo", "GET", undefined, cookie, { "X-Forwarded-Proto": "https" })).json();
   expect(forwarded.headers["x-forwarded-proto"]).toBe("https");
-  const stripped = await (await call("/echo", "GET", undefined, cookie, { "X-Forwarded-Proto": "https", Connection: "x-forwarded-proto" })).json();
-  expect(stripped.headers["x-forwarded-proto"]).toBe("https");
+  // Fetch rejects Connection header tokens other than close and keep-alive.
+  const outgoing = httpRequest(base + "/echo", { headers: { cookie, "X-Forwarded-Proto": "https", Connection: "x-forwarded-proto" } });
+  const pendingResponse = once(outgoing, "response");
+  outgoing.end();
+  const [stripped] = await pendingResponse;
+  expect(await readJson(stripped)).toMatchObject({ headers: { "x-forwarded-proto": "https" } });
   const invalid = await (await call("/echo", "GET", undefined, cookie, { "X-Forwarded-Proto": "ftp" })).json();
   expect(invalid.headers["x-forwarded-proto"]).toBe("http");
   const nodeHeader = { Authorization: "Bearer " + user.id + ".fixture" };
@@ -758,7 +843,7 @@ test("production gateway starts a real restricted server, reopens accounts and r
   expect(await (await call("/gateway/me/model", "GET", undefined, cookie)).json()).toMatchObject({ quota: 1234 });
   const newcomer = await register(admin, "newcomer");
   const newCookie = await login(newcomer.username, "password");
-  expect(await (await call("/gateway/me/model", "GET", undefined, newCookie)).json()).toMatchObject({ quota: 10_000_000 });
+  expect(await (await call("/gateway/me/model", "GET", undefined, newCookie)).json()).toMatchObject({ quota: 1234 });
   expect((await call("/api/state", "GET", undefined, cookie)).status).toBe(200);
 }, 30_000);
 

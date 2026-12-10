@@ -30,12 +30,12 @@ node packages/gateway/src/main.ts
 | `ALTER_ADMIN_USERNAME` | `admin` | 初始管理员用户名，使用与注册相同的用户名格式 |
 | `ALTER_WEB_PASSWORD` | 空 | 可选。首次启动时可用它创建管理员，空值启用设置码流程。直接用密码登录 Brain 时由 Brain 读取此环境变量 |
 | `ALTER_OFFICIAL_HUB` | 空 | 值为 `1` 时 `GET /gateway/info` 标记为官方 hub |
-| `ALTER_OFFICIAL_TRIAL` | 空 | 与 `ALTER_OFFICIAL_HUB` 同时设为 `1` 时启用官方试用套餐 |
+| `ALTER_OFFICIAL_TRIAL` | 空 | 与 `ALTER_OFFICIAL_HUB` 同时设为 `1` 时，将官方试用设为新建或首次升级到套餐的账号库默认套餐 |
 | `ALTER_GATEWAY_SECRET` | 自动生成 | 网关与正式实例共享的密钥。显式配置时，两进程须使用相同值 |
 | `ALTER_INSTANCE_BASE_PORT` | `4400` | 晋升未设置 Brain 的账号时，从此处为该管理员分配受管实例端口，跳过网关和正式实例的端口。普通用户注册不占用端口 |
-| `ALTER_DEFAULT_TOKEN_QUOTA` | 10,000,000 token | 未使用官方试用套餐的新注册普通账号的月度额度，接受非负整数。空字符串或 `unlimited` 表示不限。已有账号保留原额度，管理员免限额 |
+| `ALTER_DEFAULT_TOKEN_QUOTA` | 10,000,000 token | 新建或首次升级到套餐的账号库采用的默认月额度，接受非负整数。空字符串或 `unlimited` 表示不限。默认套餐持久化后通过管理 API 修改 |
 | `ALTER_FAKE_IP_RANGES` | 空 | 本机代理的 fake-ip 网段（逗号分隔的 CIDR，如 `198.18.0.0/15,fdfe:dcba:9876::/64`）。用户托管的模型地址解析到这些网段时仍视为公网；直接写这些 IP 仍会被拒绝 |
-| `ALTER_TZ` | `Asia/Shanghai` | 模型用量按自然月统计时使用的时区 |
+| `ALTER_TZ` | `Asia/Shanghai` | hub 套餐自然日、自然月窗口与模型月度用量使用的 IANA 时区 |
 
 已有受管实例的数据目录为网关数据目录的同级目录 `users/<userId>/`，默认是 `data/users/<userId>/`。备份时同时保存账号库、密钥文件和各实例的数据目录，以保持账号、会话、端口与业务数据的对应关系。
 
@@ -78,30 +78,38 @@ launchctl print "gui/$(id -u)/top.raymor.alter-gateway"
 
 | 方法与路径 | 请求 | 成功响应 |
 | --- | --- | --- |
-| `GET /gateway/info` | 公开 | `200`，`{ mode, needsAdmin, protocolVersion, version, official }` |
+| `GET /gateway/info` | 公开 | `200`，`{ mode, needsAdmin, protocolVersion, version, official, openRegistration }` |
 | `GET /gateway/setup` | 公开 | `200`，`{ needsAdmin }` |
 | `POST /gateway/setup` | 公开，`{ code, username, password }` | `201`，返回身份和 Brain 状态，设置登录 Cookie |
 | `GET /gateway/admin/mode` | 管理员 | `200`，`{ mode }` |
 | `PUT /gateway/admin/mode` | 管理员，`{ mode, acceptDisclaimer? }` | `200`，`{ mode }` |
-| `POST /gateway/register` | `{ username, password, invite }` | 多账号模式下 `201`，返回身份。注册后调用登录获得会话 |
+| `POST /gateway/register` | `{ username, password, invite? }` | 多账号模式下 `201`，返回身份。注册后调用登录获得会话 |
 | `POST /gateway/login` | `{ username, password }` | `200`，返回身份和 Brain 状态，设置 Cookie |
 | `POST /gateway/device/login` | `{ username, password, name }` | `200`，返回设备凭证，设置 Cookie |
 | `POST /gateway/pairing-codes` | 已登录，`{}` | `201`，返回 `{ code, expiresAt }` |
 | `POST /gateway/device/pair` | `{ code, name }` | `200`，返回设备凭证，设置 Cookie |
 | `POST /gateway/logout` | `{}` | `204`，清除 Cookie |
 | `GET /gateway/me` | 已登录 | `200`，返回 `{ id, username, role, brain: { location, online } }`。云端位置的 `online` 为 `true` |
-| `GET /gateway/admin/users` | 管理员 | 用户数组，含 `disabled, createdAt, lastLoginAt, port, tokenQuota, brain, instance` |
-| `PATCH /gateway/admin/users/:id` | `{ disabled?, role?, password?, tokenQuota? }` | 更新后的用户及实例状态。仅修改额度时保留现有会话 |
+| `GET /gateway/admin/users` | 管理员 | 用户数组，含 `disabled, createdAt, lastLoginAt, port, planId, brain, instance` |
+| `PATCH /gateway/admin/users/:id` | `{ disabled?, role?, password?, planId? }` | `200`，更新后的用户及实例状态。仅修改套餐时保留现有会话 |
 | `POST /gateway/admin/users/:id/restart` | `{}` | `204`，受管实例已就绪。对正式实例、停用账号和没有云端实例的账号返回 `409` |
+| `GET /gateway/admin/settings` | 管理员 | `200`，`{ registration, defaultPlanId }` |
+| `PATCH /gateway/admin/settings` | `{ registration?, defaultPlanId? }` | `200`，更新后的设置 |
+| `GET /gateway/admin/plans` | 管理员 | `200`，套餐数组 |
+| `POST /gateway/admin/plans` | `{ name, stages }` | `201`，新套餐，ID 由网关生成 |
+| `PATCH /gateway/admin/plans/:id` | `{ name?, stages? }` | `200`，更新后的套餐。提交 `stages` 时替换整个阶段数组 |
+| `DELETE /gateway/admin/plans/:id` | 无请求体 | `204`。删除默认套餐或任何已分配的套餐返回 `409` |
 | `GET /gateway/admin/invites` | 管理员 | 邀请码数组 |
 | `POST /gateway/admin/invites` | `{ days?, code?, maxUses? }`，默认有效期 7 天、随机码、可用 1 次 | `201`，新邀请码记录 |
 | `DELETE /gateway/admin/invites/:code` | 管理员 | `204`，撤销邀请码并保留记录 |
 
-用户名区分大小写，限 3–20 位英文字母、数字或下划线。注册密码至少 8 位。注册与消费邀请码在同一 SQLite 事务内完成。重名返回 `409`，邀请码过期、撤销或已使用返回 `400`。管理接口未登录返回 `401`，普通账号返回 `403`。
+用户名区分大小写，限 3–20 位英文字母、数字或下划线。注册密码至少 8 位。首次设置完成且处于多账号模式时，`registration: "open"` 允许省略邀请码，`"invite"` 要求有效邀请码。`openRegistration` 为 `true` 表示此时可以无邀请码注册。两种方式都接受有效邀请码，注册与消费邀请码在同一 SQLite 事务内完成。重名返回 `409`，邀请码无效、过期、撤销或用完返回 `400`。每个 IP 一分钟内最多提交 10 次注册，超限返回 `429`。管理接口未登录返回 `401`，普通账号返回 `403`。
 
 ```ts
 type GatewayMode = "single" | "multi";
-type GatewayInfo = { mode: GatewayMode; needsAdmin: boolean; protocolVersion: number; version: string; official: boolean };
+type GatewayInfo = {
+  mode: GatewayMode; needsAdmin: boolean; protocolVersion: number; version: string; official: boolean; openRegistration: boolean;
+};
 type GatewaySetup = { needsAdmin: boolean };
 type GatewaySetupInput = { code: string; username: string; password: string };
 type GatewayIdentity = { id: string; username: string; role: "admin" | "user" };
@@ -111,12 +119,34 @@ type GatewayModeResponse = { mode: GatewayMode };
 type GatewayError = { error: string; setup?: true };
 ```
 
-- `version` 取自 Brain 服务端包的版本。登录页按 `mode` 决定注册入口，按 `needsAdmin` 决定是否显示首次设置。网关的 `official` 取自 `ALTER_OFFICIAL_HUB=1`。
+- `version` 取自 Brain 服务端包的版本。登录页用 `openRegistration` 判断是否展示无邀请码注册入口，用 `needsAdmin` 判断是否展示首次设置。网关的 `official` 取自 `ALTER_OFFICIAL_HUB=1`。
 - 首次设置码有 8 位，格式与配对码相同，可忽略大小写和中间连字符。网关只在启动日志输出明文，在库中存哈希，每次未初始化的启动都会换码。账号、会话和设置码消费在同一事务内提交。输入无效返回 `400`，设置码错误返回 `403`，管理员已存在或用户名已占用返回 `409`，同一 IP 一分钟尝试超过十次返回 `429`。
 - 首次迁移 `accounts.sqlite` 时，超过一个用户或存在任意邀请码记录（含已撤销、已过期或已用完）则设为 `multi`，其余设为 `single`。管理员切换到 `multi` 时必须提交 `acceptDisclaimer: true`，确认「不推荐一台服务器给多人用」。无效模式或未确认返回 `400`。
-- 单用户模式下注册返回 `403` 与「这台服务器只供管理员使用」，创建邀请码返回 `403` 与「请先开启多账号模式，再创建邀请码」。已有普通账号仍可登录，已有邀请码记录保留。多账号模式继续要求邀请码。
+- 首次设置完成后，单用户模式下注册返回 `403` 与「这台服务器只供管理员使用」，创建邀请码返回 `403` 与「请先开启多账号模式，再创建邀请码」。已有普通账号仍可登录，已有邀请码记录保留。
 
 用户记录的 `brain` 为 `none`（未设置）、`local`（本地）或 `cloud`（云端）。`port` 是持久化的云端端口，正式实例和没有分配云端端口的账号为 `null`。展示端口请读 `instance.port`。`instance` 包含 `managed`、`port`、`rss`（字节，无法取得时为 `null`）和 `status`（`stopped | starting | running | backoff | stopping | unavailable`）。列表读取不会启动空闲实例。邀请码记录包含 `code, createdBy, createdAt, expiresAt, usedBy, usedAt, revoked, uses, maxUses`。
+
+### 套餐与网关设置
+
+```ts
+type Stage = { hours: number | null; window: "stage" | "day" | "month"; limit: number | null };
+type Plan = { id: string; name: string; stages: Stage[] };
+type HubSettings = { registration: "open" | "invite"; defaultPlanId: string };
+```
+
+套餐名称去除首尾空白后须非空。阶段数组至少有一项。最后一项的 `hours` 必须为 `null`，表示无限期。前面的阶段按实际经过的小时累计，从账号的 `createdAt` 起算，时长须为正数并四舍五入到毫秒。阶段终点即下一阶段的起点。每个 `limit` 为非负安全整数或 `null`，其中 `0` 表示额度为零，`null` 表示不限量。无效字段、无效阶段或不存在的分配目标返回 `400`。编辑或删除不存在的套餐返回 `404`。
+
+新建或升级到 H2 时，网关写入三个可编辑的预置套餐。
+
+| ID | 套餐 | 阶段 |
+| --- | --- | --- |
+| `official-trial` | 官方试用 | 24 小时共 300 万 token，随后 360 小时每天 100 万 token，此后每天 30 万 token |
+| `monthly-10m` | 每月 1000 万 | 每个自然月 1000 万 token |
+| `unlimited` | 不限量 | 无期限、无限额 |
+
+用户的 `planId: null` 表示继承 `defaultPlanId`，字符串表示指定套餐。修改默认套餐或编辑套餐后，使用该套餐的账号立即按原注册时间计算现行阶段。管理员始终不限量。默认套餐在初始化时按当前 `ALTER_DEFAULT_TOKEN_QUOTA` 匹配或创建。两个官方开关同时开启时，初始化默认使用官方试用。升级时，旧的显式月额度匹配到相同额度的套餐，旧的显式无上限匹配到「不限量」。早于覆盖标记的历史库中，保存过的月额度一律视为显式配置。其余账号继承网关默认套餐。重启沿用已保存的设置和套餐。
+
+新库启用多账号模式后开放注册。升级前已处于多账号模式或存在邀请码记录的库保留邀请注册。
 
 ### 设备配对
 
@@ -166,23 +196,29 @@ type GatewayError = { error: string; setup?: true };
 
 模型目录缺少能力时，默认上下文窗口为 1,000,000 token，最大输出为 131,072 token，输入支持文字和图片。Brain 的主会话和内置任务收到上游明确拒绝图片的 HTTP 400 或 422 时，若该模型的输入能力来自默认值，会用文字占位并重试一次，同时将识别结果写入 Brain 数据目录的 `model-capabilities.json`。模型页的手动设置优先。
 
-`accounts.sqlite` 按账号、自然月、实际转发模型和调用来源（`node`、`instance` 或 `brain`）累计请求数与输入、输出 token。取不到 `usage` 时只记请求数。请求归到开始转发时所在的月份和试用时段。网关按已入账的用量检查额度，达到额度时返回 OpenAI 格式的 `429 quota_exceeded`。已放行的请求仍可能把账面用量推过额度。
+`accounts.sqlite` 按账号、自然月、实际转发模型和调用来源（`node`、`instance` 或 `brain`）累计请求数与输入、输出 token。取不到 `usage` 时只记请求数。有限套餐的流式请求会要求上游返回 `usage`。用量归到请求开始转发时的自然月及套餐窗口。达到额度时，网关返回 OpenAI 格式的 `429 quota_exceeded`，说明重置时间并提示「设置 → 模型」。没有自动重置时间的阶段会直接说明。已放行的请求仍可能把账面用量推过额度。
 
-管理员免限额。普通账号的管理员显式配置优先于官方试用，`tokenQuota` 可设为非负整数（月额度）或 `null`（不限）。通过 `PATCH /gateway/admin/users/:id` 提交 `{ "tokenQuota": "default" }` 可恢复继承套餐，月额度同时恢复为当前注册默认值。升级时旧库中的月额度继续生效，因为旧库未区分注册默认值和管理员设置。
+- `stage` 按账号和阶段起点累计该阶段的 hub 套餐调用。阶段切换时开始另一阶段的计量。
+- `day` 按账号及 hub 本地日期累计每日窗口内的 hub 套餐调用，本地午夜重置。两段每日窗口在同一天交接时，当天已用量继续计入新上限。
+- `month` 沿用按账号统计的自然月总用量。月中更换套餐或阶段后，使用当月已经入账的总量。
 
-官方试用按注册时间计时，首 24 小时共 300 万 token。首 24 小时结束当天算作 15 个自然日中的第一天，每天 100 万 token。第 16 个自然日零点起每天 30 万 token。试用日界使用 `Asia/Shanghai`，未用额度当天作废。试用计量从启用时开始，旧月度记录没有请求时刻，无法补记。主模型和内置任务模型共用账号额度。Claude Code、Codex 等使用自有账号的执行器直接调用其供应商。使用自有模型密钥的代理调用免于额度检查，仍进入月度统计。
+主模型和内置任务模型共用账号额度。Claude Code、Codex 等使用自有账号的执行器直接调用其供应商。使用自有模型密钥的代理请求可以在额度耗尽后继续调用，仍计入月度统计，日和阶段窗口只累计 hub 套餐请求。
+
+官方试用从注册起计时。H1 在首 24 小时结束当天开启优惠期，并在第 16 个自然日零点结束。H2 从首 24 小时结束起持续 360 小时，因此可能在日中切换到每天 30 万。日界默认仍为上海时间，配置了 `ALTER_TZ` 的 hub 改用该时区。H1 已入账的首日和每日用量按原键保留。旧每日记录只有上海日期标签，更换时区时无法重新划分历史用量。
 
 | 方法与路径 | 请求 | 成功响应 |
 | --- | --- | --- |
-| `GET /gateway/quota` | 已登录 | `{ plan, limit, used, remaining, resetsAt, timeZone }` |
+| `GET /gateway/quota` | 已登录 | `{ plan, planId, planName, stageLabel, limit, used, remaining, resetsAt, timeZone }` |
 | `GET /gateway/me/model` | 已登录 | `{ mode, own, usage, quota, allowance }` |
 | `PUT /gateway/me/model` | `{ baseUrl, apiKey, model }` | 验证成功后保存，返回与读取相同的结构 |
 | `DELETE /gateway/me/model` | 已登录 | 恢复套餐，返回与读取相同的结构 |
 | `GET /gateway/admin/usage` | 管理员 | `{ month, users: [{ id, username, role, mode, quota, inputTokens, outputTokens, requests, allowance }] }` |
 
-`mode` 为 `plan` 或 `own`。`own` 为 `{ baseUrl, model, keyHint }` 或 `null`，`keyHint` 显示密钥末四位，四位及以下完全遮盖。数据库使用由网关密钥派生的 AES-256-GCM 密钥加密供应商密钥。托管地址支持公网 HTTP(S)，保存时优先请求 `/models`，供应商不支持时用一次小型对话验证。`usage` 包含 `{ month, inputTokens, outputTokens, requests, byModel }`，其中 `month` 形如 `2026-12`，`byModel` 的每项包含 `model, inputTokens, outputTokens, requests`。`quota` 始终显示账号配置值。
+`mode` 为 `plan` 或 `own`。`own` 为 `{ baseUrl, model, keyHint }` 或 `null`，`keyHint` 显示密钥末四位，四位及以下完全遮盖。数据库使用由网关密钥派生的 AES-256-GCM 密钥加密供应商密钥。托管地址支持公网 HTTP(S)，保存时优先请求 `/models`，供应商不支持时用一次小型对话验证。`usage` 包含 `{ month, inputTokens, outputTokens, requests, byModel }`，其中 `month` 形如 `2026-12`，`byModel` 的每项包含 `model, inputTokens, outputTokens, requests`。外层 `quota` 等同于当前的 `allowance.limit`。
 
-`allowance` 与 `/gateway/quota` 结构相同，显示账号可用的 hub 套餐。`plan` 为 `trial-first-day`、`trial-daily`、`daily`、`monthly` 或 `unlimited`。`limit`、`used`、`remaining` 的单位是 token，`resetsAt` 是 Unix 毫秒时间戳，`timeZone` 是显示重置时间所用的 IANA 时区。`unlimited` 的 `limit`、`remaining`、`resetsAt` 均为 `null`，`used` 仍显示当月用量。有限套餐的 `remaining` 最小为 0。
+`allowance` 与 `/gateway/quota` 结构相同。`plan` 兼容 H1 的 `trial-first-day`、`trial-daily`、`daily`、`monthly` 和 `unlimited`，通用阶段窗口使用 `stage`。`planId` 和 `planName` 指向实际生效的套餐，管理员显示 `planId: null` 和 `planName: "不限量"`。`stageLabel` 是当前阶段的展示文案，例如「试用首日」「每月额度」「第 2 阶段」。
+
+`limit`、`used`、`remaining` 的单位是 token，有限额度的 `remaining` 最小为 0。`resetsAt` 是下一次窗口重置或阶段切换的 Unix 毫秒时间戳，取先到者。`timeZone` 是显示该时间所用的 IANA 时区。有限且无限期的 `stage` 窗口返回 `resetsAt: null`。不限量时 `limit`、`remaining`、`resetsAt` 均为 `null`，`used` 显示当月用量。
 
 恢复托管配置须同时恢复网关主密钥和账号库。部署决策见 [ADR-0032](../adr/0032-model-proxy-in-gateway.md)。
 

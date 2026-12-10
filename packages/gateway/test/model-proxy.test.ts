@@ -38,13 +38,13 @@ const registeredAt = Date.parse("2026-11-30T16:05:00Z");
 const payload = { model: "plan/task", messages: [{ role: "user", content: "你好" }], max_tokens: 7 };
 
 async function fixture(options: {
-  quota?: number; official?: boolean; trial?: boolean; timeZone?: string;
+  quota?: number; official?: boolean; trial?: boolean; timeZone?: string; createdAt?: string;
   ownFetch?: ModelFetch; upstream?: (res: ServerResponse, raw: string) => void;
 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "alter-model-"));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const path = join(dir, "accounts.sqlite");
-  let now = registeredAt, checks = 0;
+  let now = options.createdAt ? Date.parse(options.createdAt) : registeredAt, checks = 0;
   const validNodes = new Set(["admin.valid"]);
   const adminPort = await serve((req, res) => {
     if (req.url === "/api/gateway/instance") return res.end('{"rss":123}');
@@ -69,7 +69,7 @@ async function fixture(options: {
   const env = { ALTER_LLM_BASE_URL: upstream, ALTER_LLM_API_KEY: planKey, ALTER_TZ: options.timeZone || "Asia/Shanghai",
     ALTER_OFFICIAL_HUB: options.official ? "1" : undefined, ALTER_OFFICIAL_TRIAL: options.trial ? "1" : undefined,
     ALTER_TASK_MODEL: "plan/task,plan/shared,plan/task", ALTER_MAIN_MODEL: "plan/main,plan/shared" };
-  const accounts = await openAccounts(path, 4700, "admin", "password", [], options.quota ?? null);
+  const accounts = await openAccounts(path, 4700, "admin", "password", [], options.quota ?? null, !!options.official && !!options.trial);
   cleanups.push(accounts.close);
   const admin = await accounts.login("admin", "password");
   accounts.setMode(admin.token, { mode: "multi", acceptDisclaimer: true });
@@ -167,22 +167,25 @@ test("forwards plan requests and errors verbatim, attributes month and source, a
     type: "quota_exceeded", code: "quota_exceeded" } });
   expect(f.calls).toHaveLength(1);
   const adminPatch = "/gateway/admin/users/" + f.admin.user.id;
-  expect((await f.account(adminPatch, f.admin.token, "PATCH", { tokenQuota: 0 })).status).toBe(200);
+  const blocked = f.accounts.createPlan({ name: "暂停", stages: [{ hours: null, window: "month", limit: 0 }] });
+  expect((await f.account(adminPatch, f.admin.token, "PATCH", { planId: blocked.id })).status).toBe(200);
   const error = await f.chat("admin.valid", { ...payload, model: "plan/error" });
   expect(error.status).toBe(418);
   expect(error.headers.get("content-type")).toBe("text/plain");
   expect(await error.text()).toBe("upstream error\n");
   const row = { requests: 1, inputTokens: 2, outputTokens: 3 };
   const allowance = { plan: "monthly", limit: 5, used: 5, remaining: 0,
-    resetsAt: Date.parse("2026-12-31T16:00:00Z"), timeZone: "Asia/Shanghai" };
+    resetsAt: Date.parse("2026-12-31T16:00:00Z"), timeZone: "Asia/Shanghai",
+    planId: "monthly-5", planName: "每月 0.0005 万", stageLabel: "每月额度" };
   expect(await (await f.account()).json()).toEqual({ mode: "plan", own: null, quota: 5,
     usage: { month: "2026-12", ...row, byModel: [{ model: "plan/task", ...row }] }, allowance });
   const adminUsage = "/gateway/admin/usage";
   expect((await f.account(adminUsage)).status).toBe(403);
   expect((await f.account(adminUsage, "")).status).toBe(401);
   expect(await (await f.account(adminUsage, f.admin.token)).json()).toEqual({ month: "2026-12", users: [
-    { id: f.admin.user.id, username: "admin", role: "admin", mode: "plan", quota: 0, requests: 1, inputTokens: 0, outputTokens: 0,
-      allowance: { plan: "unlimited", limit: null, used: 0, remaining: null, resetsAt: null, timeZone: "Asia/Shanghai" } },
+    { id: f.admin.user.id, username: "admin", role: "admin", mode: "plan", quota: null, requests: 1, inputTokens: 0, outputTokens: 0,
+      allowance: { plan: "unlimited", limit: null, used: 0, remaining: null, resetsAt: null, timeZone: "Asia/Shanghai",
+        planId: null, planName: "不限量", stageLabel: "管理员" } },
     { id: f.member.user.id, username: "roommate", role: "user", mode: "plan", quota: 5, ...row, allowance },
   ] });
   const db = new DatabaseSync(f.path, { readOnly: true });
@@ -192,14 +195,13 @@ test("forwards plan requests and errors verbatim, attributes month and source, a
     ]);
   } finally { db.close(); }
   const memberPatch = "/gateway/admin/users/" + f.member.user.id;
-  for (const tokenQuota of [-1, 0.5, "12"]) expect((await f.account(memberPatch, f.admin.token, "PATCH", { tokenQuota })).status).toBe(400);
-  expect((await f.account(memberPatch, f.admin.token, "PATCH", { tokenQuota: null })).status).toBe(200);
+  expect((await f.account(memberPatch, f.admin.token, "PATCH", { planId: "unlimited" })).status).toBe(200);
   expect(await (await f.account()).json()).toMatchObject({ quota: null });
   f.advance(31 * 24 * 60 * 60_000);
   expect(await (await f.account()).json()).toMatchObject({ usage: { month: "2027-01", requests: 0 } });
 });
 
-test("shares the official trial across models and resets at 24 hours and Shanghai day boundaries", async () => {
+test("shares the official trial across models and resets at 24 hours and hub day boundaries", async () => {
   let tokens = 1_500_000;
   const f = await fixture({ official: true, trial: true, quota: 10_000_000, timeZone: "UTC", upstream(res) {
     res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ usage: { input_tokens: tokens, output_tokens: 0 } }));
@@ -213,7 +215,7 @@ test("shares the official trial across models and resets at 24 hours and Shangha
   expect((await f.account(quotaPath, "")).status).toBe(401);
   expect(await (await f.account("/gateway/info", "")).json()).toMatchObject({ official: true });
   expect(await get()).toEqual({ plan: "trial-first-day", limit: 3_000_000, used: 0, remaining: 3_000_000,
-    resetsAt: registeredAt + day, timeZone: "Asia/Shanghai" });
+    resetsAt: registeredAt + day, timeZone: "UTC", planId: "official-trial", planName: "官方试用", stageLabel: "试用首日" });
   await chat("plan/main");
   f.travelTo("2026-12-01T16:00:00Z");
   expect(await get()).toMatchObject({ plan: "trial-first-day", used: 1_500_000, remaining: 1_500_000 });
@@ -221,62 +223,63 @@ test("shares the official trial across models and resets at 24 hours and Shangha
   const denied = await f.chat();
   expect(denied.status).toBe(429);
   expect(await denied.json()).toMatchObject({ error: { code: "quota_exceeded",
-    message: expect.stringMatching(/已用 3000000.*2026-12-02.*00:05.*设置 → 模型/) } });
+    message: expect.stringMatching(/已用 3000000.*2026-12-01.*16:05.*设置 → 模型/) } });
   expect(f.calls).toHaveLength(2);
   f.travelTo("2026-12-01T16:04:59.999Z");
   expect(await get()).toMatchObject({ plan: "trial-first-day", used: 3_000_000, remaining: 0 });
   f.advance(1);
   expect(await get()).toMatchObject({ plan: "trial-daily", limit: 1_000_000, used: 0, remaining: 1_000_000,
-    resetsAt: Date.parse("2026-12-02T16:00:00Z") });
+    resetsAt: Date.parse("2026-12-02T00:00:00Z") });
   tokens = 1_000_000;
   await chat("plan/task");
   expect((await f.chat(f.instance, { ...payload, model: "plan/main" })).status).toBe(429);
-  f.travelTo("2026-12-02T15:59:59.999Z");
+  f.travelTo("2026-12-01T23:59:59.999Z");
   expect(await get()).toMatchObject({ plan: "trial-daily", used: 1_000_000, remaining: 0 });
   f.advance(1);
   expect(await get()).toMatchObject({ plan: "trial-daily", used: 0, remaining: 1_000_000 });
 
-  f.travelTo("2026-12-16T15:59:59.999Z");
+  f.travelTo("2026-12-16T16:04:59.999Z");
   const finalTrial = await get();
   expect(finalTrial).toMatchObject({ plan: "trial-daily", limit: 1_000_000, used: 0, remaining: 1_000_000,
-    resetsAt: Date.parse("2026-12-16T16:00:00Z") });
-  expect(await (await f.account()).json()).toMatchObject({ quota: 10_000_000, usage: { month: "2026-12", inputTokens: 2_500_000 },
+    resetsAt: Date.parse("2026-12-16T16:05:00Z") });
+  expect(await (await f.account()).json()).toMatchObject({ quota: 1_000_000, usage: { month: "2026-12", inputTokens: 2_500_000 },
     allowance: finalTrial });
   expect(await (await f.account("/gateway/admin/usage", f.admin.token)).json()).toMatchObject({ users: expect.arrayContaining([
     expect.objectContaining({ id: f.member.user.id, allowance: finalTrial }),
   ]) });
-  f.advance(1);
-  expect(await get()).toMatchObject({ plan: "daily", limit: 300_000, used: 0, remaining: 300_000,
-    resetsAt: Date.parse("2026-12-17T16:00:00Z") });
   tokens = 300_001;
   await chat("plan/main");
-  expect(await get()).toMatchObject({ plan: "daily", used: 300_001, remaining: 0 });
+  f.advance(1);
+  expect(await get()).toMatchObject({ plan: "daily", limit: 300_000, used: 300_001, remaining: 0,
+    resetsAt: Date.parse("2026-12-17T00:00:00Z") });
   expect((await f.chat()).status).toBe(429);
-  f.travelTo("2026-12-17T16:00:00Z");
+  f.travelTo("2026-12-17T00:00:00Z");
   expect(await get()).toMatchObject({ plan: "daily", used: 0, remaining: 300_000 });
 });
 
-test("uses explicit quota overrides ahead of the official trial and keeps admins unlimited", async () => {
+test("uses explicit plans ahead of the official trial and keeps admins unlimited", async () => {
   const f = await fixture({ official: true, trial: true, quota: 10 });
-  const update = (id: string, tokenQuota: number | "default" | null) =>
-    f.account("/gateway/admin/users/" + id, f.admin.token, "PATCH", { tokenQuota });
+  const monthly = f.accounts.createPlan({ name: "每月 10", stages: [{ hours: null, window: "month", limit: 10 }] }).id;
+  const blocked = f.accounts.createPlan({ name: "暂停", stages: [{ hours: null, window: "month", limit: 0 }] }).id;
+  const update = (id: string, planId: string | null) =>
+    f.account("/gateway/admin/users/" + id, f.admin.token, "PATCH", { planId });
   const get = async (token?: string) => (await f.account(quotaPath, token)).json();
   expect(await get()).toMatchObject({ plan: "trial-first-day", limit: 3_000_000 });
-  expect((await update(f.member.user.id, 10)).status).toBe(200);
+  expect((await update(f.member.user.id, monthly)).status).toBe(200);
   expect(await get()).toMatchObject({ plan: "monthly", limit: 10, remaining: 10 });
-  expect((await update(f.member.user.id, 0)).status).toBe(200);
+  expect((await update(f.member.user.id, blocked)).status).toBe(200);
   expect((await f.chat()).status).toBe(429);
-  expect((await update(f.admin.user.id, 0)).status).toBe(200);
+  expect((await update(f.admin.user.id, blocked)).status).toBe(200);
   expect(await get(f.admin.token)).toMatchObject({ plan: "unlimited", limit: null, resetsAt: null });
   const admin = await f.chat("admin.valid");
   expect(admin.status).toBe(200);
   await admin.text();
-  expect((await update(f.member.user.id, null)).status).toBe(200);
+  expect((await update(f.member.user.id, "unlimited")).status).toBe(200);
   expect(await get()).toMatchObject({ plan: "unlimited", limit: null });
   const member = await f.chat();
   expect(member.status).toBe(200);
   await member.text();
-  expect((await update(f.member.user.id, "default")).status).toBe(200);
+  expect((await update(f.member.user.id, null)).status).toBe(200);
   expect(await get()).toMatchObject({ plan: "trial-first-day", limit: 3_000_000, used: 5 });
 });
 
@@ -305,6 +308,53 @@ test("charges an official stream to the period when it started, including when t
   expect(await (await f.account(quotaPath)).json()).toMatchObject({ plan: "trial-daily", used: 0 });
   f.advance(-1);
   expect(await (await f.account(quotaPath)).json()).toMatchObject({ plan: "trial-first-day", used: 3 });
+});
+
+test("advances through consecutive stage windows and enforces a finite quota without a reset", async () => {
+  const f = await fixture();
+  const plan = f.accounts.createPlan({ name: "分阶段", stages: [
+    { hours: 0.5, window: "stage", limit: 5 },
+    { hours: 1.5, window: "stage", limit: 5 },
+    { hours: null, window: "stage", limit: 0 },
+  ] });
+  f.accounts.patchSettings({ defaultPlanId: plan.id });
+  const get = async () => (await f.account(quotaPath)).json();
+  expect(await get()).toMatchObject({ plan: "stage", planId: plan.id, stageLabel: "第 1 阶段", resetsAt: registeredAt + 1_800_000 });
+  const first = await f.chat();
+  expect(first.status).toBe(200);
+  await first.text();
+  f.advance(1_800_000 - 1);
+  expect((await f.chat()).status).toBe(429);
+  f.advance(1);
+  expect(await get()).toMatchObject({ plan: "stage", stageLabel: "第 2 阶段", used: 0, resetsAt: registeredAt + 7_200_000 });
+  const second = await f.chat();
+  expect(second.status).toBe(200);
+  await second.text();
+  expect(await get()).toMatchObject({ used: 5, remaining: 0 });
+  f.advance(5_400_000);
+  expect(await get()).toMatchObject({ stageLabel: "第 3 阶段", used: 0, limit: 0, resetsAt: null });
+  const denied = await f.chat();
+  expect(denied.status).toBe(429);
+  expect(await denied.json()).toMatchObject({ error: { code: "quota_exceeded",
+    message: expect.stringMatching(/没有自动重置时间.*设置 → 模型/) } });
+  expect(f.calls).toHaveLength(2);
+});
+
+test.each([
+  { zone: "America/New_York", start: "2027-03-14T05:00:00Z", reset: "2027-03-15T04:00:00Z" },
+  { zone: "America/New_York", start: "2027-11-07T04:00:00Z", reset: "2027-11-08T05:00:00Z" },
+  { zone: "America/Sao_Paulo", start: "2018-11-03T03:00:00Z", reset: "2018-11-04T03:00:00Z" },
+])("finds the next local day through DST in $zone ($start)", async ({ zone, start, reset }) => {
+  const f = await fixture({ timeZone: zone, createdAt: start });
+  const plan = f.accounts.createPlan({ name: "每日", stages: [{ hours: null, window: "day", limit: 5 }] });
+  f.accounts.patchSettings({ defaultPlanId: plan.id });
+  const response = await f.chat();
+  expect(response.status).toBe(200);
+  await response.text();
+  f.travelTo(new Date(Date.parse(reset) - 1).toISOString());
+  expect(await (await f.account(quotaPath)).json()).toMatchObject({ plan: "daily", remaining: 0, resetsAt: Date.parse(reset), timeZone: zone });
+  f.advance(1);
+  expect(await (await f.account(quotaPath)).json()).toMatchObject({ used: 0, remaining: 5 });
 });
 
 test("streams each chunk before upstream closes, adds usage opt-in, and records the last usage event", async () => {
@@ -359,7 +409,8 @@ test("validates and encrypts own keys, rewrites the model, and returns to plan o
   });
   const f = await fixture({ official: true, trial: true, quota: 0, ownFetch });
   const memberPatch = "/gateway/admin/users/" + f.member.user.id;
-  expect((await f.account(memberPatch, f.admin.token, "PATCH", { tokenQuota: 0 })).status).toBe(200);
+  const blocked = f.accounts.createPlan({ name: "暂停", stages: [{ hours: null, window: "month", limit: 0 }] });
+  expect((await f.account(memberPatch, f.admin.token, "PATCH", { planId: blocked.id })).status).toBe(200);
   expect((await f.account(settingsPath, "", "PUT", {})).status).toBe(401);
   expect((await f.account(settingsPath, "", "DELETE")).status).toBe(401);
   const save = (baseUrl: string, model = "own/model") => f.account(settingsPath, f.member.token, "PUT", { baseUrl, model, apiKey: key });
@@ -393,7 +444,7 @@ test("validates and encrypts own keys, rewrites the model, and returns to plan o
   expect(await (await f.account(settingsPath, f.member.token, "DELETE")).json()).toMatchObject({ mode: "plan", own: null, quota: 0 });
   expect(await (await f.models(f.instance)).json()).toEqual(planModels);
   expect((await f.chat()).status).toBe(429);
-  expect((await f.account(memberPatch, f.admin.token, "PATCH", { tokenQuota: "default" })).status).toBe(200);
+  expect((await f.account(memberPatch, f.admin.token, "PATCH", { planId: null })).status).toBe(200);
   expect(await (await f.account(quotaPath)).json()).toMatchObject({ plan: "trial-first-day", used: 0 });
 });
 
