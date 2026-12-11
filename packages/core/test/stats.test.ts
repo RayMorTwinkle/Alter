@@ -32,7 +32,7 @@ it("reads legacy lines without guessing cache splits, charges or wake IDs", asyn
   expect(await readUsage(dir)).toMatchObject([{ role: "goal", fallback: true, costUsd: null }]);
   expect(await query("day")).toMatchObject({ total: { calls: 1, tokens: 23, costUsd: null, cacheHitRate: null, fallbacks: 1 },
     byRole: [{ role: "goal" }], wakes: { count: 0 } });
-  expect(await usageSummary(dir)).toEqual([{ model: "model", calls: 1, failureRate: "0.0%", aborted: 0, fallbacks: 1,
+  expect(await usageSummary(dir)).toEqual([{ model: "model", calls: 1, failureRate: "0.0%", aborted: 0, interrupted: 0, fallbacks: 1,
     inputTokens: 20, outputTokens: 3, p50Ms: 10, p95Ms: 10 }]);
 });
 

@@ -10,7 +10,7 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
   AllowedCapabilities, answerUserPermission, approvalStats, parseApprovalDecision, context, funnel, interacted, observeSurface, readTranscript, stopMainTurn, submitMessage, updateNotification,
-  validModelOverrides, validHarness, alterOriginFromRedirect, PublicOrigin, FeedbackError, MemoryConflict, MemoryInputError, ModelPoolError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, subscribeHeartbeat, Tasks, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed,
+  validModelOverrides, validHarness, alterOriginFromRedirect, PublicOrigin, FeedbackError, MemoryConflict, MemoryInputError, ModelPoolError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, subscribeHeartbeat, findTask, readSurfaceHistory, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed,
 } from "@alter/core";
 import { legacyPluginWeb, type LegacyPluginOptions } from "./legacy-plugin-options.ts";
 import { PluginError } from "@alter/plugin-runtime";
@@ -382,12 +382,14 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     } else if (method === "GET" && path === "/api/debug/schedule") {
       return json(res, 200, await app.debugSchedule());
     } else if (method === "GET" && path === "/api/state") {
-      return json(res, 200, webSnapshot(surface.snapshot(), surface.fullTimeline()));
+      return json(res, 200, webSnapshot(await readSurfaceHistory(app, surface.snapshot()), surface.fullTimeline()));
     } else if (method === "GET" && /^\/api\/history\/[^/]+$/.test(path)) {
       const query = new URL(req.url!, "http://localhost").searchParams;
-      return json(res, 200, historyPage(path.split("/")[3]!, query, surface.snapshot(), surface.fullTimeline()));
+      const kind = path.split("/")[3]!;
+      return json(res, 200, historyPage(kind, query, await readSurfaceHistory(app, surface.snapshot(), kind), surface.fullTimeline()));
     } else if (method === "GET" && path === "/api/events") {
       const sources = await sourceList();
+      const snapshot = await readSurfaceHistory(app, surface.snapshot());
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
       clients.set(res, token ?? "");
       const entryStream = new URL(req.url!, "http://localhost").searchParams.get("memory") === "entries";
@@ -396,7 +398,6 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       });
       res.on("close", () => { clients.delete(res); stopMemory(); });
       backlog.set(res, Infinity);
-      const snapshot = surface.snapshot();
       write(res, frame("snapshot", webSnapshot(snapshot, surface.fullTimeline())));
       if (clients.has(res)) webDelivery(snapshot.notifications);
       if (surface.partial) write(res, frame("delta", surface.partial));
@@ -443,10 +444,10 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       const taskId = await (resource === "sessions" ? sessionsApi.message(id!, text) : sessionsApi.taskMessage(id!, text));
       return json(res, 202, { taskId });
     } else if (method === "GET" && /^\/api\/tasks\/[^/]+\/transcript$/.test(path)) {
-      const tasks = await app.harness.snapshot(Tasks, app.main.id, context);
       const id = path.split("/")[3]!;
-      if (!tasks || !Object.hasOwn(tasks.byId, id)) throw new HttpError(404, "Unknown task");
-      const conversation = await app.harness.conversation(tasks.byId[id]!.conversationId, context);
+      const conversationId = await app.main.commit(async tx => (await findTask(tx, app.main.id, id))?.conversationId, context);
+      if (conversationId === undefined) throw new HttpError(404, "Unknown task");
+      const conversation = await app.harness.conversation(conversationId, context);
       if (!conversation) throw new HttpError(404, "Unknown conversation");
       return json(res, 200, { items: await readTranscript(conversation) });
     } else if (method === "POST" && path === "/api/stop") {

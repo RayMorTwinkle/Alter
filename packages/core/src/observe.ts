@@ -14,6 +14,7 @@ import { Ledger, Tasks, taskSource, type LedgerEntry, type TaskRecord, type Task
 import { nativeSessionManagement, SessionManagement } from "./session-management.ts";
 import { nativeSessionForTask } from "./task-messages.ts";
 import { historicalTaskHeadlines } from "./task-lifecycle.ts";
+import { readApprovalHistory, readLedger, readTaskHistory } from "./history.ts";
 import { heartbeatKind } from "./heartbeat-state.ts";
 import { brainUpdateKind, startsTurn } from "./wake.ts";
 import { assistantId, queuedItem, timelineEntries, type TimelineItem } from "./timeline.ts";
@@ -45,6 +46,31 @@ type Payloads = Pick<SurfaceState, "tasks" | "pending" | "ledger" | "notificatio
 export type SurfaceEvent = { [K in keyof Payloads]: { event: K; data: Payloads[K] } }[keyof Payloads];
 
 const limit = 200;
+
+function surfaceTasks(records: Readonly<Record<string, TaskRecord>>, management: Readonly<Record<string, boolean>>,
+    historical: ReadonlyMap<string, string>, pending: readonly PermissionRequest[]) {
+  const managed = nativeSessionManagement(management, records);
+  return Object.entries(records).flatMap(([taskId, { worker, heartbeatReview, lastEntry, messages, wakeId, status, watch, ...task }]) => {
+    const native = nativeSessionForTask(task);
+    if (native && !managed(native)) return [];
+    const headline = task.headline ?? historical.get(taskId);
+    return [{ ...task, ...(headline && { headline }), source: taskSource(task), allow: [], taskId,
+      status: status === "cancelled" ? "failed" as const : status, ...(status === "cancelled" && { failure: status }),
+      conversationId: String(task.conversationId), pending: pending.filter(req => req.taskId === taskId) }];
+  });
+}
+
+export function readSurfaceHistory({ main }: AlterApp, state: SurfaceState, kind?: string) {
+  if (kind !== undefined && kind !== "ledger" && kind !== "tasks") return Promise.resolve(state);
+  return main.commit(async tx => {
+    const ledger = (await readLedger(tx, main.id)).entries;
+    if (kind === "ledger") return { ...state, ledger };
+    const records = await readTaskHistory(tx, main.id);
+    const { overrides } = await tx.doc(SessionManagement, main.id);
+    const tasks = surfaceTasks(records, overrides, historicalTaskHeadlines(records, ledger), state.pending);
+    return { ...state, tasks, ledger };
+  }, context);
+}
 
 // Surfaces attach before resume, then consume the runtime's synchronous observations.
 // HTTP clients can snapshot and subscribe in one tick.
@@ -92,15 +118,7 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
   }
 
   function updateTasks() {
-    const managed = nativeSessionManagement(management, records);
-    state.tasks = Object.entries(records).flatMap(([taskId, { worker, heartbeatReview, lastEntry, messages, wakeId, status, watch, ...task }]) => {
-      const native = nativeSessionForTask(task);
-      if (native && !managed(native)) return [];
-      const headline = task.headline ?? historical.get(taskId);
-      return [{ ...task, ...(headline && { headline }), source: taskSource(task), allow: [], taskId,
-        status: status === "cancelled" ? "failed" : status, ...(status === "cancelled" && { failure: status }),
-        conversationId: String(task.conversationId), pending: state.pending.filter(req => req.taskId === taskId) }];
-    });
+    state.tasks = surfaceTasks(records, management, historical, state.pending);
     emit({ event: "tasks", data: state.tasks });
   }
 
@@ -179,20 +197,28 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
     // append-only audit supplies its original time and a stable ID after restart.
     let auditLength = 0;
     let seeding = true;
-    await watch(Audit, ({ entries }) => {
+    if (timelineHistory) {
+      const archived = await main.commit(async tx => (await readApprovalHistory(tx, main.id)).archived, context);
+      archived.forEach((row, index) => {
+        if (row.decision === "park" && row.audience === "user") {
+          add({ id: `approval-${index}`, kind: "permission", text: `请求用户审批：${row.tool}`, at: row.at, taskId: row.taskId }, false);
+        }
+      });
+    }
+    await watch(Audit, ({ entries, archived = 0 }) => {
       let count = 0;
       function permissionAt(i: number) {
         const row = entries[i]!;
         if (row.decision !== "park" || (!row.audience && records[row.taskId]?.permission !== "auto")) return;
-        add({ id: `approval-${i}`, kind: "permission", text: `请求用户审批：${row.tool}`, at: row.at, taskId: row.taskId }, !seeding);
+        add({ id: `approval-${archived + i}`, kind: "permission", text: `请求用户审批：${row.tool}`, at: row.at, taskId: row.taskId }, !seeding);
         count++;
       }
       if (seeding) {
         for (let i = entries.length - 1; i >= 0 && count < timelineLimit; i--) permissionAt(i);
       } else {
-        for (let i = auditLength; i < entries.length; i++) permissionAt(i);
+        for (let i = Math.max(0, auditLength - archived); i < entries.length; i++) permissionAt(i);
       }
-      auditLength = entries.length;
+      auditLength = archived + entries.length;
     });
     seeding = false;
     if (timelineHistory) state.timeline = fullTimeline().slice(-limit);

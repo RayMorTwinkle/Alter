@@ -36,13 +36,24 @@ export function fakeMail() {
       return { uidValidity: 11n, uidNext: Math.max(0, ...this.box.keys()) + 1, exists: this.box.size };
     });
     search = vi.fn(async (query: SearchObject): Promise<number[] | false> => {
-      if (query.header) return this.selected === "custom/sent" && sent.has(String(query.header["Message-ID"])) ? [1] : [];
+      if (query.header) {
+        const id = String(query.header["Message-ID"]);
+        const found = [...this.box.values()].filter(row => row.envelope?.messageId?.includes(id)).map(row => row.uid);
+        if (this.selected === "custom/sent" && sent.has(id) && !found.length) {
+          const uid = Math.max(0, ...this.box.keys()) + 1;
+          this.box.set(uid, { uid, seq: uid, envelope: { messageId: id } });
+          found.push(uid);
+        }
+        return found;
+      }
       const contains = (value: string, needle?: string) => !needle || value.toLowerCase().includes(needle.toLowerCase());
       return [...this.box.values()].filter(row => {
         const e = row.envelope;
         const day = new Date(row.internalDate ?? e?.date ?? 0).getTime();
         const uid = String(query.uid ?? "");
-        return (!uid || (uid.endsWith(":*") ? row.uid >= parseInt(uid) : uid.split(",").includes(String(row.uid)))) &&
+        const range = uid.split(":");
+        return (!uid || (range.length === 2 ? row.uid >= Number(range[0]) && (range[1] === "*" || row.uid <= Number(range[1]))
+          : uid.split(",").includes(String(row.uid)))) &&
           (query.seen === undefined || !!row.flags?.has("\\Seen") === query.seen) &&
           (query.flagged === undefined || !!row.flags?.has("\\Flagged") === query.flagged) &&
           (!query.since || day >= new Date(query.since).getTime()) && (!query.before || day < new Date(query.before).getTime()) &&
@@ -70,6 +81,7 @@ export function fakeMail() {
       }
       return {};
     });
+    messageDelete = vi.fn(async (ids: number[]) => { for (const id of ids) this.box.delete(id); return true; });
     download = vi.fn(async (uid: number, part: string) => {
       if (!this.box.has(uid)) throw new Error("Missing UID " + uid);
       const bytes = parts.get(part);
@@ -78,6 +90,11 @@ export function fakeMail() {
     });
     append = vi.fn(async (path: string, raw: Buffer, _flags: string[]) => {
       if (path === "custom/sent" || path === "已发送") sent.set(messageId(raw), raw);
+      if (path === "custom/drafts" || path === "草稿箱") {
+        const box = boxes.get(path)!;
+        const uid = Math.max(0, ...box.keys()) + 1;
+        box.set(uid, { uid, seq: uid, envelope: { messageId: messageId(raw) } });
+      }
       return {};
     });
   }
@@ -105,8 +122,15 @@ export function setup(overrides: Partial<typeof config> = {}) {
   const fake = fakeMail();
   const plugin = createMailPlugin({ ...config, ...overrides }, fake.clients);
   const docs = { namespace: "", receipts: {} };
+  const checks = { checks: {} };
+  const drafts = new Map<string, object>();
   const api = { taskId: 12, conversationId: 2, now: Date.now,
-    commit: (fn: (tx: unknown) => unknown) => fn({ doc: async () => docs }) };
+    commit: (fn: (tx: unknown) => unknown) => fn({ doc: async (_token: unknown, key: string | number) => {
+      if (typeof key === "number") return docs;
+      if (key.startsWith("[")) return checks;
+      if (!drafts.has(key)) drafts.set(key, {});
+      return drafts.get(key);
+    } }) };
   async function call(name: string, args: object) {
     const tool = plugin.tools.find(tool => tool.name === name)!;
     const result = await tool.execute(tool.prepareArguments?.(args) ?? args, api as unknown as Parameters<ToolRegistration["execute"]>[1], context);

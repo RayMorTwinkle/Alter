@@ -69,9 +69,15 @@ async function setup(routes: Record<string, Route> = {}) {
   const api = sdkUserApi(config, { domain: host, oauthBaseUrl: host });
   const open = () => createFeishuConnector({ config, dataDir: dir, api, now: () => clock.now });
   const { plugin, account } = open();
-  async function call(name: string, args: object) {
+  const receipts = new Map<string, object>();
+  let nextTask = 0;
+  async function call(name: string, args: object, taskId = ++nextTask) {
     const tool = plugin.tools.find(tool => tool.name === name)!;
-    const result = await tool.execute(tool.prepareArguments?.(args) ?? args, {} as Parameters<ToolRegistration["execute"]>[1], context);
+    const execution = { taskId, commit: (fn: (tx: unknown) => unknown) => fn({ doc: async (_doc: unknown, key: string) => {
+      if (!receipts.has(key)) receipts.set(key, {});
+      return receipts.get(key);
+    } }) } as unknown as Parameters<ToolRegistration["execute"]>[1];
+    const result = await tool.execute(tool.prepareArguments?.(args) ?? args, execution, context);
     if (!("output" in result) || result.output?.[0]?.type !== "text") throw new Error("Missing tool output");
     return { text: result.output[0].text, details: result.details, isError: result.isError };
   }
@@ -187,6 +193,29 @@ it("disconnect invalidates pending states and wins over an in-flight exchange", 
   expect(await f.account.callback(state, "code")).toBe(false);
   expect(await f.open().account.status()).toEqual({ connected: false });
   await expect(stat(f.file)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("reuses the Feishu UUID after a lost receipt and stops replay after its deduplication window", async () => {
+  let available = false;
+  const f = await setup({ "/open-apis/im/v1/messages": (_, res) => {
+    if (available) return json(res, { message_id: "om_original" });
+    res.writeHead(500, { "Content-Type": "application/json" }).end('{"code":1}');
+  } });
+  await f.connect();
+  const args = { chat_id: chatId, text: "hi" };
+  expect(await f.call("feishu_send", args, 1000)).toMatchObject({ isError: true });
+  const uuid = f.calls.at(-1)!.body.uuid;
+  expect(uuid).toMatch(/^[a-f0-9-]{36}$/);
+  available = true;
+  expect(await f.call("feishu_send", args, 1000)).toMatchObject({ text: "om_original" });
+  expect(f.calls.at(-1)!.body.uuid).toBe(uuid);
+  available = false;
+  expect(await f.call("feishu_send", args, 1001)).toMatchObject({ isError: true });
+  const requests = f.calls.length;
+  f.clock.now += 56 * 60_000;
+  expect(await f.call("feishu_send", args, 1001)).toMatchObject({ isError: true, text: expect.stringContaining("投递状态不明") });
+  expect(await f.call("feishu_send", args, 1000)).toMatchObject({ text: "om_original" });
+  expect(f.calls).toHaveLength(requests);
 });
 
 it("refreshes an idle connected account before expiry and stops the timer on shutdown", async () => {

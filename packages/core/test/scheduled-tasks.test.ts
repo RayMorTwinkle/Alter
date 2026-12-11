@@ -32,7 +32,8 @@ async function setup() {
   const calendar = createCalendarPlugin({ dataDir: dir, timeZone: "Asia/Taipei", now: () => clock.at });
   async function event(action: string, args: object) {
     const tool = calendar.tools.find(t => t.name === "calendar_" + action)!;
-    const api = { snapshot: async () => undefined } as unknown as Parameters<ToolRegistration["execute"]>[1];
+    const api = { snapshot: async () => undefined,
+      commit: (fn: (tx: unknown) => unknown) => fn({ doc: async () => ({}) }) } as unknown as Parameters<ToolRegistration["execute"]>[1];
     const result = await tool.execute(args, api, context);
     if (!("output" in result) || result.output?.[0]?.type !== "text") throw new Error("Expected calendar result");
     return JSON.parse(result.output[0].text);

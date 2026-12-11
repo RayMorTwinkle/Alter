@@ -1,10 +1,22 @@
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { AttachmentTooLarge, externalEventTitle, type Attachment, type ExternalEvent, type PluginHost, type WatchSource } from "@alter/core";
+import { AttachmentTooLarge, context, defineDocFamily, externalEventTitle, type Attachment, type ExternalEvent, type PluginHost, type WatchSource } from "@alter/core";
 import { imapConnection, uids, withImap, type MailClients } from "./client.ts";
 import type { MailConfig } from "./config.ts";
 import type { FetchMessageObject } from "imapflow";
 import { receiveMailAttachment } from "./attachment.ts";
 import { parts, read, summary } from "./read.ts";
+import { mailAccount } from "./send.ts";
+
+const day = 86_400_000;
+type Cursor = { validity: string; lastUid: number; backfill?: { since: number; through: number }; seen: Record<string, number> };
+const InboxCursor = defineDocFamily<Cursor, null>({ kind: "alter.mail-inbox-cursor", version: 1, scope: "session", family: true,
+  initial: () => ({ validity: "", lastUid: 0, seen: {} }), checkpointWhen: () => false });
+
+function identity(row: FetchMessageObject) {
+  const id = row.envelope?.messageId?.trim();
+  return createHash("sha256").update(id || JSON.stringify([receivedAt(row), row.envelope])).digest("hex");
+}
 
 function receivedAt(row: FetchMessageObject) {
   if (!row.internalDate) return;
@@ -59,8 +71,14 @@ export async function watchInbox(config: MailConfig, clients: MailClients, host:
   const { signal } = controller;
   let connected!: () => void;
   const ready = new Promise<void>(resolve => { connected = resolve; });
-  let cursor: { validity: bigint; next: number } | undefined;
-  let pending: { uid: number; nextPart: number; files: Attachment[]; rejected: number } | undefined;
+  const account = mailAccount(config);
+  const local: Cursor = { validity: "", lastUid: 0, seen: {} };
+  const changeCursor = <T>(change: (cursor: Cursor) => T) => host.main
+    ? host.main.commit(async tx => change(await tx.doc(InboxCursor, account, null)), context)
+    : Promise.resolve(change(local));
+  const readCursor = () => changeCursor(({ backfill, ...value }) => ({ ...value, seen: { ...value.seen },
+    ...(backfill && { backfill: { ...backfill } }) }));
+  let pending: { ref: string; nextPart: number; files: Attachment[]; rejected: number } | undefined;
 
   async function run() {
     let backoff = 1000;
@@ -79,9 +97,20 @@ export async function watchInbox(config: MailConfig, clients: MailClients, host:
       try {
         await client.connect();
         const box = await client.mailboxOpen("INBOX", { readOnly: true });
-        if (!cursor || cursor.validity !== box.uidValidity) {
+        const validity = String(box.uidValidity);
+        let cursor = await readCursor();
+        if (cursor.validity !== validity) {
           pending = undefined;
-          cursor = { validity: box.uidValidity, next: box.uidNext ?? ((await uids(client, { all: true })).at(-1) ?? 0) + 1 };
+          const through = box.uidNext !== undefined ? box.uidNext - 1 : (await uids(client, { all: true })).reduce((max, id) => Math.max(max, id), 0);
+          const since = Date.now() - day;
+          await changeCursor(state => {
+            if (state.validity) {
+              state.backfill = { since, through };
+              state.lastUid = 0;
+            } else state.lastUid = through;
+            state.validity = validity;
+          });
+          cursor = await readCursor();
         }
         if (!client.capabilities.has("IDLE")) poll = setInterval(changed, pollMs);
         connection?.(true);
@@ -93,13 +122,26 @@ export async function watchInbox(config: MailConfig, clients: MailClients, host:
           if (closed || signal.aborted) break;
           dirty = false;
           // IMAP ranges are reversible: "next:*" can return the previous last UID.
-          const next = cursor.next;
-          const ids = (await uids(client, { uid: `${next}:*` })).filter(uid => uid >= next);
+          const { backfill } = cursor;
+          const next = cursor.lastUid + 1;
+          const ids = next > 0xffff_ffff || (backfill && next > backfill.through) ? [] :
+            (await uids(client, backfill ? { uid: `${next}:${backfill.through}`, since: new Date(backfill.since - day) } : { uid: `${next}:*` }))
+              .filter(uid => uid >= next && (!backfill || uid <= backfill.through)).sort((a, b) => a - b);
           for (let offset = 0; offset < ids.length; offset += 50) {
             const rows = await client.fetchAll(ids.slice(offset, offset + 50), { envelope: true, internalDate: true, ...(host.attachments && { bodyStructure: true }) }, { uid: true });
             for (const row of rows.sort((a, b) => a.uid - b.uid)) {
               if (signal.aborted) return;
-              const event = mailEvent(row, cursor.validity, receivedAt(row) ?? Date.now());
+              const at = receivedAt(row);
+              const key = identity(row);
+              const seen = Date.now();
+              const recent = seen - 2 * day;
+              if (row.uid <= cursor.lastUid) continue;
+              if ((backfill && (at === undefined || at < backfill.since)) || (cursor.seen[key] ?? 0) >= recent) {
+                await changeCursor(state => { state.lastUid = row.uid; });
+                cursor.lastUid = row.uid;
+                continue;
+              }
+              const event = mailEvent(row, box.uidValidity, at ?? Date.now());
               if (await host.watching?.(event)) {
                 try { event.text = event.summary + "\n" + (await read(client, row.uid)).text; }
                 catch { console.warn("Alter mail watch could not read body for", event.ref); }
@@ -107,7 +149,7 @@ export async function watchInbox(config: MailConfig, clients: MailClients, host:
               const ownDelivery = row.envelope?.messageId?.startsWith("<alter.") &&
                 row.envelope.from?.length === 1 && row.envelope.from[0]?.address?.toLowerCase() === config.address.toLowerCase();
               if (host.attachments && host.receivedAttachments && !ownDelivery) {
-                if (pending?.uid !== row.uid) pending = { uid: row.uid, nextPart: 0, files: [], rejected: 0 };
+                if (pending?.ref !== event.ref) pending = { ref: event.ref, nextPart: 0, files: [], rejected: 0 };
                 const batch = pending;
                 for (const item of parts(row.bodyStructure).attachments.slice(batch.nextPart)) {
                   if (signal.aborted) return;
@@ -119,12 +161,27 @@ export async function watchInbox(config: MailConfig, clients: MailClients, host:
                   batch.nextPart++;
                 }
                 if (batch.files.length || batch.rejected) await host.receivedAttachments("mail",
-                  JSON.stringify([config.address, event.ref]), batch.files, batch.rejected, event.summary);
+                  JSON.stringify([account, key]), batch.files, batch.rejected, event.summary);
               }
-              await host.emit(event);
-              cursor.next = row.uid + 1;
+              function advance(state: Cursor) {
+                if (state.validity !== validity || state.lastUid >= row.uid) return false;
+                const duplicate = (state.seen[key] ?? 0) >= recent;
+                state.lastUid = row.uid;
+                for (const [id, at] of Object.entries(state.seen)) if (at < recent) delete state.seen[id];
+                state.seen[key] = seen;
+                return !duplicate;
+              }
+              if (host.main) await host.emit(event, async tx => advance(await tx.doc(InboxCursor, account, null)));
+              else { await host.emit(event); advance(local); }
+              advance(cursor);
               pending = undefined;
             }
+          }
+          if (backfill) {
+            await changeCursor(state => { state.lastUid = backfill.through; delete state.backfill; });
+            cursor.lastUid = backfill.through;
+            delete cursor.backfill;
+            dirty = true;
           }
           backoff = 1000;
         }

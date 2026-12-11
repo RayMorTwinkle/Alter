@@ -6,7 +6,8 @@ import type { FeishuUserApi } from "./user-api.ts";
 
 export const scopes = ["offline_access", "im:chat:read", "im:message", "im:message.p2p_msg:get_as_user",
   "im:message.group_msg:get_as_user", "im:message.send_as_user", "search:message", "contact:user:search", "im:chat.members:read"];
-type Tokens = { accessToken: string; refreshToken: string; expiresAt: number; refreshAt: number; scopes?: string[]; name?: string };
+type Tokens = { accessToken: string; refreshToken: string; expiresAt: number; refreshAt: number; scopes?: string[]; name?: string; connectionId?: string };
+const deliveryConnection = (tokens: Tokens) => tokens.connectionId ?? createHash("sha256").update(tokens.refreshToken).digest("hex");
 
 export function openAccount(config: FeishuUserConfig, dataDir: string, api: FeishuUserApi, now: () => number, changed?: () => void) {
   const path = join(dataDir, "feishu-user.json");
@@ -44,13 +45,14 @@ export function openAccount(config: FeishuUserConfig, dataDir: string, api: Feis
     changed?.();
     clearTimeout(timer);
   }
-  function save(result: Awaited<ReturnType<FeishuUserApi["exchange"]>>, name?: string, previousScopes?: string[]) {
+  function save(result: Awaited<ReturnType<FeishuUserApi["exchange"]>>, name?: string, previousScopes?: string[], connectionId: string = randomUUID()) {
     const { accessToken, refreshToken, expiresIn } = result;
     if (!accessToken || !refreshToken || !expiresIn || !Number.isFinite(expiresIn) || expiresIn <= 0) {
       throw new Error("Incomplete Feishu token response");
     }
     const expiresAt = now() + expiresIn * 1000;
-    const next = { accessToken, refreshToken, expiresAt, refreshAt: expiresAt - Math.min(60_000, expiresIn * 100), name, scopes: result.scopes ?? previousScopes };
+    const next = { accessToken, refreshToken, expiresAt, refreshAt: expiresAt - Math.min(60_000, expiresIn * 100),
+      name, scopes: result.scopes ?? previousScopes, connectionId };
     mkdirSync(dataDir, { mode: 0o700, recursive: true });
     const temp = path + "." + randomUUID();
     try {
@@ -64,7 +66,7 @@ export function openAccount(config: FeishuUserConfig, dataDir: string, api: Feis
   function current() {
     return ordered(async () => {
       if (tokens && tokens.refreshAt <= now()) {
-        try { save(await api.refresh(tokens.refreshToken), tokens.name, tokens.scopes); }
+        try { save(await api.refresh(tokens.refreshToken), tokens.name, tokens.scopes, deliveryConnection(tokens)); }
         catch { clear(); }
       }
       return tokens;
@@ -77,6 +79,10 @@ export function openAccount(config: FeishuUserConfig, dataDir: string, api: Feis
       return async () => { running = false; states.clear(); clearTimeout(timer); await pending; };
     },
     async accessToken() { return (await current())?.accessToken; },
+    async delivery() {
+      const value = await current();
+      return value && { token: value.accessToken, connectionId: deliveryConnection(value) };
+    },
     async status() {
       const value = await current();
       if (!value) return { connected: false };

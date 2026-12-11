@@ -1,6 +1,7 @@
 import type { HarnessId } from "@alter/node-protocol";
 import { context, type Conversation, type Tx } from "./runtime.ts";
 import { TaskIdentity, Tasks, type TaskRecord } from "./state.ts";
+import { findTask, readTaskHistory } from "./history.ts";
 
 export type NativeSessionTarget = { node: string; harness: HarnessId; sessionId: string };
 export type TaskMessageTarget = { taskId: string } | NativeSessionTarget;
@@ -40,14 +41,17 @@ function nativeSessionTask(tasks: Record<string, TaskRecord>, target: NativeSess
 
 export async function resolveTaskSession(tx: Tx, main: Conversation, target: TaskMessageTarget) {
   const { byId } = await tx.doc(Tasks, main.id);
-  if (!("taskId" in target)) return { native: target, latest: nativeSessionTask(byId, target) };
-  if (!Object.hasOwn(byId, target.taskId)) throw new TaskMessageError(404, "Unknown task");
-  const task = byId[target.taskId]!;
+  const forNative = async (target: NativeSessionTarget) => nativeSessionTask(byId, target) ??
+    nativeSessionTask(await readTaskHistory(tx, main.id), target);
+  if (!("taskId" in target)) return { native: target, latest: await forNative(target) };
+  const task = await findTask(tx, main.id, target.taskId);
+  if (!task) throw new TaskMessageError(404, "Unknown task");
   const identity = await tx.doc(TaskIdentity, task.conversationId);
-  const latestId = identity.taskId && Object.hasOwn(byId, identity.taskId) ? identity.taskId : target.taskId;
-  const latest = byId[latestId]!;
+  const current = identity.taskId && await findTask(tx, main.id, identity.taskId);
+  const latestId = current ? identity.taskId : target.taskId;
+  const latest = current || task;
   const native = nativeSessionForTask(latest) ?? nativeSessionForTask(task);
-  return { native, latest: (native && nativeSessionTask(byId, native)) ?? [latestId, latest] as [string, TaskRecord] };
+  return { native, latest: (native && await forNative(native)) ?? [latestId, latest] as [string, TaskRecord] };
 }
 
 export function taskSessionStatus(main: Conversation, target: TaskMessageTarget) {

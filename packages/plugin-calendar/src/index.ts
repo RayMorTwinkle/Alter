@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { defineTool, reply, schema, withStrictToolArguments, type AlterPlugin, type ScheduleEvents } from "@alter/core";
+import { defineDocFamily, defineTool, historyDays, reply, schema, withStrictToolArguments, type AlterPlugin, type ScheduleEvents } from "@alter/core";
 import { calendarTime } from "./time.ts";
 
 const { bool, obj, opt, str } = schema;
@@ -13,6 +13,10 @@ const fields = { end: opt(date), allDay: opt(bool()), location: opt(str()), note
 type Changes = { title?: string; start?: string; end?: string; allDay?: boolean; location?: string; notes?: string };
 type Row = { id: string; title: string; start: number; end: number; startZone: string; endZone: string; allDay: number;
   location: string | null; notes: string | null; deletedAt: number | null; createdAt: number; updatedAt: number; external?: number };
+const columns = "id,title,start,end,startZone,endZone,allDay,location,notes,deletedAt,createdAt,updatedAt";
+const Created = defineDocFamily<{ id?: string }, null>({ kind: "alter.calendar-create", version: 1,
+  scope: "session", family: true, initial: () => ({}), checkpointWhen: () => false });
+const day = 86_400_000;
 
 export type AgendaEvent = { id: string; title: string; start: number; end: number; allDay: boolean; location?: string; notes?: string };
 export type CalendarPlugin = AlterPlugin & {
@@ -50,11 +54,11 @@ export function createCalendarPlugin({ dataDir, timeZone, now = Date.now }: {
   }
 
   function overlapping(from: number, to: number, includeDeleted: boolean, except = "") {
-    return db.prepare(`SELECT * FROM events WHERE start < ? AND end > ? AND (? OR deletedAt IS NULL)
+    return db.prepare(`SELECT * FROM all_calendar_events WHERE start < ? AND end > ? AND (? OR deletedAt IS NULL)
       AND id != ? ORDER BY start, id`).all(to, from, Number(includeDeleted), except) as Row[];
   }
 
-  function eventRow(args: Changes, old?: Row): Row {
+  function eventRow(args: Changes, eventId: string, old?: Row): Row {
     const title = args.title ?? old?.title;
     if (!title?.trim()) throw new Error("An event title is required");
     const allDay = args.allDay ?? Boolean(old?.allDay);
@@ -72,20 +76,31 @@ export function createCalendarPlugin({ dataDir, timeZone, now = Date.now }: {
 
     const at = now();
     const startZone = inputStart?.zone ?? old?.startZone ?? timeZone;
-    return { id: old?.id ?? `evt_${randomUUID()}`, title, start, end, startZone,
+    return { id: eventId, title, start, end, startZone,
       endZone: inputEnd?.zone ?? old?.endZone ?? (allDay ? timeZone : startZone),
       allDay: Number(allDay), location: args.location ?? old?.location ?? null, notes: args.notes ?? old?.notes ?? null,
       createdAt: old?.createdAt ?? at, updatedAt: at, deletedAt: null };
   }
 
-  function save(args: Changes, eventId?: string) {
+  function transaction<T>(work: () => T) {
     db.exec("BEGIN IMMEDIATE");
-    try {
-      const old = eventId === undefined ? undefined
-        : db.prepare("SELECT * FROM events WHERE id = ? AND deletedAt IS NULL").get(eventId) as Row | undefined;
-      if (eventId !== undefined && !old) throw new Error("Unknown or deleted event");
-      const row = eventRow(args, old);
-      if (old) {
+    try { const value = work(); db.exec("COMMIT"); return value; }
+    catch (error) { db.exec("ROLLBACK"); throw error; }
+  }
+
+  function promote(id: string) {
+    db.prepare(`INSERT INTO events(${columns}) SELECT ${columns} FROM events_archive WHERE id=?`).run(id);
+    db.prepare("DELETE FROM events_archive WHERE id=?").run(id);
+  }
+
+  function save(args: Changes, eventId: string, edit = false) {
+    const row = transaction(() => {
+      const old = db.prepare("SELECT * FROM all_calendar_events WHERE id = ?").get(eventId) as Row | undefined;
+      if (edit && (!old || old.deletedAt !== null)) throw new Error("Unknown or deleted event");
+      if (!edit && old) return old;
+      const row = eventRow(args, eventId, old);
+      if (edit) {
+        promote(eventId);
         db.prepare(`UPDATE events SET title=?, start=?, end=?, startZone=?, endZone=?,
           allDay=?, location=?, notes=?, updatedAt=? WHERE id=?`)
           .run(row.title, row.start, row.end, row.startZone, row.endZone, row.allDay, row.location, row.notes, row.updatedAt, row.id);
@@ -93,22 +108,21 @@ export function createCalendarPlugin({ dataDir, timeZone, now = Date.now }: {
         db.prepare(`INSERT INTO events (id,title,start,end,startZone,endZone,allDay,location,notes,createdAt,updatedAt,deletedAt)
           VALUES ($id,$title,$start,$end,$startZone,$endZone,$allDay,$location,$notes,$createdAt,$updatedAt,$deletedAt)`).run(row);
       }
-      const conflicts = overlapping(row.start, row.end, false, row.id).map(display);
-      const result = reply(JSON.stringify({ event: display(row), conflicts }));
-      db.exec("COMMIT");
-      changed(row.id);
-      return result;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
+      return row;
+    });
+    const conflicts = overlapping(row.start, row.end, false, row.id).map(display);
+    changed(row.id);
+    return reply(JSON.stringify({ event: display(row), conflicts }));
   }
 
   function setDeleted(id: string, deleted: boolean) {
     const at = now();
-    const row = db.prepare(`UPDATE events SET updatedAt = CASE WHEN (deletedAt IS NOT NULL) = ? THEN updatedAt ELSE ? END,
-      deletedAt = CASE WHEN ? THEN COALESCE(deletedAt, ?) ELSE NULL END WHERE id = ? RETURNING *`)
-      .get(Number(deleted), at, Number(deleted), at, id) as Row | undefined;
+    const row = transaction(() => {
+      promote(id);
+      return db.prepare(`UPDATE events SET updatedAt = CASE WHEN (deletedAt IS NOT NULL) = ? THEN updatedAt ELSE ? END,
+        deletedAt = CASE WHEN ? THEN COALESCE(deletedAt, ?) ELSE NULL END WHERE id = ? RETURNING *`)
+        .get(Number(deleted), at, Number(deleted), at, id) as Row | undefined;
+    });
     if (!row) throw new Error("Unknown event");
     changed(id);
     return reply(JSON.stringify(display(row)));
@@ -116,7 +130,7 @@ export function createCalendarPlugin({ dataDir, timeZone, now = Date.now }: {
 
   const scheduleEvents: ScheduleEvents = {
     get(id) {
-      return db.prepare("SELECT start, end FROM events WHERE id = ? AND deletedAt IS NULL").get(id) as
+      return db.prepare("SELECT start, end FROM all_calendar_events WHERE id = ? AND deletedAt IS NULL").get(id) as
         Pick<AgendaEvent, "start" | "end"> | undefined;
     },
     subscribe,
@@ -125,7 +139,7 @@ export function createCalendarPlugin({ dataDir, timeZone, now = Date.now }: {
     timeZone,
     describe({ tool, arguments: { id } }) {
       if (typeof id !== "string" || !["calendar_update", "calendar_delete", "calendar_restore"].includes(tool)) return;
-      const row = db.prepare("SELECT title, start, end FROM events WHERE id = ?").get(id) as Pick<Row, "title" | "start" | "end"> | undefined;
+      const row = db.prepare("SELECT title, start, end FROM all_calendar_events WHERE id = ?").get(id) as Pick<Row, "title" | "start" | "end"> | undefined;
       if (row) return { id, title: row.title, start: time.describe(row.start).iso, end: time.describe(row.end).iso };
     },
     scheduleEvents, calendarEvents: scheduleEvents,
@@ -152,10 +166,16 @@ export function createCalendarPlugin({ dataDir, timeZone, now = Date.now }: {
           return reply(JSON.stringify(rows.map(display)));
         } }),
       defineTool({ name: "calendar_create", description: "Create a calendar event. Default duration is one hour or one local date for all-day events. All-day end dates are exclusive.",
-        parameters: obj({ title, start: date, ...fields }), execute: async args => save(args) }),
+        parameters: obj({ title, start: date, ...fields }), replay: "safe", async execute(args, api, ctx) {
+          const id = await api.commit(async tx => {
+            const intent = await tx.doc(Created, String(api.taskId), null);
+            return intent.id ??= `evt_${randomUUID()}`;
+          }, ctx);
+          return save(args, id);
+        } }),
       withStrictToolArguments(defineTool({ name: "calendar_update", description: "Edit at least one field of an event by ID. Set both start and end to replace the interval.",
         parameters: obj({ id, title: opt(title), start: opt(date), ...fields }),
-        execute: async ({ id, ...args }) => save(args, id) }),
+        execute: async ({ id, ...args }) => save(args, id, true) }),
       ({ id: _, ...args }) => Object.values(args).some(value => value !== undefined) ? undefined
         : 'provide at least one updatable field: "title", "start", "end", "allDay", "location" or "notes"'),
       defineTool({ name: "calendar_delete", description: "Soft-delete an event by ID.",
@@ -167,19 +187,35 @@ export function createCalendarPlugin({ dataDir, timeZone, now = Date.now }: {
       await mkdir(dataDir, { recursive: true });
       db = new DatabaseSync(join(dataDir, "calendar.sqlite"));
       try {
-        db.exec(`BEGIN IMMEDIATE;
+        db.exec(`
           CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, title TEXT NOT NULL,
           start INTEGER NOT NULL, end INTEGER NOT NULL CHECK(end > start), startZone TEXT NOT NULL, endZone TEXT NOT NULL,
           allDay INTEGER NOT NULL, location TEXT, notes TEXT, deletedAt INTEGER, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL);
-          CREATE INDEX IF NOT EXISTS events_start ON events(start)`);
-        db.exec("COMMIT");
+          CREATE INDEX IF NOT EXISTS events_start ON events(start);
+          CREATE TABLE IF NOT EXISTS events_archive AS SELECT ${columns} FROM events WHERE 0;
+          CREATE UNIQUE INDEX IF NOT EXISTS events_archive_id ON events_archive(id);
+          CREATE INDEX IF NOT EXISTS events_archive_end ON events_archive(end);
+          CREATE VIEW IF NOT EXISTS all_calendar_events AS
+            SELECT ${columns} FROM events UNION ALL SELECT ${columns} FROM events_archive;`);
+        archive();
       } catch (error) {
         db.close();
         throw error;
       }
-      return async () => { db.close(); };
+      const timer = setInterval(() => {
+        try { archive(); } catch { console.warn("Alter calendar maintenance will retry"); }
+      }, day).unref();
+      return async () => { clearInterval(timer); db.close(); };
     },
   };
+  function archive() {
+    const cutoff = now() - historyDays * day;
+    const old = "updatedAt < ? AND (end < ? OR deletedAt < ?)";
+    transaction(() => {
+      db.prepare(`INSERT INTO events_archive SELECT ${columns} FROM events WHERE ${old}`).run(cutoff, cutoff, cutoff);
+      db.prepare("DELETE FROM events WHERE " + old).run(cutoff, cutoff, cutoff);
+    });
+  }
 }
 
 export { calendarDescription, calendarInstance, calendarWeb, type Agenda } from "./settings.ts";

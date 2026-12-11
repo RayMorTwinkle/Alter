@@ -11,7 +11,7 @@ import { gatewayCompat, resolveCapabilities } from "./model-capabilities.ts";
 import { openModelPool, type ModelPool, type ModelPoolOptions } from "./model-pool.ts";
 import { noModel } from "./model-upstream.ts";
 import { thinkingLevels, type gatewayConfig } from "./config.ts";
-import { appendUsage, budgetExhausted, splitUsage, type ProactiveBudget, type UsageLine } from "./usage.ts";
+import { appendUsage, budgetExhausted, splitUsage, startUsage, type ProactiveBudget, type UsageLine, type UsageStart } from "./usage.ts";
 
 type Config = ReturnType<typeof gatewayConfig>;
 type Conversation = "main" | "task";
@@ -20,7 +20,9 @@ export const gatewayCapabilities = new WeakMap<Models, ModelPool["legacy"]>();
 const completions = openAICompletionsApi();
 
 // The gateway reports each fallback attempt. Other providers expose one terminal usage record.
-const attemptContext = new AsyncLocalStorage<{ record(line: UsageLine, message?: AssistantMessage): Promise<void>; now(): number }>();
+type Meter = ReturnType<typeof startUsage>;
+const attemptContext = new AsyncLocalStorage<{ start(line: UsageStart): Meter | undefined;
+  record(line: UsageLine, message?: AssistantMessage, attempt?: Meter): Promise<void>; now(): number }>();
 type Attribution = Pick<UsageLine, "watchWakeId" | "wakeId" | "wakeAt" | "wakeSource" | "taskId" | "role"> & {
   conversation: Conversation; conversationId: string; entryId?: number; entryKind?: string;
   thinking?: "low" | "medium" | "high" | "max"; defaultThinking?: ModelThinkingLevel;
@@ -74,7 +76,10 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
       const level = clampThinkingLevel(model, attribution.thinking);
       options = { ...options, reasoning: level === "off" ? undefined : level };
     }
-    if (!proactive && attribution?.conversation !== "main" && !(attribution && (dir || traces))) return models.streamSimple(model, context, options);
+    const gateway = gatewayCapabilities.has(models);
+    if (!proactive && attribution?.conversation !== "main" && !(attribution && traces) && (!dir || (!attribution && gateway))) {
+      return models.streamSimple(model, context, options);
+    }
     async function* run() {
       const permit = proactive ? await budget.acquire(options?.signal) : undefined;
       if (proactive && !permit) throw new Error(budgetExhausted);
@@ -89,7 +94,7 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
         const trace = conversationId && traces ? traces.request({ conversation, conversationId, entryKind, entryId, taskId: owner.taskId,
           wakeId: owner.wakeId, wakeAt: owner.wakeAt, trigger: owner.wakeSource ?? proactiveRole ?? entryKind?.replace(/^alter\./, "") ?? conversation },
           context, options?.reasoning) : undefined;
-        if (trace && gatewayCapabilities.has(models)) {
+        if (trace && gateway) {
           const onPayload = options?.onPayload;
           options = { ...options, onPayload: async (body, target) => {
             const replaced = await onPayload?.(body, target);
@@ -97,47 +102,72 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
             return replaced;
           } };
         } else trace?.capture(model.id);
-        async function record(line: UsageLine, message?: AssistantMessage) {
+        const attributed = <T extends UsageStart>(line: T) => ({ ...owner, ...line, conversation, role: proactiveRole ?? line.role ?? conversation,
+            thinking: line.thinking ?? options?.reasoning ?? "off", ...(proactive && { proactive: true as const }) });
+        const begin = (line: UsageStart) => dir ? startUsage(dir, attributed(line)) : undefined;
+        const initial = { at, model: model.id, attempt: 1, ...(!proactive && { statsOnly: true as const }) };
+        const attempt = gateway ? undefined : begin(initial);
+        async function record(line: UsageLine, message?: AssistantMessage, meter?: Meter) {
           recorded = true;
           trace?.complete(line, message);
-          const row = { ...owner, ...line, conversation, role: proactiveRole ?? line.role ?? conversation,
-            thinking: line.thinking ?? options?.reasoning ?? "off", ...(proactive && { proactive: true as const }) };
-          if (permit) await permit.record(row);
+          const row = attributed(line);
+          if (permit) await permit.record(row, meter);
+          else if (meter) await meter.finish(row);
           else if (dir) await appendUsage(dir, row);
         }
+        let firstTokenMs: number | undefined;
+        const markProgress = checkpointUsage(attempt);
         try {
-          const stream = attemptContext.run({ record, now: permit ? () => permit.at : now }, () => models.streamSimple(model, context, options));
+          const stream = attemptContext.run({ start: begin, record, now: permit ? () => permit.at : now }, () => models.streamSimple(model, context, options));
           // The gateway already owns and cancels its HTTP attempts and records their usage.
-          const events = conversation === "main" && options?.signal && !gatewayCapabilities.has(models)
+          const events = conversation === "main" && options?.signal && !gateway
             ? interruptibleEvents(stream, options.signal) : stream;
-          let firstTokenMs: number | undefined;
           for await (const event of events) {
             if (event.type === "done" || event.type === "error") {
               if (!recorded) {
                 const msg = event.type === "done" ? event.message : event.error;
                 await record({ at, model: msg.model, attempt: 1, outcome: event.type === "done" ? "ok" : "error",
                   ...(event.type === "error" && { errorKind: event.reason }), latencyMs: elapsed(), firstTokenMs,
-                  ...reported(msg), tools: calledTools(msg), ...(!proactive && { statsOnly: true }) }, msg);
+                  ...reported(msg), tools: calledTools(msg), ...(!proactive && { statsOnly: true }) }, msg, attempt);
               }
-            } else if (event.type !== "start") firstTokenMs ??= elapsed();
+            } else if (event.type !== "start") {
+              firstTokenMs ??= elapsed();
+              markProgress(firstTokenMs, event.partial);
+            }
             yield event;
           }
         } catch (error) {
-          if (!recorded && options?.signal?.aborted && conversation === "main" && !gatewayCapabilities.has(models)) {
-            await record({ at, model: model.id, attempt: 1, outcome: "error", errorKind: "aborted", latencyMs: elapsed() });
+          if (!recorded && !gateway) {
+            await record({ ...initial, outcome: "error", errorKind: options?.signal?.aborted ? "aborted" : "provider", latencyMs: elapsed(), firstTokenMs },
+              undefined, attempt);
           } else if (!recorded) {
             trace?.complete({ at, model: model.id, attempt: 1, outcome: "error", latencyMs: elapsed() },
               undefined, error instanceof Error ? error.message : String(error));
           }
           throw error;
+        } finally {
+          if (attempt && !recorded) await record({ ...initial, outcome: "error", errorKind: "aborted", latencyMs: elapsed(), firstTokenMs }, undefined, attempt);
         }
       } finally { permit?.release(); }
     }
     return lazyStream(model, async () => run(), undefined, options?.signal);
   };
   return { ...withClientIdentity(models, {}), streamSimple,
-    completeSimple: (model, context, options) => options?.sessionId?.startsWith("proactive-") || requests.has(context.messages.at(-1)!)
+    completeSimple: (model, context, options) => (dir && !gatewayCapabilities.has(models)) ||
+      options?.sessionId?.startsWith("proactive-") || requests.has(context.messages.at(-1)!)
       ? streamSimple(model, context, options).result() : models.completeSimple(model, context, options) };
+}
+
+function checkpointUsage(attempt?: Meter) {
+  let prior: string | undefined;
+  return (firstTokenMs: number, partial: AssistantMessage) => {
+    if (!attempt) return;
+    const update = { firstTokenMs, ...reported(partial) };
+    const value = JSON.stringify(update);
+    if (value === prior) return;
+    attempt.progress(update);
+    prior = value;
+  };
 }
 
 export function auxiliaryModels(models: Models, dir: string | undefined, now: () => number, role: "judge" | "feedback", owner: Pick<UsageLine, "taskId" | "wakeId"> = {}): Pick<Models, "getModel" | "completeSimple"> {
@@ -146,12 +176,14 @@ export function auxiliaryModels(models: Models, dir: string | undefined, now: ()
     getModel: (provider, id) => models.getModel(provider, id),
     async completeSimple(model, context, options) {
       if (gatewayCapabilities.has(models)) {
-        return attemptContext.run({ now, record: line => appendUsage(dir, { ...line, ...owner }) },
+        return attemptContext.run({ now, start: line => startUsage(dir, { ...line, ...owner }),
+          record: (line, _message, attempt) => attempt ? attempt.finish({ ...line, ...owner }) : appendUsage(dir, { ...line, ...owner }) },
           () => models.completeSimple(model, context, options));
       }
       const started = performance.now();
       const line: UsageLine = { at: new Date(now()).toISOString(), conversation: role, role, ...owner, thinking: options?.reasoning ?? "off", model: model.id,
         attempt: 1, latencyMs: 0, outcome: "error" };
+      const attempt = startUsage(dir, line);
       try {
         const message = await models.completeSimple(model, context, options);
         line.model = message.model;
@@ -159,9 +191,12 @@ export function auxiliaryModels(models: Models, dir: string | undefined, now: ()
         if (message.stopReason === "error" || message.stopReason === "aborted") line.errorKind = message.stopReason;
         else line.outcome = "ok";
         return message;
+      } catch (error) {
+        line.errorKind = options?.signal?.aborted ? "aborted" : "provider";
+        throw error;
       } finally {
         line.latencyMs = Math.round(performance.now() - started);
-        await appendUsage(dir, line);
+        await attempt.finish(line);
       }
     },
   };
@@ -243,6 +278,21 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
       const input = imageRetry || inputSource === "learned" ? withoutImages(ctx) : ctx;
       const uncapped = ref.provider === "env" && model.reasoning && ["default", "catalog"].includes(sources.maxTokens);
       const at = new Date(accounting?.now() ?? Date.now()).toISOString();
+      const previous = chain[index - 1]?.target.model;
+      const initial: UsageStart = {
+        at, conversation: role === "judge" || role === "feedback" ? role : conversation, role: typeof role === "string" ? role : undefined, thinking,
+        ...(nodeChainId !== undefined && { source: "node" as const }),
+        model: id, attempt: index + 1, fallbackFrom: previous?.id,
+        fallback: !!previous && model !== previous, retry: model === previous ? 1 : 0,
+      };
+      const meter = triage ? undefined : accounting ? accounting.start(initial) : startUsage(config.dataDir, initial);
+      const markProgress = checkpointUsage(meter);
+      let recorded = false;
+      async function record(line: UsageLine, message?: AssistantMessage) {
+        recorded = true;
+        if (accounting) await accounting.record(line, message, meter);
+        else if (meter) await meter.finish(line);
+      }
       const started = performance.now();
       const elapsed = () => Math.round(performance.now() - started);
       const deadline = new AbortController();
@@ -294,8 +344,9 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
             if (firstTokenMs === undefined) {
               firstTokenMs = elapsed();
               clearTimeout(timer);
+              markProgress(firstTokenMs, event.partial);
               if (start) yield start;
-            }
+            } else markProgress(firstTokenMs, event.partial);
             yield event;
             continue;
           }
@@ -321,13 +372,8 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
           }
           // Triage records its own terminal message.
           if (!triage) {
-            const record = accounting?.record ?? ((line: UsageLine) => appendUsage(config.dataDir, line));
-            const previous = chain[index - 1]?.target.model;
             await record({
-              at, conversation: role === "judge" || role === "feedback" ? role : conversation, role: typeof role === "string" ? role : undefined, thinking,
-              ...(nodeChainId !== undefined && { source: "node" as const }),
-              model: id, attempt: index + 1, fallbackFrom: previous?.id,
-              fallback: !!previous && model !== previous, retry: model === previous ? 1 : 0,
+              ...initial,
               outcome: kind ? "error" : "ok", errorKind: kind, latencyMs: elapsed(), firstTokenMs,
               ...reported(message), tools: calledTools(message),
             }, message);
@@ -348,6 +394,8 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
         }
       } finally {
         clearTimeout(timer);
+        if (!triage && !recorded) await record({ ...initial, outcome: "error",
+          errorKind: options.signal?.aborted ? "aborted" : "provider", latencyMs: elapsed(), firstTokenMs });
       }
     }
   }

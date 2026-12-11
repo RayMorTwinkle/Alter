@@ -1,8 +1,7 @@
 import { externalEventTitle, type ExternalEvent } from "@alter/core";
 import { runPollBatch, type PollerState } from "@alter/plugin-sdk/poller";
 import { createHash } from "node:crypto";
-import { appendFileSync } from "node:fs";
-import { join } from "node:path";
+import { openAudit } from "./audit.ts";
 import { containsCredential, withholdCredentials } from "./credentials.ts";
 import { createProxy } from "./http.ts";
 import { check, fields, matches, record, validateToolInput, type Effect } from "./manifest.ts";
@@ -42,8 +41,8 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
   const timeZone = adapters.timeZone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const enabled = (version: Version) => host.enabled?.(version) ?? version.status === "enabled";
   const store = openStore(data, timeZone, id => { void stop(id); }, enabled);
-  const writeAudit = (e: object) => appendFileSync(join(store.root, "audit.jsonl"), JSON.stringify(e) + "\n", { mode: 0o600 });
-  const audit = (e: object) => writeAudit({ at: Date.now(), ...e });
+  const auditLog = openAudit(store.root);
+  const audit = auditLog.write;
   const proxy = (adapters.proxy ?? createProxy)(audit);
   const sessions = new Map<string, Session>();
   const draining = new Map<string, Promise<void>>();
@@ -97,7 +96,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       if (method === "secrets.get") {
         fields(p, "name");
         check(typeof p.name === "string", "Invalid secret name");
-        writeAudit({ plugin: id, secret: containsCredential(p.name, values) ? "[redacted]" : p.name, caller: call.name });
+        audit({ plugin: id, secret: containsCredential(p.name, values) ? "[redacted]" : p.name, caller: call.name });
         check(names.includes(p.name), "Undeclared secret");
         return Object.hasOwn(secrets, p.name) ? secrets[p.name] : undefined;
       }
@@ -253,6 +252,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
   }
   return { store, invoke, schedule, stop,
     async start() {
+      auditLog.start();
       for (const p of store.list()) {
         const version = store.active(p.id);
         if (!p.active || !version || !enabled(version)) continue;
@@ -269,6 +269,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
     },
     async close() {
       closed = true;
+      auditLog.close();
       for (const id of new Set([...scheduled, ...sessions.keys()])) void stop(id);
       await Promise.all(draining.values());
     },

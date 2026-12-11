@@ -83,3 +83,5 @@
 消息详情与资源下载沿用已有的 `im:message` 及单聊、群聊用户身份读取权限。发送和回复沿用 `im:message` 与 `im:message.send_as_user`。[消息资源接口](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message-resource/get)、[回复消息接口](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/reply)
 
 升级时，在飞书开放平台导入设置页的权限 JSON 并发布应用版本，然后在 Alter 重新连接飞书账号。连接状态会提示权限不足或旧凭证未记录授权范围。重新授权后，连接器保存飞书实际授予的权限，刷新令牌时保留或更新这份记录。
+
+`feishu_send` 持久化发送 UUID 和确认的消息 ID。同一次工具调用崩溃后，原授权连接可在 55 分钟内使用同一 UUID 恢复，预留飞书一小时去重窗口的余量。已有消息 ID 直接返回。超窗、换账号或服务端无法提供消息 ID 时，通过聊天记录核对。飞书机器人通知、附件及用户回复仍各自沿用现有的回执流程。[飞书发送消息接口](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/create?lang=en-US)

@@ -7,14 +7,26 @@ import { context, conversationDoc, type Conversation, type Harness, type Tx } fr
 import { submitWake } from "./timeline.ts";
 import type { Decision } from "./triage.ts";
 
+export async function pruneProcessedEvents(tx: Tx, main: Pick<Conversation, "id">, cutoff: number) {
+  const log = await tx.doc(Events, main.id);
+  const { cursor } = await tx.doc(Progress, main.id);
+  const offset = log.trimmed ?? 0;
+  let count = 0;
+  while (count < log.entries.length && offset + count < cursor && log.entries[count]!.at < cutoff) count++;
+  if (count) { log.entries.splice(0, count); log.trimmed = offset + count; }
+}
+
 export const Events = conversationDoc<{ entries: ExternalEvent[]; trimmed?: number }>("events", () => ({ entries: [] }));
 type Progress = { cursor: number; overflow: Record<string, ExternalEvent>; excerpts?: Record<string, string>; inFlight?: true };
 const Progress = conversationDoc<Progress>("event-progress", () => ({ cursor: 0, overflow: {} }));
 const Seen = defineDocFamily<{ seen: boolean }, null>({ kind: "alter.event-ref", version: 1, family: true, scope: "session",
   initial: () => ({ seen: false }), checkpointWhen: () => false });
 
-export function emitEvent(main: Conversation, event: ExternalEvent, receive?: (tx: Tx, event: ExternalEvent) => Promise<void>) {
-  return main.commit(tx => appendEvent(tx, main, event, receive), context);
+export function emitEvent(main: Conversation, event: ExternalEvent, receive?: (tx: Tx, event: ExternalEvent) => Promise<void>,
+  accept?: (tx: Tx) => Promise<boolean>) {
+  return main.commit(async tx => {
+    if (!accept || await accept(tx)) await appendEvent(tx, main, event, receive);
+  }, context);
 }
 
 export async function appendEvent(tx: Tx, main: Conversation, event: ExternalEvent, receive?: (tx: Tx, event: ExternalEvent) => Promise<void>) {
