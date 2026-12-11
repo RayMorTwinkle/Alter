@@ -161,6 +161,10 @@ it("picks the online computer when two share a name", async () => {
   await live.hello([], { nodeId, name: device.name });
   await web.dispatch("同名在线优先");
   expect(await live.take("task.start")).toMatchObject({ brief: "同名在线优先" });
+  const list = web.call("node_sessions", { node: device.name, harness: "dsh" });
+  const request = await live.take("sessions.list");
+  live.send({ type: "sessions.result", requestId: request.requestId, harness: "dsh", sessions: [] });
+  await list;
 });
 
 it("returns a clear alternative when runner requests a computer and none are paired", async () => {
@@ -211,6 +215,62 @@ it("normalizes legacy readiness, skips engines needing setup and exposes node_st
   expect(await select({ harness: "pi" })).toEqual({ error: "laptop 的 pi 需要配置：没有可用模型" });
 });
 
+it("points a plugin-only Android node's session and runner requests to its HIT tools", async () => {
+  const web = await fixture();
+  const pairing = (await web.app.nodes.create("iPA2691"))!;
+  const phone = await socket(web, pairing.token);
+  const names = ["hit_chats", "hit_messages", "hit_search", "hit_files", "hit_download"];
+  await phone.hello([], { ...android, name: "iPA2691", nodeId: "hit-phone", sources: [], plugins: [{
+    id: "hit", name: "哈工大", enabled: true, state: "ok",
+    tools: names.map(name => ({ name, effect: "read" })),
+  }] });
+  const results = () => web.modelInputs.flatMap(input => JSON.parse(input)).filter(m => m.role === "tool");
+  const alternative = "它有插件：哈工大（" + names.join("、") + "），用 enable_tool 启用";
+  const missing = "iPA2691 没有 claude-code（这台没有编程代理）。" + alternative;
+
+  for (const harness of ["claude-code", "codex", "dsh"]) {
+    await web.call("node_sessions", { node: "iPA2691", harness });
+    expect(results().at(-1).content).toBe(`iPA2691 没有 ${harness}（这台没有编程代理）。` + alternative);
+  }
+  await web.call("dispatch_task", { brief: "列出群文件", runner: { node: pairing.id, harness: "claude-code" } });
+  expect(results().at(-1).content).toBe(missing);
+  await web.call("dispatch_task", { brief: "列出群文件", runner: { node: pairing.id } });
+  expect(results().at(-1).content).toBe("iPA2691 没有编程代理。" + alternative);
+  expect((await web.state()).tasks).toEqual([]);
+  expect(phone.frames.some(m => m.type === "sessions.list" || m.type === "task.start")).toBe(false);
+
+  await web.call("node_status", {});
+  const plugins = [{ name: "哈工大", tools: names }];
+  expect(JSON.parse(results().at(-1).content)).toContainEqual({
+    id: pairing.id, name: "iPA2691", online: true, cloud: false, harnesses: [], plugins,
+    reason: "这台没有编程代理", pluginHint: "用 enable_tool 启用插件工具",
+  });
+  const instructions = web.modelInputs.flatMap(input => JSON.parse(input)).filter(m => m.role === "system")
+    .findLast(m => typeof m.content === "string" && m.content.includes("我的电脑（节点资料）"));
+  const inventory = instructions?.content.match(/我的电脑（节点资料）(\[.*?\])。/)?.[1];
+  expect(inventory).toBeDefined();
+  expect(JSON.parse(inventory!)).toContainEqual({ name: "iPA2691", online: true, harnesses: [], roots: [], plugins });
+
+  await web.call("enable_tool", { capability: "hit_files" });
+  const capability = nodeCapability(pairing.id, "hit");
+  expect(results().at(-1).content).toBe("Enabled " + capability);
+  const listFiles = web.call(capability + "_hit_files", {});
+  const request = await phone.take("tool.call");
+  expect(request).toMatchObject({ adapterId: "hit", toolName: "hit_files" });
+  phone.send({ type: "tool.result", callId: request.callId, ok: true, content: "概率论群文件" });
+  await listFiles;
+
+  await phone.close();
+  await expect.poll(async () => (await web.app.nodes.all()).find(node => node.id === pairing.id)?.online).toBe(false);
+  await web.call("node_sessions", { node: "iPA2691", harness: "dsh" });
+  expect(results().at(-1).content).toBe("iPA2691 没有 dsh（这台没有编程代理）。" +
+    "它有插件：哈工大（" + names.join("、") + "），节点当前离线，上线后可用 enable_tool 启用");
+  await web.call("node_status", {});
+  const offline = JSON.parse(results().at(-1).content).find((node: { id: string }) => node.id === pairing.id);
+  expect(offline).toMatchObject({ online: false, reason: "这台没有编程代理", plugins });
+  expect(offline).not.toHaveProperty("pluginHint");
+});
+
 it("uses an online cloud node only after every personal computer goes offline", async () => {
   const web = await fixture();
   const cloud = (await web.app.nodes.create("云端节点"))!;
@@ -249,7 +309,7 @@ it("uses an online cloud node only after every personal computer goes offline", 
     status: "queued", runner: { node: web.created.id },
   });
   await web.call("dispatch_task", { brief: "指定安卓", runner: { node: phone.id, harness: "pi" } });
-  expect(web.modelInputs.some(input => input.includes("Android 没有可用的 pi"))).toBe(true);
+  expect(web.modelInputs.some(input => input.includes("Android 没有 pi（这台没有编程代理）"))).toBe(true);
   expect(androidSocket.frames.some(m => m.type === "task.start")).toBe(false);
 }, 20_000);
 

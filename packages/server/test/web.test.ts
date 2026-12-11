@@ -539,7 +539,7 @@ it("requires user approval before sending as a Feishu user after a full task rea
   const [pending] = (await web.state()).pending;
   expect((await web.post("/api/permissions/" + pending!.id, { allow: true })).status).toBe(204);
   await expect.poll(async () => (await web.state()).ledger.find(row => row.taskId !== "main")?.summary).toBe("delivered");
-  expect(api.send).toHaveBeenCalledExactlyOnceWith("test-user-token", "chat", "hello", "chat_id");
+  expect(api.send).toHaveBeenCalledExactlyOnceWith("test-user-token", "chat", "hello", "chat_id", expect.stringMatching(/^[a-f0-9-]{36}$/));
 });
 
 it("authenticates memory routes and streams full lists for tool writes, expiry and web edits", async () => {

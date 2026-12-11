@@ -4,6 +4,7 @@ import { defineDocFamily } from "@earendil-works/pi-durable";
 import { arr, obj, opt, str } from "@earendil-works/pi-schema";
 import { contentText } from "@earendil-works/pi-ai";
 import { Tasks, taskSource, type TaskRecord } from "./state.ts";
+import { findTask } from "./history.ts";
 import { rateRun, recordHeartbeatReply, Runs } from "./heartbeat-runs.ts";
 import { activeWake, brainUpdateKind, Wakes } from "./wake.ts";
 import { acknowledgeReport } from "./report-state.ts";
@@ -22,7 +23,7 @@ export async function notificationContext(main: Conversation, item: Pick<Notific
   if (!item.taskId && !item.heartbeatId) return;
   return main.commit(async tx => {
     const { byId } = await tx.doc(Tasks, main.id);
-    const task = item.taskId && Object.hasOwn(byId, item.taskId) ? byId[item.taskId] : undefined;
+    const task = item.taskId ? await findTask(tx, main.id, item.taskId) : undefined;
     const heartbeatId = item.heartbeatId ?? task?.heartbeatId;
     const run = heartbeatId ? (await tx.doc(Runs, heartbeatId, null)).run : undefined;
     const heartbeatAt = run?.at ?? item.heartbeatAt ?? task?.heartbeatAt;
@@ -34,7 +35,7 @@ export async function notificationContext(main: Conversation, item: Pick<Notific
     });
     const followups = !item.taskId && heartbeatId ? Object.entries(byId)
       .filter(([id, record]) => id !== explorationTaskId && record.heartbeatId === heartbeatId) : [];
-    const exploration = explorationTaskId ? byId[explorationTaskId] : undefined;
+    const exploration = explorationTaskId ? await findTask(tx, main.id, explorationTaskId) : undefined;
     return {
       taskId: item.taskId ?? explorationTaskId,
       task: item.taskId && task ? taskDetails(item.taskId, task) : undefined,
@@ -184,7 +185,7 @@ export async function deliverReply(tx: Tx, first: EntryId, answer: EntryId, at: 
   const report = await acknowledgeReport(tx, trigger);
   const channel = input?.kind === "alter.user-input" ? origin?.source : undefined;
   const reportTask = input?.kind === "alter.task-report" && typeof origin?.taskId === "string"
-    ? (await tx.doc(Tasks, root)).byId[origin.taskId] : undefined;
+    ? await findTask(tx, root, origin.taskId) : undefined;
   const reportHeartbeatId = input?.kind === "alter.task-report" && typeof origin?.heartbeatId === "string"
     ? origin.heartbeatId : reportTask?.heartbeatId;
   const heartbeat = input?.kind === "alter.heartbeat" && typeof origin?.id === "string" && typeof origin.at === "number"

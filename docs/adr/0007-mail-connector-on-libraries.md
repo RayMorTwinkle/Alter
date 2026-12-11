@@ -65,3 +65,9 @@
 `mail_send`、`mail_reply`、`mail_forward` 和 `mail_draft` 默认将 `text` 作为 Markdown 转为内联样式 HTML，同时附纯文本备用。提供 `html` 时以整页 HTML 为准，清理脚本和事件处理器，将页内 CSS 转成邮件可用的内联样式。需要交互的 HTML 页面可作为文件附件发送。
 
 Markdown 图片和 HTML 的 `<img src>` 可引用工作区中的图片，发送时转换为 CID 引用。工作区相对路径以工作区根目录解析。通过 `attachments` 列出普通文件路径。转发原邮件时，原正文作为引用处理，并继续按 `include_attachments` 决定是否带上原附件。
+
+## 长期运行与恢复
+
+Brain 按 IMAP 主机、端口及账号存储 INBOX 的 `UIDVALIDITY` 和最后处理的 UID。首次接入从当前邮件末尾开始。断线或重启后按 UID 补拉。UIDVALIDITY 变化时按 IMAP 日期搜索，并以收信时间筛出最近 24 小时，随后从新 UID 基线继续。游标与来信事件在同一次 Brain 提交中写入，近 48 小时的 Message-ID 摘要（缺失时用信封和收信时间摘要）用于跨 UIDVALIDITY 去重。
+
+发送前先保存意图和稳定 Message-ID。Brain 启动和每日从 Sent 核对历史未确认发送和最近七天内已归档的发送，以信封中的完整 Message-ID 为准。命中后补记已归档。保留 UID 最小的未删除副本，优先用 UIDPLUS 定向清除其余副本，也可用原生 MOVE 移到垃圾箱。服务器延迟自动归档的副本在随后检查中处理。Sent 中无证据的 SMTP 意图保持未知，用户可按 Message-ID 核对。已收到 SMTP 接收确认的工具重放可补做 APPEND。服务器缺少安全的定向操作时保留额外副本。`mail_draft` 也会保存稳定 Message-ID，重放时先查 Drafts 后再决定是否 APPEND。

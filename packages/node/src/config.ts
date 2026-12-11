@@ -4,12 +4,16 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { isExistingBrowser, isExtensionToken, isPlaywrightBackend, parseNodeToken, type BrowserConfig, type HarnessId, type Hello, type ProtocolUpgrade } from "@alter/node-protocol";
+import { brainOfflineCode, connectionErrorCode, hubUnreachableCode, isExistingBrowser, isExtensionToken, isPlaywrightBackend,
+  pairingRejectedCode, parseBrainClose, parseNodeToken, protocolMismatchCode, brainOfflineCloseCode,
+  type BrainConnection, type BrowserConfig, type HarnessId, type Hello, type ProtocolUpgrade } from "@alter/node-protocol";
 
 export type Platform = Hello["platform"];
 export type Config = { nodeId: string; name: string; server: string; token: string; roots: string[]; models?: Partial<Record<HarnessId, string>>;
   paths?: Partial<Record<HarnessId, string>>; skillsDir?: string; browser?: BrowserConfig };
-export type NodeConnectionStatus = { state: string; pid: number; upgrade?: ProtocolUpgrade };
+const failureCodes = [brainOfflineCode, hubUnreachableCode, pairingRejectedCode, protocolMismatchCode, connectionErrorCode] as const;
+export type NodeFailure = { code: typeof failureCodes[number]; message: string; detailCode?: number | string; brain?: BrainConnection };
+export type NodeConnectionStatus = { state: string; pid: number; upgrade?: ProtocolUpgrade; failure?: NodeFailure };
 
 const cloudRoot = "/work";
 
@@ -94,9 +98,16 @@ export function saveConfig(dir: string, config: Config) {
 
 export function readNodeStatus(dir: string): NodeConnectionStatus | undefined {
   try {
-    const { state, pid, upgrade } = JSON.parse(readFileSync(path.join(dir, "status.json"), "utf8"));
-    if (typeof state === "string" && typeof pid === "number")
-      return { state, pid, ...(upgrade === "node" || upgrade === "server" ? { upgrade } : {}) };
+    const { state, pid, upgrade, failure } = JSON.parse(readFileSync(path.join(dir, "status.json"), "utf8"));
+    if (typeof state === "string" && typeof pid === "number") {
+      const result: NodeConnectionStatus = { state, pid, ...(upgrade === "node" || upgrade === "server" ? { upgrade } : {}) };
+      if (failureCodes.includes(failure?.code) && typeof failure.message === "string") {
+        const { code, message, detailCode, brain } = failure;
+        result.failure = { code, message, ...(typeof detailCode === "number" || typeof detailCode === "string" ? { detailCode } : {}),
+          ...(code === brainOfflineCode && brain && { brain: parseBrainClose(brainOfflineCloseCode, JSON.stringify(brain))?.brain }) };
+      }
+      return result;
+    }
   } catch { /* The helper may not have written a status yet. */ }
 }
 

@@ -60,8 +60,11 @@ export type WatchSource = {
   poll(where: WatchWhere, since: number, until: number): Promise<ExternalEvent[]>;
 };
 export type PluginHost = { attachments?: AttachmentStore;
+  main?: Pick<Conversation, "id" | "commit">;
+  snapshot?<T extends JsonObject>(doc: ConversationDocToken<T>, id: ConversationId): Promise<Readonly<T> | undefined>;
   receivedAttachments?(source: string, ref: string, files: Attachment[], rejected: number, summary: string): Promise<void>;
-  watching?(event: ExternalEvent): Promise<boolean>; emit(event: ExternalEvent): Promise<void> };
+  watching?(event: ExternalEvent): Promise<boolean>;
+  emit(event: ExternalEvent, accept?: (tx: Tx) => Promise<boolean>): Promise<void> };
 export type DescribeState = {
   conversationId: ConversationId;
   location?: string;

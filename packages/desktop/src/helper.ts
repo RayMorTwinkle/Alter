@@ -14,7 +14,7 @@ export const defaultLabel = "org.alter.node";
 export type Options = { autostart: boolean; keepAlive: boolean; onboarded: boolean };
 export type Helper = { label: string; program: string; script: string; nodeHome?: string; searchPath: string; pathPrefix?: string; npmCli?: string; serviceDir?: string;
   runtimeEnv?: { ALTER_RUNTIME?: string; ALTER_DEV_BRAIN_RUNTIME?: string } };
-export type NodeState = Pick<NodeConnectionStatus, "upgrade"> & { loaded: boolean; pid: number | null; state: string | null };
+export type NodeState = Pick<NodeConnectionStatus, "upgrade" | "failure"> & { loaded: boolean; pid: number | null; state: string | null };
 
 export function loadOptions(dir: string): Options {
   const defaults = { autostart: true, keepAlive: true, onboarded: false };
@@ -64,8 +64,14 @@ export async function setRoots(dir: string, input: unknown, restart: () => Promi
   return roots;
 }
 
-export function trayStatus(paired: boolean, { pid, state, upgrade }: NodeState) {
+export function trayStatus(paired: boolean, { pid, state, upgrade, failure }: NodeState) {
   if (!paired) return "未配对";
+  if (failure?.code === "PAIRING_REJECTED") return "配对已失效，请重新配对";
+  if (failure?.code === "BRAIN_OFFLINE") {
+    const where = failure.brain?.name ?? (failure.brain?.location === "cloud" ? "云端" : failure.brain?.location === "local" ? "本地电脑" : undefined);
+    return where ? `Brain 离线（${where}）` : "Brain 离线";
+  }
+  if (failure) return failure.message;
   if (state && (upgrade || state.startsWith("协议版本不兼容"))) return state;
   if (!pid) return state === "配对被拒绝" ? "配对已失效" : "节点已停止";
   return state === "在线" ? "本机在线" : "正在连接";
@@ -130,5 +136,6 @@ export async function nodeState(label: string, dir: string): Promise<NodeState> 
   // When stopped, status.json holds the helper's final state.
   const stored = dir ? readNodeStatus(dir) : undefined;
   const status = !pid || stored?.pid === pid ? stored : undefined;
-  return { loaded, pid, state: status?.state ?? null, ...(status?.upgrade && { upgrade: status.upgrade }) };
+  return { loaded, pid, state: status?.state ?? null, ...(status?.upgrade && { upgrade: status.upgrade }),
+    ...(status?.failure && { failure: status.failure }) };
 }

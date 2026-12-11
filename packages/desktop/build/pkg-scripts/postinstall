@@ -1,0 +1,18 @@
+#!/bin/sh
+
+# Installer supplies the destination directory ($2) and volume ($3).
+# Only transfer ownership for a system install on the running Mac.
+install_dir=${2:-}
+[ "${3:-}" = / ] && [ "${install_dir%/}" = /Applications ] || exit 0
+
+console_user=$(/usr/bin/stat -f%Su /dev/console) || exit 0
+case "$console_user" in
+  ''|root|loginwindow) exit 0 ;;
+esac
+
+app="${install_dir%/}/Alter.app"
+[ -d "$app" ] && [ ! -L "$app" ] || exit 0
+
+# Leave symlink targets alone. If ownership cannot be changed, the updater can request authorization.
+/usr/sbin/chown -R -P -- "$console_user" "$app" || echo 'Alter: could not set bundle owner; in-app updates may need administrator authorization.' >&2
+exit 0

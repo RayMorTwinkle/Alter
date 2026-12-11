@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
-  context, historicalTaskHeadlines, Ledger, nativeSessionForTask, nativeSessionKey, nativeSessionManagement, NodeSessionsError,
-  readTranscript, Requests, SessionManagement, setNativeSessionManaged, Tasks, taskSessionStatus, taskSource, taskStage, validHarness,
+  context, historicalTaskHeadlines, readLedger, nativeSessionForTask, nativeSessionKey, nativeSessionManagement, NodeSessionsError,
+  readTaskHistory, readTranscript, Requests, SessionManagement, setNativeSessionManaged, taskSessionStatus, taskSource, taskStage, validHarness,
   type AlterApp, type TaskMessageTarget, type TaskSource, type TaskStage,
 } from "@alter/core";
 import type { HarnessId } from "@alter/node-protocol";
@@ -78,11 +78,11 @@ export function createSessionsApi(app: AlterApp) {
     })));
     computers.push({ node: null, name: "Brain", online: true, harnesses: [{ harness: "brain", available: true, sessions: [] }] });
     return app.main.commit(async tx => {
-      const tasks = (await tx.doc(Tasks, app.main.id)).byId;
+      const tasks = await readTaskHistory(tx, app.main.id);
       const { overrides } = await tx.doc(SessionManagement, app.main.id);
       const managed = nativeSessionManagement(overrides, tasks);
       const historical = Object.values(tasks).some(task => task.status === "completed" && !task.headline)
-        ? historicalTaskHeadlines(tasks, (await tx.doc(Ledger, app.main.id)).entries) : undefined;
+        ? historicalTaskHeadlines(tasks, (await readLedger(tx, app.main.id)).entries) : undefined;
       const requests = (await tx.doc(Requests, app.main.id)).pending;
       const pending = new Map<string, number>();
       for (const req of Object.values(requests)) {

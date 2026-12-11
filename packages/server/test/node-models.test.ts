@@ -1,5 +1,4 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readUsage } from "@alter/core";
 import { nodeModelPath } from "@alter/node-protocol";
 import { expect, it } from "vitest";
 import { delta, httpError, say, toolCall } from "../../core/test/fixtures/gateway.ts";
@@ -65,7 +64,7 @@ it("authenticates paired nodes, serves enabled models and meters task-chain atte
   ]);
   expect(requests.at(-1)).toMatchObject({ model: "offline/main", tools: [{ function: { name: "lookup" } }] });
   expect(requests).toHaveLength(3);
-  const rows = (await readFile(join(web.dir, "usage.jsonl"), "utf8")).trim().split("\n").map(row => JSON.parse(row));
+  const rows = await readUsage(web.dir);
   expect(rows).toMatchObject([
     { source: "node", conversation: "task", model: "offline/task", outcome: "error", errorKind: "rate_limit", attempt: 1 },
     { source: "node", conversation: "task", model: "offline/main", outcome: "ok", fallbackFrom: "offline/task", thinking: "low", attempt: 2,

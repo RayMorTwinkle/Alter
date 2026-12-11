@@ -8,7 +8,7 @@ import { brainUpdateKind, deployLabels, deployReportKind, isInlineTaskReport, ke
 import { interacted } from "./feedback-settings.ts";
 import { randomUUID } from "node:crypto";
 import { contentText } from "@earendil-works/pi-ai";
-import { Tasks } from "./state.ts";
+import { findTask } from "./history.ts";
 import { Heartbeat, heartbeatKind, userActivity } from "./heartbeat-state.ts";
 import { dataLine, silentHint, silentTaskHint, wakeNotifications, type Notification } from "./notifications.ts";
 import { recordUserMessage } from "./memory-inbox.ts";
@@ -160,7 +160,7 @@ export async function activeHeartbeat(tx: Tx, id: ConversationId) {
   const data = entryData(entry);
   if ((entry?.kind !== heartbeatKind && entry?.kind !== "alter.task-report") || !data || await hasUserInput(tx, id)) return;
   if (entry?.kind === "alter.task-report" && typeof data.taskId === "string") {
-    const task = (await tx.doc(Tasks, id)).byId[data.taskId];
+    const task = await findTask(tx, id, data.taskId);
     if (task?.heartbeatAt !== undefined) return { heartbeatAt: task.heartbeatAt, ...(task.heartbeatId && { heartbeatId: task.heartbeatId }) };
   }
   if (entry?.kind === heartbeatKind && typeof data.at === "number") {

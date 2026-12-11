@@ -6,6 +6,7 @@ import { contentText } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage as say, fauxProvider, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, expect, it } from "vitest";
+import { readApprovalHistory } from "../src/history.ts";
 import { answerUserPermission, approvalStats, Audit, isApprovalDecision, submitMessage, stats, judge, readUsage, observeSurface, openAlter, type ApprovalDecision } from "../src/index.ts";
 import { context, defineTool, MemoryStorage, openNodeSqliteStorage, reply, type Storage } from "../src/runtime.ts";
 import { obj } from "@earendil-works/pi-schema";
@@ -247,7 +248,7 @@ it("migrates stored approval modes, audit effects and statement decisions on reo
   expect(g.app.settings.approvalModel).toBe("on");
   await expect(readFile(path, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   expect(await readFile(join(f.dir!, "config/user.yaml"), "utf8")).not.toMatch(/^approvalModel:/m);
-  const audit = await g.app.harness.snapshot(Audit, g.app.main.id, context);
+  const audit = await g.app.main.commit(tx => readApprovalHistory(tx, g.app.main.id), context);
   expect(audit?.entries.map(e => e.effect)).toEqual(["write", "write", "irreversible"]);
   for (const entry of audit!.entries) expect(entry).not.toHaveProperty("tainted");
   expect((await approvalStats(g.app.main)).userApproved).toBe(1);

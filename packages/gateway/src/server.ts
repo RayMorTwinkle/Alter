@@ -1,16 +1,19 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { join } from "node:path";
-import { attachmentUploadPath, connectPath, isNodeModelPath, nodeBearer, protocolMismatch, protocolMismatchStatus, protocolVersion, protocolVersionHeader } from "@alter/node-protocol";
+import { attachmentUploadPath, brainCloseReason, brainOfflineCloseCode, brainOfflinePayload, connectPath, isNodeModelPath, nodeBearer,
+  protocolMismatch, protocolMismatchStatus, protocolVersion, protocolVersionHeader, type BrainConnection } from "@alter/node-protocol";
+import { WebSocketServer } from "ws";
 import serverPackage from "../../server/package.json" with { type: "json" };
 import { body, json, readCookie, requestOrigin } from "../../server/src/http.ts";
 import { gatewayDirectory, repoRoot, trustedGateway } from "../../server/src/gateway-trust.ts";
 import { HttpError, requestPath, serveStatic } from "../../server/src/static.ts";
 import { identity, loginLimiter, sessionLifetime, setupRequired, type Accounts, type User } from "./accounts.ts";
 import { serveDesktop } from "./desktop.ts";
-import { brainOffline, type Instances } from "./instances.ts";
+import { BrainUnavailable, type Instances } from "./instances.ts";
 import { brainConnectPath, brainRoutes } from "./brain.ts";
 import { modelProxyPath } from "./model-credentials.ts";
 import { modelProxy, type ModelOptions } from "./model-proxy.ts";
@@ -39,6 +42,7 @@ function nodeName(name: unknown) {
   }
   return name.trim();
 }
+const nodeRoute = (path: string) => path === connectPath || path === attachmentUploadPath || isNodeModelPath(path);
 
 async function servePage(dir: string, path: string, res: ServerResponse) {
   const match = /^\/p\/([a-z0-9-]{6,64})(\/.*)?$/.exec(path);
@@ -66,6 +70,20 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
   const limitPairing = loginLimiter();
   const limitSetup = loginLimiter();
   const limitRegistration = loginLimiter();
+  const offlineSockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+  // A node token's prefix routes to an account but doesn't prove ownership. Only a
+  // prior authenticated Brain response permits sharing that account's host details.
+  const confirmedNodes = new Set<string>();
+  function nodeKey(token: string) { return createHash("sha256").update(token).digest("hex"); }
+  function confirmNode(key: string) {
+    confirmedNodes.delete(key);
+    confirmedNodes.add(key);
+    if (confirmedNodes.size > 10_000) confirmedNodes.delete(confirmedNodes.values().next().value!);
+  }
+  function nodeBrain(req: IncomingMessage, status: BrainConnection) {
+    const bearer = nodeBearer(req.headers.authorization);
+    return bearer && confirmedNodes.has(nodeKey(bearer)) ? status : undefined;
+  }
   const streams = new Set<{ id: string; token: string; stream: ServerResponse | Duplex }>();
   function track(id: string, token: string, stream: ServerResponse | Duplex) {
     const entry = { id, token, stream };
@@ -88,7 +106,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
   }
   const session = (req: IncomingMessage) => readCookie(req, cookieName(req)) ?? "";
   const current = (token: string) => token ? accounts.sessionUser(token) : undefined;
-  const userView = (user: User) => ({ ...identity(user), brain: { location: user.brain, online: instances.online(user) } });
+  const userView = (user: User) => ({ ...identity(user), brain: instances.brainStatus(user) });
 
   async function login(req: IncomingMessage, { username, password }: Record<string, unknown>) {
     if (typeof username !== "string" || typeof password !== "string") throw new HttpError(400, "Expected username and password");
@@ -107,6 +125,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       if (!current(token)) throw new HttpError(401, "Login required");
       const pairing = await createNodePairing(user, target, name, server);
       if (!current(token)) throw new HttpError(401, "Login required");
+      confirmNode(nodeKey(pairing.nodeToken));
       res.setHeader("Set-Cookie", cookie(req, token));
       return json(res, 200, { user: identity(user), ...pairing, sessionToken: token, server });
     } catch (error) {
@@ -117,7 +136,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
 
   function route(req: IncomingMessage, path: string) {
     if (path === "/api/internal" || path.startsWith("/api/internal/")) throw new HttpError(404, "Unknown endpoint");
-    if (path !== connectPath && path !== attachmentUploadPath && !isNodeModelPath(path)) {
+    if (!nodeRoute(path)) {
       const token = session(req);
       return { user: current(token), token };
     }
@@ -125,6 +144,11 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     const user = bearer && nodeUser(bearer, accounts);
     if (!user) throw new HttpError(401, "Unauthorized node");
     return { user, token: "" };
+  }
+
+  function sendBrainOffline(req: IncomingMessage, res: ServerResponse, status: BrainConnection, nodeRequest: boolean) {
+    res.setHeader("Cache-Control", "no-store");
+    return json(res, 503, brainOfflinePayload(nodeRequest ? nodeBrain(req, status) : status));
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
@@ -188,23 +212,29 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       const { user, token } = route(req, path);
       if (user) {
         track(user.id, token, res);
+        const nodeRequest = nodeRoute(path);
         let instance;
         try { instance = await instances.ready(user); }
         catch (error) {
-          if (!(error instanceof HttpError) || error.message !== brainOffline || api || !pageRequest) throw error;
+          if (!(error instanceof BrainUnavailable)) throw error;
+          if (nodeRequest || api || !pageRequest) return sendBrainOffline(req, res, error.brain, nodeRequest);
           if (!req.headers.accept?.includes("text/html")) {
             if (path.startsWith("/assets/") || path === "/favicon.svg") return serveStatic(dist, path, res, false);
-            throw error;
+            return sendBrainOffline(req, res, error.brain, false);
           }
           const page = await readFile(join(dist, "site/brain-offline.html"), "utf8").catch(() => undefined);
-          if (!page) throw error;
+          if (!page) return sendBrainOffline(req, res, error.brain, false);
           const unset = user.brain === "none";
           const html = page
-            .replaceAll("{{brain-title}}", unset ? "还没有 Brain" : "你的 Mac 不在线")
-            .replace("{{brain-hint}}", unset ? "下载 Mac App 并登录，这台 Mac 就是你的 Brain。" : "打开那台 Mac 上的 Alter，连上网后刷新这页。");
+            .replaceAll("{{brain-title}}", unset ? "还没有 Brain" : user.brain === "cloud" ? "云端 Brain 不在线" : "你的电脑不在线")
+            .replace("{{brain-hint}}", unset ? "下载 Mac App 并登录，这台 Mac 就是你的 Brain。" : user.brain === "cloud"
+              ? "请稍后刷新这页。" : "打开运行 Brain 的电脑上的 Alter，连上网后刷新这页。");
           return res.writeHead(503, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }).end(html);
         }
-        return proxyHttp(req, res, user, instance);
+        return proxyHttp(req, res, user, instance, () => {
+          instances.cloudReachable(user, false);
+          sendBrainOffline(req, res, instances.brainStatus(user), nodeRequest);
+        }, () => instances.cloudReachable(user, true));
       }
       if (api) throw new HttpError(401, "Login required");
       if (!pageRequest) throw new HttpError(405, "Method not allowed");
@@ -298,12 +328,12 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     }
     if (path === "/gateway/brain/claim" && method === "POST") {
       const input = await body(req);
-      nodeName(input.name);
+      const name = nodeName(input.name);
       const origin = externalOrigin(req);
       const success = limitPairing(undefined, clientIp(req));
       const { user } = accounts.redeemPairingCode(input.code, "brain");
       success();
-      return brain.claim(user, origin, res, input.setupToken);
+      return brain.claim(user, origin, res, input.setupToken, name);
     }
     if (path === "/gateway/device/pair" && method === "POST") {
       const input = await body(req);
@@ -321,7 +351,9 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     if (path === "/gateway/me" && method === "GET") {
       const user = current(token);
       if (!user) throw new HttpError(401, "Login required");
-      return json(res, 200, userView(user));
+      const status = await instances.checkBrain(user);
+      if (!current(token)) throw new HttpError(401, "Login required");
+      return json(res, 200, { ...identity(user), brain: status });
     }
     if (path === "/gateway/admin/users" && method === "GET") {
       return json(res, 200, await Promise.all(accounts.users().map(async u => ({ ...u, instance: await instances.info(u) }))));
@@ -368,7 +400,8 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       const { status, message } = errorStatus(error);
       if (res.headersSent) res.destroy();
       else if (!res.destroyed) {
-        if (res.hasHeader("X-Robots-Tag")) res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" }).end(message);
+        if (error instanceof BrainUnavailable) sendBrainOffline(req, res, error.brain, false);
+        else if (res.hasHeader("X-Robots-Tag")) res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" }).end(message);
         else json(res, status, { error: message });
       }
     }));
@@ -393,7 +426,30 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     const { user, token } = route(req, path);
     if (!user) throw new HttpError(401, "Login required");
     track(user.id, token, socket);
-    proxyUpgrade(req, socket, head, user, await instances.ready(user));
+    const isNode = path === connectPath;
+    const key = isNode ? nodeKey(nodeBearer(req.headers.authorization)!) : undefined;
+    function unavailable(status: BrainConnection) {
+      if (!isNode) return failUpgrade(socket, 503, brainOfflinePayload(status));
+      if (!socket.destroyed) offlineSockets.handleUpgrade(req, socket, head, ws => {
+        ws.on("error", () => ws.terminate());
+        ws.close(brainOfflineCloseCode, brainCloseReason(nodeBrain(req, status)));
+      });
+    }
+    let instance;
+    // Report a slow Brain startup before the node's 15-second upgrade timeout.
+    try { instance = await instances.ready(user, isNode ? 5000 : undefined); }
+    catch (error) {
+      if (error instanceof BrainUnavailable) return unavailable(error.brain);
+      throw error;
+    }
+    proxyUpgrade(req, socket, head, user, instance, () => {
+      instances.cloudReachable(user, false);
+      unavailable(instances.brainStatus(user));
+    }, (status, authenticated) => {
+      instances.cloudReachable(user, true);
+      if (key && authenticated) confirmNode(key);
+      else if (key && (authenticated === false || status === 401 || status === 403)) confirmedNodes.delete(key);
+    });
   }
   const sockets = new Set<Duplex>();
   server.on("connection", socket => { sockets.add(socket); socket.once("close", () => sockets.delete(socket)); });
@@ -401,12 +457,13 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     socket.on("error", () => socket.destroy());
     watch(upgrade(req, socket, head).catch(error => {
       const { status, message } = errorStatus(error);
-      failUpgrade(socket, status, message === brainOffline ? "本地 Brain 不在线：请打开那台电脑上的 Alter" : "");
+      failUpgrade(socket, status, { error: message });
     }));
   });
   return { server, async close() {
     const closed = new Promise<void>(resolve => server.close(() => resolve()));
     for (const socket of sockets) socket.destroy();
+    offlineSockets.close();
     await Promise.all([closed, instances.close()]);
     await Promise.allSettled(pending);
   } };

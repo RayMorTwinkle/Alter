@@ -81,14 +81,15 @@ internal class SettingsText(private val locale: Locale = Locale.getDefault(), pr
         NodeSettings(listOf(connection(node), keepAlive(checks, confirmedVivo), plugin(node), device(node)))
 
     private fun connection(node: NodeState): SettingGroup {
-        val (status, state) = when (node.connection) {
-            Connection.Online -> text("在线", "在線") to "ok"
-            Connection.Connecting -> text("连接中", "連接中") to "unknown"
-            Connection.Offline -> text("离线", "離線") to "warn"
+        val (status, state) = when {
+            node.connectionIssue != null -> (node.lastError ?: text("离线", "離線")) to "warn"
+            node.connection == Connection.Online -> text("在线", "在線") to "ok"
+            node.connection == Connection.Connecting -> text("连接中", "連接中") to "unknown"
+            else -> text("离线", "離線") to "warn"
         }
         val items = buildList {
             add(SettingItem("connection.status", text("在线状态", "在線狀態"), state = state,
-                detail = listOfNotNull(status, node.lastError).joinToString(" · ")))
+                detail = status))
             add(SettingItem("connection.online24h", text("近 24 小时在线率", "近 24 小時在線率"),
                 detail = node.onlineRatio24h?.let { "${(it * 100).toInt()}%" } ?: text("暂无统计", "暫無統計")))
             val format = SimpleDateFormat("MM-dd HH:mm", locale)

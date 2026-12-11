@@ -8,7 +8,7 @@ import { createGatewayModels } from "./models.ts";
 import { context, openNodeSqliteStorage } from "./runtime.ts";
 import { observeSurface, type PermissionRequest, type AlterApp } from "./observe.ts";
 import { submitMessage, type TimelineItem } from "./timeline.ts";
-import { Tasks } from "./state.ts";
+import { readTaskHistory } from "./history.ts";
 
 export async function observeChat(app: AlterApp, print: (text: string) => void) {
   let shown = new Set<string>();
@@ -39,10 +39,10 @@ export async function observeChat(app: AlterApp, print: (text: string) => void) 
   return observer.detach;
 }
 
-export async function chatCommand({ main, harness }: AlterApp, line: string, print: (text: string) => void) {
+export async function chatCommand({ main }: AlterApp, line: string, print: (text: string) => void) {
   if (line === "/tasks") {
-    const tasks = await harness.snapshot(Tasks, main.id, context);
-    print(JSON.stringify(tasks?.byId ?? {}, null, 2));
+    const tasks = await main.commit(tx => readTaskHistory(tx, main.id), context);
+    print(JSON.stringify(tasks, null, 2));
   } else if (/^\/(approve|approve-window|approve-always|deny)(?:\s|$)/.test(line)) {
     const [command, requestId, ...note] = line.split(/\s+/);
     if (!requestId) { print(`用法：${command} <id> [note]`); return; }

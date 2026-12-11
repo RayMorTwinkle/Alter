@@ -8,7 +8,8 @@ import { context, ROOT_CONVERSATION_ID as root, type Conversation, type Cursor, 
 import { Schedules, type createScheduler } from "./scheduler.ts";
 import { Reports } from "./report-state.ts";
 import { nativeSessionManagement, SessionManagement } from "./session-management.ts";
-import { Ledger, Tasks } from "./state.ts";
+import { Tasks } from "./state.ts";
+import { findTask, readActivityHistory, readLedger } from "./history.ts";
 import { nativeSessionForTask } from "./task-messages.ts";
 import { submitWake } from "./timeline.ts";
 import type { ProactiveBudget } from "./usage.ts";
@@ -50,12 +51,17 @@ export function registerReports(scheduler: ReturnType<typeof createScheduler>, m
       const receipt = await tx.submissionByRequest(root, state.pending.id);
       if (receipt?.status === "queued" || receipt?.status === "placed") return;
     }
-    const ledger = (await tx.doc(Ledger, root)).entries;
-    const tasks = (await tx.doc(Tasks, root)).byId;
+    const ledger = await readLedger(tx, root, state.ledgerCursor);
+    const tasks = { ...(await tx.doc(Tasks, root)).byId };
+    for (const { taskId } of ledger.entries) {
+      if (Object.hasOwn(tasks, taskId)) continue;
+      const task = await findTask(tx, root, taskId);
+      if (task) tasks[taskId] = task;
+    }
     const { overrides } = await tx.doc(SessionManagement, root);
     const managed = nativeSessionManagement(overrides, tasks);
-    const wakes = (await tx.doc(Wakes, root)).byId;
-    const completed = new Map(ledger.slice(state.ledgerCursor).flatMap(r => {
+    const activeWakes = (await tx.doc(Wakes, root)).byId;
+    const completed = new Map(ledger.entries.flatMap(r => {
       const task = tasks[r.taskId];
       if (task?.status !== "completed" || task.heartbeatReview !== undefined) return [];
       const native = nativeSessionForTask(task);
@@ -63,6 +69,10 @@ export function registerReports(scheduler: ReturnType<typeof createScheduler>, m
     }));
     const results = [...completed.values()];
     if (results.length < 2) return;
+    const wakes = results.some(row => {
+      const id = tasks[row.taskId]?.wakeId;
+      return id && !Object.hasOwn(activeWakes, id);
+    }) ? (await readActivityHistory(tx, root)).wakes : activeWakes;
     const digests = await reportDigests(tx, state.digestCursor);
     const lines = await summarize(digests.items);
     const ordinary: string[] = [];

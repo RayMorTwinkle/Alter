@@ -17,9 +17,14 @@ async function setup(timeZone = "Asia/Shanghai") {
   let active = plugin();
   let stop = await active.start!({ emit: async () => {} });
   cleanup.push(() => stop());
-  async function invoke(action: string, args: object = {}) {
+  const intents = new Map<string, object>();
+  let nextTask = 0;
+  async function invoke(action: string, args: object = {}, taskId = ++nextTask) {
     const tool = active.tools.find(t => t.name === "calendar_" + action)!;
-    const api = { conversationId: 1 };
+    const api = { conversationId: 1, taskId, commit: (fn: (tx: unknown) => unknown) => fn({ doc: async (_doc: unknown, key: string) => {
+      if (!intents.has(key)) intents.set(key, {});
+      return intents.get(key);
+    } }) };
     const result = await tool.execute(tool.prepareArguments?.(args) ?? args, api as unknown as Parameters<ToolRegistration["execute"]>[1], context);
     if (!("output" in result) || result.output?.[0]?.type !== "text") throw new Error("Expected calendar text");
     return { value: JSON.parse(result.output[0].text), details: result.details };
@@ -29,7 +34,7 @@ async function setup(timeZone = "Asia/Shanghai") {
     expect(result.details).toBeUndefined();
     return result.value;
   }
-  return { plugin: active, call, invoke, dataDir, async reopen() {
+  return { plugin: active, call, invoke, dataDir, advance(ms: number) { at += ms; }, async reopen() {
     await stop();
     active = plugin();
     stop = await active.start!({ emit: async () => {} });
@@ -86,6 +91,26 @@ it("persists local times, metadata and soft deletion across reopen and restore",
   const [saved] = await call("list");
   expect(saved).toMatchObject({ id, title: "复盘", start: edit.event.start, notes: "新议程" });
   expect(saved).not.toHaveProperty("deletedAt");
+});
+
+it("replays a committed create and keeps past events editable after archival", async () => {
+  const { call, invoke, dataDir, advance, reopen } = await setup();
+  const input = { title: "旧日程", start: "2026-11-23T15:00" };
+  const first = await invoke("create", input, 1000);
+  const { id } = first.value.event;
+  advance(100 * 86_400_000);
+  await reopen();
+  const sqlite = new DatabaseSync(join(dataDir, "calendar.sqlite"), { readOnly: true });
+  try {
+    expect(sqlite.prepare("SELECT id FROM events").all()).toEqual([]);
+    expect(sqlite.prepare("SELECT id FROM events_archive").all()).toEqual([{ id }]);
+  } finally { sqlite.close(); }
+  expect(await invoke("create", input, 1000)).toEqual(first);
+  expect(await call("list", { from: "2026-11-23" })).toMatchObject([{ id }]);
+  await call("delete", { id });
+  expect(await call("list", { from: "2026-11-23" })).toEqual([]);
+  await call("restore", { id });
+  expect(await call("update", { id, title: "修改后" })).toMatchObject({ event: { id, title: "修改后" } });
 });
 
 it("lists overlaps in start order over seven local dates, with exclusive ends", async () => {

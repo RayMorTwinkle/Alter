@@ -231,9 +231,9 @@ export function sdkUserApi(config: FeishuConfig, endpoints?: { domain: string; o
           summary: text.slice(0, 512), text }];
       });
     },
-    async send(token: string, id: string, text: string, type: "chat_id" | "open_id" = "chat_id") {
+    async send(token: string, id: string, text: string, type: "chat_id" | "open_id" = "chat_id", uuid?: string) {
       const sent = await data("message.create", client.im.message.create({ params: { receive_id_type: type },
-        data: { receive_id: id, msg_type: "text", content: JSON.stringify({ text }) } }, withUserAccessToken(token)));
+        data: { receive_id: id, msg_type: "text", content: JSON.stringify({ text }), uuid } }, withUserAccessToken(token)));
       if (!sent.message_id) throw new Error("Feishu did not confirm message delivery");
       return sent.message_id;
     },

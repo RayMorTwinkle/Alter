@@ -1,5 +1,5 @@
 import "../../task-workspace/test/fixtures/mock-home.ts";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +15,7 @@ import { gatewayCapabilities, createGatewayModels, isUnsupportedImageError } fro
 import { context, MemoryStorage, openNodeSqliteStorage } from "../src/runtime.ts";
 import { stats } from "../src/stats.ts";
 import { Tasks } from "../src/state.ts";
-import { appendUsage, usageSummary, type UsageLine } from "../src/usage.ts";
+import { appendUsage, readUsage, usageSummary } from "../src/usage.ts";
 import { delta, fakeGateway, httpError, say, toolCall } from "./fixtures/gateway.ts";
 
 const primary = "shared/primary";
@@ -39,9 +39,7 @@ async function setup(route: Parameters<typeof fakeGateway>[0], timeout = 2000, m
   return {
     models, mainModel, taskModel, thinking, requests: server.requests, dir, config,
     stream: (signal?: AbortSignal) => models.streamSimple(model, input, { signal }),
-    async logs(): Promise<UsageLine[]> {
-      return (await readFile(join(dir, "usage.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
-    },
+    logs: () => readUsage(dir),
   };
 }
 
@@ -108,7 +106,7 @@ it("exhausts the chain once in order and aggregates failures and incoming fallba
   expect(app.requests.map(r => r.model)).toEqual([primary, backup, last]);
   expect((await app.logs()).map(l => l.fallbackFrom)).toEqual([undefined, primary, backup]);
   expect(await usageSummary(app.dir)).toEqual([primary, backup, last].map((model, index) => ({
-    model, calls: 1, failureRate: "100.0%", aborted: 0, fallbacks: index ? 1 : 0, inputTokens: 0, outputTokens: 0,
+    model, calls: 1, failureRate: "100.0%", aborted: 0, interrupted: 0, fallbacks: index ? 1 : 0, inputTokens: 0, outputTokens: 0,
     p50Ms: expect.any(Number), p95Ms: expect.any(Number),
   })));
 });

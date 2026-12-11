@@ -109,6 +109,7 @@ it("discovers special-use folders, falls back to 163 names, and appends a MIME d
   expect(folderPath([{ path: "Archive/Sent Items", flags: new Set(), specialUse: "\\Sent" }], "Sent")).toBe("Archive/Sent Items");
   expect(folderPath([], "Sent")).toBe("已发送");
   app.folders.length = 0;
+  app.boxes.set("草稿箱", new Map());
   await app.call("mail_draft", outgoing);
   const [path, raw, flags] = app.sessions[0]!.append.mock.calls[0]!;
   expect([path, flags]).toEqual(["草稿箱", ["\\Draft"]]);
@@ -171,6 +172,24 @@ it("holds an uncertain send when Sent is empty", async () => {
   await expect(app.call("mail_send", outgoing)).rejects.toThrow("did not confirm");
   await expect(app.call("mail_send", outgoing)).rejects.toThrow("uncertain");
   expect(app.clients.smtp).toHaveBeenCalledTimes(1);
+});
+
+it("finds a draft accepted by IMAP before the APPEND receipt was lost", async () => {
+  const app = setup();
+  const create = app.clients.imap.getMockImplementation()!;
+  app.clients.imap.mockImplementationOnce(options => {
+    const session = create(options);
+    const append = session.append.getMockImplementation()!;
+    session.append.mockImplementationOnce(async (...args) => {
+      await append(...args);
+      throw new Error("lost APPEND response");
+    });
+    return session;
+  });
+  await expect(app.call("mail_draft", outgoing)).rejects.toThrow("lost APPEND response");
+  expect(await app.call("mail_draft", outgoing)).toMatchObject({ text: "Draft saved" });
+  expect(app.boxes.get("custom/drafts")!.size).toBe(1);
+  expect(app.sessions[1]!.append).not.toHaveBeenCalled();
 });
 
 it("coalesces EXISTS, catches up by UID after reconnect, and stops during backoff", async () => {

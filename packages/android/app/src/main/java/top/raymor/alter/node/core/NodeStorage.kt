@@ -75,8 +75,24 @@ internal fun origin(input: String): String {
     return url.toString().removeSuffix("/")
 }
 
-internal data class RecordedOutage(val from: Long, val to: Long?, val reason: NodeMessage?) {
-    fun render(text: SettingsText) = Outage(from, to, reason?.render(text))
+internal data class RecordedOutage(val from: Long, val to: Long?, val reason: NodeMessage?, val issue: ConnectionIssue? = null) {
+    fun render(text: SettingsText) = Outage(from, to, reason?.render(text), issue)
+}
+
+internal fun MutableList<RecordedOutage>.recordOutage(online: Boolean, reason: NodeMessage?, issue: ConnectionIssue?, now: Long) {
+    val open = lastOrNull()?.takeIf { it.to == null }
+    when {
+        online && open != null -> this[lastIndex] = open.copy(to = maxOf(open.from, now))
+        !online && open == null -> add(RecordedOutage(now, null, reason, issue))
+        !online && open != null && issue != null && open.issue != null && issue != open.issue -> {
+            val at = maxOf(open.from, now)
+            this[lastIndex] = open.copy(to = at)
+            add(RecordedOutage(at, null, reason, issue))
+        }
+        !online && open != null && reason != null && (issue != null || open.issue == null) -> {
+            this[lastIndex] = open.copy(reason = reason, issue = issue)
+        }
+    }
 }
 
 internal class NodeStorage(context: Context) {
@@ -172,7 +188,7 @@ internal class NodeStorage(context: Context) {
     val hitSourceWasDisabled: Boolean get() = !prefs.getBoolean("hit_source_enabled", true)
     val hitSourceGeneration: Long get() = prefs.getLong("hit_source_generation", 0)
 
-    fun updateOutages(online: Boolean, reason: NodeMessage?, now: Long = System.currentTimeMillis()): Pair<List<RecordedOutage>, Double?> {
+    fun updateOutages(online: Boolean, reason: NodeMessage?, now: Long = System.currentTimeMillis(), issue: ConnectionIssue? = null): Pair<List<RecordedOutage>, Double?> {
         // Tracking starts at the first successful connection; connecting before that is not an outage.
         if (!prefs.contains("tracked_at") && !online) return emptyList<RecordedOutage>() to null
         val since = prefs.getLong("tracked_at", now)
@@ -180,17 +196,13 @@ internal class NodeStorage(context: Context) {
         val outages = JSONArray(prefs.getString("outages", "[]")).objects()
             .map {
                 val reasonText = it.string("reason")?.let { hans -> NodeMessage(hans, it.string("reason_hant") ?: hans) }
-                RecordedOutage(it.getLong("from"), if (it.has("to")) it.getLong("to") else null, reasonText)
+                RecordedOutage(it.getLong("from"), if (it.has("to")) it.getLong("to") else null, reasonText,
+                    ConnectionIssue.entries.firstOrNull { kind -> kind.name == it.string("issue") })
             }
             .toMutableList()
-        val open = outages.lastOrNull()?.takeIf { it.to == null }
-        if (online && open != null) outages[outages.lastIndex] = open.copy(to = maxOf(open.from, now))
-        if (!online && open == null) outages += RecordedOutage(now, null, reason)
-        if (!online && open != null && reason != null && reason != open.reason) {
-            outages[outages.lastIndex] = open.copy(reason = reason)
-        }
+        outages.recordOutage(online, reason, issue, now)
         prefs.edit().putLong("tracked_at", since).putString("outages", JSONArray(outages.map {
-            json("from" to it.from, "to" to it.to, "reason" to it.reason?.hans,
+            json("from" to it.from, "to" to it.to, "issue" to it.issue?.name, "reason" to it.reason?.hans,
                 "reason_hant" to it.reason?.hant?.takeIf { hant -> hant != it.reason.hans })
         }).toString()).apply()
         val duration = now - cutoff

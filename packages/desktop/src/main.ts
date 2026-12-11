@@ -74,7 +74,9 @@ async function gateway(route: string, body?: unknown, signal = AbortSignal.timeo
     throw new Error(signal.aborted ? "连接 Alter 网关超时" : "无法连接 Alter 网关，请检查网络", { cause: error });
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error === "Brain offline" ? "你的 Mac 不在线，请先打开那台 Mac 上的 Alter" : data.error || `请求失败（${res.status}）`);
+  if (!res.ok) throw new Error(data.code === "BRAIN_OFFLINE" || data.error === "Brain offline"
+    ? data.brain?.location === "cloud" ? "云端 Brain 离线，请稍后重试" : "本地 Brain 离线，请先打开运行 Brain 的电脑上的 Alter"
+    : data.error || `请求失败（${res.status}）`);
   return data;
 }
 
@@ -422,7 +424,8 @@ function startTray() {
     if (tray.isDestroyed()) return;
     const items: MenuItemConstructorOptions[] = [
       { label: summary, enabled: false },
-      ...(brain?.enabled ? [{ label: brain.error ?? (brain.relay === "connected" ? "本地 Brain：在线" : "本地 Brain：中转断开"), enabled: false }] : []),
+      ...(brain?.enabled ? [{ label: !brain.running ? "本地 Brain 离线" : brain.error ??
+        (brain.relay === "connected" ? "本地 Brain 在线" : "本地 Brain 与 Hub 的中转断开"), enabled: false }] : []),
       { type: "separator" },
       { label: "打开 Alter", click: () => showWindow() },
       { label: "本机设置…", click: () => showWindow("local") },
