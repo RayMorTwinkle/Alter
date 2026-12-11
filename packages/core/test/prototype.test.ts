@@ -929,6 +929,28 @@ function externalPlugin() {
   return { plugin, execute };
 }
 
+it("suggests a different approach on repeated identical main tool failures within one wake", async () => {
+  const first = { node: "unknown", harness: "codex" };
+  const attempts: [string, Parameters<typeof fauxToolCall>[1]][] = [
+    ["node_sessions", first], ["node_sessions", { ...first, harness: "dsh" }], ["node_status", {}],
+    ["node_sessions", { harness: "codex", node: "unknown" }], ["node_sessions", first],
+  ];
+  const receipts: { text: string; failed: boolean }[] = [];
+  const app = await open((text, last) => {
+    if (last.role === "user") return text === "retry" ? call("node_sessions", first) : call(...attempts[0]!);
+    if (last.role !== "toolResult") return say("done");
+    receipts.push({ text, failed: !!last.isError });
+    const next = attempts[receipts.length];
+    return next ? call(...next) : say("done");
+  });
+
+  await input(app, "check repeatedly");
+  await input(app, "retry");
+  const error = { text: "Unknown node: unknown", failed: true };
+  const guided = { text: error.text + "\n相同工具和参数已多次失败，请根据错误改用其他方法。", failed: true };
+  expect(receipts).toEqual([error, error, { text: "[]", failed: false }, guided, guided, error]);
+});
+
 it("rejects invalid arguments for controls, memory and dynamically installed tools before execution or approval", async () => {
   const cases = [
     ["dispatch_task", { brief: "new task" }, /missing required arguments "context" and "permission"/],
