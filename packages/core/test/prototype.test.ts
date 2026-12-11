@@ -15,6 +15,7 @@ import { readTranscript, submitMessage, submitWake } from "../src/timeline.ts";
 import { createBrowserPlugin } from "../../plugin-browser/src/index.ts";
 import { fakeEgo } from "../../plugin-browser/test/fake.ts";
 import { createMailPlugin } from "../../plugin-mail/src/index.ts";
+import { Sends } from "../../plugin-mail/src/send.ts";
 import { config as mailConfig, fakeMail, messageId, outgoing } from "../../plugin-mail/test/fake.ts";
 import type { AlterPlugin } from "../src/capabilities.ts";
 import { Events, openAlter } from "../src/main.ts";
@@ -875,8 +876,22 @@ it("replays an interrupted mail_send from SQLite and finds the server copy befor
   const id = messageId(raw);
   const mail = fakeMail();
   mail.sent.set(id, raw);
+  const sent = mail.boxes.get("custom/sent")!;
+  for (const [uid, messageId] of [[1, id], [2, id], [3, `other-${id}`]] as const) {
+    sent.set(uid, { uid, seq: uid, envelope: { messageId } });
+  }
+  const connect = mail.clients.imap.getMockImplementation()!;
+  mail.clients.imap.mockImplementation(() => {
+    const session = connect();
+    session.capabilities.set("UIDPLUS", true);
+    return session;
+  });
   const app = await open((text, last) => last.role === "toolResult" && last.toolName === "mail_send" ? finish(text) : say("OK"),
     await openNodeSqliteStorage(database), [createMailPlugin(mailConfig, mail.clients)]);
+  const [task] = Object.values((await app.harness.snapshot(Tasks, app.main.id, context))!.byId);
+  const receipts = (await app.harness.snapshot(Sends, task!.conversationId, context))!.receipts;
+  expect(Object.values(receipts)).toMatchObject([{ messageId: id, phase: "filed" }]);
+  expect([...sent.keys()]).toEqual([1, 3]);
   app.harness.resume();
   await expect.poll(async () => (await ledger(app)).map(entry => entry.summary)).toEqual([id]);
   expect(mail.sessions.find(session => session.selected === "custom/sent")?.search)

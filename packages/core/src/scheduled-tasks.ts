@@ -10,7 +10,8 @@ import {
 import { addNotification } from "./notifications.ts";
 import type { ScheduleItem } from "./scheduler.ts";
 import { submitWake } from "./timeline.ts";
-import { TaskIdentity, Tasks } from "./state.ts";
+import { TaskIdentity } from "./state.ts";
+import { findTask } from "./history.ts";
 import type { createDispatcher } from "./tasks.ts";
 import { budgetExhausted, type ProactiveBudget } from "./usage.ts";
 import { hasArgument, withStrictToolArguments } from "./tool-validation.ts";
@@ -115,12 +116,11 @@ export function createScheduledTasks(main: () => Conversation, registry: ReturnT
       await submitWake(tx, main(), { id: `wake-${item.id}-${dueAt}`, kind: "alter.schedule", at, content,
         data: { scheduleId: item.id, at, dueAt, missed, text: content, ...(item.thinking && { thinking: item.thinking }) } });
     } else {
-      const tasks = (await tx.doc(Tasks, root)).byId;
-      const previous = item.continue_from && Object.hasOwn(tasks, item.continue_from) ? tasks[item.continue_from] : undefined;
+      const previous = item.continue_from ? await findTask(tx, root, item.continue_from) : undefined;
       if (item.continue_from && !previous) run.skipped = "接续任务不存在";
       if (previous) {
         const identity = await tx.doc(TaskIdentity, previous.conversationId);
-        const latest = tasks[identity.taskId]!;
+        const latest = await findTask(tx, root, identity.taskId) ?? previous;
         if (previous.runner && !(await services().nodes.list(tx)).some(n => n.id === previous.runner!.node)) run.skipped = "节点已吊销";
         else if (previous.runner && !previous.nativeSessionId) run.skipped = "节点任务没有可接续的原生会话";
         else if (latest.status === "running" || latest.status === "queued") run.skipped = "接续任务仍在运行";
@@ -177,7 +177,7 @@ export function createScheduledTasks(main: () => Conversation, registry: ReturnT
     return main().commit(async tx => {
       const { byId, removed } = await tx.doc(ScheduledTasks, root);
       if (Object.hasOwn(byId, id) || Object.hasOwn(removed, id)) return id;
-      if (input.continue_from && !Object.hasOwn((await tx.doc(Tasks, root)).byId, input.continue_from)) throw new Error("Unknown task");
+      if (input.continue_from && !await findTask(tx, root, input.continue_from)) throw new Error("Unknown task");
       const createdAt = now();
       const eventSource = sourceFor(input.trigger);
       const nextAt = next(input.trigger, createdAt, createdAt, eventSource);

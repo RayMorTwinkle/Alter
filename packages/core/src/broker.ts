@@ -15,6 +15,7 @@ import {
 } from "./runtime.ts";
 import { recentUserText } from "./timeline.ts";
 import { Ledger, ScopeDoc, TaskIdentity, Tasks, type PermissionItem, type TaskRecord } from "./state.ts";
+import { readApprovalHistory } from "./history.ts";
 
 export const choices = ["once", "capability", "always", "deny"] as const;
 const shellChoices = ["once", "window", "always", "deny"] as const;
@@ -43,15 +44,15 @@ type Request = {
   onceOnly?: true; preview?: SettingsApproval; approvalDigest?: string;
   choices?: ApprovalDecision[]; title?: string; commandLine?: string;
 };
-type AuditEntry = {
+export type AuditEntry = {
   taskId: string; tool: string; capability: string; action: string; effect: Effect;
   borrower?: string; decision: "park" | "allow" | "deny"; at: number; audience?: "user";
 };
 export type PermissionState = { pending: Record<string, Request> };
 export const Requests = conversationDoc<PermissionState>("permissions", () => ({ pending: {} }));
-type MainUsage = { at: number; kind: "brainBash" | "commandCalls" | "dispatchTask" };
+export type MainUsage = { at: number; kind: "brainBash" | "commandCalls" | "dispatchTask" };
 export const Audit = conversationDoc<{ entries: AuditEntry[]; last: Record<string, AuditEntry["decision"]>; refused?: Record<string, true>;
-  mainUsage?: Record<string, MainUsage> }>(
+  mainUsage?: Record<string, MainUsage>; archived?: number }>(
   "audit", () => ({ entries: [], last: {}, refused: {} }),
 );
 export type Review = {
@@ -71,9 +72,9 @@ export function approvalCounts(reviews: readonly Review[], askedUser: number, wi
 
 export async function approvalStats(main: Conversation) {
   return main.commit(async tx => {
-    const audit = await tx.doc(Audit, main.id);
+    const audit = await readApprovalHistory(tx, main.id);
     const askedUser = audit.entries.filter(e => e.decision === "park" && e.audience === "user").length;
-    return approvalCounts(Object.values((await tx.doc(Reviews, main.id)).byId), askedUser);
+    return approvalCounts(Object.values(audit.reviews), askedUser);
   }, context);
 }
 const Decision = defineSignal({ name: "alter.permission", version: 1, schema: obj({ allow: bool(), note: opt(str()) }) });

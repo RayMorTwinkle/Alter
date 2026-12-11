@@ -38,7 +38,8 @@ import { registerHeartbeat } from "./heartbeat.ts";
 import { Heartbeat, restoreActivity } from "./heartbeat-state.ts";
 import { addNotification, claim, isClaimed, digestSource, staySilentTool, deliverReply, notificationClocks, recordDeliveries, WakeNotifications, wakeNotifications, type Notification } from "./notifications.ts";
 import { reportGuidance } from "./task-lifecycle.ts";
-import { createProactiveBudget } from "./usage.ts";
+import { createProactiveBudget, maintainUsage } from "./usage.ts";
+import { startRetention } from "./history.ts";
 import { openDebugTraces, type DebugTraces } from "./debug-traces.ts";
 import { gatewayCapabilities, gatewayPools, auxiliaryModels, tagRequest, withUsage } from "./models.ts";
 import { createTriage } from "./triage.ts";
@@ -373,6 +374,7 @@ export async function openAlter(
     ...ext, ...(ext.tools && { tools: ext.tools.map(tool => interruptibleMainTool(withStrictToolArguments(tool))) }),
   });
   for (const extension of [...taskExtensions, WatchTools, controlPlane, mainPluginTools]) installTools(extension);
+  if (dir) maintainUsage(dir, now(), true);
   const harness = await Harness.open(storage, {
     models: typeof models === "function" ? meteredModels : meteredModels(),
     registry, now: options.now, setTimer: options.setTimer, settings: () => ({ toolExecution: "sequential", retry: { enabled: false },
@@ -421,7 +423,9 @@ export async function openAlter(
       if (rejected) await addNotification(tx, { id, at, source, kind: "notify", level: "now", status: "unread", title: rejection });
     }, context);
   }
-  const host: PluginHost = { attachments, receivedAttachments, watching: watches.watching, emit: event => emitEvent(main, event, watches.receive) };
+  const host: PluginHost = { main, snapshot: (doc, id) => harness.snapshot(doc, id, context),
+    attachments, receivedAttachments, watching: watches.watching,
+    emit: (event, accept) => emitEvent(main, event, watches.receive, accept) };
   let stopSchedules: (() => Promise<void>) | undefined;
   let stopEvents: (() => Promise<void>) | undefined;
   let stopFeedback: (() => Promise<void>) | undefined;
@@ -447,6 +451,7 @@ export async function openAlter(
     if (errors.length) throw new AggregateError(errors, "Plugin shutdown failed");
   }
   try {
+    stops.push(await startRetention(main, now, dir));
     stops.push(await memory.start());
     traces = openDebugTraces(options.dataDir ?? storageDirectories.get(storage) ?? dir, now);
     traceObserver = traces.observe(harness);

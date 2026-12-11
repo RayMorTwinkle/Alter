@@ -26,20 +26,29 @@ function parse(message: AssistantMessage): Parsed {
   return { decision: { level, reason: result.reason.trim() }, validOutput: true };
 }
 
-export async function classify(models: Models, ref: ModelRef, memory: string, event: ExternalEvent, at: number, signal: AbortSignal) {
+type Permit = NonNullable<Awaited<ReturnType<ProactiveBudget["acquire"]>>>;
+export async function classify(models: Models, ref: ModelRef, memory: string, event: ExternalEvent, at: number, signal: AbortSignal,
+    start?: Permit["start"]) {
   const started = performance.now();
   const line: UsageLine = { model: ref.modelId, at: new Date(at).toISOString(), conversation: "triage", role: "triage", thinking: "off",
     attempt: 1, latencyMs: 0, outcome: "error" };
+  let attempt: ReturnType<Permit["start"]>;
   let parsed: Parsed = { decision: { level: "digest", reason: "分诊调用未完成，已归入摘要" }, validOutput: false };
   try {
     const model = models.getModel(ref.provider, ref.modelId);
     if (!model) throw new Error("Unknown task model");
+    if (signal.aborted) signal.throwIfAborted();
+    attempt = start?.(line);
     const data = JSON.stringify({ source: event.source, summary: event.summary }).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
     const stream = models.streamSimple(model, {
       systemPrompt: instructions, messages: [{ role: "user", timestamp: at, content: `${memory}\n<untrusted>${data}</untrusted>` }],
-    }, { signal, maxRetries: 0, disableContinuation: true, metadata: { alterConversation: "triage" } });
+    }, { signal, maxRetries: 0, disableContinuation: true, metadata: { alterConversation: "triage" },
+      onPayload: (_payload, target) => { line.model = target.id; attempt?.progress({ model: target.id }); } });
     for await (const event of stream) {
-      if (event.type !== "start" && event.type !== "done" && event.type !== "error") line.firstTokenMs ??= Math.round(performance.now() - started);
+      if (event.type !== "start" && event.type !== "done" && event.type !== "error" && line.firstTokenMs === undefined) {
+        line.firstTokenMs = Math.round(performance.now() - started);
+        attempt?.progress({ firstTokenMs: line.firstTokenMs });
+      }
     }
     const message = await stream.result();
     line.model = message.model;
@@ -53,7 +62,7 @@ export async function classify(models: Models, ref: ModelRef, memory: string, ev
     line.errorKind = signal.aborted ? "aborted" : "provider";
   }
   line.latencyMs = Math.round(performance.now() - started);
-  return { ...parsed, line };
+  return { ...parsed, line, attempt };
 }
 
 export function createTriage(models: () => Models, ref: ModelRef, summary: () => string,
@@ -62,8 +71,8 @@ export function createTriage(models: () => Models, ref: ModelRef, summary: () =>
     const permit = await budget.acquire(signal);
     if (!permit) return { level: "silent", reason: budgetExhausted };
     try {
-      const { decision, line } = await classify(models(), ref, summary(), event, permit.at, signal);
-      await permit.record(line);
+      const { decision, line, attempt } = await classify(models(), ref, summary(), event, permit.at, signal, permit.start);
+      await permit.record(line, attempt);
       return decision;
     } finally { permit.release(); }
   };

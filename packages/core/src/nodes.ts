@@ -9,6 +9,7 @@ import { obj, opt, str } from "@earendil-works/pi-schema";
 import { harnessPriority, harnessSchema, isBuiltinHarness, NodeRuns, type NodeRunner } from "./node-state.ts";
 import { context, conversationDoc, defineTask, defineTool, reply, type Conversation, type JsonObject, type Tx } from "./runtime.ts";
 import { Tasks, type TaskRecord } from "./state.ts";
+import { findTask } from "./history.ts";
 import { endNodeTask } from "./tasks.ts";
 import type { openSettings } from "./settings.ts";
 import { acceptSourceEvent, nodeSources, offlineMessage, type NodeSourceState } from "./node-sources.ts";
@@ -581,7 +582,13 @@ export class NodeHub {
         if (hello.cloud) node.cloud = true;
         const ackSeq: Record<string, number> = {};
         const answers: HubMessage[] = [];
-        for (const [taskId, task] of Object.entries((await tx.doc(Tasks, main.id)).byId)) {
+        const tasks = { ...(await tx.doc(Tasks, main.id)).byId };
+        for (const taskId of remote.keys()) {
+          if (Object.hasOwn(tasks, taskId)) continue;
+          const task = await findTask(tx, main.id, taskId);
+          if (task) tasks[taskId] = task;
+        }
+        for (const [taskId, task] of Object.entries(tasks)) {
           if (task.runner?.node !== id) continue;
           if (hello.platform === "android") {
             if (task.status === "running" || task.status === "queued")
@@ -747,7 +754,7 @@ export class NodeHub {
       }
       if (msg.type === "pong") return main.commit(tx => this.touch(tx, id), context);
       const replies = await main.commit(async tx => {
-        const task = (await tx.doc(Tasks, main.id)).byId[msg.taskId];
+        const task = await findTask(tx, main.id, msg.taskId);
         if (task?.runner?.node !== id) throw new Error("Unknown node task");
         const run = (await tx.doc(NodeRuns, task.conversationId)).byId[msg.taskId]!;
         const answers: HubMessage[] = [];

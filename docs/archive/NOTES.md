@@ -28,8 +28,8 @@
 
 - 运行 `pnpm -C packages/core typecheck` 和 `pnpm -C packages/core test`。租约用例检查 faux 模型实际收到的工具增删记录，在最后一次使用后的第 30 轮及其下一轮分别断言边界。上下文用例让 fork 和 fresh 两种任务尝试回忆同一条仅在主会话中出现的事实。
 - 崩溃用例在 SQLite 已记录工具休眠后杀掉进程，再由新 Harness 接收审批，验证发件箱执行一次、账本写入一次、主会话收到一次报告。另一个用例在正常关闭后恢复任务，并再次重开数据库检查重复回投。
-- 日历、笔记、发件箱随进程重建。SQLite 持久化的是编排状态和记录。测试覆盖在副作用执行前中断；真实连接器在远端已成功、本地尚未记录结果时仍可能处于未知状态，需要远端幂等键或对账。
-- M0 的审批入口信任调用它的宿主，尚未接入 ADR-0003 的 Surface 身份验证。审批默认等待 24 小时，CLI 和 Web 可通过 `ALTER_APPROVAL_TIMEOUT_MINUTES` 配置。任务索引、账本与审计保留全部历史，长期运行前需要实测增长并制定归档策略。faux 用例验证流程和可见上下文；真实模型的派单质量、租用收益和对提示注入的抵抗力仍需独立评测。
+- M0 的演示日历、笔记、发件箱随进程重建。SQLite 持久化的是编排状态和记录。正式连接器的恢复规则见[邮件 ADR](../adr/0007-mail-connector-on-libraries.md#长期运行与恢复)和[飞书 ADR](../adr/0009-feishu-surface-and-connector.md)。
+- M0 的审批入口信任调用它的宿主，尚未接入 ADR-0003 的 Surface 身份验证。审批默认等待 24 小时，CLI 和 Web 可通过 `ALTER_APPROVAL_TIMEOUT_MINUTES` 配置。现行保留与归档见[架构说明](../architecture/overview.md#数据保留与增长)。faux 用例验证流程和可见上下文；真实模型的派单质量、租用收益和对提示注入的抵抗力仍需独立评测。
 
 ## Issue #1 · 真实网关、回退链与终端入口
 
@@ -92,7 +92,7 @@ CLI 会先订阅主会话和审批记录，再调用 `resume()`。输入一行�
 
 - 离线测试通过本地 HTTP 服务验证各类错误、首段超时、输出后断流、流式工具调用、两种任务上下文、排队回投、SQLite 恢复和用量统计。真网关仍需确认完整模型 ID、流式工具调用和 `stream_options.include_usage` 支持情况。内置模型元数据暂用 65,536 上下文和 4,096 输出上限，价格字段为零；实际限制与账单以网关为准。
 - 首段输出超时会取消本地 HTTP 尝试，网关仍可能已经接单计费。同一个不可用或无效的密钥也可能使整条链返回鉴权失败。首段之后不再启用这一定时器。
-- SQLite 与用量文件分别落盘。进程被强杀时，未结束的调用可能缺少日志；JSONL 适合排障与汇总，精确计费仍需网关对账。关闭运行时自动重试后，进程若在模型请求进行中退出，恢复时该轮可能标记为 interrupted。已经挂起等待审批的任务可继续。
+- 用量持久化和强杀恢复见[模型池 ADR](../adr/0038-model-pool.md#用量恢复)。已经挂起等待审批的任务可继续。
 
 ## Issue #9 · 思考强度
 
@@ -129,7 +129,7 @@ const app = await openAlter(storage, models, mainModel, taskModel, thinking, { p
 - 每条 IMAP 连接都在握手前设置 ImapFlow 的 `clientInfo`。2.12.2 在服务端声明支持 ID 时发送 RFC 2971 命令，可在认证前发送，也可在认证后补发。内存传输测试检查了线上协议格式，真实账号仍须确认能通过 163 的 Unsafe Login 检查。
 - 通过 IMAP 特殊用途标记寻找 Sent 与 Drafts。未提供标记时分别使用“已发送”和“草稿箱”。草稿通过带 `\\Draft` 标记的 APPEND 保存；搜索默认最多返回最新 20 条，可指定 1 至 100 条。
 - `mail_read` 按文件夹（默认 INBOX）与 UID 读取信封头和 MIME 结构，优先取纯文本，HTML 通过 mailparser 转成文本。正文最多取 64 KiB 解码数据，输出最多 16,000 个 UTF-16 码元。附件列出序号、名称、类型和大小。用 `mail_attachment` 单独下载。搜索和读取结果逐封加上 `<external source="mail" uid="…">` 边界，转义邮件中的尖括号，并附 `details.untrusted` 与 `details.source` 标明结果来源。
-- IDLE 使用独立的只读 INBOX 连接。首次打开以 UIDNEXT 为起点；收到 EXISTS 后按 UID 补取，每封邮件写一条带发件人、主题和 `INBOX/UIDVALIDITY/UID` 引用的事件。断线后按 1 至 60 秒退避，并使用内存中的游标补取。进程重启或 UIDVALIDITY 改变会重新建立起点；这两个间隔中的邮件可用 `mail_search` 查询。
+- IDLE 使用独立的只读 INBOX 连接，断线后按 1 至 60 秒退避。现行跨进程游标和补拉规则见[邮件 ADR](../adr/0007-mail-connector-on-libraries.md#长期运行与恢复)。
 
 ### 发送恢复与风险
 
@@ -143,7 +143,7 @@ const app = await openAlter(storage, models, mainModel, taskModel, thinking, { p
 | 已记录发送意图，但缺少接收确认且 Sent 无匹配 | 报告投递状态未知并给出 Message-ID，交由用户对账。 |
 | 已完成归档，此后用户删除了副本 | 重放仍返回原 Message-ID。 |
 
-SMTP 接收、Sent 归档和本地事务无法原子提交。服务器延迟生成 Sent 副本可能导致同一投递出现两份归档。模型重新发起一次工具调用会获得新的任务 ID，遇到投递状态未知须先核对原 Message-ID。离线恢复测试在模拟 SMTP 接收后、插件取得确认前用 SIGKILL 终止子进程，重开 SQLite 后从模拟 Sent 找回原邮件，验证恢复期间 SMTP 调用数为零。
+Brain 启动时的 Sent 对账和副本处理见[邮件 ADR](../adr/0007-mail-connector-on-libraries.md#长期运行与恢复)。模型重新发起一次工具调用会获得新的任务 ID，遇到投递状态未知须先核对原 Message-ID。
 
 真机验证由仓库根目录运行 `pnpm -C packages/plugin-mail live`。脚本加载根目录的 `.env`，列邮箱目录，查询最近五封并试读最新一封，存一份草稿，给本账号发送一封测试邮件，按 Message-ID 验证 Sent。出现 IDLE 提示后，在 30 秒内从另一个邮箱寄入一封新邮件，核对事件中的发件人、主题和 UID。脚本产生的草稿和邮件留在账号内供核对。
 

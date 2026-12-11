@@ -1,4 +1,5 @@
-import { defineTool, reply, schema, withStrictToolArguments, type AlterPlugin, type AttachmentStore } from "@alter/core";
+import { randomUUID } from "node:crypto";
+import { defineDocFamily, defineTool, reply, schema, withStrictToolArguments, type AlterPlugin, type AttachmentStore } from "@alter/core";
 import { openAccount } from "./account.ts";
 import type { FeishuUserConfig } from "./config.ts";
 import { receiveResource, saveResource } from "./download.ts";
@@ -12,6 +13,9 @@ const time = opt(union([str({ minLength: 1 }), int({ minimum: 0 })]));
 const times = { start_time: time, end_time: time };
 const chat_id = id;
 const disconnected = "飞书账号未连接，请在 Web 设置中连接";
+const SendIntent = defineDocFamily<{ attempt?: { uuid: string; at: number; connection: string; messageId?: string } }, null>({
+  kind: "alter.feishu-send", version: 1, scope: "session", family: true, initial: () => ({}), checkpointWhen: () => false,
+});
 function externalText(rows: object) {
   const text = JSON.stringify(rows).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   return `<external source="feishu">${text}</external>`;
@@ -102,11 +106,32 @@ export function createFeishuConnector(options: { config: FeishuUserConfig; dataD
         parameters: obj({ message_id: id, text: id, in_thread: opt(bool()) }),
         execute: args => write(token => api.reply(token, args.message_id, args.text, args.in_thread)) }),
       withStrictToolArguments(defineTool({ name: "feishu_send", description: "Send text as the connected user. Provide exactly one chat_id or open_id. Optional receive_id_type must match the supplied ID.",
-        parameters: obj({ chat_id: opt(id), open_id: opt(id), receive_id_type: opt(oneOf(["chat_id", "open_id"])), text: id }),
-        execute: args => write(token => {
-          const type = args.chat_id ? "chat_id" : "open_id";
-          return api.send(token, (args.chat_id ?? args.open_id)!, args.text, type);
-        }) }), ({ chat_id, open_id, receive_id_type }) => {
+        parameters: obj({ chat_id: opt(id), open_id: opt(id), receive_id_type: opt(oneOf(["chat_id", "open_id"])), text: id }), replay: "safe",
+        async execute(args, tool, ctx) {
+          const key = String(tool.taskId);
+          const confirmed = await tool.commit(async tx => (await tx.doc(SendIntent, key, null)).attempt?.messageId, ctx);
+          if (confirmed) return reply(confirmed);
+          const delivery = await account.delivery();
+          if (!delivery) return reply(disconnected, true);
+          const connection = JSON.stringify([options.config.appId, options.config.domain, delivery.connectionId]);
+          const now = options.now ?? Date.now;
+          const attempt = await tool.commit(async tx => {
+            const record = await tx.doc(SendIntent, key, null);
+            return { ...(record.attempt ??= { uuid: randomUUID(), at: now(), connection }) };
+          }, ctx);
+          const age = now() - attempt.at;
+          if (attempt.connection !== connection || age < 0 || age >= 55 * 60_000) {
+            return reply("飞书投递状态不明，请先在聊天记录中核对后再发送。", true);
+          }
+          try {
+            const type = args.chat_id ? "chat_id" : "open_id";
+            const id = await api.send(delivery.token, (args.chat_id ?? args.open_id)!, args.text, type, attempt.uuid);
+            await tool.commit(async tx => { (await tx.doc(SendIntent, key, null)).attempt!.messageId = id; }, ctx);
+            return reply(id);
+          } catch (error) {
+            return reply(`飞书投递未确认，请先核对聊天记录。 ${(error as Error).message}`, true);
+          }
+        } }), ({ chat_id, open_id, receive_id_type }) => {
           if ((chat_id === undefined) === (open_id === undefined)) return 'provide exactly one of "chat_id" or "open_id"';
           const target = chat_id === undefined ? "open_id" : "chat_id";
           if (receive_id_type !== undefined && receive_id_type !== target) return '"receive_id_type" must match the supplied "' + target + '"';

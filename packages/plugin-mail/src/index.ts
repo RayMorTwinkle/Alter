@@ -2,12 +2,12 @@ import { join } from "node:path";
 import { dataDirectory, defineTool, reply, schema, withStrictToolArguments, type AlterPlugin, type AttachmentStore } from "@alter/core";
 import { composeBody, type BodyArgs } from "./compose-body.ts";
 import { saveAttachment } from "./attachment.ts";
-import { append, compose, defaultClients, folderPath, withImap, type MailClients, type Message } from "./client.ts";
+import { defaultClients, withImap, type MailClients, type Message } from "./client.ts";
 import { validAddress, type MailConfig } from "./config.ts";
 import { contacts, folders, mark, move } from "./mailbox.ts";
 import { external, ownSent, read } from "./read.ts";
 import { search } from "./search.ts";
-import { send, toolAttempt } from "./send.ts";
+import { saveDraft, send, startSentReconciliation, toolAttempt } from "./send.ts";
 import { forwardMessage, replyMessage, replyRecipients } from "./thread.ts";
 import { mailWatchSource, watchInbox } from "./watch.ts";
 
@@ -95,12 +95,11 @@ export function createMailPlugin(config: MailConfig, clients: MailClients = defa
       }),
       withStrictToolArguments(defineTool({
         name: "mail_draft", description: "Save a draft with an HTML body and a plain-text fallback. Local images in the body are embedded.",
-        parameters: message,
-        execute: args => withImap(config, clients, async client => {
-          const path = folderPath(await client.list(), "Drafts");
-          await append(client, path, await compose(config, { to: args.to, subject: args.subject, ...await composeBody(args, attachments) }), ["\\Draft"]);
+        parameters: message, replay: "safe",
+        async execute(args, api, ctx) {
+          await saveDraft(config, clients, async () => ({ to: args.to, subject: args.subject, ...await composeBody(args, attachments) }), api, ctx);
           return reply("Draft saved");
-        }),
+        },
       }), requireBody),
       withStrictToolArguments(defineTool({
         name: "mail_send", description: "Send Markdown or HTML mail and return its Message-ID. Local images are embedded. Each new call is a new send. Report uncertain delivery to the user.",
@@ -144,9 +143,13 @@ export function createMailPlugin(config: MailConfig, clients: MailClients = defa
     ],
     ownMessages: (since, until) => withImap(config, clients, client => ownSent(client, config.address, since, until)),
     watchSource: mailWatchSource(config, clients),
-    start(host) {
+    async start(host) {
       attachments = host.attachments;
-      return watchInbox(config, clients, host, undefined, connection);
+      const stopSent = await startSentReconciliation(config, clients, host);
+      try {
+        const stopInbox = await watchInbox(config, clients, host, undefined, connection);
+        return async () => { await Promise.all([stopSent(), stopInbox()]); };
+      } catch (error) { await stopSent(); throw error; }
     },
   };
 }

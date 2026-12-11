@@ -72,6 +72,8 @@ export function openDebugTraces(dir: string | undefined, now: () => number) {
         UNION SELECT addedToolsHash FROM inputs WHERE addedToolsHash IS NOT NULL)`);
     });
   }
+  db.exec(`UPDATE traces SET summary=json_set(summary,'$.outcome','error','$.error','interrupted'), isError=1
+    WHERE json_extract(summary,'$.outcome')='pending'`);
   prune();
   const timer = setInterval(() => recordSafely(prune), day).unref();
   const insertContent = db.prepare("INSERT OR IGNORE INTO content VALUES(?,?,?)");

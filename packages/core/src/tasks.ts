@@ -27,6 +27,7 @@ import {
 import { activeWake, Wakes } from "./wake.ts";
 import { budgetExhausted } from "./usage.ts";
 import { Ledger, ScopeDoc, TaskIdentity, Tasks, taskSource, type TaskRecord } from "./state.ts";
+import { findTask } from "./history.ts";
 import { startWorkspace, taskResult } from "./task-workspace.ts";
 
 const nonempty = str({ minLength: 1 });
@@ -218,7 +219,7 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
   return async (tx: Tx, mainId: ConversationId, taskId: string, args: DispatchArgs,
     watch?: { createWorker: () => Promise<TaskId>; settings: NonNullable<TaskRecord["watch"]>; tools: Extension; instructions: string }) => {
     const tasks = await tx.doc(Tasks, mainId);
-    if (tasks.byId[taskId]) return;
+    if (await findTask(tx, mainId, taskId)) return;
     const stamp = clock();
     const inputs = args.exactUserMessage ? [] : await recentUserText(tx, mainId, stamp.at);
     const wake = !args.triggerSource && !args.userReply ? await activeWake(tx, mainId, stamp.at) : undefined;
@@ -226,7 +227,7 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     const inspection = args.heartbeatId ? { heartbeatId: args.heartbeatId, heartbeatAt: args.heartbeatAt ?? stamp.at } :
       args.triggerSource || args.userReply ? undefined : await activeHeartbeat(tx, mainId);
     const brief = inspection && !args.heartbeatId ? args.brief + "\n" + proactivePrinciple : args.brief;
-    const previous = args.continuedFrom ? tasks.byId[args.continuedFrom] : undefined;
+    const previous = args.continuedFrom ? await findTask(tx, mainId, args.continuedFrom) : undefined;
     const goal = previous?.goal; // Preserve read-only scope when resuming historical research.
     const runner: NodeRunner | undefined = previous?.runner
       ? { node: previous.runner.node, harness: previous.runner.harness, reason: "沿用原任务的电脑和代理", picked: "explicit" }
@@ -244,10 +245,10 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     const at = !runner && !previous && args.context === "fork" ? await tx.latestEntryId(mainId) : undefined;
     if (previous) {
       const identity = await tx.doc(TaskIdentity, previous.conversationId);
-      const latest = tasks.byId[identity.taskId]!;
+      const latest = tasks.byId[identity.taskId] ?? await findTask(tx, mainId, identity.taskId) ?? previous;
       if (latest.status === "running" || latest.status === "queued") throw new Error(`Conversation is running as ${identity.taskId}; use task_message`);
       const end = await tx.latestEntryId(previous.conversationId);
-      if (end !== undefined) latest.lastEntry = end;
+      if (end !== undefined && tasks.byId[identity.taskId]) tasks.byId[identity.taskId]!.lastEntry = end;
     }
     const worker = runner ? await tx.createTask(nodes.worker, runner.node, { ownership: { kind: "conversation" }, background: true })
       : watch ? await watch.createWorker() : await tx.createTask(BackgroundTask, { taskId, ...(!args.exactUserMessage && { timePrefix: stamp.prefix }) }, {
@@ -311,11 +312,8 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
   };
 }
 
-function lookup<T>(byId: Record<string, T>, id: string) {
-  return Object.hasOwn(byId, id) ? byId[id] : undefined;
-}
-
 const autoReport = "。结束后报告会自动送回并唤醒你，本轮直接回复用户即可，不要轮询 task_status。";
+const copyTask = (task?: TaskRecord): TaskRecord | undefined => task && JSON.parse(JSON.stringify(task));
 
 export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, nodes: NodeHub) {
   return withStrictToolArguments(defineTool({
@@ -328,7 +326,6 @@ export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, node
     replay: "safe",
     async execute({ brief, context, permission, continue_from, thinking, runner, cwd }, api, ctx) {
       const taskId = `task-${api.taskId}`;
-      const tasks = (await api.snapshot(Tasks, api.conversationId, ctx))!.byId;
       const receipt = async (task: TaskRecord) => {
         if (!task.runner) return reply(taskId);
         const { node, harness, reason } = task.runner;
@@ -340,15 +337,20 @@ export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, node
         return reply(taskId + (task.status === "queued" ? " 已排队，电脑上线后开始。" : " 已开始。") +
           `${label} / ${harness}${reason ? "，" + reason : ""}` + report);
       };
-      if (tasks[taskId]) return receipt(tasks[taskId]);
+      const existing = await api.commit(async tx => copyTask(await findTask(tx, api.conversationId, taskId)), ctx);
+      if (existing) return receipt(existing);
       let target: NodeRunner | undefined;
       if (continue_from) {
-        const previous = lookup(tasks, continue_from);
-        if (!previous) return reply("Unknown task", true);
+        const chain = await api.commit(async tx => {
+          const previous = await findTask(tx, api.conversationId, continue_from);
+          if (!previous) return;
+          const identity = await tx.doc(TaskIdentity, previous.conversationId);
+          return { previous: copyTask(previous)!, latest: copyTask(await findTask(tx, api.conversationId, identity.taskId) ?? previous)!, id: identity.taskId };
+        }, ctx);
+        if (!chain) return reply("Unknown task", true);
+        const { previous, latest, id } = chain;
         target = previous.runner;
-        const identity = (await api.snapshot(TaskIdentity, previous.conversationId, ctx))!;
-        const latest = tasks[identity.taskId]!;
-        if (latest.status === "running" || latest.status === "queued") return reply(`Task ${identity.taskId} is running; use task_message`, true);
+        if (latest.status === "running" || latest.status === "queued") return reply(`Task ${id} is running; use task_message`, true);
         if (target && !previous.nativeSessionId) return reply("Node task has no native session to resume", true);
         await api.waitForTask(latest.worker, ctx);
         context = previous.context;
@@ -443,7 +445,7 @@ export const taskStatus = defineTool({
         return !native || managed(native) ? [summary(id, task)] : [];
       })));
     }
-    const task = lookup(tasks, taskId);
+    const task = await findTask(tx, api.conversationId, taskId);
     if (!task) return reply("Unknown task", true);
     const { pending } = await tx.doc(Requests, api.conversationId);
     const requests = Object.values(pending).filter(req => req.taskId === taskId && !req.checking).map(req => ({
@@ -492,12 +494,15 @@ export const taskMessage = (nodes: NodeHub) => defineTool({
   name: "task_message", description: "Send a steering message for the running task's next model turn.",
   parameters: obj({ taskId: nonempty, message: nonempty }), replay: "safe",
   async execute({ taskId, message }, api, ctx) {
-    const task = lookup((await api.snapshot(Tasks, api.conversationId, ctx))!.byId, taskId);
+    const task = await api.commit(async tx => copyTask(await findTask(tx, api.conversationId, taskId)), ctx);
     if (!task) return reply("Unknown task", true);
+    if (task.status !== "running" && task.status !== "queued") {
+      return reply(task.runner ? "Task has ended" : "Task has ended; use dispatch_task with continue_from", true);
+    }
     const child = (await api.conversation(task.conversationId, ctx))!;
     const requestId = `message-${api.taskId}`;
     const result = await api.commit(async tx => {
-      const record = (await tx.doc(Tasks, api.conversationId)).byId[taskId]!;
+      const record = await findTask(tx, api.conversationId, taskId) ?? task;
       const status = await steerTask(tx, taskId, record, child, requestId, message, api.now());
       if (status === "queued") return reply("Message queued");
       if (status === "starting") return { sleep: { until: api.now() + 10 } };
@@ -614,7 +619,7 @@ export function createTaskCancellation(host: () => Harness, nodes: NodeHub) {
     abort: (_, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
   });
   async function cancel(tx: Tx, taskId: string, at: number, watchOnly = false) {
-    const task = lookup((await tx.doc(Tasks, ROOT_CONVERSATION_ID)).byId, taskId);
+    const task = await findTask(tx, ROOT_CONVERSATION_ID, taskId);
     if (!task || (watchOnly && !task.watch)) return reply("Unknown task", true);
     if (task.status === "running") {
       if (task.heartbeatReview !== undefined) await tx.signal(task.heartbeatReview, ExplorationEnded, taskId, true);
@@ -629,11 +634,11 @@ export function createTaskCancellation(host: () => Harness, nodes: NodeHub) {
     name: "task_stop", description: "Interrupt a running task and withdraw pending approvals. Resume its conversation later with continue_from.",
     parameters: obj({ taskId: nonempty }), replay: "safe",
     async execute({ taskId }, api, ctx) {
-      const task = lookup((await api.snapshot(Tasks, api.conversationId, ctx))!.byId, taskId);
+      const task = await api.commit(async tx => copyTask(await findTask(tx, api.conversationId, taskId)), ctx);
       if (task?.runner) {
         const main = (await api.conversation(ROOT_CONVERSATION_ID, ctx))!;
         const result = await api.commit(async tx => {
-          const current = (await tx.doc(Tasks, main.id)).byId[taskId]!;
+          const current = await findTask(tx, main.id, taskId) ?? task;
           if (current.status === "queued") {
             current.stopped = true;
             await endNodeTask(tx, main, taskId, current, api.now(), "interrupted", { summary: "已取消排队任务", refs: [] }, "failure");

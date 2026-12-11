@@ -175,7 +175,7 @@ it("audits declared and denied reads and blocks credential-bearing host requests
   expect(audit).not.toContain("test-secret");
   const reads = audit.trim().split("\n").map(line => JSON.parse(line)).filter(row => row.secret);
   expect(reads).toEqual(["token", "undeclared", "token", "undeclared"]
-    .map(secret => ({ plugin: "sample", secret, caller: "read" })));
+    .map(secret => ({ at: expect.any(Number), plugin: "sample", secret, caller: "read" })));
 });
 
 it("keeps overflow history, delivery checkpoints, backoff and tool failures independent across restart", async () => {

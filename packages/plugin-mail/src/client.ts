@@ -25,6 +25,7 @@ export interface MailConnection {
   messageFlagsAdd(ids: number[], flags: string[], options: { uid: true }): Promise<boolean>;
   messageFlagsRemove(ids: number[], flags: string[], options: { uid: true }): Promise<boolean>;
   messageMove(ids: number[], destination: string, options: { uid: true }): Promise<object | false>;
+  messageDelete(ids: number[], options: { uid: true }): Promise<boolean>;
   append(path: string, raw: Buffer, flags: string[]): Promise<object | false>;
 }
 export type MessageAttachment = { filename: string; contentType: string; content: Buffer; cid?: string };
