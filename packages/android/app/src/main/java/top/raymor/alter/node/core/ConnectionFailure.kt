@@ -6,11 +6,27 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
-internal data class ConnectionFailure(val issue: ConnectionIssue, val reason: NodeMessage, val brain: BrainLink? = null) {
+internal data class ConnectionFailure(
+    val issue: ConnectionIssue,
+    val reason: NodeMessage,
+    val brain: BrainLink? = null,
+    val noNetwork: Boolean = false,
+) {
     val permanent: Boolean get() = issue == ConnectionIssue.PairingRejected || issue == ConnectionIssue.ProtocolMismatch
 }
 
-internal fun nodeFailure(code: Int?, error: Throwable, protocolBody: String? = null, established: Boolean = false): ConnectionFailure {
+internal val deviceOfflineFailure = ConnectionFailure(
+    ConnectionIssue.HubUnreachable, NodeMessage("这台设备没有联网", "這台設備沒有聯網"), noNetwork = true,
+)
+
+internal fun nodeFailure(
+    code: Int?,
+    error: Throwable,
+    protocolBody: String? = null,
+    established: Boolean = false,
+    hasValidatedInternet: Boolean = true,
+): ConnectionFailure {
+    if (code == null && !hasValidatedInternet) return deviceOfflineFailure
     val detail = when {
         code != null -> "HTTP $code"
         error is UnknownHostException -> "DNS"

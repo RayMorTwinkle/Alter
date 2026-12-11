@@ -30,6 +30,7 @@ internal class NodeSocket(
     private val settings: () -> NodeSettings,
     private val applySettings: suspend (HubFrame.SettingsApply, Pairing) -> SettingsApplyResult,
     private val onNodeId: (Pairing, String) -> Unit,
+    private val hasValidatedInternet: () -> Boolean,
     private val runTool: suspend (HubFrame.Call, Pairing) -> ToolOutput,
 ) {
     private val http = nodeHttp.newBuilder().callTimeout(0, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
@@ -66,9 +67,10 @@ internal class NodeSocket(
         if (pairing != null) connect(pairing)
     }
 
-    fun networkChanged() {
+    fun networkChanged(defaultChanged: Boolean) {
         val pairing = credentials ?: return
         if (rejected) return
+        if (!defaultChanged && session?.let { it.online || it.renaming } == true) return
         clear()
         backoff.reset()
         connect(pairing)
@@ -76,9 +78,8 @@ internal class NodeSocket(
 
     fun networkLost() {
         if (credentials == null || rejected) return
-        val failure = ConnectionFailure(ConnectionIssue.HubUnreachable, NodeMessage("网络连接已断开", "網絡連接已斷開"))
         val active = session
-        if (active != null) disconnect(active, failure) else status(Connection.Offline, failure)
+        if (active != null) disconnect(active, deviceOfflineFailure) else status(Connection.Offline, deviceOfflineFailure)
     }
 
     fun report() {
@@ -190,10 +191,13 @@ internal class NodeSocket(
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val code = response?.code
+                val internetAvailable = code != null || hasValidatedInternet()
                 val body = if (code == NodeProtocol.PROTOCOL_MISMATCH_STATUS) {
                     runCatching { response.peekBody(2048).string() }.getOrNull()
                 } else null
-                scope.launch { disconnect(active, nodeFailure(code, t, body, active.opened)) }
+                scope.launch {
+                    disconnect(active, nodeFailure(code, t, body, active.opened, hasValidatedInternet = internetAvailable))
+                }
             }
         })
         active.watchdog = scope.launch {

@@ -38,6 +38,7 @@ class Strings(
     val hitName: String,
     val needsAttention: (String) -> String,
     val hubUnreachable: ConnectionCopy,
+    val noNetwork: ConnectionCopy,
     val brainOffline: String,
     val brainLead: (BrainLink?) -> String,
     val pairingRejected: ConnectionCopy,
@@ -75,6 +76,7 @@ private val Hant = Strings(
     hitName = "哈工大",
     needsAttention = { "$it 需要處理" },
     hubUnreachable = ConnectionCopy("無法連接 Hub", "檢查這台設備的網路和 Hub 地址，再試一次。"),
+    noNetwork = ConnectionCopy("這台設備沒有聯網", "連上 Wi-Fi 或熱點後會自動重連。"),
     brainOffline = "Brain 離線",
     brainLead = { brain -> brainLead(brain, false) },
     pairingRejected = ConnectionCopy("配對已失效", "Hub 或 Brain 已拒絕這台設備的憑證，請重新配對。"),
@@ -112,6 +114,7 @@ private val Hans = Strings(
     hitName = "哈工大",
     needsAttention = { "$it 需要处理" },
     hubUnreachable = ConnectionCopy("无法连接 Hub", "检查这台设备的网络和 Hub 地址，再试一次。"),
+    noNetwork = ConnectionCopy("这台设备没有联网", "连上 Wi-Fi 或热点后会自动重连。"),
     brainOffline = "Brain 离线",
     brainLead = { brain -> brainLead(brain, true) },
     pairingRejected = ConnectionCopy("配对已失效", "Hub 或 Brain 已拒绝这台设备的凭证，请重新配对。"),
@@ -135,7 +138,7 @@ fun Strings.connectionLabel(connection: Connection, issue: ConnectionIssue?) = w
 }
 
 fun Strings.connectionCopy(state: NodeState, loadError: String?) = when (state.connectionIssue) {
-    ConnectionIssue.HubUnreachable -> hubUnreachable
+    ConnectionIssue.HubUnreachable -> if (state.noNetwork) noNetwork else hubUnreachable
     ConnectionIssue.BrainOffline -> ConnectionCopy(brainOffline, brainLead(state.brain))
     ConnectionIssue.PairingRejected -> pairingRejected
     ConnectionIssue.ProtocolMismatch -> protocolMismatch

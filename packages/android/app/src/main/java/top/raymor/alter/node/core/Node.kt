@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET
+import android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED
 import android.net.Uri
 import android.os.SystemClock
 import android.os.UserManager
@@ -36,6 +39,9 @@ import top.raymor.alter.node.hit.HitTools
 import top.raymor.alter.node.hit.HitWire
 import top.raymor.alter.node.hit.hitHash
 import java.io.IOException
+
+private fun NetworkCapabilities?.hasValidatedInternet(): Boolean =
+    this != null && hasCapability(NET_CAPABILITY_INTERNET) && hasCapability(NET_CAPABILITY_VALIDATED)
 
 object Node {
     @Volatile private var instance: Controller? = null
@@ -78,6 +84,7 @@ internal class Controller(private val app: Context) : NodeController {
     private var lifecycle: Job? = null
     private val network = app.getSystemService(ConnectivityManager::class.java)
     private var currentNetwork: Network? = null
+    private var currentNetworkValidated = false
     private var observingNetwork = false
     private var stopVivoObservation: (() -> Unit)? = null
     private var keepAliveChecks: List<KeepAliveCheck>? = null
@@ -87,7 +94,7 @@ internal class Controller(private val app: Context) : NodeController {
         val link = HitConnection.state.value
         HitInventory.report(enabled, link, plugin(link = link).detail)
     }, ::sources,
-        ::connection, ::settings, ::applySettings, ::learnBrainId) { call, pair ->
+        ::connection, ::settings, ::applySettings, ::learnBrainId, ::hasValidatedInternet) { call, pair ->
         try {
             tools.execute(call, pair) { enabled }
         } finally {
@@ -96,19 +103,27 @@ internal class Controller(private val app: Context) : NodeController {
         }
     }
 
+    private fun hasValidatedInternet(): Boolean =
+        network.activeNetwork?.let(network::getNetworkCapabilities).hasValidatedInternet()
+
     private val networkMonitor = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
+        // Android delivers initial capabilities immediately after onAvailable on every supported API level.
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            val validated = networkCapabilities.hasValidatedInternet()
             scope.launch {
-                if (lifecycle != null && currentNetwork != network) {
-                    currentNetwork = network
-                    socket.networkChanged()
-                }
+                if (lifecycle == null) return@launch
+                val defaultChanged = currentNetwork != network
+                val nowValidated = validated && !currentNetworkValidated
+                currentNetwork = network
+                currentNetworkValidated = validated
+                if (defaultChanged || nowValidated) socket.networkChanged(defaultChanged)
             }
         }
         override fun onLost(network: Network) {
             scope.launch {
                 if (lifecycle != null && currentNetwork == network) {
                     currentNetwork = null
+                    currentNetworkValidated = false
                     socket.networkLost()
                 }
             }
@@ -117,7 +132,9 @@ internal class Controller(private val app: Context) : NodeController {
 
     fun start() {
         if (lifecycle != null) return
-        currentNetwork = network.activeNetwork
+        val activeNetwork = network.activeNetwork
+        currentNetwork = activeNetwork
+        currentNetworkValidated = activeNetwork?.let(network::getNetworkCapabilities).hasValidatedInternet()
         observingNetwork = runCatching { network.registerDefaultNetworkCallback(networkMonitor) }.isSuccess
         stopVivoObservation = storage.observeVivoConfirmations { socket.settingsChanged() }
         lifecycle = scope.launch {
@@ -208,7 +225,7 @@ internal class Controller(private val app: Context) : NodeController {
         recentOutages = outages.filter { it.to == null || it.to - it.from >= 1_000 }
         val s = text()
         mutable.value = mutable.value.copy(connection = connection, lastError = error?.reason?.render(s),
-            connectionIssue = error?.issue, brain = error?.brain,
+            connectionIssue = error?.issue, brain = error?.brain, noNetwork = error?.noNetwork == true,
             outages = recentOutages.map { it.render(s) }, onlineRatio24h = ratio)
         socket.settingsChanged()
     }
@@ -256,7 +273,8 @@ internal class Controller(private val app: Context) : NodeController {
             connectionError = null
             recentOutages = emptyList()
             mutable.value = mutable.value.copy(paired = true, server = paired.server, name = paired.name, nodeId = paired.brainId,
-                connection = Connection.Offline, lastError = null, connectionIssue = null, brain = null, outages = emptyList(), onlineRatio24h = null)
+                connection = Connection.Offline, lastError = null, connectionIssue = null, brain = null, noNetwork = false,
+                outages = emptyList(), onlineRatio24h = null)
             val running = lifecycle
             if (running == null) Node.start(app) else {
                 scope.launch(running) { runKeepAliveChecks() }
@@ -280,7 +298,8 @@ internal class Controller(private val app: Context) : NodeController {
                 connectionError = null
                 recentOutages = emptyList()
                 mutable.value = mutable.value.copy(paired = false, server = null, name = null, nodeId = null,
-                    connection = Connection.Offline, lastError = null, connectionIssue = null, brain = null, outages = emptyList(), onlineRatio24h = null)
+                    connection = Connection.Offline, lastError = null, connectionIssue = null, brain = null, noNetwork = false,
+                    outages = emptyList(), onlineRatio24h = null)
             }
         }
     }
