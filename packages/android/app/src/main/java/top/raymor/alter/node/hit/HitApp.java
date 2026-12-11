@@ -60,7 +60,7 @@ final class HitApp {
         this.context = context;
         this.version = version;
         r = new HitReflection(context.getClassLoader());
-        spaceDownloads = new HitSpaceDownloads(context, r);
+        spaceDownloads = new HitSpaceDownloads(r);
         im = new HitImConnection(r, version);
     }
 
@@ -210,22 +210,24 @@ final class HitApp {
         String account = string("account.E", r.call("account.i", null));
         boolean ready = service != null && yes("service.isRequestAble", service);
         boolean loggedIn = ready || !account.trim().isEmpty();
-        if (!java.util.Objects.equals(cachedAccount, account) || !loggedIn) {
-            assets.clear();
-            spaceDownloads.clear();
-            cachedAccount = account;
-        }
         return ok("ready", ready, "loggedIn", loggedIn, "account", loggedIn ? account : null, "appVersion", version);
     }
 
     private void ready() throws Exception {
         JSONObject status = status();
-        if (!status.getBoolean("loggedIn")) throw new Failure("NOT_LOGGED_IN", "Sign in to the HIT app");
+        String account = status.optString("account");
+        boolean loggedIn = status.getBoolean("loggedIn");
+        // Only the bridge worker updates the asset caches. Status probes can run during a download.
+        if (!java.util.Objects.equals(cachedAccount, account) || !loggedIn) {
+            assets.clear();
+            spaceDownloads.clear();
+            cachedAccount = account;
+        }
+        if (!loggedIn) throw new Failure("NOT_LOGGED_IN", "Sign in to the HIT app");
         if (!status.getBoolean("ready")) throw new Failure("IM_NOT_READY", "HIT IM is still connecting");
     }
 
     JSONObject call(String method, JSONObject args) throws Exception {
-        if ("status".equals(method)) return status();
         if (HitWire.IM_RECONNECT.equals(method)) {
             return im.reconnect(status(), args.optLong("waitMs", HitWire.IM_RECONNECT_MAX_MS), this::status);
         }
@@ -502,9 +504,9 @@ final class HitApp {
         r.method("box.outside", client, "setOutSide", boolean.class);
         noArgs(r.returns("box.list"), "box.", "getFiles", "getFolders");
         Class<?> fileResponse = r.type(DRIVE + "modelv2.response.FileInfoResponseV2");
-        noArgs(fileResponse, "box.file.", "getId", "getName", "getSize", "getModifiedAt", "getMd5", "getObjectId");
+        noArgs(fileResponse, "box.file.", "getId", "getOwnedBy", "getName", "getSize", "getModifiedAt", "getMd5", "getObjectId");
         noArgs(r.type(DRIVE + "model.response.FolderResponse"), "box.folder.", "getId", "getName", "getModifiedAt");
-        spaceDownloads.check(node, fileResponse, builder);
+        spaceDownloads.check();
     }
 
     private static boolean validSpaceBase(String base) {
@@ -586,7 +588,7 @@ final class HitApp {
             Object request = r.call("box.request", null, node, "modifiedAt", "DESC", limit, offset);
             Object client = r.call("box.client", null, "espace");
             r.call("box.outside", client, false);
-            Object page = r.call("box.list", client, request, false);
+            Object page = listSpacePage(client, request);
             if (page == null) throw new Failure("SPACE_QUERY_FAILED", "HIT group space returned no response");
             JSONArray entries = new JSONArray();
             for (Object row : list(r.call("box.getFolders", page))) {
@@ -596,7 +598,7 @@ final class HitApp {
             for (Object row : list(r.call("box.getFiles", page))) {
                 String id = string("box.file.getId", row);
                 String ref = HitWire.ref(json("kind", "space", "groupId", groupId, "folderId", folder, "fileId", id));
-                if (!id.isEmpty()) spaceDownloads.remember(ref, r.call("space.convert", null, node, row));
+                if (!id.isEmpty()) spaceDownloads.remember(ref, row);
                 entries.put(json("id", id, "name", string("box.file.getName", row), "folder", false,
                     "time", millis(number("box.file.getModifiedAt", row)), "size", number("box.file.getSize", row),
                     "md5", string("box.file.getMd5", row), "objectId", string("box.file.getObjectId", row), "fileRef", ref));
@@ -604,20 +606,34 @@ final class HitApp {
             return ok("entries", entries, "nextOffset", entries.length() == 0 ? null : offset + entries.length());
         } catch (InterruptedException | Failure e) { throw e; }
         catch (Exception e) {
-            android.util.Log.e("AlterHit", "group space listing failed", e);
             Throwable root = e instanceof java.lang.reflect.InvocationTargetException && e.getCause() != null ? e.getCause() : e;
             if (isSpaceLoginNull(root)) throw spaceNotInitialized();
-            throw new Failure("SPACE_QUERY_FAILED", "HIT group space listing failed (" + root.getClass().getSimpleName() + ": " + root.getMessage() + ")");
+            int status = spaceDownloads.status(root);
+            android.util.Log.w("AlterHit", "group-space listing failed, SDK status=" + status
+                + " exception=" + root.getClass().getSimpleName());
+            throw new Failure("SPACE_QUERY_FAILED", "HIT group space listing failed");
         }
     }
 
-    JSONObject download(String ref, ParcelFileDescriptor descriptor) throws Exception {
+    private Object listSpacePage(Object client, Object request) throws Exception {
+        try {
+            return r.call("box.list", client, request, false);
+        } catch (Exception e) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            int status = spaceDownloads.status(e);
+            if (!HitSpaceDownloads.isRetryableStatus(status)) throw e;
+            android.util.Log.i("AlterHit", "retrying group-space listing, SDK status=" + status);
+            return r.call("box.list", client, request, false);
+        }
+    }
+
+    JSONObject download(String ref, ParcelFileDescriptor descriptor, long deadline) throws Exception {
         try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(descriptor)) {
             ready();
             if (!umAllowed()) throw new Failure("MEDIA_DISABLED", "HIT account has no attachment download capability");
             JSONObject key = HitWire.decode(ref);
             if ("space".equals(key.getString("kind"))) {
-                return downloadSpace(ref, key, out);
+                return downloadSpace(ref, key, out, deadline);
             }
             if (!"message".equals(key.getString("kind"))) throw new Failure("INVALID_REF", "Unknown file reference");
             Asset asset = assets.get(ref);
@@ -644,11 +660,12 @@ final class HitApp {
         }
     }
 
-    private JSONObject downloadSpace(String ref, JSONObject key, OutputStream out) throws Exception {
+    private JSONObject downloadSpace(String ref, JSONObject key, OutputStream out, long deadline) throws Exception {
         ensureSpaceReady();
         Object file = spaceDownloads.find(ref);
         int offset = 0;
         while (file == null) {
+            HitSpaceDownloads.remaining(deadline);
             JSONObject page = space(key.getString("groupId"), key.getString("folderId"), 100, offset);
             file = spaceDownloads.find(ref);
             if (file != null || !page.has("nextOffset")) break;
@@ -658,16 +675,29 @@ final class HitApp {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         }
         if (file == null) throw new Failure("FILE_NOT_FOUND", "Group-space file is no longer available");
-        if (number("space.getSize", file) > HitWire.FILE_LIMIT) throw new Failure("FILE_TOO_LARGE", "File exceeds 25 MiB");
-        String path = spaceDownloads.download(file);
-        return copy(path, out, string("space.getName", file));
+        long expectedSize = number("box.file.getSize", file);
+        if (expectedSize > HitWire.FILE_LIMIT) throw new Failure("FILE_TOO_LARGE", "File exceeds 25 MiB");
+        String name = string("box.file.getName", file);
+        InputStream stream = spaceDownloads.download(string("box.file.getOwnedBy", file), string("box.file.getId", file), expectedSize, deadline);
+        JSONObject result = copy(stream, out, name);
+        if (expectedSize > 0 && expectedSize != result.getLong("size")) {
+            throw new Failure("SIZE_MISMATCH", "群空间文件内容与清单大小不一致，请刷新文件清单后重试。");
+        }
+        return result;
     }
 
     private JSONObject copy(String path, OutputStream out, String name) throws Exception {
+        try {
+            return copy((InputStream) r.call("decrypt", null, path), out, name);
+        } catch (java.io.IOException e) { throw new Failure("DOWNLOAD_IO", "Could not open the decrypted stream"); }
+    }
+
+    private JSONObject copy(InputStream stream, OutputStream out, String name) throws Exception {
         String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(
             name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT));
         long size = 0;
-        try (InputStream in = (InputStream) r.call("decrypt", null, path)) {
+        String phase = "read";
+        try (InputStream in = stream) {
             if (in == null) throw new Failure("DECRYPT_FAILED", "HIT did not return a decrypted stream");
             byte[] buffer = new byte[64 * 1024];
             int bytes;
@@ -675,9 +705,20 @@ final class HitApp {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 size += bytes;
                 if (size > HitWire.FILE_LIMIT) throw new Failure("FILE_TOO_LARGE", "File exceeds 25 MiB");
+                phase = "write";
                 out.write(buffer, 0, bytes);
+                phase = "read";
             }
-        } catch (java.io.IOException e) { throw new Failure("DOWNLOAD_IO", "Could not copy the decrypted stream"); }
+            phase = "close";
+        } catch (HitSpaceDownloads.DeadlineExceeded e) {
+            throw new Failure("TIMEOUT", "HIT download deadline reached");
+        } catch (java.io.IOException e) {
+            Throwable cause = e.getCause();
+            int errno = cause instanceof android.system.ErrnoException error ? error.errno : 0;
+            android.util.Log.w("AlterHit", "download IO phase=" + phase + " bytes=" + size
+                + " exception=" + e.getClass().getSimpleName() + " errno=" + errno);
+            throw new Failure("DOWNLOAD_IO", "Could not copy the HIT file stream");
+        }
         return ok("name", name, "size", size, "mime", mime == null ? "application/octet-stream" : mime);
     }
 

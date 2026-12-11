@@ -15,6 +15,7 @@ public final class HitWire {
     static final String SPACE_NOT_INITIALIZED = "SPACE_NOT_INITIALIZED";
     static final String SPACE_SETUP_GUIDANCE = "请在哈工大 App 里打开一次该群的空间标签，再重试。";
     static final long FILE_LIMIT = 25L * 1024 * 1024;
+    static final long DOWNLOAD_MAX_MS = 105_000L;
 
     private HitWire() {}
 
