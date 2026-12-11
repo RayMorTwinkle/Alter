@@ -1,4 +1,5 @@
 import { join, resolve } from "node:path";
+import { createHash } from "node:crypto";
 import { attachmentPrompt, openAttachments, type Attachment } from "./attachments.ts";
 import { attachmentTools, recentImages } from "./attachment-tools.ts";
 import { startSurface, type AlterSurface } from "./observe.ts";
@@ -22,7 +23,7 @@ import { openSettings } from "./settings.ts";
 import { createCapabilityRegistry, createDemoCapabilities, type AlterPlugin, type PluginHost } from "./capabilities.ts";
 import type { CapabilityTool, NativePluginDescription } from "./plugin-settings.ts";
 import {
-  AgentDoc, configure, context, createRegistry, defineExtension, defineTask, defineTool,
+  AgentDoc, configure, context, conversationDoc, createRegistry, defineExtension, defineTask, defineTool,
   GenerationTask, Harness, hook, hookTask, LiveDoc, ProviderDoc, reply, storageDirectories, ToolTask, type Conversation,
   type ConversationId, type EntryId, type HarnessOptions, type ModelRef, type ModelThinkingLevel, type Storage, type JsonObject, type ToolRegistration, type TaskId, type Tx,
 } from "./runtime.ts";
@@ -59,6 +60,8 @@ import { withStrictToolArguments } from "./tool-validation.ts";
 
 export { Events } from "./events.ts";
 export { Leases, leaseWindow } from "./leases.ts";
+
+const MainToolFailures = conversationDoc<{ wakeId?: string; seen: Record<string, string> }>("main-tool-failures", () => ({ seen: {} }));
 
 export async function openAlter(
   storage: Storage, models: HarnessOptions["models"], mainModel: ModelRef, taskModel: ModelRef = mainModel,
@@ -188,6 +191,28 @@ export async function openAlter(
       const block = await main.commit(tx => blockedMainTool(tx, call.id), ctx);
       if (block) return { block };
     },
+    async afterTool(call, result, api, ctx) {
+      if (api.conversationId !== main.id || call.parent || !result.isError) return;
+      const repeated = await main.commit(async tx => {
+        const wake = await activeWake(tx, main.id, api.now());
+        if (!wake) return false;
+        const failures = await tx.doc(MainToolFailures, main.id);
+        if (failures.wakeId !== wake.wakeId) {
+          failures.wakeId = wake.wakeId;
+          failures.seen = {};
+        }
+        // Persist only the signature and first task ID so the same task can replay safely.
+        const signature = JSON.stringify([call.name, call.arguments], (_, value) =>
+          value && typeof value === "object" && !Array.isArray(value)
+            ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+        const key = createHash("sha256").update(signature).digest("hex");
+        const taskId = String(api.taskId);
+        const first = failures.seen[key] ??= taskId;
+        return first !== taskId;
+      }, ctx);
+      if (repeated) return { ...result, output: [...result.output ?? [],
+        { type: "text", text: "相同工具和参数已多次失败，请根据错误改用其他方法。" }] };
+    },
   })] });
   const timeout = validateApprovalTimeout(options.approvalTimeoutMs ?? defaultApprovalTimeoutMs);
   const attachments = openAttachments({ root: () => settings.workspaceRoot, dataDir: settingsDir, boundary: workspaceBoundary, timeZone, now });
@@ -199,7 +224,7 @@ export async function openAlter(
       return judge(auxiliaryModels(currentModels(), dir, now, "judge", owner), taskModel, statement, call, metadata, preferences?.permissionNotes[call.tool]);
     }, (id, answer) => nodes.send(id, answer), tx => nodes.list(tx));
   const nodes: NodeHub = new NodeHub(() => main, now, request, replacePlugin, settings, {
-    date: at => clock(at).date, localTime: at => clock(at).time, receiveEvent: (tx, event) => watches.receive(tx, event), attachments,
+    date: at => clock(at).date, localTime: at => clock(at).time, receiveEvent: (tx, event) => watches.receive(tx, event), attachments, leasing,
   });
   const taskExtensions = [extension, TaskTools, broker];
   const dispatch = createDispatcher(taskExtensions, taskModel, clock, (requested = thinking.task ?? "high") => {

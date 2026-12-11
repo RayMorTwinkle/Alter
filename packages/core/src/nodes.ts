@@ -39,7 +39,27 @@ export { NodeRpcError as NodeSessionsError };
 export type NodePeer = { send(message: HubMessage): void; close(): void; open(): boolean };
 type RequestApproval = (tx: Tx, task: TaskRecord, message: ApprovalRequest) => Promise<void>;
 type NodeServices = { date: (at?: number) => string; localTime: (at: number) => string;
-  receiveEvent: (tx: Tx, event: ExternalEvent) => Promise<void>; attachments: AttachmentStore };
+  receiveEvent: (tx: Tx, event: ExternalEvent) => Promise<void>; attachments: AttachmentStore; leasing: boolean };
+type ListedNode = Awaited<ReturnType<NodeHub["list"]>>[number];
+
+function findNode(nodes: ListedNode[], target: string) {
+  // Re-pairing can leave an offline record with the same name.
+  return nodes.find(node => node.id === target) ?? nodes.find(node => node.name === target && node.online) ??
+    nodes.find(node => node.name === target);
+}
+function hasNoHarnesses(node: ListedNode) {
+  return node.harnesses.every(h => h.state === "missing");
+}
+function pluginInventory(node: ListedNode) {
+  return node.plugins?.map(({ name, tools, enabled, state }) => ({ name, tools: tools.map(tool => tool.name),
+    ...((!enabled || state !== "ok") && { state: enabled ? state : "off" }),
+  }));
+}
+function callablePlugins(node: ListedNode) {
+  return (node.plugins ?? []).filter(plugin => plugin.enabled && plugin.state === "ok")
+    .map(({ name, tools }) => ({ name, tools: tools.filter(tool => tool.effect !== undefined).map(tool => tool.name) }))
+    .filter(plugin => plugin.tools.length);
+}
 
 const usageWindow = 30 * 24 * 60 * 60 * 1000;
 type Use = { count: number; recent: number };
@@ -149,6 +169,16 @@ export class NodeHub {
   }
   all() { return this.main().commit(tx => this.list(tx), context); }
   private online(id: string) { return this.peers.get(id)?.open() === true; }
+  private unavailableRunner(node: ListedNode, harness?: HarnessId) {
+    const none = node.lastSeen !== null && hasNoHarnesses(node);
+    const reason = harness ? `${node.name} 没有 ${harness}${none ? "（这台没有编程代理）" : ""}`
+      : `${node.name} 没有${none ? "" : "可用的"}编程代理`;
+    const plugins = callablePlugins(node);
+    if (!plugins.length) return reason;
+    const action = this.services.leasing ? "用 enable_tool 启用" : "在 Alter 任务中使用";
+    return reason + "。它有插件：" + plugins.map(({ name, tools }) => `${name}（${tools.join("、")}）`).join("、") +
+      (node.online ? "，" : "，节点当前离线，上线后可") + action;
+  }
   async restorePlugins() {
     const records = await this.main().commit(async tx => (await tx.doc(Nodes, this.main().id)).records
       .filter(node => (node.plugins ?? node.nativeAdapters)?.length)
@@ -221,9 +251,7 @@ export class NodeHub {
     };
     let node, reason;
     if (requested.node) {
-      // Names can repeat (a re-paired computer leaves its old record behind); prefer the one that is online.
-      const named = nodes.filter(n => n.name === requested.node);
-      node = nodes.find(n => n.id === requested.node) ?? named.find(n => n.online) ?? named[0];
+      node = findNode(nodes, requested.node);
       if (!node) return { error: "找不到电脑 " + requested.node };
       reason = "按指定电脑选择";
     } else {
@@ -253,7 +281,7 @@ export class NodeHub {
     // An explicitly addressed node can queue a task before its first inventory arrives.
     const awaitingInventory = !node.online && node.lastSeen === null && !!requested.node && !!requested.harness;
     if (!harness || (!eligible(node) && !awaitingInventory)) return { error: needsSetup([node]) ??
-      node.name + " 没有可用的" + (requested.harness ? " " + requested.harness : "编程代理") };
+      this.unavailableRunner(node, requested.harness) };
     return { runner: { node: node.id, harness, reason, picked: requested.harness ? "explicit" : "auto",
       ...(requested.session && { session: requested.session }) } };
   }
@@ -381,13 +409,17 @@ export class NodeHub {
   }
   async sessions(target: string, harness: HarnessId, cwd?: string, limit?: number) {
     const nodes = await this.all();
-    const node = nodes.find(n => n.id === target) ?? nodes.find(n => n.name === target);
-    if (!isBuiltinHarness(harness) && !node?.harnesses.some(h => h.id === harness))
-      throw new NodeRpcError(400, "Invalid harness");
+    const node = findNode(nodes, target);
+    const agent = node?.harnesses.find(h => h.id === harness);
+    const reported = node?.lastSeen != null;
+    if (!isBuiltinHarness(harness) && !agent)
+      throw new NodeRpcError(400, node && reported ? this.unavailableRunner(node, harness) : "Invalid harness");
     if (!node) throw new NodeRpcError(404, "Unknown node: " + target);
+    if (reported && (!agent || agent.state === "missing"))
+      throw new NodeRpcError(409, this.unavailableRunner(node, harness));
     const peer = this.peers.get(node.id);
     if (!peer?.open()) throw new NodeRpcError(503, "电脑不在线");
-    if (!node.harnesses.some(h => h.id === harness && h.state !== "missing" && h.sessions))
+    if (!agent?.sessions)
       throw new NodeRpcError(409, harness + " 不支持列出已有会话");
 
     const requestId = randomUUID();
@@ -478,9 +510,25 @@ export class NodeHub {
   async prompt(tx: Tx) {
     const nodes = await this.list(tx);
     if (!nodes.length) return "";
-    const inventory = nodes.map(n => ({ name: n.name, online: n.online, ...(n.cloud && { cloud: true }), harnesses: n.harnesses.filter(h => h.available).map(h => ({ id: h.id, sessions: !!h.sessions })), roots: n.roots }));
-    return "\n我的电脑（节点资料）" + JSON.stringify(inventory) + "。用户提到自己的电脑或要写代码、改文件时，可以用 dispatch_task 的 runner 派给节点上的代理。自动选择时只有电脑都离线才会用云端节点；回执里的位置和理由应告知用户。派给离线电脑的任务会排队；结束后报告自动送回，不用轮询 task_status。" +
+    const inventory = nodes.map(n => ({ name: n.name, online: n.online, ...(n.cloud && { cloud: true }),
+      harnesses: n.harnesses.filter(h => h.available).map(h => ({ id: h.id, sessions: !!h.sessions })), roots: n.roots, plugins: pluginInventory(n),
+    }));
+    return "\n我的电脑（节点资料）" + JSON.stringify(inventory) + "。" +
+      (this.services.leasing && nodes.some(n => n.plugins?.length) ? "使用节点插件时，用 enable_tool 启用，capability 填工具名或能力目录中的 ID。" : "") +
+      "需要写代码、改文件或使用节点上的编程代理时，可以用 dispatch_task 的 runner 派单。自动选择时只有电脑都离线才会用云端节点；回执里的位置和理由应告知用户。派给离线电脑的任务会排队；结束后报告自动送回，不用轮询 task_status。" +
       "sessions 表示支持已有会话，dsh 是 DeepSeek Harness，pi 是内置 pi。用户要求接着在 opencode、dsh 等代理里的对话做时，先用 node_sessions 找到对应会话，再将 sessionId 填入 dispatch_task 的 runner.session；这时 brief 会原样发进那个会话，要写成用户本人在原界面里会说的话，不要写“继续这个对话、向它提问”之类的转述。新任务默认开启新会话。";
+  }
+
+  async status(tx: Tx) {
+    return (await this.list(tx)).map(node => ({
+      id: node.id, name: node.name, online: node.online, cloud: !!node.cloud,
+      harnesses: node.harnesses.map(({ id, state, reason, detail, version, models, model }) => ({
+        id, state, reason: reason ?? detail, version, models, model,
+      })),
+      ...(node.lastSeen !== null && hasNoHarnesses(node) && { reason: "这台没有编程代理" }),
+      plugins: pluginInventory(node),
+      ...(this.services.leasing && node.online && callablePlugins(node).length && { pluginHint: "用 enable_tool 启用插件工具" }),
+    }));
   }
 
   create(name: string, cloud = false) {
@@ -807,7 +855,7 @@ export class NodeHub {
 }
 
 export const nodeSessionsTool = (nodes: NodeHub) => defineTool({
-  name: "node_sessions", description: "List a node agent's existing sessions, newest first. updatedAt is Unix milliseconds.",
+  name: "node_sessions", description: "查询指定节点上编程代理的已有会话，需代理支持会话列表。按更新时间倒序，updatedAt 为 Unix 毫秒。",
   parameters: obj({ node: str({ minLength: 1 }), harness: harnessSchema, cwd: opt(str({ minLength: 1 })) }), replay: "safe",
   async execute({ node, harness, cwd }) {
     try { return reply(JSON.stringify(await nodes.sessions(node, harness, cwd))); }
@@ -819,16 +867,9 @@ export const nodeSessionsTool = (nodes: NodeHub) => defineTool({
 });
 
 export const nodeStatusTool = (nodes: NodeHub) => defineTool({
-  name: "node_status", description: "查看每台电脑是否在线、是否为云端节点，以及执行器的就绪状态、原因、版本、可选模型和固定模型。",
+  name: "node_status", description: "查看节点是否在线、是否为云端节点、插件工具，以及执行器的就绪状态、原因、版本、可选模型和固定模型。",
   parameters: obj({}), replay: "safe",
   async execute(_, api, ctx) {
-    const listed = await api.commit(tx => nodes.list(tx), ctx);
-    const computers = listed.map(({ id, name, online, cloud, harnesses }) => ({
-      id, name, online, cloud: !!cloud,
-      harnesses: harnesses.map(({ id, state, reason, detail, version, models, model }) => ({
-        id, state, reason: reason ?? detail, version, models, model,
-      })),
-    }));
-    return reply(JSON.stringify(computers));
+    return reply(JSON.stringify(await api.commit(tx => nodes.status(tx), ctx)));
   },
 });
