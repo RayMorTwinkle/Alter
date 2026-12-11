@@ -12,6 +12,7 @@ export {
 export { dataDirectory, gatewayConfig, loadRepoEnv, proactiveConfig } from "./config.ts";
 export { recordBrainRevision, type BrainBuild } from "./brain-update.ts";
 export { Events, Leases, openAlter } from "./main.ts";
+export { compactMain, MainCompactionError } from "./compaction.ts";
 export { MemoryInputError, MemoryConflict, type MemoryChange, type MemoryEntry, type MemoryItem } from "./memory.ts";
 export { createGatewayModels } from "./models.ts";
 export { context, conversationDoc, defineTool, reply, openNodeSqliteStorage, type ConversationId, type Cursor, type ToolRegistration } from "./runtime.ts";
