@@ -90,7 +90,7 @@ export const api = {
     if (limit !== undefined) query.set("limit", String(limit));
     return request<HistoryPage<K>>(`/api/history/${kind}${query.size ? `?${query}` : ""}`);
   },
-  send: (text: string) => request<{ id: string }>("/api/messages", { body: { text } }),
+  send: (text: string, notificationId?: string) => request<{ id: string }>("/api/messages", { body: { text, ...(notificationId && { notificationId }) } }),
   upload: async (file: File, text: string) => {
     const query = new URLSearchParams({ name: file.name, ...(file.type && { type: file.type }), ...(text && { text }) });
     const response = await fetch(`/api/attachments?${query}`, {

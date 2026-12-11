@@ -41,8 +41,9 @@ export function Sheet({ title, onClose, headerExtra, children, wide }: {
   );
 }
 
-export function NotificationsSheet({ items, onClose, onFeedback, onOlder }: {
-  items: Notification[]; onClose: () => void; onFeedback: (id: string, feedback: "useful" | "useless") => void; onOlder?: () => Promise<void>;
+export function NotificationsSheet({ items, onClose, onFeedback, onReply, onOlder }: {
+  items: Notification[]; onClose: () => void; onFeedback: (id: string, feedback: "useful" | "useless") => void;
+  onReply?: (item: Notification) => void; onOlder?: () => Promise<void>;
 }) {
   const t = useT();
   const ordered = [...items].sort((a, b) => b.at - a.at);
@@ -72,6 +73,7 @@ export function NotificationsSheet({ items, onClose, onFeedback, onOlder }: {
                 <span className="chip">{t.noticeLevels[item.level]}</span>
                 <span>{t.noticeSources[item.source] ?? item.source}</span>
                 <time>{clock(item.at)}</time>
+                {onReply && <button className="text-btn notice-reply" onClick={() => onReply(item)}>{t.reply}</button>}
               </div>
               {/* Only the first reply after an inspection asks; older votes stay visible. */}
               {(item.askFeedback || item.feedback) && <div className="notice-feedback">

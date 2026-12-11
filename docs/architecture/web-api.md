@@ -229,7 +229,7 @@ type TranscriptItem =
 | `DELETE` | `/api/watches/:id` | 取消盯梢（v1.14） |
 | `GET` | `/api/state` | `{ timeline: TimelineItem[], tasks: Task[], pending: PermissionRequest[], ledger: LedgerEntry[], schedules: ScheduledTask[], notifications: Notification[], watches: Watch[], leases: { capability: string; idleTurns: number; window: number }[], busy: boolean, more?: { timeline?: string; tasks?: string; ledger?: string; notifications?: string } }` |
 | `GET` | `/api/history/:kind?before=<cursor>&limit=50` | `{ items, more?: string }`，按时间倒序读取实例保留的历史，见下文 |
-| `POST` | `/api/messages` | 请求 `{ text }` → `202 { id }`。消息打断仍在处理的主会话回合，并优先于已排队的系统唤醒。已开始的工具调用最多有 10 秒完成。 |
+| `POST` | `/api/messages` | 请求 `{ text, notificationId?: string }` → `202 { id }`。有效通知 ID 会记录回复行动，并将通知标题及正文作为不可信引用提供给主会话。未知 ID 会被忽略，消息仍正常提交。消息打断仍在处理的主会话回合，并优先于已排队的系统唤醒。已开始的工具调用最多有 10 秒完成。 |
 | `POST` | `/api/permissions/:id` | 请求 `{ decision: "once" &#124; "capability" &#124; "window" &#124; "always" &#124; "deny", note?: string }` → `204`。决定不适用、已处理或已到期返回 `409`。`window` 仅用于 Shell 使用卡，从点击起 10 分钟内允许普通 Shell 使用。兼容旧决定 `task-full`（等同于 `capability`）和布尔字段 `allow`（`true` 等同于 `once`，`false` 等同于 `deny`） |
 | `GET` | `/api/tasks/:taskId/transcript` | `{ items: TranscriptItem[] }` |
 | `POST` | `/api/stop` | 停止主会话当前回合 → `204` |

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
-  AllowedCapabilities, answerUserPermission, approvalStats, parseApprovalDecision, context, funnel, interacted, observeSurface, readTranscript, stopMainTurn, submitMessage, updateNotification,
+  AllowedCapabilities, answerUserPermission, approvalStats, parseApprovalDecision, context, funnel, interacted, observeSurface, readNotification, readTranscript, stopMainTurn, submitMessage, updateNotification,
   validModelOverrides, validHarness, alterOriginFromRedirect, PublicOrigin, FeedbackError, MemoryConflict, MemoryInputError, ModelPoolError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, subscribeHeartbeat, findTask, readSurfaceHistory, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed,
 } from "@alter/core";
 import { legacyPluginWeb, type LegacyPluginOptions } from "./legacy-plugin-options.ts";
@@ -409,9 +409,12 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       backlog.set(res, res.writableLength);
       return;
     } else if (method === "POST" && path === "/api/messages") {
-      const { text } = await body(req);
+      const { text, notificationId } = await body(req);
       if (typeof text !== "string" || !text.trim()) throw new HttpError(400, "Expected non-empty text");
-      return json(res, 202, { id: await submitMessage(app.main, text) });
+      if (notificationId !== undefined && typeof notificationId !== "string") throw new HttpError(400, "Expected a string notificationId");
+      const quoted = notificationId === undefined ? undefined : await readNotification(app.main, notificationId);
+      if (quoted) await updateNotification(app.main, quoted.id, { reply: { heartbeatId: quoted.heartbeatId } }, app.now());
+      return json(res, 202, { id: await submitMessage(app.main, text, "web", undefined, undefined, undefined, quoted) });
     } else if (method === "POST" && /^\/api\/permissions\/[^/]+$/.test(path)) {
       const input = await body(req);
       const { note } = input;

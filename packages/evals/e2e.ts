@@ -1,13 +1,7 @@
 import { loadRepoEnv } from "@alter/core";
 import { runTask, type Result } from "./runner.ts";
-import { cell, runDetails, runSuite } from "./suite.ts";
+import { cell, median, runDetails, runSuite } from "./suite.ts";
 import { tasks } from "./tasks.ts";
-
-function median(values: number[]) {
-  if (!values.length) return "—";
-  values.sort((a, b) => a - b);
-  return String((values[Math.floor((values.length - 1) / 2)]! + values[Math.floor(values.length / 2)]!) / 2);
-}
 
 export function summary(rows: Result[]) {
   const failures = rows.filter(r => r.status === "fail" || r.status === "error");
