@@ -14,11 +14,12 @@ export type StatsRange = "day" | "7d" | "30d" | "all";
 
 function emptyUsage() {
   return { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tokens: 0,
-    costUsd: null as number | null, cacheHitRate: null as number | null, errors: 0, aborted: 0, interrupted: 0, fallbacks: 0, retries: 0 };
+    costUsd: null as number | null, cacheHitRate: null as number | null, errors: 0, aborted: 0, interrupted: 0, fallbacks: 0, retries: 0, skipped: 0 };
 }
 
 type Counts = Omit<UsageLine, "at" | "model" | "attempt" | "latencyMs">;
 function addUsage(group: ReturnType<typeof emptyUsage>, line: Counts) {
+  if (line.outcome === "skipped") { group.skipped++; return; }
   const input = totalInput(line);
   const previousInput = group.input + group.cacheRead + group.cacheWrite;
   const unknownCache = (previousInput > 0 && group.cacheHitRate === null) || (input > 0 && line.input === undefined);
@@ -188,14 +189,16 @@ export async function stats(range: StatsRange, timeZone: string, { app, dir, fei
       addUsage(bucket(roles, role, emptyUsage), line);
       addUsage(bucket(models, line.model, emptyUsage), line);
       addUsage(day(ms).usage, line);
-      if (line.errorKind !== "interrupted") latency.add(line.latencyMs);
-      firstToken.add(line.firstTokenMs);
+      if (line.outcome !== "skipped") {
+        if (line.errorKind !== "interrupted") latency.add(line.latencyMs);
+        firstToken.add(line.firstTokenMs);
+      }
     }
     const task = line.taskId && taskDetails.get(line.taskId);
     if (task) {
       task.usageSource = "ledger";
       addUsage(task.usage, line);
-      task.models.add(line.model);
+      if (line.outcome !== "skipped") task.models.add(line.model);
       if (role === "task" || role === "watch" || role === "goal" || (proactiveWake && line.conversation === "task")) {
         if (line.attempt === 1) task.rounds++;
         for (const tool of line.tools ?? []) task.tools.set(tool, (task.tools.get(tool) ?? 0) + 1);
@@ -208,7 +211,7 @@ export async function stats(range: StatsRange, timeZone: string, { app, dir, fei
   }
 
   for (const task of taskDetails.values()) {
-    if (task.usage.calls) continue;
+    if (task.usage.calls || task.usage.skipped) continue;
     for await (const msg of recordedResponses(app, task.taskId, tasks!.byId[task.taskId]!)) {
       task.usageSource = "transcript";
       task.rounds++;

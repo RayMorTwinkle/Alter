@@ -30,7 +30,8 @@ export type UsageLine = {
   model: string;
   attempt: number;
   fallbackFrom?: string;
-  outcome: "ok" | "error";
+  outcome: "ok" | "error" | "skipped";
+  skipped?: "cooldown";
   errorKind?: string;
   latencyMs: number;
   firstTokenMs?: number;
@@ -239,6 +240,7 @@ export function createProactiveBudget(time: ReturnType<typeof calendarTime>, lim
     let used = 0;
     const watchWakes = dir ? new Map<string, string>() : memoryWakes;
     for await (const line of dir ? usageLines(dir) : []) {
+      if (line.outcome === "skipped") continue;
       if (!line.proactive && !["triage", "goal", "heartbeat", "schedule"].includes(usageRole(line))) continue;
       const at = Date.parse(line.at);
       const charge = wakeCharge(line, watchWakes);
@@ -270,7 +272,7 @@ export function createProactiveBudget(time: ReturnType<typeof calendarTime>, lim
         if (state.used >= limit) { release(); return; }
         return { at, release, start: (line: UsageStart) => dir ? startUsage(dir, line) : undefined,
           async record(line: UsageLine, attempt?: ReturnType<typeof startUsage>) {
-          state.used += tokens(line) + wakeCharge(line, state.watchWakes);
+          if (line.outcome !== "skipped") state.used += tokens(line) + wakeCharge(line, state.watchWakes);
           if (attempt) await attempt.finish(line);
           else if (dir) await appendUsage(dir, line);
         } };
@@ -283,7 +285,7 @@ export function usageTotals(lines: UsageLine[]) {
   const empty = () => ({ input: 0, output: 0, tokens: 0, calls: 0, aborted: 0, interrupted: 0 });
   const totals = { main: empty(), task: empty(), triage: empty(), watch: empty(), heartbeat: empty(), judge: empty(), feedback: empty(), total: empty() };
   for (const line of lines) {
-    if (line.statsOnly) continue;
+    if (line.statsOnly || line.outcome === "skipped") continue;
     const role = line.conversation ?? usageRole(line);
     const groups = [totals.total];
     if (role === "task" || role === "main" || role === "triage" || role === "judge" || role === "feedback") groups.push(totals[role]);
@@ -303,11 +305,14 @@ export function usageTotals(lines: UsageLine[]) {
 }
 
 export async function usageSummary(dir: string, conversation?: UsageLine["conversation"]) {
-  const models = new Map<string, { latencies: number[]; failures: number; aborted: number; interrupted: number; fallbacks: number; inputTokens: number; outputTokens: number }>();
+  const models = new Map<string, { latencies: number[]; failures: number; aborted: number; interrupted: number; fallbacks: number;
+    inputTokens: number; outputTokens: number; skipped: number }>();
   for await (const line of usageLines(dir)) {
     if (line.statsOnly) continue;
     if (conversation && (line.conversation ?? usageRole(line)) !== conversation) continue;
-    const group = models.get(line.model) ?? { latencies: [], failures: 0, aborted: 0, interrupted: 0, fallbacks: 0, inputTokens: 0, outputTokens: 0 };
+    const group = models.get(line.model) ?? { latencies: [], failures: 0, aborted: 0, interrupted: 0, fallbacks: 0, inputTokens: 0, outputTokens: 0, skipped: 0 };
+    models.set(line.model, group);
+    if (line.outcome === "skipped") { group.skipped++; continue; }
     if (line.errorKind !== "interrupted") group.latencies.push(line.latencyMs);
     if (line.errorKind === "aborted") group.aborted++;
     else if (line.errorKind === "interrupted") group.interrupted++;
@@ -315,13 +320,12 @@ export async function usageSummary(dir: string, conversation?: UsageLine["conver
     if (line.fallbackFrom !== undefined || line.fallback) group.fallbacks++;
     group.inputTokens += totalInput(line);
     group.outputTokens += line.outputTokens ?? 0;
-    models.set(line.model, group);
   }
-  return Array.from(models, ([model, { latencies, failures, ...totals }]) => {
+  return Array.from(models, ([model, { latencies, failures, skipped, ...totals }]) => {
     latencies.sort((a, b) => a - b);
     const calls = latencies.length + totals.interrupted;
     const percentile = (fraction: number) => latencies[Math.ceil(fraction * latencies.length) - 1] ?? null;
-    return { model, calls, failureRate: `${(latencies.length ? 100 * failures / latencies.length : 0).toFixed(1)}%`, ...totals,
+    return { model, calls, failureRate: `${(latencies.length ? 100 * failures / latencies.length : 0).toFixed(1)}%`, ...totals, ...(skipped && { skipped }),
       p50Ms: percentile(0.50), p95Ms: percentile(0.95) };
   });
 }

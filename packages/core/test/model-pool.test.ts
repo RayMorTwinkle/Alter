@@ -26,6 +26,31 @@ async function directory() {
   return dir;
 }
 
+it("tracks identical model IDs per provider and clears cooldown after an endpoint change", async () => {
+  const model = "shared/glm-5.3";
+  const primary = await fakeGateway((_, res) => httpError(res, 401));
+  const fallback = await fakeGateway((_, res) => say(res, "ok"));
+  cleanup.push(primary.close, fallback.close);
+  const config = gatewayConfig({ ALTER_DATA_DIR: await directory() });
+  const app = await createGatewayModels(config, { fetch: noCatalog });
+  const one = await app.pool.create({ name: "A", baseUrl: primary.baseUrl, apiKey: "offline-key" });
+  const two = await app.pool.create({ name: "B", baseUrl: fallback.baseUrl, apiKey: "offline-key" });
+  await app.pool.addModel(one.id, { id: model });
+  await app.pool.addModel(two.id, { id: model });
+  app.pool.setChains({ main: [one, two].map(({ id }) => ({ provider: id, model })), task: [] });
+  const invoke = () => app.models.completeSimple(app.models.getModel(app.mainModel.provider, app.mainModel.modelId)!,
+    { messages: [{ role: "user", content: "hello", timestamp: 1 }] });
+  expect((await invoke()).stopReason).toBe("stop");
+  expect((await invoke()).stopReason).toBe("stop");
+  expect(primary.requests).toHaveLength(1);
+  expect(fallback.requests).toHaveLength(2);
+  expect(app.pool.view().providers.map(provider => provider.models[0]?.cooldown?.reason)).toEqual(["auth", undefined]);
+  app.pool.patch(one.id, { baseUrl: fallback.baseUrl });
+  expect(app.pool.view().providers[0]?.models[0]?.cooldown).toBeUndefined();
+  expect((await invoke()).stopReason).toBe("stop");
+  expect((await readUsage(config.dataDir)).at(-1)).toMatchObject({ attempt: 1, outcome: "ok" });
+});
+
 it.each([
   [{ context_length: 32, max_tokens: 4, architecture: { input_modalities: ["text", "image"] }, supported_parameters: ["include_reasoning"] }, 32, 4, true, true],
   [{ context_window: 48, max_completion_tokens: 8, modalities: { input: ["text"] }, supported_parameters: ["temperature"] }, 48, 8, false, false],
