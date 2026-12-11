@@ -206,54 +206,93 @@ export const api = {
 
 const events = ["snapshot", "timeline", "delta", "tasks", "pending", "ledger", "busy", "calendar", "memory", "notifications", "heartbeat", "schedules", "watches", "ext-plugins", "feedback", "nodes"] as const;
 
-// EventSource retries on its own; on error we probe once so an expired session drops to the login screen.
+// EventSource retries a dropped stream on its own, but closes for good on an HTTP error (the hub answers 502 while the
+// Brain is slow) and stalls after the page sat in the background. So we reopen it ourselves: with backoff after a
+// close, and at once when the page comes back or the network returns.
 export function connect(dispatch: (action: Action) => void, onUnauthorized: () => void) {
   // Paint the last session at once; the live snapshot replaces it when the stream opens.
   const cached = readCache<Snapshot>("snapshot");
   if (cached) dispatch({ type: "snapshot", snapshot: cached });
   const nodes = peek<Node[]>("/api/nodes");
   if (nodes) dispatch({ type: "nodes", nodes });
-  const source = new EventSource("/api/events?memory=entries");
-  source.onopen = () => {
+  let source: EventSource | null = null, retry: ReturnType<typeof setTimeout> | undefined, delay = 1000, open = false, stopped = false;
+  const live = () => {
+    if (open) return;
+    open = true;
+    delay = 1000;
     dispatch({ type: "connection", connection: "open" });
-    // Changes made while disconnected are not replayed; a 404 means this server has no calendar.
-    api.calendar().then(agenda => dispatch({ type: "agenda", agenda }), () => {});
-    api.memory().then(memory => dispatch({ type: "memory", memory }), () => {});
-    api.extPlugins().then(extPlugins => dispatch({ type: "extPlugins", extPlugins }), () => {});
-    api.feedback().then(feedback => dispatch({ type: "feedback", feedback }), () => {});
-    api.nodes().then(nodes => dispatch({ type: "nodes", nodes }), () => {});
   };
-  source.onerror = () => {
-    dispatch({ type: "connection", connection: "lost" });
-    api.state().catch(error => {
-      if (error instanceof Unauthorized) {
-        source.close();
-        onUnauthorized();
-      }
-    });
+  const reopen = (wait: number) => {
+    clearTimeout(retry);
+    retry = setTimeout(() => { if (!stopped) start(); }, wait);
   };
-  for (const name of events) {
-    source.addEventListener(name, event => {
-      const data = JSON.parse((event as MessageEvent<string>).data);
-      switch (name) {
-        case "snapshot": writeCache("snapshot", data); return dispatch({ type: "snapshot", snapshot: data });
-        case "timeline": return dispatch({ type: "timeline", item: data });
-        case "delta": return dispatch({ type: "delta", id: data.id, text: data.text });
-        case "tasks": return dispatch({ type: "tasks", tasks: data });
-        case "pending": return dispatch({ type: "pending", pending: data });
-        case "ledger": return dispatch({ type: "ledger", ledger: data });
-        case "busy": return dispatch({ type: "busy", busy: data.busy });
-        case "calendar": return dispatch({ type: "agenda", agenda: data });
-        case "memory": return dispatch({ type: "memory", memory: data });
-        case "notifications": return dispatch({ type: "notifications", notifications: data });
-        case "heartbeat": return dispatch({ type: "heartbeat" });
-        case "schedules": return dispatch({ type: "schedules", schedules: data });
-        case "watches": return dispatch({ type: "watches", watches: data });
-        case "ext-plugins": return dispatch({ type: "extPlugins", extPlugins: data });
-        case "feedback": return dispatch({ type: "feedback", feedback: data });
-        case "nodes": return dispatch({ type: "nodes", nodes: data });
+  function start() {
+    source?.close();
+    open = false;
+    const current = source = new EventSource("/api/events?memory=entries");
+    current.onopen = () => {
+      live();
+      // Changes made while disconnected are not replayed; a 404 means this server has no calendar.
+      api.calendar().then(agenda => dispatch({ type: "agenda", agenda }), () => {});
+      api.memory().then(memory => dispatch({ type: "memory", memory }), () => {});
+      api.extPlugins().then(extPlugins => dispatch({ type: "extPlugins", extPlugins }), () => {});
+      api.feedback().then(feedback => dispatch({ type: "feedback", feedback }), () => {});
+      api.nodes().then(nodes => dispatch({ type: "nodes", nodes }), () => {});
+    };
+    current.onerror = () => {
+      if (current !== source) return;
+      open = false;
+      dispatch({ type: "connection", connection: "lost" });
+      // Probe once so an expired session drops to the login screen.
+      api.state().catch(error => {
+        if (error instanceof Unauthorized) {
+          stopped = true;
+          current.close();
+          onUnauthorized();
+        }
+      });
+      if (current.readyState === EventSource.CLOSED) {
+        reopen(delay);
+        delay = Math.min(delay * 2, 30_000);
       }
-    });
+    };
+    for (const name of events) {
+      current.addEventListener(name, event => {
+        live();
+        const data = JSON.parse((event as MessageEvent<string>).data);
+        switch (name) {
+          case "snapshot": writeCache("snapshot", data); return dispatch({ type: "snapshot", snapshot: data });
+          case "timeline": return dispatch({ type: "timeline", item: data });
+          case "delta": return dispatch({ type: "delta", id: data.id, text: data.text });
+          case "tasks": return dispatch({ type: "tasks", tasks: data });
+          case "pending": return dispatch({ type: "pending", pending: data });
+          case "ledger": return dispatch({ type: "ledger", ledger: data });
+          case "busy": return dispatch({ type: "busy", busy: data.busy });
+          case "calendar": return dispatch({ type: "agenda", agenda: data });
+          case "memory": return dispatch({ type: "memory", memory: data });
+          case "notifications": return dispatch({ type: "notifications", notifications: data });
+          case "heartbeat": return dispatch({ type: "heartbeat" });
+          case "schedules": return dispatch({ type: "schedules", schedules: data });
+          case "watches": return dispatch({ type: "watches", watches: data });
+          case "ext-plugins": return dispatch({ type: "extPlugins", extPlugins: data });
+          case "feedback": return dispatch({ type: "feedback", feedback: data });
+          case "nodes": return dispatch({ type: "nodes", nodes: data });
+        }
+      });
+    }
   }
-  return () => source.close();
+  const wake = () => {
+    if (stopped || document.visibilityState !== "visible") return;
+    if (!open || source?.readyState !== EventSource.OPEN) { delay = 1000; reopen(0); }
+  };
+  document.addEventListener("visibilitychange", wake);
+  window.addEventListener("online", wake);
+  start();
+  return () => {
+    stopped = true;
+    clearTimeout(retry);
+    source?.close();
+    document.removeEventListener("visibilitychange", wake);
+    window.removeEventListener("online", wake);
+  };
 }
