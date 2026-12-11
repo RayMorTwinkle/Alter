@@ -41,6 +41,34 @@ class ConnectionFailureTest {
         assertEquals(ConnectionIssue.Other, nodeFailure(null, ConnectException(), established = true).issue)
     }
 
+    @Test fun reportsDeviceOfflineInsteadOfDnsOrSocketErrorOnlyWithoutValidatedInternet() {
+        val dns = UnknownHostException()
+        val offline = nodeFailure(null, dns, hasValidatedInternet = false)
+        assertEquals(ConnectionIssue.HubUnreachable, offline.issue)
+        assertEquals(NodeMessage("这台设备没有联网", "這台設備沒有聯網"), offline.reason)
+        assertTrue(offline.noNetwork)
+        assertFalse(offline.permanent)
+        assertEquals(offline, nodeFailure(null, ConnectException(), established = true, hasValidatedInternet = false))
+
+        val reachable = nodeFailure(null, dns, hasValidatedInternet = true)
+        assertEquals("无法连接 Hub（DNS）", reachable.reason.hans)
+        assertFalse(reachable.noNetwork)
+        assertEquals(ConnectionIssue.PairingRejected, nodeFailure(403, dns, hasValidatedInternet = false).issue)
+        assertEquals(ConnectionIssue.ProtocolMismatch, nodeFailure(426, dns, hasValidatedInternet = false).issue)
+        assertEquals("节点连接失败（HTTP 502）", nodeFailure(502, dns, hasValidatedInternet = false).reason.hans)
+    }
+
+    @Test fun displaysDeviceOfflineCopyWhileWaitingForTheSocketToReconnect() {
+        val state = NodeState(connection = Connection.Connecting, connectionIssue = ConnectionIssue.HubUnreachable, noNetwork = true)
+        val hant = strings(Locale.CHINA, "hant")
+        val hans = strings(Locale.TAIWAN, "hans")
+        assertEquals("這台設備沒有聯網", hant.connectionCopy(state, "page error").title)
+        assertEquals("連上 Wi-Fi 或熱點後會自動重連。", hant.connectionCopy(state, null).lead)
+        assertEquals("这台设备没有联网", hans.connectionCopy(state, null).title)
+        assertEquals("连上 Wi-Fi 或热点后会自动重连。", hans.connectionCopy(state, null).lead)
+        assertEquals("无法连接 Hub", hans.connectionCopy(state.copy(noNetwork = false), null).title)
+    }
+
     @Test fun usesLocalePreferenceAndKeepsBrainOfflineVisibleWhileRetrying() {
         val state = NodeState(connection = Connection.Connecting, connectionIssue = ConnectionIssue.BrainOffline,
             brain = BrainLink("local", "工作 Mac", "darwin", null))

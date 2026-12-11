@@ -41,6 +41,7 @@ data class NodeState(
     val locale: String? = null,
     val connectionIssue: ConnectionIssue? = null,
     val brain: BrainLink? = null,
+    val noNetwork: Boolean = false,
 )
 
 enum class Connection { Offline, Connecting, Online }
