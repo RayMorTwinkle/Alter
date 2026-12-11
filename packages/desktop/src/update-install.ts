@@ -98,12 +98,16 @@ fi
 `;
 }
 
+export async function requiresElevation(bundle: string, uid: number) {
+  const writable = await access(dirname(bundle), constants.W_OK | constants.X_OK).then(() => true, () => false);
+  return !writable || (await stat(bundle)).uid !== uid;
+}
+
 export async function startReplacement(next: string, current: string,
     options: { cache: string; errorFile: string; requirement: string; version: string }) {
   current = await realpath(current);
   const uid = process.getuid!(), id = randomUUID();
-  const writable = await access(dirname(current), constants.W_OK).then(() => true, () => false);
-  const elevated = !writable || (await stat(current)).uid !== uid;
+  const elevated = await requiresElevation(current, uid);
   const script = join(dirname(dirname(next)), `install-${id}.sh`), marker = script + ".ready";
   const backup = join(dirname(current), `.${basename(current)}.old-${Date.now()}-${id}`);
   const log = join(options.cache, "update.log");

@@ -72,7 +72,7 @@ pnpm -C packages/desktop package               # 产出 release/ 下的 dmg、pk
 ```
 
 - **签名**：不做 Apple 公证。所有构建都用同一张自签名证书（`~/.alter-signing`，独立钥匙串，不进仓库）签名。指定要求是 `identifier "top.raymor.alter" and certificate leaf = H"…"`，不含 cdhash，所以更新后 TCC 仍视为同一个 App，已授予的权限保留。证书丢失后，用户需要在下次更新后重新授权一次，记得备份该目录。
-- **首次打开**：Gatekeeper 会拦截。DMG 背景写了两步操作，另附 `安装说明.txt`，内含 `xattr -dr com.apple.quarantine` 兜底命令。
+- **首次打开**：在 macOS 14 或 15 上，先双击打开 Alter。如果 Gatekeeper 提示无法验证开发者，前往「系统设置」→「隐私与安全性」，向下滚动并点按「仍要打开」，再点按「打开」确认。DMG 背景和随附的 `安装说明.txt` 都有步骤，后者也提供 `xattr -dr com.apple.quarantine` 兜底命令。
 - **打包内容**：electron-builder 只从 `stage/`（打包好的 `main.cjs`、`preload.cjs`）打包，不扫描工作区依赖。`alter-node.mjs` 和两张菜单栏 PNG 作为 extraResources 放入 `Resources/`。npm 在 `afterPack` 里复制，因为 electron-builder 会丢掉 extraResources 里的 `node_modules`。复制完成后再签名。
 - **图标与背景**：源文件在 `build/art/`。在 `packages/desktop` 运行 `./node_modules/.bin/electron build/art/render.cjs`，用 Electron 渲染出 App 图标、DMG 背景和菜单栏模板图标（`build/trayTemplate.png`、`@2x`），生成结果提交到仓库。
 
@@ -82,7 +82,9 @@ App 启动 10 秒后向当前网关请求 `/gateway/desktop/latest.json`，每 6
 
 解压后，App 清除隔离属性，使用 `codesign --verify --deep --strict` 校验签名，并逐字匹配新旧 App 的签名指定要求。新 App 的 `CFBundleIdentifier` 必须与当前 App 一致，`CFBundleShortVersionString` 必须等于清单中的版本。所有检查通过后，页面可以调用 `install()` 执行「重启并更新」。
 
-替换程序最多等 30 秒让当前 App 退出，然后备份旧 App 并将新 App 移入原路径。移动失败时会尝试恢复备份。系统目录需要写权限时，macOS 会在退出前请求管理员授权。取消授权会保留旧版本。替换日志位于 `~/Library/Caches/Alter/updates/update.log`。重启时会保留 `ALTER_DESKTOP_SERVER`、`ALTER_DESKTOP_LABEL` 和 `ALTER_NODE_HOME`，启动新版 App 时会重启已配对的 helper，使节点使用新版 `alter-node.mjs`。重启 helper 会打断运行中的节点任务。
+PKG 安装到本机 `/Applications` 后，安装脚本会把 `Alter.app` 的所有权交给当前控制台用户。运行 Alter 的用户拥有 App 且能写入其父目录时，后续应用内更新无需管理员授权。父目录不可写或 App 归其他用户时，macOS 会在退出前请求管理员授权。取消授权会保留旧版本。
+
+替换程序最多等 30 秒让当前 App 退出，然后备份旧 App 并将新 App 移入原路径。移动失败时会尝试恢复备份。替换日志位于 `~/Library/Caches/Alter/updates/update.log`。重启时会保留 `ALTER_DESKTOP_SERVER`、`ALTER_DESKTOP_LABEL` 和 `ALTER_NODE_HOME`，启动新版 App 时会重启已配对的 helper，使节点使用新版 `alter-node.mjs`。重启 helper 会打断运行中的节点任务。
 
 发布时先提升 `packages/desktop/package.json` 的版本，用同一张自签名证书打包，再将三个 arm64 安装包发布到网关目录。
 
