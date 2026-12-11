@@ -12,6 +12,8 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
+import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
@@ -25,6 +27,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import top.raymor.alter.node.BuildConfig
+import top.raymor.alter.node.hit.BinderHit
+import top.raymor.alter.node.hit.HitConnection
+import top.raymor.alter.node.hit.HitFailure
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 class NodeService : Service() {
@@ -54,7 +62,45 @@ class NodeService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startWhenUnlocked()
+        if (BuildConfig.DEBUG && intent?.action == "$packageName.DEBUG_HIT_DOWNLOAD") {
+            intent.getStringExtra("ref")?.let { ref ->
+                scope.launch(Dispatchers.IO) { debugHitDownload(ref) }
+            }
+        }
         return START_STICKY
+    }
+
+    // The service is non-exported. Invoke the debug action locally with adb as root.
+    private suspend fun debugHitDownload(ref: String) {
+        val link = HitConnection.state.value
+        val bridge = link.bridge
+        val readiness = link.readiness
+        if (bridge == null || readiness == null) {
+            Log.i("AlterHitDebug", "download result=BRIDGE_UNAVAILABLE")
+            return
+        }
+        val started = SystemClock.elapsedRealtime()
+        val result = try {
+            withTimeout(107_000) {
+                val target = File.createTempFile("hit-debug-", ".bin", cacheDir)
+                try {
+                    val reply = BinderHit(bridge, started + 105_000, readiness).download(ref, target)
+                    val size = target.length()
+                    if (reply.optLong("size", -1) == size) "OK bytes=$size" else "SIZE_MISMATCH"
+                } finally {
+                    target.delete()
+                }
+            }
+        } catch (e: HitFailure) {
+            e.code
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+            "TIMEOUT"
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.javaClass.simpleName
+        }
+        Log.i("AlterHitDebug", "download result=$result elapsedMs=${SystemClock.elapsedRealtime() - started}")
     }
 
     private fun startWhenUnlocked() {

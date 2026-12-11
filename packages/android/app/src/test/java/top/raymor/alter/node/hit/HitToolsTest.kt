@@ -1,8 +1,11 @@
 package top.raymor.alter.node.hit
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,6 +17,21 @@ class HitToolsTest {
     private val probability = Chat("11", 2, "概率论")
     private val workshop = Chat("12", 2, "概率论习题群")
     private val friend = Chat("11", 1, "小明")
+
+    @Test fun fileTransferDefersOnLocalOrBridgeDeadline() = runTest {
+        assertEquals("uploaded", withinDownloadDeadline(100) { "uploaded" })
+        assertNull(withinDownloadDeadline(100) { delay(101); "uploaded" })
+        assertNull(withinDownloadDeadline<String>(100) { throw HitFailure("TIMEOUT", "bridge deadline") })
+    }
+
+    @Test fun fileTransferKeepsPermissionAndUploadFailuresDistinctFromDeadline() = runTest {
+        for (code in listOf("SPACE_PERMISSION_DENIED", "UPLOAD_IO")) {
+            val error = runCatching {
+                withinDownloadDeadline<String>(100) { throw HitFailure(code, "transfer error") }
+            }.exceptionOrNull() as HitFailure
+            assertEquals(code, error.code)
+        }
+    }
     private val chats = listOf(probability, workshop, friend)
 
     @Test fun explicitDownloadsTakePrecedenceOverBatchFilters() {

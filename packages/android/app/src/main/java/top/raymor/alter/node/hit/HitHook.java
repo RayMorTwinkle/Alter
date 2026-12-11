@@ -131,8 +131,7 @@ public final class HitHook implements IXposedHookLoadPackage {
             control.execute(() -> {
                 if (host != expected || hookError != null) return;
                 try {
-                    // Readiness probes use the same worker as the tool calls.
-                    JSONObject status = new JSONObject(run("", () -> api.status().toString(), 3));
+                    JSONObject status = new JSONObject(readStatus());
                     if (!status.optBoolean("ok")) {
                         String code = status.optString("code");
                         if (!java.util.Arrays.asList("BUSY", "TIMEOUT", "CANCELLED", "HOOK_ERROR").contains(code)) {
@@ -169,6 +168,16 @@ public final class HitHook implements IXposedHookLoadPackage {
             return uid == nodeUid || uid == Process.myUid(); // Local calls still require the app's own process.
         }
 
+        private String readStatus() {
+            try { return api.status().toString(); }
+            catch (LinkageError e) {
+                reportFailure(api.lastMember());
+                return HitWire.error("HOOK_ERROR", api.lastMember());
+            } catch (Exception e) {
+                return HitWire.error("HIT_FAILURE", "Could not check HIT IM readiness");
+            }
+        }
+
         private final IHitBridge.Stub bridge = new IHitBridge.Stub() {
             @Override public String call(String method, String argsJson) {
                 if (!allowed()) return HitWire.error("FORBIDDEN", "Caller is not the Alter node");
@@ -191,7 +200,8 @@ public final class HitHook implements IXposedHookLoadPackage {
                         return HitWire.json("ok", true).toString();
                     }
                     if (hookError != null) return HitWire.error("HOOK_ERROR", hookError);
-                    int timeout = HitWire.IM_RECONNECT.equals(method) ? 48 : 42;
+                    if ("status".equals(method)) return readStatus();
+                    long timeout = HitWire.IM_RECONNECT.equals(method) ? 48_000 : 42_000;
                     return run(request, () -> api.call(method, args).toString(), timeout);
                 } catch (Exception e) {
                     return HitWire.error("INVALID_ARGS", "哈工大桥接参数无效");
@@ -206,23 +216,28 @@ public final class HitHook implements IXposedHookLoadPackage {
                 try (ParcelFileDescriptor owned = sink) {
                     JSONObject input = fileRef.startsWith("hit1.") ? HitWire.json("ref", fileRef) : new JSONObject(fileRef);
                     if (hookError != null) return HitWire.error("HOOK_ERROR", hookError);
+                    long now = android.os.SystemClock.elapsedRealtime();
+                    long deadline = Math.min(input.optLong("deadlineMs", now + 90_000), now + HitWire.DOWNLOAD_MAX_MS);
+                    if (deadline <= now) return HitWire.error("TIMEOUT", "HIT download deadline reached");
                     return run(input.optString("_request"), () -> {
                         try (ParcelFileDescriptor copy = ParcelFileDescriptor.dup(owned.getFileDescriptor())) {
-                            return api.download(input.getString("ref"), copy).toString();
+                            return api.download(input.getString("ref"), copy, deadline).toString();
                         }
-                    }, 90);
+                    }, deadline - now);
                 } catch (Exception e) {
                     return HitWire.error("DOWNLOAD_IO", "Download descriptor or file reference is invalid");
                 }
             }
         };
 
-        private String run(String id, java.util.concurrent.Callable<String> action, int seconds) {
+        private String run(String id, java.util.concurrent.Callable<String> action, long timeoutMs) {
             FutureTask<String> task = new FutureTask<>(() -> {
                 try { return action.call(); }
                 catch (HitApp.Failure e) { return HitWire.error(e.code, e.getMessage()); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); return HitWire.error("CANCELLED", "Request cancelled"); }
-                catch (TimeoutException e) { return HitWire.error("TIMEOUT", "HIT app response timed out"); }
+                catch (TimeoutException | HitSpaceDownloads.DeadlineExceeded e) {
+                    return HitWire.error("TIMEOUT", "HIT app response timed out");
+                }
                 catch (org.json.JSONException | IllegalArgumentException e) { return HitWire.error("INVALID_ARGS", "哈工大桥接参数无效"); }
                 catch (LinkageError e) {
                     reportFailure(api.lastMember());
@@ -238,7 +253,7 @@ public final class HitHook implements IXposedHookLoadPackage {
             }
             try {
                 worker.execute(task);
-                return task.get(seconds, TimeUnit.SECONDS);
+                return task.get(timeoutMs, TimeUnit.MILLISECONDS);
             } catch (TimeoutException e) {
                 return HitWire.error("TIMEOUT", "HIT bridge operation timed out");
             } catch (java.util.concurrent.CancellationException | InterruptedException e) {

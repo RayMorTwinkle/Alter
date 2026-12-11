@@ -97,7 +97,7 @@ class HitBridgeService : Service() {
 
 internal class HitFailure(val code: String, override val message: String) : Exception(message)
 
-internal class BinderHit(private val bridge: IHitBridge, deadline: Long, private val readiness: HitImReadiness) : HistoryBridge {
+internal class BinderHit(private val bridge: IHitBridge, private val deadline: Long, private val readiness: HitImReadiness) : HistoryBridge {
     private val im = HitImRecovery(HistoryBridge(::rawCall), deadline, readiness)
     val isCheckingReadiness get() = readiness.isChecking
     val recoveryNotice get() = im.notice
@@ -109,11 +109,11 @@ internal class BinderHit(private val bridge: IHitBridge, deadline: Long, private
 
     override suspend fun call(method: String, args: JSONObject): JSONObject = im.read { rawCall(method, args) }
 
-    suspend fun download(ref: String, target: java.io.File): JSONObject = im.read {
+    suspend fun download(ref: String, target: java.io.File, transferDeadline: Long = deadline): JSONObject = im.read {
         request { id ->
             android.os.ParcelFileDescriptor.open(target, android.os.ParcelFileDescriptor.MODE_WRITE_ONLY or
                 android.os.ParcelFileDescriptor.MODE_TRUNCATE).use { sink ->
-                bridge.download(json("ref" to ref, "_request" to id).toString(), sink)
+                bridge.download(json("ref" to ref, "_request" to id, "deadlineMs" to transferDeadline).toString(), sink)
             }
         }
     }

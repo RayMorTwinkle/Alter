@@ -26,8 +26,21 @@ import top.raymor.alter.node.core.string
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 private const val FILE_TOO_LARGE_GUIDANCE = "文件超过 25 MiB。请在哈工大 App 中手动下载。"
+
+// The tool's coroutine deadline caps the whole upload. Allow slower individual reads and writes.
+private val attachmentHttp = nodeHttp.newBuilder().callTimeout(0, TimeUnit.SECONDS)
+    .readTimeout(25, TimeUnit.SECONDS).writeTimeout(25, TimeUnit.SECONDS)
+    .retryOnConnectionFailure(false).build()
+
+internal suspend fun <T> withinDownloadDeadline(timeoutMs: Long, transfer: suspend () -> T?): T? =
+    try {
+        withTimeoutOrNull(timeoutMs) { transfer() }
+    } catch (failure: HitFailure) {
+        if (failure.code == "TIMEOUT" || failure.code == "SPACE_DOWNLOAD_TIMEOUT") null else throw failure
+    }
 
 internal data class FileFilter(val type: String?, val since: Long?, val query: String?)
 
@@ -381,7 +394,9 @@ internal class HitTools(
                 break
             }
             val result = try {
-                withTimeoutOrNull(remaining(deadline, 2_000)) { transfer(bridge, file, pairing, budget) }
+                withinDownloadDeadline(remaining(deadline, 2_000)) {
+                    transfer(bridge, file, pairing, budget, deadline - 2_000)
+                }
             } catch (e: HitFailure) {
                 if (e.code == "IM_ACCOUNT_CHANGED") throw e
                 skipped += "${fileLabel(file)}。${guidance(e)}"
@@ -413,15 +428,17 @@ internal class HitTools(
                 if (pending.size > 100) add("回执列出接下来 100 个编号。可在 hit_files 中按相同条件找出其余编号，按原顺序继续。")
             }
         }.joinToString("\n")
-        return output(status, body, uploaded.isEmpty() && skipped.isNotEmpty(), uploaded)
+        return output(status, body, uploaded.isEmpty() && skipped.isNotEmpty() && pending.isEmpty(), uploaded)
     }
 
     private data class Upload(val id: String, val bytes: Long)
 
-    private suspend fun transfer(bridge: BinderHit, file: HitFile, pairing: Pairing, budget: BatchBudget): Upload? {
+    private suspend fun transfer(
+        bridge: BinderHit, file: HitFile, pairing: Pairing, budget: BatchBudget, deadline: Long,
+    ): Upload? {
         val cache = File.createTempFile("part-", ".bin", transferDir)
         try {
-            val response = bridge.download(file.ref, cache)
+            val response = bridge.download(file.ref, cache, deadline)
             val size = cache.length()
             if (size != response.optLong("size", -1)) throw HitFailure("SIZE_MISMATCH", "缓存大小与桥接回执不一致，请重试")
             when (budget.decide(size)) {
@@ -436,13 +453,16 @@ internal class HitTools(
                 .header("X-Alter-Filename", android.net.Uri.encode(name.take(512)))
                 .post(cache.asRequestBody(mime)).build()
             return try {
-                nodeHttp.newCall(request).await {
+                attachmentHttp.newCall(request).await {
                     if (it.code != 201) throw HitFailure("UPLOAD_HTTP_${it.code}", "Brain 上传失败，请检查节点连接后重试")
                     val id = JSONObject(it.body?.string().orEmpty()).getString("id")
                     UUID.fromString(id)
                     Upload(id, size)
                 }
-            } catch (_: IOException) { throw HitFailure("UPLOAD_IO", "无法连到 Brain，请检查网络后重试") }
+            } catch (e: IOException) {
+                android.util.Log.w("AlterHit", "Brain attachment upload failed, exception=" + e.javaClass.simpleName)
+                throw HitFailure("UPLOAD_IO", "无法连到 Brain，请检查网络后重试")
+            }
             catch (_: org.json.JSONException) { throw HitFailure("UPLOAD_REPLY", "Brain 未返回有效附件 ID") }
             catch (_: IllegalArgumentException) { throw HitFailure("UPLOAD_REPLY", "Brain 未返回有效附件 ID") }
         } finally { cache.delete() }
@@ -480,6 +500,8 @@ internal class HitTools(
         "UPLOAD_REPLY" -> "Brain 未返回有效附件 ID。请检查 Brain 服务状态后重试。"
         "SPACE_PERMISSION_DENIED" -> "哈工大 App 未确认下载权限。请在群空间确认文件访问权限。"
         "SPACE_PERMISSION_TIMEOUT" -> "群空间权限检查超时。请检查网络和群空间后重试。"
+        "SPACE_PERMISSION_QUERY_FAILED" -> "哈工大 App 无法查询群空间下载权限。请检查网络并确认群空间可访问后重试。"
+        "SPACE_DOWNLOAD_REQUEST_FAILED" -> "哈工大 App 未能取得群空间文件内容。请确认网络与群空间可用后重试。"
         "SPACE_DOWNLOAD_TIMEOUT" -> "群空间文件下载超时。请检查网络和群空间后重试。"
         "DOWNLOAD_PENDING", "SPACE_DOWNLOAD_PENDING" -> "App 中已有待确认的下载，请等待完成或重启哈工大 App 后重试。"
         "NO_LOCAL_FILE", "DECRYPT_FAILED", "DOWNLOAD_IO" -> "节点未能读取文件内容。请在哈工大 App 中确认文件仍可打开后重试。"
