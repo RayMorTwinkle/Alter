@@ -1,5 +1,5 @@
 import "../../task-workspace/test/fixtures/mock-home.ts";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -43,6 +43,59 @@ async function setup(route: Parameters<typeof fakeGateway>[0], timeout = 2000, m
     logs: () => readUsage(dir),
   };
 }
+
+it("extends the exact main request prefix within and across turns with repeated tool failures", async () => {
+  const args = { harness: "claude-code", node: "iPA2691" };
+  let requests = 0;
+  const app = await setup((_, res) => {
+    requests++;
+    if (requests <= 3 || requests === 5) return toolCall(res, "node_sessions", args);
+    say(res, "改用其他方法");
+  });
+  const runtime = await openAlter(new MemoryStorage(), app.models, app.mainModel, app.taskModel);
+  cleanup.push(runtime.close);
+  for (const content of ["检查手机", "再检查一次"]) {
+    const submission = await runtime.main.submit({ type: "input", content }, context);
+    expect((await submission.wait(context)).status).toBe("done");
+    await runtime.main.waitForIdle(context);
+  }
+
+  const history = app.requests.map(request => request.messages);
+  expect(history).toHaveLength(6);
+  for (const [i, previous] of history.slice(0, -1).entries()) {
+    const next = history[i + 1]!;
+    expect(JSON.stringify(next.slice(0, previous.length)), "request " + (i + 2)).toBe(JSON.stringify(previous));
+    expect(next.length).toBeGreaterThan(previous.length);
+  }
+  const error = "Unknown node: iPA2691";
+  const hinted = error + "\n相同工具和参数已多次失败，请根据错误改用其他方法。";
+  expect(history.at(-1)!.filter(message => message.role === "tool").map(message => message.content))
+    .toEqual([error, hinted, hinted, error]);
+});
+
+it("keeps a previously sent main tool image in the next turn's request prefix", async () => {
+  let path: string;
+  let requests = 0;
+  const app = await setup((_, res) => ++requests === 1 ? toolCall(res, "view_image", { path }) : say(res, "ok"));
+  const runtime = await openAlter(new MemoryStorage(), app.models, app.mainModel, app.taskModel, {},
+    { dataDir: app.dir, isolateWorkspace: true });
+  cleanup.push(runtime.close);
+  const root = runtime.settings.workspaceRoot;
+  await mkdir(root, { recursive: true });
+  path = join(root, "fixture.png");
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV1kAAAAASUVORK5CYII=";
+  await writeFile(path, Buffer.from(png, "base64"));
+  for (const content of ["inspect", "follow up"]) {
+    await chatCommand(runtime, content, () => {});
+    await runtime.main.waitForIdle(context);
+  }
+
+  expect(app.requests).toHaveLength(3);
+  const illustrated = app.requests[1]!.messages;
+  const followUp = app.requests[2]!.messages;
+  expect(JSON.stringify(illustrated)).toContain("data:image/png;base64," + png);
+  expect(JSON.stringify(followUp.slice(0, illustrated.length))).toBe(JSON.stringify(illustrated));
+});
 
 it.each([
   [500, "server"], [503, "server"], [429, "rate_limit"], [401, "auth"], [403, "auth"],

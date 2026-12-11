@@ -1,4 +1,3 @@
-import type { Message } from "@earendil-works/pi-ai";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { imageType, type AttachmentStore } from "./attachments.ts";
 import type { AlterPlugin } from "./capabilities.ts";
@@ -58,13 +57,4 @@ export function attachmentTools(store: AttachmentStore, plugins: () => AlterPlug
     }), ({ channel, recipient }) => recipient !== undefined && (!channel || channel === "web" || !recipient.trim())
       ? "发送给第三方时须显式指定飞书或邮件渠道及收件人" : undefined),
   ];
-}
-
-export function recentImages(messages: readonly Message[]) {
-  // Retain images only in the tool-result batch for the next model request.
-  const latestCall = messages.findLastIndex(message => message.role === "assistant" ||
-    message.role === "user");
-  return messages.map((message, index) => message.role === "toolResult" && index < latestCall &&
-    (message.toolName === "view_image" || message.toolName === "browser_screenshot")
-    ? { ...message, content: message.content.filter(part => part.type !== "image") } : message);
 }
