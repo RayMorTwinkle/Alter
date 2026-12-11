@@ -39,11 +39,15 @@ data class NodeState(
     val plugins: List<PluginState> = emptyList(),
     val nodeId: String? = null,
     val locale: String? = null,
+    val connectionIssue: ConnectionIssue? = null,
+    val brain: BrainLink? = null,
 )
 
 enum class Connection { Offline, Connecting, Online }
+enum class ConnectionIssue { HubUnreachable, BrainOffline, PairingRejected, ProtocolMismatch, Other }
+data class BrainLink(val location: String, val name: String?, val platform: String?, val lastSeenAt: Long?)
 
-data class Outage(val from: Long, val to: Long?, val reason: String?)
+data class Outage(val from: Long, val to: Long?, val reason: String?, val issue: ConnectionIssue? = null)
 
 data class PluginState(
     val id: String,

@@ -10,9 +10,10 @@ import { DatabaseSync } from "node:sqlite";
 import { json as readJson } from "node:stream/consumers";
 import { createGatewayModels, gatewayConfig, openAlter, openNodeSqliteStorage } from "@alter/core";
 import { attachmentUploadPath, connectPath, nodeModelPath, protocolVersion, protocolVersionHeader, type Hello } from "@alter/node-protocol";
+import { brainOfflineCloseCode, nodeAuthenticatedHeader, parseBrainClose } from "@alter/node-protocol";
 import { unpackBrainArchive } from "@alter/node-protocol/brain-archive";
 import { relayClient, relayMaxPayload } from "@alter/node-protocol/relay";
-import { WebSocket as RelayWebSocket } from "ws";
+import { WebSocket as RelayWebSocket, WebSocketServer } from "ws";
 import { afterEach, expect, test, vi } from "vitest";
 import { fakeGateway, say } from "../../core/test/fixtures/gateway.ts";
 import { createWebServer } from "../../server/src/server.ts";
@@ -90,10 +91,10 @@ function legacyCloud(database: string, id: string, port: number) {
   using db = new DatabaseSync(database);
   db.prepare("UPDATE users SET brain='cloud',port=? WHERE id=?").run(port, id);
 }
-async function fixture({ setup = false, multi = !setup, official = false }: {
-  setup?: boolean; multi?: boolean; official?: boolean;
+async function fixture({ setup = false, multi = !setup, official = false, adminOffline = false }: {
+  setup?: boolean; multi?: boolean; official?: boolean; adminOffline?: boolean;
 } = {}) {
-  const dir = await temp(), adminPort = await adminServer();
+  const dir = await temp(), adminPort = await (adminOffline ? unusedPort() : adminServer());
   const database = join(dir, "accounts.sqlite");
   const accounts = await openAccounts(database, await unusedPort(), "admin", setup ? undefined : "password");
   cleanup.push(accounts.close);
@@ -110,6 +111,20 @@ async function fixture({ setup = false, multi = !setup, official = false }: {
   cleanup.push(web.close);
   return { ...client(port), dir, accounts, instances, legacy: async (id: string) => legacyCloud(database, id, await unusedPort()) };
 }
+
+test("reports a cloud Brain outage even though the Hub is reachable", async () => {
+  const { call, login, base } = await fixture({ adminOffline: true });
+  const cookie = await login("admin", "password");
+  expect((await call("/healthz")).status).toBe(200);
+  const brain = { location: "cloud", online: false };
+  expect(await (await call("/gateway/me", "GET", undefined, cookie)).json()).toMatchObject({ brain });
+  const api = await call("/api/state", "GET", undefined, cookie);
+  expect(api.status).toBe(503);
+  expect(await api.json()).toEqual({ error: "Brain offline", code: "BRAIN_OFFLINE", brain });
+  const ws = new RelayWebSocket(base.replace("http:", "ws:") + connectPath, { headers: { Authorization: "Bearer admin.fixture" } });
+  const [code, reason] = await once(ws, "close");
+  expect(parseBrainClose(code, reason.toString())).toMatchObject({ code: "BRAIN_OFFLINE" });
+});
 
 test("first-run setup is public, rate limited, and creates exactly one logged-in cloud administrator", async () => {
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -455,7 +470,7 @@ test("new accounts get an offline page and gateway services without a managed in
   expect(content).toContain("退出登录");
   const api = await call("/api/state", "GET", undefined, cookie, html);
   expect(api.status).toBe(503);
-  expect(await api.json()).toEqual({ error: "Brain offline" });
+  expect(await api.json()).toEqual({ error: "Brain offline", code: "BRAIN_OFFLINE", brain: { location: "none", online: false } });
   const listing = await (await call("/gateway/admin/users", "GET", undefined, admin)).json();
   expect(listing).toContainEqual(expect.objectContaining({ id: user.id, brain: "none",
     instance: { port: null, status: "unavailable", rss: null, managed: false } }));
@@ -883,15 +898,22 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
   });
   const unavailable = await call("/api/state", "GET", undefined, cookie);
   expect(unavailable.status).toBe(503);
-  expect(await unavailable.json()).toEqual({ error: "Brain offline" });
-  const message = "本地 Brain 不在线：请打开那台电脑上的 Alter";
+  expect(await unavailable.json()).toEqual({ error: "Brain offline", code: "BRAIN_OFFLINE", brain: { location: "local", online: false, name: "laptop" } });
   const page = await call("/app", "GET", undefined, cookie, { Accept: "text/html" });
   expect(page.status).toBe(503);
   expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
   const html = await page.text();
-  expect(html).toContain("你的 Mac 不在线");
+  expect(html).toContain("你的电脑不在线");
   expect(html).not.toContain("还没有 Brain");
-  expect(await waitRejected(connectPath, user.id + ".fake")).toEqual({ status: 503, body: message });
+  function connectNode(credential: string) {
+    return new RelayWebSocket(base.replace("http:", "ws:") + connectPath, { headers: { Authorization: "Bearer " + credential } });
+  }
+  async function waitBrainOffline(credential: string) {
+    const [close, reason] = await once(connectNode(credential), "close");
+    expect(close).toBe(brainOfflineCloseCode);
+    return parseBrainClose(close, reason.toString());
+  }
+  expect(await waitBrainOffline(user.id + ".fake")).toEqual({ code: "BRAIN_OFFLINE", error: "Brain offline" });
   expect((await waitRejected("/gateway/brain/connect", user.id + ".fake")).status).toBe(401);
   for (const [path, credential] of [[connectPath, user.id + ".fake"], ["/gateway/brain/connect", token]] as const) {
     for (const version of [0, protocolVersion + 1]) {
@@ -935,9 +957,13 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
   });
   const localPort = await listen(local);
   cleanup.push(() => { local.close(); local.closeAllConnections(); });
+  const nodes = new WebSocketServer({ server: local, path: connectPath });
+  nodes.on("headers", (headers, req) => headers.push(`${nodeAuthenticatedHeader}: ${req.headers.authorization === modelBearer ? 1 : 0}`));
+  cleanup.push(() => { for (const socket of nodes.clients) socket.terminate(); nodes.close(); });
   async function attach() {
     const ws = new RelayWebSocket(base.replace("http:", "ws:") + "/gateway/brain/connect",
-      { headers: { Authorization: "Bearer " + token }, maxPayload: relayMaxPayload });
+      { headers: { Authorization: "Bearer " + token, "x-alter-brain-name": encodeURIComponent("工作 Mac"), "x-alter-brain-platform": "darwin" },
+        maxPayload: relayMaxPayload });
     relayClient(ws, () => connect({ port: localPort, host: "127.0.0.1", allowHalfOpen: true }));
     cleanup.push(() => ws.terminate());
     await once(ws, "open");
@@ -945,13 +971,34 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
   }
   const first = await attach();
   const replaced = once(first, "close");
-  await attach();
+  const relay = await attach();
   await replaced;
   expect(await (await call("/api/state", "GET", undefined, cookie)).text()).toBe("local Brain");
   const completion = await call(nodeModelPath + "/chat/completions", "POST", { model: "fixture/model", stream: true }, "", { Authorization: modelBearer });
   expect(completion.headers.get("content-type")).toBe("text/event-stream");
   expect(await completion.text()).toContain("local model");
   expect(await (await call("/gateway/me", "GET", undefined, cookie)).json()).toMatchObject({ brain: { location: "local", online: true } });
+
+  const approved = connectNode(modelBearer.slice("Bearer ".length));
+  const [upgrade] = await once(approved, "upgrade");
+  expect(upgrade.headers[nodeAuthenticatedHeader]).toBeUndefined();
+  const outage = once(approved, "close");
+  relay.terminate();
+  await outage;
+  const brain = { location: "local", online: false, name: "工作 Mac", platform: "darwin", lastSeenAt: expect.any(Number) };
+  expect(await waitBrainOffline(modelBearer.slice("Bearer ".length))).toMatchObject({ code: "BRAIN_OFFLINE", brain });
+  expect(await waitBrainOffline(user.id + ".fake")).toEqual({ code: "BRAIN_OFFLINE", error: "Brain offline" });
+  expect(await (await call("/gateway/me", "GET", undefined, cookie)).json()).toMatchObject({ brain });
+  const nodeHttp = await call(attachmentUploadPath, "POST", undefined, "", { Authorization: modelBearer });
+  expect(nodeHttp.status).toBe(503);
+  expect(await nodeHttp.json()).toMatchObject({ code: "BRAIN_OFFLINE", brain });
+  const unknownHttp = await call(attachmentUploadPath, "POST", undefined, "", { Authorization: `Bearer ${user.id}.fake` });
+  expect(await unknownHttp.json()).toEqual({ code: "BRAIN_OFFLINE", error: "Brain offline" });
+  await attach();
+  const recovered = connectNode(modelBearer.slice("Bearer ".length));
+  cleanup.push(() => recovered.terminate());
+  await once(recovered, "open");
+  expect(await (await call("/gateway/me", "GET", undefined, cookie)).json()).toMatchObject({ brain: { online: true } });
 
   const cloud = (body: Buffer) => fetch(base + "/gateway/brain/cloud", { method: "POST",
     headers: { Authorization: "Bearer " + token, "Content-Type": "application/gzip" }, body: Uint8Array.from(body) });

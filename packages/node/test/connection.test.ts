@@ -8,9 +8,10 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import { afterEach, expect, test, vi } from "vitest";
 import { protocolMismatch, protocolVersion, protocolVersionHeader, type ApprovalRequest, type HarnessId, type Hello, type HubMessage, type NodeMessage, type TaskEnd, type TaskStart } from "@alter/node-protocol";
+import { brainCloseReason, brainOfflineCloseCode } from "@alter/node-protocol";
 import type { EgoRunner } from "@alter/plugin-browser/ego";
 import { runNode } from "../src/connection.ts";
-import { configDir, directory, loadConfig, loadRunConfig, pair, saveConfig, unpair } from "../src/config.ts";
+import { configDir, directory, loadConfig, loadRunConfig, pair, readNodeStatus, saveConfig, unpair } from "../src/config.ts";
 import { script, workspace, until } from "./helpers.ts";
 import { detectGh, killTree } from "../src/spawn.ts";
 import { apiVersion, ExecutorRegistry, modelSetting, type ExecutorPlugin } from "../src/executor-plugin.ts";
@@ -366,6 +367,62 @@ test("silent hub triggers reconnect and rejection terminates without leaking the
     await new Promise<void>(resolve => hub.close(() => resolve()));
     rmSync(f.base, { recursive: true, force: true });
   }
+});
+
+test("reports Brain offline with metadata and clears it when the same node reconnects", async () => {
+  const f = workspace();
+  const hub = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(hub, "listening");
+  pair(f.dir, "http://127.0.0.1:" + (hub.address() as AddressInfo).port, "user.fixture");
+  const brain = { location: "local", online: false, name: "工作 Mac", platform: "darwin", lastSeenAt: 1760000000000 } as const;
+  let brainOnline = false;
+  hub.on("connection", socket => {
+    if (!brainOnline) return socket.close(brainOfflineCloseCode, brainCloseReason(brain));
+    socket.once("message", () => socket.send(JSON.stringify({ type: "welcome", protocol: protocolVersion, userId: "user", ackSeq: {} })));
+  });
+  const node = runNode(f.dir, f.harnesses, { retryMs: 40, egoRunner: noEgo });
+  cleanup.push(async () => {
+    await node.stop();
+    for (const socket of hub.clients) socket.terminate();
+    await new Promise<void>(resolve => hub.close(() => resolve()));
+    rmSync(f.base, { recursive: true, force: true });
+  });
+  const offline = await until(() => readNodeStatus(f.dir)?.failure);
+  expect(offline).toMatchObject({ code: "BRAIN_OFFLINE", brain });
+  brainOnline = true;
+  await until(() => readNodeStatus(f.dir)?.state === "在线" || undefined);
+  expect(readNodeStatus(f.dir)?.failure).toBeUndefined();
+});
+
+test.each([401, 403, 502])("takes the appropriate action for HTTP %i during upgrade", async status => {
+  const f = workspace();
+  const server = createServer();
+  server.on("upgrade", (_req, socket) => socket.end(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  pair(f.dir, "http://127.0.0.1:" + (server.address() as AddressInfo).port, "user.fixture");
+  const node = runNode(f.dir, f.harnesses, { retryMs: 10, egoRunner: noEgo });
+  cleanup.push(async () => {
+    await node.stop().catch(() => {});
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(f.base, { recursive: true, force: true });
+  });
+  const auth = status === 401 || status === 403;
+  if (auth) await expect(node.done).rejects.toThrow(`HTTP ${status}`);
+  expect(await until(() => readNodeStatus(f.dir)?.failure)).toMatchObject({ code: auth ? "PAIRING_REJECTED" : "CONNECTION_ERROR", detailCode: status });
+});
+
+test("distinguishes a refused Hub connection from a Brain outage", async () => {
+  const f = workspace();
+  const server = createServer();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const port = (server.address() as AddressInfo).port;
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  pair(f.dir, "http://127.0.0.1:" + port, "user.fixture");
+  const node = runNode(f.dir, f.harnesses, { retryMs: 20, egoRunner: noEgo });
+  cleanup.push(async () => { await node.stop(); rmSync(f.base, { recursive: true, force: true }); });
+  expect(await until(() => readNodeStatus(f.dir)?.failure)).toMatchObject({ code: "HUB_UNREACHABLE", detailCode: "ECONNREFUSED" });
 });
 
 test.each([0, protocolVersion + 1])("surfaces the upgrade instruction when the server requires protocol %i", async serverVersion => {

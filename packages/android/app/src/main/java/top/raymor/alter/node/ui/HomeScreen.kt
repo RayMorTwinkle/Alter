@@ -7,6 +7,7 @@ import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
+import android.webkit.WebResourceResponse
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -48,6 +49,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.raymor.alter.node.core.Connection
+import top.raymor.alter.node.core.ConnectionIssue
 import top.raymor.alter.node.core.NodeController
 import top.raymor.alter.node.core.installNodeBridge
 
@@ -61,6 +63,7 @@ fun HomeScreen(node: NodeController, s: Strings) {
     val state by node.state.collectAsState()
     var manual by remember { mutableStateOf(false) }
     var stale by remember { mutableStateOf(false) }
+    var retryPageOnRecovery by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var web by remember { mutableStateOf<WebView?>(null) }
     val online = state.connection == Connection.Online
@@ -69,13 +72,19 @@ fun HomeScreen(node: NodeController, s: Strings) {
     LaunchedEffect(online) {
         if (online) {
             stale = false
-            if (loadError != null) web?.reload()
+            if (loadError != null || retryPageOnRecovery) web?.reload()
+            retryPageOnRecovery = false
         } else {
             delay(15_000)
             stale = true
         }
     }
-    val showNode = manual || stale || loadError != null
+    LaunchedEffect(state.connectionIssue) {
+        if (state.connectionIssue == ConnectionIssue.BrainOffline) retryPageOnRecovery = true
+    }
+    val showNode = manual || stale || loadError != null || state.connectionIssue in setOf(
+        ConnectionIssue.BrainOffline, ConnectionIssue.PairingRejected, ConnectionIssue.ProtocolMismatch,
+    )
 
     BackHandler(enabled = manual || web?.canGoBack() == true) {
         if (manual) manual = false else web?.goBack()
@@ -90,9 +99,10 @@ fun HomeScreen(node: NodeController, s: Strings) {
                 // The web app already shows "Alter"; the bar names this device instead.
                 Text(state.name ?: s.appName, style = Type.small, color = t.muted)
                 Spacer(Modifier.weight(1f))
-                val label = when (state.connection) { Connection.Online -> s.online; Connection.Connecting -> s.connecting; Connection.Offline -> s.offline }
+                val label = s.connectionLabel(state.connection, state.connectionIssue)
                 val stuck = state.plugins.firstOrNull { it.enabled && it.status != "ok" }
-                val attention = state.connection == Connection.Offline || stuck != null
+                val shownConnection = if (state.connectionIssue != null) Connection.Offline else state.connection
+                val attention = shownConnection == Connection.Offline || stuck != null
                 val text = if (online && stuck != null)
                     s.needsAttention(if (stuck.id == "hit") s.hitName else stuck.name) else s.node + " · " + label
                 Row(
@@ -103,7 +113,7 @@ fun HomeScreen(node: NodeController, s: Strings) {
                         }.padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(connectionColor(state.connection)))
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(connectionColor(shownConnection)))
                     Spacer(Modifier.width(6.dp))
                     Text(text, style = Type.small, color = if (attention) t.accent else t.ink2)
                 }
@@ -150,6 +160,10 @@ private fun WebApp(server: String, cookie: String?, nodeId: String?, node: NodeC
                     override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) { failed = null }
                     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                         if (request.isForMainFrame) failed = "${error.description} (${error.errorCode})"
+                    }
+                    override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+                        // The Hub serves an HTML fallback with this status. Reload it when the node recovers.
+                        if (request.isForMainFrame && errorResponse.statusCode == 503) failed = "HTTP 503"
                     }
                     override fun onPageFinished(view: WebView, url: String?) { onLoad(failed) }
                 }
