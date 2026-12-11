@@ -246,6 +246,7 @@ const hant = {
     confirmCancel: "取消這個盯梢？",
   },
   models: {
+    cooldown: (at: string, reason: string) => `暫時跳過，${at} 後重試（${reason === "auth" ? "密鑰被拒" : "額度不足"}）`,
     title: "模型",
     hint: "上下文窗口、最大輸出、能否看圖和思考檔位從模型目錄自動識別。識別不到或不准時，可以手動改。",
     manual: "手動",
@@ -968,6 +969,7 @@ const hans: Strings = {
     confirmCancel: "取消这个盯梢？",
   },
   models: {
+    cooldown: (at: string, reason: string) => `暂时跳过，${at} 后重试（${reason === "auth" ? "密钥被拒" : "额度不足"}）`,
     title: "模型",
     hint: "上下文窗口、最大输出、能否看图和思考档位从模型目录自动识别。识别不到或不准时，可以手动改。",
     manual: "手动",

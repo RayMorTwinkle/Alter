@@ -2,7 +2,8 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { expect, it } from "vitest";
-import type { ModelPoolProvider, ModelPoolView } from "@alter/core";
+import { context, type ModelPoolProvider, type ModelPoolView } from "@alter/core";
+import { httpError } from "../../core/test/fixtures/gateway.ts";
 import { modelProviderFetch } from "../src/model-pool.ts";
 import { cleanup, setup } from "./web-fixture.ts";
 
@@ -90,4 +91,25 @@ it("blocks private addresses in public-only mode before connecting", async () =>
   for (const host of ["127.0.0.1", "[::1]", "localhost"]) {
     await expect(send(new URL(`http://${host}:1/v1/models`), {})).rejects.toThrow("模型供应商地址必须指向公网");
   }
+});
+
+it("reports an active model cooldown and accounts for skipped requests on the web API", async () => {
+  let requests = 0;
+  const web = await setup((_, res) => { requests++; httpError(res, 402, "Insufficient balance"); });
+  await web.login();
+  for (const text of ["first", "second"]) {
+    expect((await web.post("/api/messages", { text })).status).toBe(202);
+    await web.app.main.waitForIdle(context);
+  }
+  expect(requests).toBe(1);
+  const cooldown = { until: expect.any(Number), durationMs: 10 * 60_000, reason: "quota" };
+  expect(await (await web.read("/api/model-pool")).json()).toMatchObject({ providers: [{ models: [
+    { id: "offline/main", cooldown }, { id: "offline/task" },
+  ] }] });
+  expect(await (await web.read("/api/models")).json()).toMatchObject([{ id: "offline/main", cooldown }, { id: "offline/task" }]);
+  expect(await (await web.read("/api/usage")).json()).toMatchObject([{ model: "offline/main", calls: 1, skipped: 1, failureRate: "100.0%" }]);
+  expect(await (await web.read("/api/debug/traces")).json()).toMatchObject({ items: [
+    { model: "offline/main", outcome: "skipped", skipped: "cooldown", isError: false },
+    { model: "offline/main", outcome: "error", isError: true },
+  ] });
 });

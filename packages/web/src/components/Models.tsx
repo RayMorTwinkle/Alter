@@ -1,6 +1,7 @@
 import { ArrowClockwise, ArrowDown, ArrowUp, CaretRight, Cloud, Plus, Trash, X } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState } from "react";
 import { api, peek } from "../api.ts";
+import { clock } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import type { ChainEntry, ModelCapabilities, ModelPool, ModelProvider, PoolModel, Settings, ThinkingLevel } from "../types.ts";
 import { Sheet } from "./Sheets.tsx";
@@ -61,7 +62,7 @@ function Chain({ title, hint, entries, pool, fallback, onChange }: {
                 <span className="chain-rank">{i + 1}</span>
                 <span className="list-main">
                   <span className="list-title"><b className="mono">{entry.model}</b><small>{provider?.name ?? entry.provider}</small></span>
-                  {model && <span className="list-meta">{caps(model.capabilities)}</span>}
+                  {model && <span className="list-meta">{caps(model.capabilities)}<Cooldown model={model} /></span>}
                 </span>
                 <span className="list-trail">
                   {model?.capabilities.reasoning && (
@@ -85,6 +86,14 @@ function Chain({ title, hint, entries, pool, fallback, onChange }: {
         onPick={entry => { onChange([...entries, entry]); setPicking(false); }} />}
     </Section>
   );
+}
+
+// A model that failed with a quota or auth error is skipped until the cooldown ends; the chain falls through to the next.
+function Cooldown({ model }: { model: PoolModel }) {
+  const t = useT().models;
+  const until = model.cooldown?.until;
+  if (!until || until <= Date.now()) return null;
+  return <span className="model-cooldown"> · {t.cooldown(clock(until), model.cooldown!.reason)}</span>;
 }
 
 // Choose one enabled model from any provider; models already in this chain are left out.
@@ -268,7 +277,7 @@ function ProviderSheet({ provider, onChanged, onDeleted, onClose }: { provider: 
                       onChange={e => void run(() => api.updatePoolModel(provider.id, model.id, { enabled: e.target.checked }))} />
                     <span className="list-main">
                       <span className="list-title"><b className="mono">{model.id}</b></span>
-                      <span className="list-meta">{caps(model.capabilities)}</span>
+                      <span className="list-meta">{caps(model.capabilities)}<Cooldown model={model} /></span>
                     </span>
                   </label>
                   <span className="list-trail">

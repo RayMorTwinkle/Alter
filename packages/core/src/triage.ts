@@ -56,12 +56,15 @@ export async function classify(models: Models, ref: ModelRef, memory: string, ev
     if (usage.totalTokens > 0 || usage.reasoning !== undefined) {
       Object.assign(line, splitUsage(usage));
     }
-    if (message.stopReason === "error" || message.stopReason === "aborted") line.errorKind = message.stopReason;
+    if (message.stopReason === "error" && message.rawStopReason === "alter.cooldown") {
+      line.outcome = "skipped";
+      line.skipped = "cooldown";
+    } else if (message.stopReason === "error" || message.stopReason === "aborted") line.errorKind = message.stopReason;
     else { line.outcome = "ok"; parsed = parse(message); }
   } catch {
     line.errorKind = signal.aborted ? "aborted" : "provider";
   }
-  line.latencyMs = Math.round(performance.now() - started);
+  line.latencyMs = line.outcome === "skipped" ? 0 : Math.round(performance.now() - started);
   return { ...parsed, line, attempt };
 }
 

@@ -19,6 +19,7 @@ import { createBrainShell } from "./brain-shell.ts";
 import { commandCatalog, type CommandDeclaration } from "./commands.ts";
 import { compactionSettings, mainCompaction } from "./compaction.ts";
 import { blockedMainTool, createMainInterruption, interruptibleMainTool, interruptingMain, mainInterruptions, waitForMainAbort } from "./main-interruption.ts";
+import { collapseMainToolRuns, repeatedToolFailure } from "./main-tool-context.ts";
 import { openSettings } from "./settings.ts";
 import { createCapabilityRegistry, createDemoCapabilities, type AlterPlugin, type PluginHost } from "./capabilities.ts";
 import type { CapabilityTool, NativePluginDescription } from "./plugin-settings.ts";
@@ -163,7 +164,7 @@ export async function openAlter(
         if (!prepared) return waitForMainAbort(ctx);
         const { wake, reports, inputs } = prepared;
         offeredReports = reports.length ? { generation: api.taskId, reports } : undefined;
-        return tagRequest([...recentImages(inputs), ...reports.map(r => r.message)], { conversation: "main", conversationId: String(api.conversationId),
+        return tagRequest([...recentImages(collapseMainToolRuns(inputs)), ...reports.map(r => r.message)], { conversation: "main", conversationId: String(api.conversationId),
           defaultThinking: thinking.main ?? "off", ...wake });
       }
       const [identity, live] = await Promise.all([
@@ -211,7 +212,7 @@ export async function openAlter(
         return first !== taskId;
       }, ctx);
       if (repeated) return { ...result, output: [...result.output ?? [],
-        { type: "text", text: "相同工具和参数已多次失败，请根据错误改用其他方法。" }] };
+        { type: "text", text: repeatedToolFailure }] };
     },
   })] });
   const timeout = validateApprovalTimeout(options.approvalTimeoutMs ?? defaultApprovalTimeoutMs);

@@ -15,6 +15,7 @@ import { gatewayCapabilities, createGatewayModels, isUnsupportedImageError } fro
 import { context, MemoryStorage, openNodeSqliteStorage } from "../src/runtime.ts";
 import { stats } from "../src/stats.ts";
 import { Tasks } from "../src/state.ts";
+import { classify } from "../src/triage.ts";
 import { appendUsage, readUsage, usageSummary } from "../src/usage.ts";
 import { delta, fakeGateway, httpError, say, toolCall } from "./fixtures/gateway.ts";
 
@@ -25,7 +26,7 @@ const offlineCatalog = { fetch: async () => new Response(null, { status: 503 }) 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
-async function setup(route: Parameters<typeof fakeGateway>[0], timeout = 2000, main = [primary, backup]) {
+async function setup(route: Parameters<typeof fakeGateway>[0], timeout = 2000, main = [primary, backup], now?: () => number) {
   const server = await fakeGateway(route);
   cleanup.push(() => server.close());
   const dir = await mkdtemp(join(tmpdir(), "alter-gateway-"));
@@ -33,11 +34,11 @@ async function setup(route: Parameters<typeof fakeGateway>[0], timeout = 2000, m
   const config = gatewayConfig({ ALTER_LLM_BASE_URL: server.baseUrl, ALTER_LLM_API_KEY: "offline-key",
     ALTER_MAIN_MODEL: main.join(", "), ALTER_TASK_MODEL: [primary, taskBackup].join(","),
     ALTER_DATA_DIR: dir, ALTER_FIRST_TOKEN_TIMEOUT_MS: String(timeout) });
-  const { models, mainModel, taskModel, thinking } = await createGatewayModels(config, offlineCatalog);
+  const { models, mainModel, taskModel, thinking, pool } = await createGatewayModels(config, { ...offlineCatalog, now });
   const model = models.getModel(mainModel.provider, mainModel.modelId)!;
   const input = { messages: [{ role: "user" as const, content: "hello", timestamp: 1 }] };
   return {
-    models, mainModel, taskModel, thinking, requests: server.requests, dir, config,
+    models, mainModel, taskModel, thinking, pool, requests: server.requests, dir, config,
     stream: (signal?: AbortSignal) => models.streamSimple(model, input, { signal }),
     logs: () => readUsage(dir),
   };
@@ -119,6 +120,86 @@ it("distinguishes a configured same-model retry from switching models", async ()
   expect(await usageSummary(app.dir)).toMatchObject([{ calls: 2, fallbacks: 1 }]);
 });
 
+it("backs off 402 responses across model steps and roles, caps the cooldown and resets after a successful retry", async () => {
+  const paid = "qwenwork/glm-5.4", fallback = "wbcn/glm-5.3";
+  const minute = 60_000;
+  let now = Date.parse("2026-12-11T12:00Z");
+  let paidWorks = false;
+  const app = await setup(({ model }, res) => model === paid && !paidWorks
+    ? httpError(res, 402, "Insufficient balance") : say(res, "ok"), 2000, [paid, fallback], () => now);
+  app.pool.setChains({ main: app.pool.view().chains.main, task: app.pool.view().chains.main });
+  const cooldown = () => app.pool.view().providers[0]?.models.find(model => model.id === paid)?.cooldown;
+  const runtime = await openAlter(new MemoryStorage(), app.models, app.mainModel, app.taskModel, {}, { now: () => now });
+  cleanup.push(runtime.close);
+  const task = runtime.modelPool!.node;
+  for (const duration of [10, 20, 40, 60, 60]) {
+    expect((await app.stream().result()).model).toBe(fallback);
+    expect(cooldown()).toEqual({ until: now + duration * minute, durationMs: duration * minute, reason: "quota" });
+    expect((await task.stream(task.list()[0]!.id, { messages: [{ role: "user", content: "hello", timestamp: now }] }, {})!.result()).model)
+      .toBe(fallback);
+    now += duration * minute;
+    expect(cooldown()).toBeUndefined();
+  }
+  expect(app.requests.map(request => request.model)).toEqual(Array.from({ length: 5 }, () => [paid, fallback, fallback]).flat());
+  expect(await usageSummary(app.dir)).toMatchObject([
+    { model: paid, calls: 5, skipped: 5, failureRate: "100.0%" },
+    { model: fallback, calls: 10, failureRate: "0.0%" },
+  ]);
+  paidWorks = true;
+  expect((await app.stream().result()).model).toBe(paid);
+  paidWorks = false;
+  expect((await app.stream().result()).model).toBe(fallback);
+  expect(cooldown()).toMatchObject({ durationMs: 10 * minute });
+});
+
+it.each([
+  [401, "invalid API key", "auth"], [403, "access denied", "auth"], [400, "You exceeded your current quota", "quota"],
+] as const)("skips %s before I/O and records the skip in usage and traces", async (status, reason, kind) => {
+  const now = Date.parse("2026-12-11T12:00Z");
+  const app = await setup(({ model }, res) => model === primary ? httpError(res, status, reason) : say(res, "ok"), 2000,
+    [primary, backup], () => now);
+  const runtime = await openAlter(new MemoryStorage(), app.models, app.mainModel, app.taskModel, {}, { now: () => now });
+  cleanup.push(runtime.close);
+  for (const content of ["first", "second"]) {
+    const sub = await runtime.main.submit({ type: "input", content }, context);
+    expect((await sub.wait(context)).status).toBe("done");
+    await runtime.main.waitForIdle(context);
+  }
+  expect(app.requests.map(request => request.model)).toEqual([primary, backup, backup]);
+  expect(app.pool.view().providers[0]?.models.find(model => model.id === primary)?.cooldown).toMatchObject({ reason: kind });
+  expect(await app.logs()).toMatchObject([
+    { model: primary, outcome: "error", errorKind: kind }, { model: backup, outcome: "ok" },
+    { model: primary, outcome: "skipped", skipped: "cooldown", latencyMs: 0 },
+    { model: backup, outcome: "ok", fallbackFrom: primary, attempt: 2 },
+  ]);
+  expect(runtime.traces.list().items).toMatchObject([
+    { model: backup, outcome: "ok", attempt: 2 }, { model: primary, outcome: "skipped", skipped: "cooldown", isError: false },
+    { model: backup, outcome: "ok", attempt: 2 }, { model: primary, outcome: "error", isError: true },
+  ]);
+  expect(await stats("all", "UTC", { app: runtime, dir: app.dir })).toMatchObject({
+    total: { calls: 3, errors: 1, skipped: 1 }, latency: { total: { samples: 3 } },
+  });
+});
+
+it.each([429, 503])("surfaces all-candidate cooldown and leaves %s retryable even with a quota message", async transient => {
+  const app = await setup(({ model }, res) => httpError(res, model === primary ? 402 : transient, "Insufficient balance"));
+  expect((await app.stream().result()).model).toBe(backup);
+  expect((await app.stream().result()).model).toBe(backup);
+  expect(app.requests.map(request => request.model)).toEqual([primary, backup, backup]);
+  app.pool.setChains({ main: [{ provider: "env", model: primary }], task: [] });
+  expect(await app.stream().result()).toMatchObject({ stopReason: "error", errorMessage: expect.stringContaining("冷却") });
+  expect(app.requests).toHaveLength(3);
+});
+
+it("records a cooled triage candidate as skipped without an upstream call", async () => {
+  const app = await setup((_, res) => httpError(res, 402));
+  const event = { source: "mail", kind: "message", ref: "example", summary: "新消息", at: Date.now(), untrusted: true as const };
+  const check = () => classify(app.models, app.taskModel, "", event, Date.now(), new AbortController().signal);
+  expect((await check()).line).toMatchObject({ model: primary, outcome: "error" });
+  expect((await check()).line).toMatchObject({ model: primary, outcome: "skipped", skipped: "cooldown", latencyMs: 0 });
+  expect(app.requests).toHaveLength(1);
+});
+
 it.each([
   [400, "model is not supported"],
   [404, "The model 'shared/primary' does not exist or you do not have access"],
@@ -196,8 +277,9 @@ it.each(["fresh", "fork"])("routes a %s child separately and delivers approvals 
   await chatCommand(runtime, "delegate", print);
   await expect.poll(() => lines.some(l => l.startsWith("[用户审批]"))).toBe(true);
   const id = lines.find(l => l.startsWith("[用户审批]"))!.match(/permission-\d+/)![0];
+  // Finish the dispatch turn before answering approval so the report wakes an idle REPL.
+  await runtime.main.waitForIdle(context);
   if (mode === "fork") {
-    await runtime.main.waitForIdle(context);
     // M0 persisted a single model ref. Neither conversation may use that stale ref after reopening.
     const tasks = await runtime.harness.snapshot(Tasks, runtime.main.id, context);
     const child = await runtime.harness.conversation(Object.values(tasks!.byId)[0]!.conversationId, context);

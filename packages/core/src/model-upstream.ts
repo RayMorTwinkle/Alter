@@ -3,6 +3,7 @@ import { record } from "./model-capabilities.ts";
 
 export type ModelFetch = (url: URL, init: RequestInit) => Promise<Response>;
 export type ModelConnection = { baseUrl: string; apiKey: string };
+export type ModelCooldown = Readonly<{ until: number; durationMs: number; reason: "auth" | "quota" }>;
 
 export class ModelPoolError extends Error {
   status: number;
@@ -10,6 +11,27 @@ export class ModelPoolError extends Error {
 }
 
 export const noModel = "还没有配置模型：打开 设置 → 模型 添加供应商";
+const exhaustedQuota = /\b(?:insufficient (?:(?:user|account) )?(?:credits?|quota|balance|funds)|(?:credits?|quota) (?:(?:is|has been) )?(?:exceeded|exhausted|depleted)|(?:exceeded|exhausted) (?:your |the )?(?:current |available )?(?:credits?|quota)|out of (?:credits?|quota)|balance (?:is )?(?:insufficient|too low)|billing (?:hard )?limit (?:reached|exceeded))\b|额度(?:已)?(?:用完|耗尽|不足)|余额不足/i;
+
+export function modelFailureKind(status: number | undefined, networkError: boolean, model: string, message = "") {
+  if (status === 401 || status === 403) return "auth";
+  if (status === 408) return "timeout";
+  if (status === 429) return "rate_limit";
+  if (status && status >= 500 && status < 600) return "server";
+  if (status === 402 || exhaustedQuota.test(message.replaceAll("_", " "))) return "quota";
+  if (status === 400 || status === 404) {
+    const detail = message.toLowerCase().replaceAll("model " + model.toLowerCase() + " ", "model ");
+    if (/\b(?:model_not_found|unsupported_model|model_not_supported|no such model)\b/.test(detail) ||
+      /\b(?:unknown|unsupported) model(?=\s*(?:[:.!'"`]|$))/.test(detail) ||
+      /\bmodel(?:\s+["'`][^"'\x60\n]+["'`])?\s+(?:(?:is\s+)?not (?:supported|found|available)|does not exist)\b/.test(detail)) {
+      return "model_unavailable";
+    }
+  }
+  if (status && status >= 400) return "http";
+  // A socket can also close after fetch resolved, while the SDK reads the SSE body.
+  if (networkError || /terminated|ECONNRESET|socket hang up|Stream ended without finish_reason/i.test(message)) return "network";
+  return "provider";
+}
 
 export function containsKey(value: string, key: string) {
   return !!key && (value === key || (key.length > 4 && value.includes(key)));

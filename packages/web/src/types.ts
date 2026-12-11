@@ -56,7 +56,8 @@ export type ModelCapabilities = Omit<Required<ModelOverrides>, "thinkingLevelMap
   id: string; thinkingLevelMap: NonNullable<ModelOverrides["thinkingLevelMap"]> | null;
   sources: Record<Exclude<keyof ModelOverrides, "input">, ModelCapabilitySource> & { input: ModelCapabilitySource | "learned" };
 };
-export type PoolModel = { id: string; enabled: boolean; capabilities: ModelCapabilities };
+export type PoolModel = { id: string; enabled: boolean; capabilities: ModelCapabilities;
+  cooldown?: { until: number; durationMs: number; reason: "auth" | "quota" } };
 export type ModelProvider = { id: string; name: string; baseUrl: string; readonly: boolean; key: { set: boolean; last4?: string };
   models: PoolModel[]; fetchedAt?: number; error?: string };
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";

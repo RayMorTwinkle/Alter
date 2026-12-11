@@ -9,7 +9,7 @@ import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import type { DebugTraces } from "./debug-traces.ts";
 import { gatewayCompat, resolveCapabilities } from "./model-capabilities.ts";
 import { openModelPool, type ModelPool, type ModelPoolOptions } from "./model-pool.ts";
-import { noModel } from "./model-upstream.ts";
+import { modelFailureKind, noModel } from "./model-upstream.ts";
 import { thinkingLevels, type gatewayConfig } from "./config.ts";
 import { appendUsage, budgetExhausted, splitUsage, startUsage, type ProactiveBudget, type UsageLine, type UsageStart } from "./usage.ts";
 
@@ -202,29 +202,6 @@ export function auxiliaryModels(models: Models, dir: string | undefined, now: ()
   };
 }
 
-function errorKind(status: number | undefined, networkError: boolean, model: string, message = "") {
-  if (status === 401 || status === 403) return "auth";
-  if (status === 408) return "timeout";
-  if (status === 429) return "rate_limit";
-  if (status && status >= 500 && status < 600) return "server";
-  if (status === 402 || status && status >= 400) {
-    const detail = message.replaceAll("_", " ");
-    if (status === 402 || /\b(?:insufficient (?:credits?|quota|balance)|(?:credits?|quota) (?:is )?(?:exceeded|exhausted)|out of (?:credits?|quota)|billing (?:hard )?limit (?:reached|exceeded))\b|额度(?:已)?(?:用完|耗尽)|余额不足/i.test(detail)) return "quota";
-  }
-  if (status === 400 || status === 404) {
-    const detail = message.toLowerCase().replaceAll("model " + model.toLowerCase() + " ", "model ");
-    if (/\b(?:model_not_found|unsupported_model|model_not_supported|no such model)\b/.test(detail) ||
-      /\b(?:unknown|unsupported) model(?=\s*(?:[:.!'"`]|$))/.test(detail) ||
-      /\bmodel(?:\s+["'`][^"'\x60\n]+["'`])?\s+(?:(?:is\s+)?not (?:supported|found|available)|does not exist)\b/.test(detail)) {
-      return "model_unavailable";
-    }
-  }
-  if (status && status >= 400) return "http";
-  // A socket can also close after fetch resolved, while the SDK reads the SSE body.
-  if (networkError || /terminated|ECONNRESET|socket hang up|Stream ended without finish_reason/i.test(message)) return "network";
-  return "provider";
-}
-
 const retryable = new Set(["timeout", "auth", "rate_limit", "server", "network", "quota"]);
 
 export function isUnsupportedImageError(status: number | undefined, message = "") {
@@ -254,7 +231,7 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
     pool: ModelPool, nodeChainId?: string): ProviderStreams {
   async function* attempts(
     send: ProviderStreams["stream"], route: Model<Api>, ctx: TranscriptContext, options: ChainOptions = {},
-  ) {
+  ): AsyncGenerator<AssistantMessageEvent> {
     const direct = catalog.get(route.id);
     const selected = route.id === (nodeChainId ?? "chain") ? candidates : direct ? [direct] : [];
     if (!selected.length) throw new Error(noModel);
@@ -266,6 +243,9 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
     const accounting = attemptContext.getStore();
     const singleAttempt = triage || role === "feedback" || options.sessionId === "proactive-report-digest";
     const chain = selected.slice(0, singleAttempt ? 1 : undefined).map(target => ({ target, imageRetry: false }));
+    let lastError: Extract<AssistantMessageEvent, { type: "error" }> | undefined;
+    let nextRetry: { model: Candidate["model"]; until: number } | undefined;
+    let previousSkipped = false;
     for (const [index, { target, imageRetry }] of chain.entries()) {
       options.signal?.throwIfAborted();
       const { model, ref, apiKey, capabilities: { sources } } = target;
@@ -283,8 +263,19 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
         at, conversation: role === "judge" || role === "feedback" ? role : conversation, role: typeof role === "string" ? role : undefined, thinking,
         ...(nodeChainId !== undefined && { source: "node" as const }),
         model: id, attempt: index + 1, fallbackFrom: previous?.id,
-        fallback: !!previous && model !== previous, retry: model === previous ? 1 : 0,
+        fallback: !!previous && model !== previous, retry: model === previous && !previousSkipped ? 1 : 0,
       };
+      const health = target.health.begin();
+      previousSkipped = !!health.cooldown;
+      if (health.cooldown) {
+        if (!nextRetry || health.cooldown.until < nextRetry.until) nextRetry = { model, until: health.cooldown.until };
+        const line: UsageLine = { ...initial, outcome: "skipped", skipped: "cooldown", retry: 0, latencyMs: 0 };
+        if (!triage) {
+          if (accounting) await accounting.record(line);
+          else await appendUsage(config.dataDir, line);
+        }
+        continue;
+      }
       const meter = triage ? undefined : accounting ? accounting.start(initial) : startUsage(config.dataDir, initial);
       const markProgress = checkpointUsage(meter);
       let recorded = false;
@@ -361,7 +352,7 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
               event.reason = message.stopReason = "error";
               message.errorMessage = `No model output within ${config.firstTokenMs} ms`;
             } else {
-              kind = errorKind(status, networkError, id, message.errorMessage);
+              kind = modelFailureKind(status, networkError, id, message.errorMessage);
               retryWithoutImages = firstTokenMs === undefined && sentImage && isUnsupportedImageError(status, message.errorMessage);
               // Record the rejection before retrying, even if the retry fails or is cancelled.
               if (retryWithoutImages) pool.learnTextOnly(ref, target.baseUrl);
@@ -370,6 +361,8 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
               message.errorMessage = message.errorMessage.replaceAll(apiKey, "[密钥已隐藏]");
             }
           }
+          if (kind === "auth" || kind === "quota") health.finish(kind);
+          else if (event.type === "done") health.finish();
           // Triage records its own terminal message.
           if (!triage) {
             await record({
@@ -383,6 +376,7 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
             break;
           }
           if (firstTokenMs === undefined) {
+            if (event.type === "error") lastError = event;
             if (kind === "model_unavailable") {
               chain.splice(index + 1, chain.length, ...chain.slice(index + 1).filter(candidate => candidate.target.model !== model));
               if (index + 1 < chain.length) break;
@@ -397,6 +391,18 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
         if (!triage && !recorded) await record({ ...initial, outcome: "error",
           errorKind: options.signal?.aborted ? "aborted" : "provider", latencyMs: elapsed(), firstTokenMs });
       }
+    }
+    // An earlier provider can fail and leave only cooled candidates to visit.
+    if (lastError) yield lastError;
+    else if (nextRetry) {
+      const { model, until } = nextRetry;
+      yield { type: "error", reason: "error", error: {
+        role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id,
+        stopReason: "error", rawStopReason: "alter.cooldown", timestamp: accounting?.now() ?? Date.now(),
+        errorMessage: `所选模型处于冷却期，最早可在 ${new Date(until).toISOString()} 重试。`,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      } };
     }
   }
   function wrap(send: ProviderStreams["stream"]): ProviderStreams["stream"] {

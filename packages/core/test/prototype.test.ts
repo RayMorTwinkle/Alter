@@ -19,6 +19,7 @@ import { Sends } from "../../plugin-mail/src/send.ts";
 import { config as mailConfig, fakeMail, messageId, outgoing } from "../../plugin-mail/test/fake.ts";
 import type { AlterPlugin } from "../src/capabilities.ts";
 import { Events, openAlter } from "../src/main.ts";
+import { collapseMainToolRuns } from "../src/main-tool-context.ts";
 import { context, defineTool, LiveDoc, MemoryStorage, reply, openNodeSqliteStorage, ToolResultEntry, type HarnessOptions, type Storage } from "../src/runtime.ts";
 import { stats } from "../src/stats.ts";
 import { Ledger, Tasks, type Permission } from "../src/state.ts";
@@ -964,6 +965,78 @@ it("suggests a different approach on repeated identical main tool failures withi
   const error = { text: "Unknown node: unknown", failed: true };
   const guided = { text: error.text + "\n相同工具和参数已多次失败，请根据错误改用其他方法。", failed: true };
   expect(receipts).toEqual([error, error, { text: "[]", failed: false }, guided, guided, error]);
+});
+
+it.each([false, true])("condenses a stored nine-call node_sessions loop on the next wake (stored notice: %s)", async storedNotice => {
+  const args = { harness: "claude-code", node: "iPA2691" };
+  const receipt = "iPA2691 没有 claude-code（这台没有编程代理）。它有插件：哈工大（hit_chats、hit_messages、hit_search、hit_files、hit_download），用 enable_tool 启用";
+  let nextContext: Message[] = [];
+  const app = await open((_text, _last, history) => {
+    nextContext = history;
+    return say("改用节点插件");
+  });
+  await app.main.commit(async tx => {
+    await tx.appendEntry(app.main.id, { kind: "alter.user-input", model: [{ role: "user", content: "查看群文件", timestamp: 1 }] });
+    for (let i = 0; i < 9; i++) {
+      const tool = { ...fauxToolCall("node_sessions", i % 2 ? { node: args.node, harness: args.harness } : args), id: `node-call-${i}` };
+      await tx.appendEntry(app.main.id, { kind: "pi.assistant", model: [say(tool, { stopReason: "toolUse" })] });
+      const content = [{ type: "text" as const, text: receipt }];
+      if (i) content.push({ type: "text", text: "相同工具和参数已多次失败，请根据错误改用其他方法。" });
+      await tx.appendEntry(app.main.id, { kind: "pi.tool-result", model: [{ role: "toolResult", toolName: tool.name,
+        toolCallId: tool.id, content, isError: true, timestamp: 2 + i }] });
+    }
+    if (storedNotice) await tx.appendEntry(app.main.id, { kind: "pi.assistant", model: [
+      say("Agent 连续 9 次调用了同一个工具 node_sessions，这一轮没有发出"),
+    ] });
+  }, context);
+
+  await userInput(app, "继续查看群文件");
+
+  const calls = nextContext.flatMap(msg => msg.role === "assistant" ? msg.content.filter(part => part.type === "toolCall") : []);
+  const results = nextContext.filter(msg => msg.role === "toolResult");
+  expect(calls).toMatchObject([{ id: "node-call-0", name: "node_sessions", arguments: args }]);
+  expect(results).toMatchObject([{ toolCallId: "node-call-0", isError: true }]);
+  expect(contentText(results[0]!.content)).toContain(receipt);
+  const text = nextContext.map(msg => contentText(msg.content)).join("\n");
+  expect(text).toContain("又重复了 8 次");
+  expect(text).toContain("请根据工具结果改用其他方法");
+  expect(text).toContain("只有相关条件变化后才重试");
+  const page = await app.main.entries({ order: "ascending" }, 200, undefined, context);
+  expect(page.items.flatMap(entry => entry.model ?? []).filter(msg => msg.role === "toolResult")).toHaveLength(9);
+});
+
+it("condenses the active tool loop after the second repeat and keeps the real tool results", async () => {
+  const args = { harness: "claude-code", node: "iPA2691" };
+  const resultCounts: number[] = [];
+  let guided = "";
+  const app = await open((text, last, history) => {
+    if (last.role === "user") return call("node_sessions", args);
+    resultCounts.push(history.filter(msg => msg.role === "toolResult").length);
+    if (resultCounts.length < 3) return call("node_sessions", args);
+    guided = text;
+    return say("改用其他方法");
+  });
+  await userInput(app, "检查手机");
+  expect(resultCounts).toEqual([1, 2, 1]);
+  expect(guided).toContain("又重复了 2 次");
+  expect(guided).toContain("相同工具和参数已多次失败");
+  const page = await app.main.entries({ order: "ascending" }, 200, undefined, context);
+  expect(page.items.flatMap(entry => entry.model ?? []).filter(msg => msg.role === "toolResult")).toHaveLength(3);
+});
+
+it("preserves tool evidence with changed arguments, results, or accompanying calls", () => {
+  const args = { harness: "claude-code", node: "iPA2691" };
+  const result = (tool: ReturnType<typeof fauxToolCall>, text: string): Message =>
+    ({ role: "toolResult", toolName: tool.name, toolCallId: tool.id, content: [{ type: "text", text }], isError: false, timestamp: 1 });
+  const one = fauxToolCall("node_sessions", args), two = fauxToolCall("node_sessions", args);
+  const changed = fauxToolCall("node_sessions", { ...args, harness: "codex" });
+  const status = fauxToolCall("node_status", {});
+  const messages: Message[] = [
+    say(one), result(one, "queued"), say(two), result(two, "ready"),
+    say(changed), result(changed, "ready"), say([one, status]), result(one, "ready"), result(status, "online"),
+    { role: "user", content: "继续", timestamp: 2 },
+  ];
+  expect(collapseMainToolRuns(messages)).toEqual(messages);
 });
 
 it("rejects invalid arguments for controls, memory and dynamically installed tools before execution or approval", async () => {

@@ -8,7 +8,8 @@ import type { UsageLine } from "./usage.ts";
 
 type TraceOwner = { conversation: "main" | "task"; conversationId: string; trigger: string; entryId?: number; entryKind?: string; taskId?: string; wakeId?: string; wakeAt?: number };
 type Summary = TraceOwner & {
-  model: string; attempt: number; fallback: boolean; fallbackFrom?: string; outcome: "pending" | "ok" | "error";
+  model: string; attempt: number; fallback: boolean; fallbackFrom?: string; outcome: "pending" | UsageLine["outcome"];
+  skipped?: UsageLine["skipped"];
   latencyMs: number | null; firstTokenMs?: number; toolCallCount: number; error?: string;
   tokens: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; reasoning?: number };
 };
@@ -113,7 +114,7 @@ export function openDebugTraces(dir: string | undefined, now: () => number) {
     transaction(() => {
       const calls = output?.content.filter(c => c.type === "toolCall") ?? [];
       const summary = { model: line.model, attempt: line.attempt, fallback: line.fallback ?? false, fallbackFrom: line.fallbackFrom,
-        outcome: line.outcome, latencyMs: line.latencyMs, firstTokenMs: line.firstTokenMs, toolCallCount: calls.length,
+        outcome: line.outcome, skipped: line.skipped, latencyMs: line.latencyMs, firstTokenMs: line.firstTokenMs, toolCallCount: calls.length,
         tokens: { input: line.input, output: line.outputTokens, cacheRead: line.cacheRead, cacheWrite: line.cacheWrite, reasoning: output?.usage.reasoning },
         error: error ?? output?.errorMessage ?? line.errorKind };
       db.prepare("UPDATE traces SET summary=json_patch(summary,?),output=?,isError=? WHERE id=?")

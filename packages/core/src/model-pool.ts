@@ -6,7 +6,8 @@ import { arr, bool, compile, int, lit, nullable, obj, oneOf, opt, str, unknown, 
 import { thinkingLevels, type gatewayConfig } from "./config.ts";
 import { capabilitySnapshot, modelOverrideSchema, openLegacyModelCapabilities, record, resolveCapabilities,
   upstreamCapabilities, writeModelJson, type ModelCapabilities, type ModelOverrides } from "./model-capabilities.ts";
-import { containsKey, fetchModel, modelEndpointReachable, modelId, ModelPoolError, modelProxyPath, noModel, requestModelJson, type ModelFetch } from "./model-upstream.ts";
+import { containsKey, fetchModel, modelEndpointReachable, modelId, ModelPoolError, modelProxyPath, noModel, requestModelJson,
+  type ModelCooldown, type ModelFetch } from "./model-upstream.ts";
 import { openModelsDev } from "./models-dev.ts";
 
 const idField = str({ minLength: 1, maxLength: 512 });
@@ -36,7 +37,7 @@ type StoredModel = Static<typeof storedModel>;
 type Environment = ReturnType<ReturnType<typeof gatewayConfig>["environmentModels"]>;
 export type ModelPoolProvider = {
   id: string; name: string; baseUrl: string; readonly: boolean; key: { set: boolean; last4?: string };
-  models: { id: string; enabled: boolean; capabilities: ModelCapabilities }[]; fetchedAt?: number; error?: string;
+  models: { id: string; enabled: boolean; capabilities: ModelCapabilities; cooldown?: ModelCooldown }[]; fetchedAt?: number; error?: string;
 };
 export type ModelPoolView = { providers: ModelPoolProvider[]; chains: ModelPoolChains };
 export type ModelPoolOptions = { fetch?: typeof fetch; providerFetch?: ModelFetch; now?: () => number };
@@ -64,6 +65,26 @@ function withChains(chains: ModelPoolChains, filter: (ref: ModelPoolRef) => bool
   return { main: chains.main.filter(filter), task: chains.task.filter(filter) };
 }
 
+function modelHealth(now: () => number) {
+  let state: { cooldown: ModelCooldown; retried?: ModelCooldown } | undefined;
+  const read = () => state && state.cooldown.until > now() ? state.cooldown : undefined;
+  return { read, begin() {
+    const cooldown = read();
+    if (cooldown) return { cooldown } as const;
+    const observed = state?.cooldown;
+    return { finish(reason?: ModelCooldown["reason"]) {
+      if (!reason) {
+        if (observed && (state?.cooldown === observed || state?.retried === observed)) state = undefined;
+        return;
+      }
+      // In-flight requests from one retry window count as one failure.
+      if (state?.cooldown !== observed) return;
+      const durationMs = observed ? Math.min(observed.durationMs * 2, 60 * 60_000) : 10 * 60_000;
+      state = { retried: observed, cooldown: { reason, durationMs, until: now() + durationMs } };
+    } };
+  } };
+}
+
 export function openModelPool(dir: string, readEnv: () => Environment, changed: () => void, options: ModelPoolOptions = {}) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, "models.json");
@@ -83,6 +104,23 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
   let environment = readEnv();
   let envCatalog: { models?: Map<string, Record<string, unknown>>; modelsFetchedAt?: number; error?: string } = {};
   const refreshes = new Map<string, object>();
+  const health = new Map<string, Map<string, ReturnType<typeof modelHealth>>>();
+
+  function trackedModel({ provider, model }: ModelPoolRef) {
+    const models = health.get(provider) ?? new Map<string, ReturnType<typeof modelHealth>>();
+    health.set(provider, models);
+    const tracker = models.get(model) ?? modelHealth(now);
+    models.set(model, tracker);
+    return tracker;
+  }
+  function cooldownField(provider: string, model: string) {
+    const cooldown = health.get(provider)?.get(model)?.read();
+    return cooldown ? { cooldown } : {};
+  }
+  function pruneHealth(provider: string, models: readonly { id: string }[]) {
+    const trackers = health.get(provider);
+    if (trackers) for (const id of trackers.keys()) if (!models.some(model => model.id === id)) trackers.delete(id);
+  }
 
   function envProvider(): StoredProvider | undefined {
     const { baseUrl, apiKey, main, task } = environment;
@@ -129,8 +167,10 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
   function syncEnvironment() {
     const next = readEnv();
     if (JSON.stringify(next) !== JSON.stringify(environment)) {
+      if (next.baseUrl !== environment.baseUrl || next.apiKey !== environment.apiKey) health.delete("env");
       environment = next;
       envCatalog = {};
+      pruneHealth("env", envProvider()?.models ?? []);
       changed();
     }
     void loadCatalog();
@@ -147,7 +187,8 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
       key: { set: !!apiKey, last4: apiKey.length > 4 ? apiKey.slice(-4) : undefined }, fetchedAt: provider.modelsFetchedAt ?? undefined, error: provider.error,
       models: provider.models.filter(model => !containsKey(model.id, apiKey)).map(model => modelView(provider, model)) };
   }
-  const modelView = (provider: StoredProvider, model: StoredModel) => ({ id: model.id, enabled: model.enabled, capabilities: capabilities(provider.id, model) });
+  const modelView = (provider: StoredProvider, model: StoredModel) => ({ id: model.id, enabled: model.enabled,
+    capabilities: capabilities(provider.id, model), ...cooldownField(provider.id, model.id) });
   function save(next: PoolFile, secret?: { id: string; value: string | null }) {
     const previous = secret && key(secret.id);
     if (secret?.value) secrets().patch({ [secret.id]: secret.value });
@@ -160,6 +201,12 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
     } catch (error) {
       if (secret?.value) secrets().patch({ [secret.id]: previous || null });
       throw error;
+    }
+    for (const id of health.keys()) {
+      if (id === "env") continue;
+      const provider = next.providers.find(provider => provider.id === id);
+      if (!provider || getProvider(id)?.baseUrl !== provider.baseUrl || (secret?.id === id && (secret.value ?? "") !== previous)) health.delete(id);
+      else pruneHealth(id, provider.models);
     }
     state = next;
     changed();
@@ -204,7 +251,7 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
     const entry = resolveModel(ref)!;
     const caps = capabilities(ref.provider, entry.item);
     const source = <T extends ModelCapabilities["sources"]["input"]>(value: T) => value === "provider" || value === "modelsdev" ? "catalog" : value;
-    return { ...caps, sources: { contextWindow: source(caps.sources.contextWindow), maxTokens: source(caps.sources.maxTokens),
+    return { ...caps, ...cooldownField(ref.provider, ref.model), sources: { contextWindow: source(caps.sources.contextWindow), maxTokens: source(caps.sources.maxTokens),
       input: source(caps.sources.input), reasoning: source(caps.sources.reasoning), thinkingLevelMap: source(caps.sources.thinkingLevelMap) } };
   }
 
@@ -246,7 +293,7 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
       }
       return refs.map(ref => {
         const { target, item } = resolveModel(ref)!;
-        return { ref, ...connected(target), capabilities: capabilities(ref.provider, item),
+        return { ref, ...connected(target), capabilities: capabilities(ref.provider, item), health: trackedModel(ref),
           fetch: ref.provider === "env" ? undefined : send };
       });
     },
