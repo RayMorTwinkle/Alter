@@ -17,6 +17,7 @@ function exchange(messages: readonly Message[], index: number) {
   return { assistant, call, result, prose, guided, content: guided ? result.content.slice(0, -1) : result.content };
 }
 
+// Use only for the compaction summary so live requests retain their cached prefix.
 export function collapseMainToolRuns(messages: readonly Message[]) {
   const lastInput = messages.findLastIndex(message => message.role === "user");
   const context: Message[] = [];

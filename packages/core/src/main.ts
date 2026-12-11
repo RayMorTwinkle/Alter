@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { attachmentPrompt, openAttachments, type Attachment } from "./attachments.ts";
-import { attachmentTools, recentImages } from "./attachment-tools.ts";
+import { attachmentTools } from "./attachment-tools.ts";
 import { startSurface, type AlterSurface } from "./observe.ts";
 import { registerUserChannel, type UserChannel } from "./user-channels.ts";
 import { NodeHub, nodeSessionsTool, nodeStatusTool } from "./nodes.ts";
@@ -19,7 +19,7 @@ import { createBrainShell } from "./brain-shell.ts";
 import { commandCatalog, type CommandDeclaration } from "./commands.ts";
 import { compactionSettings, mainCompaction } from "./compaction.ts";
 import { blockedMainTool, createMainInterruption, interruptibleMainTool, interruptingMain, mainInterruptions, waitForMainAbort } from "./main-interruption.ts";
-import { collapseMainToolRuns, repeatedToolFailure } from "./main-tool-context.ts";
+import { repeatedToolFailure } from "./main-tool-context.ts";
 import { openSettings } from "./settings.ts";
 import { createCapabilityRegistry, createDemoCapabilities, type AlterPlugin, type PluginHost } from "./capabilities.ts";
 import type { CapabilityTool, NativePluginDescription } from "./plugin-settings.ts";
@@ -164,7 +164,8 @@ export async function openAlter(
         if (!prepared) return waitForMainAbort(ctx);
         const { wake, reports, inputs } = prepared;
         offeredReports = reports.length ? { generation: api.taskId, reports } : undefined;
-        return tagRequest([...recentImages(collapseMainToolRuns(inputs)), ...reports.map(r => r.message)], { conversation: "main", conversationId: String(api.conversationId),
+        // Keep the sent history as a stable prefix for prompt caching.
+        return tagRequest([...inputs, ...reports.map(r => r.message)], { conversation: "main", conversationId: String(api.conversationId),
           defaultThinking: thinking.main ?? "off", ...wake });
       }
       const [identity, live] = await Promise.all([
