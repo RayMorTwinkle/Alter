@@ -119,8 +119,10 @@ function TraceRow({ row, open, onToggle }: { row: DebugTraceSummary; open: boole
         <span className="dbg-time">{clock(row.at)}</span>
         <span className={`dbg-trigger ${row.trigger.startsWith("user") ? "user" : ""}`}>{t.triggers[row.trigger] ?? row.trigger}</span>
         <span className="dbg-model">{row.model}{row.fallback ? ` · ${t.fallback}` : ""}</span>
-        <span className="dbg-num" title={t.tokensTitle}>{compactNumber(input + cacheRead)} → {compactNumber(output)}</span>
-        <span className="dbg-num">{row.latencyMs === null ? "—" : duration(row.latencyMs)}</span>
+        {row.skipped ? <span className="dbg-num dbg-skipped">{t.skippedCooldown}</span> : <>
+          <span className="dbg-num" title={t.tokensTitle}>{compactNumber(input + cacheRead)} → {compactNumber(output)}</span>
+          <span className="dbg-num">{row.latencyMs === null ? "—" : duration(row.latencyMs)}</span>
+        </>}
         <span className="dbg-num">{row.toolCallCount ? t.calls(row.toolCallCount) : ""}</span>
         {(row.isError || row.outcome === "error") && <span className="dbg-error">{t.error}</span>}
       </button>

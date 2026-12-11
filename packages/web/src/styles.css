@@ -1461,3 +1461,4 @@ a.btn { display: inline-flex; align-items: center; gap: 4px; text-decoration: no
 }
 
 .model-cooldown { color: var(--accent); }
+.dbg-skipped { color: var(--muted); }

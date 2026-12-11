@@ -196,6 +196,7 @@ export const api = {
   memory: () => request<MemoryView>("/api/memory?memory=entries"),
   memoryChanges: () => request<MemoryChange[]>("/api/memory/changes"),
   undoMemoryChange: (id: string) => request<void>(`/api/memory/changes/${encodeURIComponent(id)}/undo`, { body: {} }),
+  compact: () => request<{ before?: number; after?: number }>("/api/compact", { body: {} }),
   funnel: (days = 7) => request<Funnel>(`/api/funnel?days=${days}`),
   updateNotification: (id: string, patch: { status?: "read"; feedback?: "useful" | "useless" }) =>
     request<void>(`/api/notifications/${encodeURIComponent(id)}`, { body: patch }),

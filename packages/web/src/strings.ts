@@ -325,6 +325,8 @@ const hant = {
     ok: "通過",
     notOk: "未通過",
     approval: "審批模型", approvalGroup: "審批", observability: "調用記錄", observabilityHint: "每次模型調用和調度的明細，排查問題時用。",
+    compactTitle: "整理對話上下文", compactHint: "把較早的對話整理成摘要，主會話從摘要接著聊。工具大更新後用一次，舊記錄就不會誤導它。",
+    compactNow: "立即整理", compacting: "整理中…", compacted: (before: string, after: string) => `已整理：${before} → ${after} tokens`, compactDone: "已整理",
     approvalModes: { on: "開啟", off: "關閉" },
     approvalCounts: (allowed: number, asked: number, approved: number, denied: number) => `審批模型放行 ${allowed} 次 · 問你 ${asked} 次（批准 ${approved}、拒絕 ${denied}）`,
     approvalHints: {
@@ -490,10 +492,11 @@ const hant = {
     updateReady: (v: string) => `${v} 已下載，重啟後生效`, updateInstalling: "正在重啟…", restartToUpdate: "重啟並更新",
   },
   debug: {
+    skippedCooldown: "冷卻中，已跳過",
     title: "調試", views: { traces: "模型調用", schedule: "調度" },
     conversations: { main: "主會話", task: "任務" }, trigger: "觸發來源", allTriggers: "全部來源", refresh: "刷新", more: "更早的",
     empty: "沒有記錄。", loading: "載入中…",
-    triggers: { "user-web": "用戶 · 網頁", "user-feishu": "用戶 · 飛書", "user-cli": "用戶 · CLI", heartbeat: "巡檢", report: "任務報告",
+    triggers: { "brain-update": "Brain 更新", "user-web": "用戶 · 網頁", "user-feishu": "用戶 · 飛書", "user-cli": "用戶 · CLI", heartbeat: "巡檢", report: "任務報告",
       schedule: "定時安排", "report-due": "近況報告", watch: "盯梢", triage: "消息分診", approval: "審批", compaction: "上下文整理" } as Record<string, string>,
     fallback: "回退", tokensTitle: "輸入（含緩存）→ 輸出 token", calls: (n: number) => `${n} 次工具`, error: "出錯", truncated: "已截斷",
     systemPrompt: "系統提示詞", chars: "字", tools: (n: number) => `可用工具（${n}）`, input: (n: number) => `輸入消息（${n}）`,
@@ -1048,6 +1051,8 @@ const hans: Strings = {
     ok: "通过",
     notOk: "未通过",
     approval: "审批模型", approvalGroup: "审批", observability: "调用记录", observabilityHint: "每次模型调用和调度的明细，排查问题时用。",
+    compactTitle: "整理对话上下文", compactHint: "把较早的对话整理成摘要，主会话从摘要接着聊。工具大更新后用一次，旧记录就不会误导它。",
+    compactNow: "立即整理", compacting: "整理中…", compacted: (before: string, after: string) => `已整理：${before} → ${after} tokens`, compactDone: "已整理",
     approvalModes: { on: "开启", off: "关闭" },
     approvalCounts: (allowed: number, asked: number, approved: number, denied: number) => `审批模型放行 ${allowed} 次 · 问你 ${asked} 次（批准 ${approved}、拒绝 ${denied}）`,
     approvalHints: {
@@ -1213,10 +1218,11 @@ const hans: Strings = {
     updateReady: (v: string) => `${v} 已下载，重启后生效`, updateInstalling: "正在重启…", restartToUpdate: "重启并更新",
   },
   debug: {
+    skippedCooldown: "冷却中，已跳过",
     title: "调试", views: { traces: "模型调用", schedule: "调度" },
     conversations: { main: "主会话", task: "任务" }, trigger: "触发来源", allTriggers: "全部来源", refresh: "刷新", more: "更早的",
     empty: "没有记录。", loading: "载入中…",
-    triggers: { "user-web": "用户 · 网页", "user-feishu": "用户 · 飞书", "user-cli": "用户 · CLI", heartbeat: "巡检", report: "任务报告",
+    triggers: { "brain-update": "Brain 更新", "user-web": "用户 · 网页", "user-feishu": "用户 · 飞书", "user-cli": "用户 · CLI", heartbeat: "巡检", report: "任务报告",
       schedule: "定时安排", "report-due": "近况报告", watch: "盯梢", triage: "消息分诊", approval: "审批", compaction: "上下文整理" } as Record<string, string>,
     fallback: "回退", tokensTitle: "输入（含缓存）→ 输出 token", calls: (n: number) => `${n} 次工具`, error: "出错", truncated: "已截断",
     systemPrompt: "系统提示词", chars: "字", tools: (n: number) => `可用工具（${n}）`, input: (n: number) => `输入消息（${n}）`,

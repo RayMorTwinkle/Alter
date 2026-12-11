@@ -10,7 +10,7 @@ import { ModelAccount } from "./ModelAccount.tsx";
 import { AlwaysAllowed } from "./AlwaysAllowed.tsx";
 import { Service } from "./Service.tsx";
 import { StatsPanel } from "./Stats.tsx";
-import { clock } from "../format.ts";
+import { clock, compactNumber } from "../format.ts";
 import type { ApprovalStats, GatewayUser, HeartbeatView, Node, ServiceState, Settings, SettingsHistoryEntry, SettingsPatch } from "../types.ts";
 import { DiffBlock, Section, SettingRow, Switch } from "./Ui.tsx";
 
@@ -99,6 +99,7 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
           {section === "usage" && <StatsPanel />}
           {section === "advanced" && <>
             {!managed && <Service />}
+            <Section><ul className="list"><CompactNow /></ul></Section>
             <Section title={t.observability} hint={t.observabilityHint}><DebugPanel /></Section>
           </>}
           {section === "general" && (
@@ -228,4 +229,22 @@ function summary(diff: string) {
     if (key) keys.add(key);
   }
   return [...keys].slice(0, 4).join("、");
+}
+
+// Compaction is the one sanctioned way to replace what the main session sees; history itself is never rewritten.
+function CompactNow() {
+  const t = useT().settings;
+  const [state, setState] = useState<{ busy?: boolean; text?: string; error?: string }>({});
+  async function run() {
+    setState({ busy: true });
+    try {
+      const { before, after } = await api.compact();
+      setState({ text: before !== undefined && after !== undefined ? t.compacted(compactNumber(before), compactNumber(after)) : t.compactDone });
+    } catch (err) { setState({ error: (err as Error).message }); }
+  }
+  return (
+    <SettingRow title={t.compactTitle} hint={state.error ? <span className="form-error">{state.error}</span> : state.text ?? t.compactHint}>
+      <button className="btn" disabled={state.busy} onClick={() => void run()}>{state.busy ? t.compacting : t.compactNow}</button>
+    </SettingRow>
+  );
 }

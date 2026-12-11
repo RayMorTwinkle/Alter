@@ -405,7 +405,7 @@ export type { AdapterConfig, AdapterCreate, AdapterEffect, AdapterKind, AdapterP
   CliConfig, HttpConfig, McpConfig } from "../../server/src/adapters/types.ts";
 
 export type DebugTraceQuery = { conversation?: string; trigger?: string; before?: string; limit?: number };
-export type DebugTraceSummary = {
+export type DebugTraceSummary = { skipped?: "cooldown";
   id: number; at: number; conversation: "main" | "task"; conversationId: string; trigger: string;
   entryId?: number; entryKind?: string; taskId?: string; wakeId?: string; wakeAt?: number; model: string; attempt: number; fallback: boolean; fallbackFrom?: string;
   tokens: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; reasoning?: number };
