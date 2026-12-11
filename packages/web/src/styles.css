@@ -885,6 +885,9 @@ label.switch { position: relative; width: 36px; height: 22px; flex: none; }
 .download-links { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 8px; }
 .download-links a:not(.btn) { color: var(--ink); font-size: 13px; }
 .download-links small { color: var(--muted); font-size: 12px; }
+.first-open { margin: 0 0 12px; font-size: 13px; color: var(--muted); }
+.first-open summary { cursor: pointer; color: var(--ink); width: fit-content; }
+.first-open p { margin: 8px 0; line-height: 1.6; }
 .update-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .update-row div { display: grid; gap: 2px; min-width: 0; }
 .update-row small { color: var(--muted); font-size: 12px; }

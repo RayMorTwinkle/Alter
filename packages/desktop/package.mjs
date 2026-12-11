@@ -75,7 +75,7 @@ await build({
       contents: [{ x: 140, y: 160, type: "file" }, { x: 400, y: 160, type: "link", path: "/Applications" },
         { x: 420, y: 48, type: "file", path: join(stage, "安装说明.txt") }],
     },
-    pkg: { installLocation: "/Applications", isRelocatable: false, isVersionChecked: false },
+    pkg: { installLocation: "/Applications", scripts: "pkg-scripts", isRelocatable: false, isVersionChecked: false },
     publish: null,
   },
 });

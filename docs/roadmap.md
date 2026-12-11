@@ -66,7 +66,7 @@
 
 | # | 事项 | 来源 | 状态 |
 |---|---|---|---|
-| C1 | 桌面发布收尾：Gatekeeper 首次打开说明、pkg 安装后的更新授权、GitHub Releases（暂缓） | #210 | 自动更新已完成（#222） |
+| C1 | 桌面发布收尾：Gatekeeper 首次打开说明、PKG 安装后的更新授权、GitHub Releases（暂缓） | #210 | 已更新 macOS 14/15 首次打开说明；PKG 安装后将 App 交给当前控制台用户，父目录可写时应用内更新免管理员授权；自动更新已完成（#222） |
 | C2 | 小红书插件（借用浏览器、只读） | #88 | 未开始 |
 | C3 | 回访闭环重做 | ADR-0017 | 暂停 |
 | C4 | `feishu-setup` 技能真机跑一遍 | `packages/plugin-feishu/skills/feishu-setup` | 未开始 |

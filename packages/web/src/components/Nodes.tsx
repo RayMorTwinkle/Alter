@@ -167,6 +167,12 @@ function AddComputer({ gateway, onCreated }: { gateway?: boolean; onCreated: () 
       <a href="/gateway/desktop/download/pkg">{t.downloadPkg}</a>
       <small>{t.downloadNote}</small>
     </p>
+    <details className="first-open">
+      <summary>{t.firstOpen}</summary>
+      <p>{t.firstOpenSteps}</p>
+      <p>{t.firstOpenFallback}</p>
+      <Command text="xattr -dr com.apple.quarantine /Applications/Alter.app" />
+    </details>
     <PairingCode />
   </>;
   return <>

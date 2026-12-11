@@ -1,13 +1,32 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, test } from "vitest";
-import { installScript } from "../src/update-install.ts";
+import { installScript, requiresElevation } from "../src/update-install.ts";
 
 const exec = promisify(execFile);
+
+test("uses the normal update path only for a user-owned bundle in a writable parent", async () => {
+  const parent = await mkdtemp(join(tmpdir(), "Alter update permissions-"));
+  const bundle = join(parent, "Alter.app"), uid = process.getuid!();
+  try {
+    await mkdir(bundle);
+    await expect(requiresElevation(bundle, uid)).resolves.toBe(false);
+    await expect(requiresElevation(bundle, uid + 1)).resolves.toBe(true);
+
+    // Root can write to a directory even if its write bits are cleared.
+    if (uid !== 0) {
+      await chmod(parent, 0o500);
+      await expect(requiresElevation(bundle, uid)).resolves.toBe(true);
+    }
+  } finally {
+    await chmod(parent, 0o700);
+    await rm(parent, { recursive: true, force: true });
+  }
+});
 
 test.each([false, true])("executes the replacement or restores the old app when the move fails (%s)", async fail => {
   const dir = await mkdtemp(join(tmpdir(), "Alter update 'test'-"));
