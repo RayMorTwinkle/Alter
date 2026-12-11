@@ -94,6 +94,17 @@ it.each([
   expect(trayStatus(paired, { loaded: pid !== null, pid, state })).toBe(label);
 });
 
+it("returns the Brain outage reason to the desktop bridge and shows its location in the tray", async ({ onTestFinished }) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "alter-desktop-"));
+  onTestFinished(() => { launchctl.mockReset(); rmSync(dir, { recursive: true, force: true }); });
+  const failure = { code: "BRAIN_OFFLINE", message: "Brain 离线", brain: { location: "local", online: false, name: "工作 Mac", lastSeenAt: 1760000000000 } };
+  writeFileSync(path.join(dir, "status.json"), JSON.stringify({ pid: 123, state: failure.message, failure }));
+  launchctl.mockResolvedValueOnce({ stdout: "pid = 123" });
+  const status = await nodeState(helper.label, dir);
+  expect(status).toMatchObject({ pid: 123, failure });
+  expect(trayStatus(true, status)).toBe("Brain 离线（工作 Mac）");
+});
+
 it.skipIf(process.platform === "win32")("returns the stopped helper's upgrade status to the desktop bridge", async ({ onTestFinished }) => {
   const dir = mkdtempSync(path.join(tmpdir(), "alter-desktop-"));
   onTestFinished(() => { launchctl.mockReset(); rmSync(dir, { recursive: true, force: true }); });

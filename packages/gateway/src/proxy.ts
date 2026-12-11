@@ -4,7 +4,7 @@ import type { Accounts, User } from "./accounts.ts";
 import type { Target } from "./instances.ts";
 import { json, requestOrigin } from "../../server/src/http.ts";
 import { HttpError } from "../../server/src/static.ts";
-import { parseNodeToken } from "@alter/node-protocol";
+import { nodeAuthenticatedHeader, parseNodeToken } from "@alter/node-protocol";
 
 export function gatewayHeaders(user: User, target: Target) {
   return { "x-alter-gateway-secret": target.secret, "x-alter-user": user.id, "x-alter-username": user.username };
@@ -51,7 +51,8 @@ function endToEnd(input: IncomingHttpHeaders) {
   const headers = { ...input };
   const connection = input.connection?.split(",").map(s => s.trim().toLowerCase()) ?? [];
   for (const key of [...connection, "connection", "upgrade", "proxy-connection", "keep-alive", "transfer-encoding",
-    "te", "trailer", "proxy-authorization", "proxy-authenticate", "x-alter-gateway-secret", "x-alter-user", "x-alter-username"]) delete headers[key];
+    "te", "trailer", "proxy-authorization", "proxy-authenticate", "x-alter-gateway-secret", "x-alter-user", "x-alter-username",
+    nodeAuthenticatedHeader]) delete headers[key];
   return headers;
 }
 
@@ -80,15 +81,17 @@ function upstream(req: IncomingMessage, user: User, target: Target, upgrade = fa
   return request({ ...targetOptions(target), method: req.method, path: req.url, headers });
 }
 
-export function proxyHttp(req: IncomingMessage, res: ServerResponse, user: User, target: Target) {
+export function proxyHttp(req: IncomingMessage, res: ServerResponse, user: User, target: Target,
+  unavailable: () => void, reached: () => void) {
   if (res.destroyed) return;
   const outgoing = upstream(req, user, target);
   res.once("close", () => outgoing.destroy());
   outgoing.on("error", () => {
     if (res.headersSent) res.destroy();
-    else if (!res.destroyed) json(res, 502, { error: "Instance unavailable" });
+    else if (!res.destroyed) unavailable();
   });
   outgoing.on("response", reply => {
+    reached();
     res.writeHead(reply.statusCode!, endToEnd(reply.headers));
     res.flushHeaders();
     reply.on("error", () => res.destroy());
@@ -104,14 +107,21 @@ export function failUpgrade(socket: Duplex, status: number, message: string | ob
   if (!socket.destroyed) socket.end(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Type: ${type}; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`, () => socket.destroy());
 }
 
-export function proxyUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, user: User, target: Target) {
+export function proxyUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, user: User, target: Target,
+  unavailable: () => void, reached: (status: number, authenticated?: boolean) => void) {
   if (socket.destroyed) return;
   const outgoing = upstream(req, user, target, true);
   socket.once("close", () => outgoing.destroy());
-  outgoing.on("error", () => failUpgrade(socket, 502));
-  outgoing.on("response", reply => { reply.resume(); failUpgrade(socket, reply.statusCode!); });
+  outgoing.on("error", () => { if (!socket.destroyed) unavailable(); });
+  outgoing.on("response", reply => {
+    reached(reply.statusCode!);
+    reply.resume();
+    failUpgrade(socket, reply.statusCode!);
+  });
   outgoing.on("upgrade", (reply, remote, remainder) => {
     if (socket.destroyed) { remote.destroy(); return; }
+    const authenticated = reply.headers[nodeAuthenticatedHeader];
+    reached(101, authenticated === "1" ? true : authenticated === "0" ? false : undefined);
     remote.on("error", () => socket.destroy());
     remote.once("close", () => socket.destroy());
     socket.once("close", () => remote.destroy());

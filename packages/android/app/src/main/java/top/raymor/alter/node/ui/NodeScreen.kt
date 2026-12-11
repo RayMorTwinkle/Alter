@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import top.raymor.alter.node.core.Connection
+import top.raymor.alter.node.core.ConnectionIssue
 import top.raymor.alter.node.core.NodeController
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -42,28 +43,37 @@ fun NodeScreen(node: NodeController, s: Strings, loadError: String?, onRetry: ()
     val scope = rememberCoroutineScope()
     var confirmUnpair by remember { mutableStateOf(false) }
     val offline = state.connection != Connection.Online
+    val copy = s.connectionCopy(state, loadError)
+    val rePair = state.connectionIssue == ConnectionIssue.PairingRejected
 
     Column(Modifier.fillMaxSize().background(t.paper).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(start = Dims.gutter, end = Dims.gutter, top = 32.dp, bottom = 48.dp)) {
-            Text(if (offline || loadError == null) s.offlineTitle else s.loadFailedTitle, style = Type.title, color = t.ink)
+            Text(copy.title, style = Type.title, color = t.ink)
             Spacer(Modifier.size(8.dp))
-            Text(s.offlineLead, style = Type.body, color = t.muted)
+            Text(copy.lead, style = Type.body, color = t.muted)
+            state.brain?.lastSeenAt?.let { at ->
+                val locale = when (state.locale) { "hans" -> Locale.SIMPLIFIED_CHINESE; "hant" -> Locale.TRADITIONAL_CHINESE; else -> Locale.getDefault() }
+                Text(s.lastSeen(at, locale), style = Type.small, color = t.muted)
+            }
             Spacer(Modifier.size(20.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Btn(s.retry, BtnKind.Primary) { node.reconnect(); onRetry() }
-                Spacer(Modifier.width(8.dp))
-                Btn(s.repair, BtnKind.Text) { confirmUnpair = true }
+                if (rePair) Btn(s.repair, BtnKind.Primary) { confirmUnpair = true }
+                else {
+                    Btn(s.retry, BtnKind.Primary) { node.reconnect(); onRetry() }
+                    Spacer(Modifier.width(8.dp))
+                    Btn(s.repair, BtnKind.Text) { confirmUnpair = true }
+                }
             }
 
             Section(s.connection) {
-                val label = when (state.connection) { Connection.Online -> s.online; Connection.Connecting -> s.connecting; Connection.Offline -> s.offline }
+                val label = s.connectionLabel(state.connection, state.connectionIssue)
                 val reason = loadError?.takeIf { !offline } ?: state.lastError?.takeIf { offline }
                 ListRow(
                     title = state.name ?: "Android",
                     titleSmall = state.server?.removePrefix("https://")?.removePrefix("http://"),
-                    meta = reason ?: (label + (state.onlineRatio24h?.let { " · " + s.onlineRatio((it * 100).toInt()) } ?: "")),
+                    meta = listOfNotNull(reason ?: label, state.onlineRatio24h?.let { s.onlineRatio((it * 100).toInt()) }).joinToString(" · "),
                     alert = reason != null,
-                    dot = connectionColor(state.connection),
+                    dot = connectionColor(if (state.connectionIssue != null) Connection.Offline else state.connection),
                 )
                 val recent = state.outages.take(5)
                 if (recent.isEmpty()) ListRow(title = s.noOutages, divider = true)

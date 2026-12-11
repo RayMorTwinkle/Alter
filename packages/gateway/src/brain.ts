@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { archiveBrainData } from "@alter/node-protocol/brain-archive";
+import { brainNameHeader, brainPlatform, brainPlatformHeader } from "@alter/node-protocol";
 import { relayMaxPayload, relayServer } from "@alter/node-protocol/relay";
 import { WebSocketServer } from "ws";
 import { json } from "../../server/src/http.ts";
@@ -34,7 +35,7 @@ export function brainRoutes(accounts: Accounts, instances: Instances, env: NodeJ
   }
 
   return {
-    async claim(user: User, origin: string, res: ServerResponse, setupToken: unknown) {
+    async claim(user: User, origin: string, res: ServerResponse, setupToken: unknown, name: string) {
       requireBrainUser(user);
       if (user.brain === "local") throw new HttpError(409, localBrainConflict);
       const prefix = `brain.${user.id}.`;
@@ -49,6 +50,7 @@ export function brainRoutes(accounts: Accounts, instances: Instances, env: NodeJ
         const token = setupToken ?? prefix + randomBytes(32).toString("base64url");
         const trustSecret = randomBytes(32).toString("hex");
         accounts.setLocalBrain(user.id, token, keys.encrypt(user.id, trustSecret));
+        instances.setBrainHost(user.id, { name });
         return json(res, 201, { userId: user.id, token, trustSecret, env: brainEnv(env, user, origin) });
       });
     },
@@ -101,17 +103,27 @@ export function brainRoutes(accounts: Accounts, instances: Instances, env: NodeJ
     upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
       const { user, encryptedTrust } = authenticate(req);
       const trust = keys.decrypt(user.id, encryptedTrust);
+      let name: string | undefined;
+      const header = req.headers[brainNameHeader];
+      if (typeof header === "string" && header.length <= 1536) {
+        try {
+          const decoded = decodeURIComponent(header).trim();
+          if (decoded && decoded.length <= 128 && !/[\x00-\x1f\x7f]/.test(decoded)) name = decoded;
+        } catch { /* Older or malformed clients can omit the display name. */ }
+      }
       wss.handleUpgrade(req, socket, head, ws => {
         const relay = relayServer(ws);
         let alive = true;
-        ws.on("pong", () => { alive = true; });
+        ws.on("pong", () => { alive = true; instances.relaySeen(user.id); });
         const ping = setInterval(() => {
           if (!alive) return relay.close();
           alive = false;
           ws.ping();
         }, 20_000).unref();
         relay.onClose(() => clearInterval(ping));
-        if (instances.attachRelay(user.id, relay, trust)) accounts.finishBrainSetup(user.id);
+        if (instances.attachRelay(user.id, relay, trust, { ...(name && { name }), platform: brainPlatform(req.headers[brainPlatformHeader]) })) {
+          accounts.finishBrainSetup(user.id);
+        }
       });
     },
   };

@@ -74,9 +74,10 @@ class NodeService : Service() {
                 }
                 val line = when {
                     !state.paired -> s.text("等待配对", "等待配對")
+                    state.lastError != null -> state.lastError
                     state.connection == Connection.Online -> s.text("已连接网关", "已連接網關")
                     state.connection == Connection.Connecting -> s.text("正在连接网关", "正在連接網關")
-                    else -> state.lastError ?: s.text("节点离线", "節點離線")
+                    else -> s.text("节点离线", "節點離線")
                 }
                 notifications.notify(NOTIFICATION_ID, notification(title, line))
             }

@@ -2,7 +2,7 @@ import type { Server, IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { posix, win32 } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
-import { browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeBearer, protocolMismatch,
+import { browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeAuthenticatedHeader, nodeBearer, protocolMismatch,
   validBrowserToolName, protocolVersion, validNodePluginId, validNodeAttachmentId, validNodeId, validSettingsResult, validSettingsState,
   type HubMessage, type NodeMessage, type NodePluginReport } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
@@ -129,7 +129,11 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false });
   const online = new Set<WebSocket>();
   const draining = new Set<Promise<void>>();
-  function connected(ws: WebSocket, req: IncomingMessage) {
+  const authenticated = new WeakSet<IncomingMessage>();
+  wss.on("headers", (headers, req) => {
+    headers.push(`${nodeAuthenticatedHeader}: ${authenticated.has(req) ? 1 : 0}`);
+  });
+  function connected(ws: WebSocket, node: string | undefined) {
     const idle = setTimeout(() => ws.terminate(), 60_000).unref();
     const peer = {
       open: () => ws.readyState === WebSocket.OPEN,
@@ -139,14 +143,10 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
     function reject(reason: string) {
       if (peer.open()) { peer.send({ type: "rejected", reason }); peer.close(); }
     }
-    let node: string | undefined;
     let ready = false;
     let legacyAndroid = false;
-    const token = nodeBearer(req.headers.authorization);
-    let pending = Promise.resolve().then(async () => {
-      node = token && await nodes.authenticate(token);
-      if (!node) reject("Invalid node token");
-    }).catch(() => reject("Pairing unavailable"));
+    if (!node) reject("Invalid node token");
+    let pending = Promise.resolve();
     let queued = 0;
     ws.on("message", (raw, binary) => {
       idle.refresh();
@@ -199,7 +199,14 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
   }
   const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     if (req.url?.split("?")[0] !== connectPath) { socket.destroy(); return; }
-    wss.handleUpgrade(req, socket, head, ws => connected(ws, req));
+    socket.on("error", () => socket.destroy());
+    const token = nodeBearer(req.headers.authorization);
+    void (async () => {
+      const node = token ? await nodes.authenticate(token) : undefined;
+      if (socket.destroyed) return;
+      if (node) authenticated.add(req);
+      wss.handleUpgrade(req, socket, head, ws => connected(ws, node));
+    })().catch(() => { if (!socket.destroyed) socket.end("HTTP/1.1 500 Pairing unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); });
   };
   server.on("upgrade", upgrade);
   const timer = setInterval(() => {

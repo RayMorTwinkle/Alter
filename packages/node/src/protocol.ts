@@ -29,6 +29,13 @@ export function closedProtocol(code: number, reason: string) {
   return rejectedProtocol({ code: kind, upgrade });
 }
 
+export function networkErrorCode(error: Error) {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (error.message === "Opening handshake has timed out") return "ETIMEDOUT";
+  return code && /^(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|EPIPE|ENETDOWN|ENETUNREACH|EHOSTDOWN|EHOSTUNREACH|ETIMEDOUT)$/.test(code)
+    ? code : undefined;
+}
+
 export async function upgradeProtocolError(response: IncomingMessage) {
   if (response.statusCode !== protocolMismatchStatus) { response.resume(); return; }
   response.setTimeout(5000, () => response.destroy());

@@ -8,6 +8,7 @@ export { cliEffectFor, validCliEffects, type CliEffectRules, type CliEffects } f
 
 import type { SettingsApply, SettingsResult, SettingsState } from "./settings.ts";
 export * from "./settings.ts";
+export * from "./connection.ts";
 
 export const protocolVersion = 1;
 export const protocolVersionHeader = "x-alter-protocol-version";

@@ -81,7 +81,7 @@ internal class Controller(private val app: Context) : NodeController {
     private var observingNetwork = false
     private var stopVivoObservation: (() -> Unit)? = null
     private var keepAliveChecks: List<KeepAliveCheck>? = null
-    private var connectionError: NodeMessage? = null
+    private var connectionError: ConnectionFailure? = null
     private var recentOutages: List<RecordedOutage> = emptyList()
     private val socket: NodeSocket = NodeSocket(scope, storage, {
         val link = HitConnection.state.value
@@ -166,7 +166,7 @@ internal class Controller(private val app: Context) : NodeController {
         stopVivoObservation?.invoke()
         stopVivoObservation = null
         socket.configure(null)
-        connection(Connection.Offline, NodeMessage("节点服务停止", "節點服務停止"))
+        connection(Connection.Offline, ConnectionFailure(ConnectionIssue.Other, NodeMessage("节点服务停止", "節點服務停止")))
     }
 
     private fun sources() = JSONArray().apply {
@@ -200,13 +200,15 @@ internal class Controller(private val app: Context) : NodeController {
         }
     }
     // Sub-second blips (a rename reconnect, a network handover) are not outages worth listing.
-    private fun connection(connection: Connection, reason: NodeMessage?) {
-        val (outages, ratio) = if (pairing != null) storage.updateOutages(connection == Connection.Online, reason)
+    private fun connection(connection: Connection, failure: ConnectionFailure?) {
+        connectionError = failure ?: connectionError.takeIf { connection == Connection.Connecting }
+        val error = connectionError
+        val (outages, ratio) = if (pairing != null) storage.updateOutages(connection == Connection.Online, error?.reason, issue = error?.issue)
             else emptyList<RecordedOutage>() to null
-        connectionError = reason ?: connectionError.takeIf { connection == Connection.Connecting }
         recentOutages = outages.filter { it.to == null || it.to - it.from >= 1_000 }
         val s = text()
-        mutable.value = mutable.value.copy(connection = connection, lastError = connectionError?.render(s),
+        mutable.value = mutable.value.copy(connection = connection, lastError = error?.reason?.render(s),
+            connectionIssue = error?.issue, brain = error?.brain,
             outages = recentOutages.map { it.render(s) }, onlineRatio24h = ratio)
         socket.settingsChanged()
     }
@@ -254,7 +256,7 @@ internal class Controller(private val app: Context) : NodeController {
             connectionError = null
             recentOutages = emptyList()
             mutable.value = mutable.value.copy(paired = true, server = paired.server, name = paired.name, nodeId = paired.brainId,
-                connection = Connection.Offline, lastError = null, outages = emptyList(), onlineRatio24h = null)
+                connection = Connection.Offline, lastError = null, connectionIssue = null, brain = null, outages = emptyList(), onlineRatio24h = null)
             val running = lifecycle
             if (running == null) Node.start(app) else {
                 scope.launch(running) { runKeepAliveChecks() }
@@ -278,7 +280,7 @@ internal class Controller(private val app: Context) : NodeController {
                 connectionError = null
                 recentOutages = emptyList()
                 mutable.value = mutable.value.copy(paired = false, server = null, name = null, nodeId = null,
-                    connection = Connection.Offline, lastError = null, outages = emptyList(), onlineRatio24h = null)
+                    connection = Connection.Offline, lastError = null, connectionIssue = null, brain = null, outages = emptyList(), onlineRatio24h = null)
             }
         }
     }
@@ -318,7 +320,7 @@ internal class Controller(private val app: Context) : NodeController {
                 val stats = current.plugins.find { it.id == HitInventory.ID }?.mirror
                 val s = text()
                 mutable.value = current.copy(locale = preference, plugins = listOf(plugin(stats)),
-                    lastError = connectionError?.render(s), outages = recentOutages.map { it.render(s) })
+                    lastError = connectionError?.reason?.render(s), outages = recentOutages.map { it.render(s) })
             }, reportSettings = {
                 socket.settingsChanged(force = true, immediate = true)
                 socket.report()

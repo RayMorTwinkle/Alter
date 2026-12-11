@@ -28,6 +28,9 @@ internal object NodeProtocol {
     const val VERSION = 1
     const val CONNECT = "/api/node/connect"
     const val ATTACHMENTS = "/api/node/attachments"
+    const val VERSION_HEADER = "x-alter-protocol-version"
+    const val PROTOCOL_MISMATCH_STATUS = 426
+    const val BRAIN_OFFLINE_CLOSE = 4410
     private const val PROTOCOL_MISMATCH = "PROTOCOL_VERSION_MISMATCH"
 
     private fun upgradeMessage(upgrade: String?) = when (upgrade) {
@@ -40,6 +43,20 @@ internal object NodeProtocol {
         if (code != 1008 || reason.substringBefore(':') != PROTOCOL_MISMATCH) return null
         return upgradeMessage(reason.substringAfter(':', ""))
     }
+
+    fun brainClose(code: Int, reason: String): ConnectionFailure? {
+        if (code != BRAIN_OFFLINE_CLOSE) return null
+        val details = runCatching { JSONObject(reason) }.getOrNull()
+        val location = details?.string("location")
+        val brain = if (details != null && location in setOf("local", "cloud", "none")) BrainLink(
+            requireNotNull(location), details.string("name"), details.string("platform"),
+            (details.opt("lastSeenAt") as? Number)?.toLong()?.takeIf { it > 0 },
+        ) else null
+        return ConnectionFailure(ConnectionIssue.BrainOffline, NodeMessage("Brain 离线", "Brain 離線"), brain)
+    }
+
+    fun protocolUpgrade(body: String?): NodeMessage =
+        body?.let { runCatching { protocolRejection(JSONObject(it)) }.getOrNull() } ?: upgradeMessage(null)
 
     private fun protocolRejection(m: JSONObject): NodeMessage? {
         if (m.string("code") != PROTOCOL_MISMATCH) return null

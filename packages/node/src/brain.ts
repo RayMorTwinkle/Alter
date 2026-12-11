@@ -8,12 +8,12 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { protocolVersion, protocolVersionHeader } from "@alter/node-protocol";
+import { brainNameHeader, brainPlatformHeader, protocolVersion, protocolVersionHeader } from "@alter/node-protocol";
 import { archiveBrainData, unpackBrainArchive } from "@alter/node-protocol/brain-archive";
 import { relayClient, relayMaxPayload } from "@alter/node-protocol/relay";
 import WebSocket from "ws";
 import { atomicWrite, loadConfig, lock, pair, serverOrigin, unpair, Unpaired } from "./config.ts";
-import { upgradeProtocolError } from "./protocol.ts";
+import { networkErrorCode, upgradeProtocolError } from "./protocol.ts";
 
 type Claim = { userId: string; token: string; trustSecret: string; env: Record<string, string> };
 type Brain = Claim & { server: string; port: number; runtimeVersion: string };
@@ -367,14 +367,15 @@ export function brainStatus(dir: string): BrainStatus {
   return { enabled: true, ...state, version: brain.runtimeVersion, port: brain.port };
 }
 
-async function relayLoop(brain: Brain, signal: AbortSignal, status: (relay: BrainStatus["relay"], error?: string) => void) {
+async function relayLoop(brain: Brain, name: string, signal: AbortSignal, status: (relay: BrainStatus["relay"], error?: string) => void) {
   const endpoint = new URL("/gateway/brain/connect", brain.server);
   endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
   let retry = 1000;
   let error: string | undefined;
   while (!signal.aborted) {
     if (!error) status("connecting");
-    const ws = new WebSocket(endpoint, { headers: { Authorization: "Bearer " + brain.token, [protocolVersionHeader]: String(protocolVersion) }, handshakeTimeout: 15_000,
+    const ws = new WebSocket(endpoint, { headers: { Authorization: "Bearer " + brain.token, [protocolVersionHeader]: String(protocolVersion),
+      [brainNameHeader]: encodeURIComponent(Buffer.from(name.slice(0, 128)).toString("utf8")), [brainPlatformHeader]: process.platform }, handshakeTimeout: 15_000,
       maxPayload: relayMaxPayload, perMessageDeflate: false });
     let idle: NodeJS.Timeout | undefined;
     const terminate = () => ws.terminate();
@@ -382,12 +383,17 @@ async function relayLoop(brain: Brain, signal: AbortSignal, status: (relay: Brai
     const closed = new Promise<void>(resolve => ws.once("close", () => resolve()));
     ws.on("open", () => { retry = 1000; error = undefined; alive(); status("connected"); });
     ws.on("ping", alive);
+    ws.on("error", failure => {
+      const code = networkErrorCode(failure);
+      if (code) error = `无法连接 Hub（${code}）`;
+    });
     ws.on("unexpected-response", (_request, response) => {
       void upgradeProtocolError(response).then(incompatible => {
         if (incompatible && !signal.aborted) {
           if (error !== incompatible.message) console.warn(incompatible.message);
           error = incompatible.message;
-        }
+        } else if (response.statusCode === 401 || response.statusCode === 403) error = `Brain 凭证被拒绝（HTTP ${response.statusCode}）`;
+        else error = `Brain 中转连接失败（HTTP ${response.statusCode ?? "?"}）`;
         terminate();
       });
     });
@@ -454,7 +460,7 @@ export async function superviseBrain(dir: string, initial: Brain, controller: Ab
             await rm(runtimeDir(dir, previous), { recursive: true, force: true }).catch(() => {});
             previous = undefined;
           }
-          await relayLoop(brain, AbortSignal.any([signal, child.signal]), (relay, error) => status(true, relay, error));
+          await relayLoop(brain, loadConfig(dir).name, AbortSignal.any([signal, child.signal]), (relay, error) => status(true, relay, error));
         } finally { signal.removeEventListener("abort", abort); await child.stop(); }
       } catch (error) { if (!signal.aborted) console.warn("本地 Brain 进程异常", (error as Error).message); }
       status(false, "offline");

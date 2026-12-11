@@ -2,21 +2,25 @@ import { NodeBrowserRuntime, type BrowserRuntime } from "./browser.ts";
 import { runEgo, screenshotView, type EgoRunner } from "@alter/plugin-browser/ego";
 import path from "node:path";
 import WebSocket from "ws";
+import { brainOfflineCode, connectionErrorCode, hubUnreachableCode, pairingRejectedCode, parseBrainClose, protocolMismatchCode } from "@alter/node-protocol";
 import { browserFileOutputLimit, browserFilesCapability, browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, protocolVersionHeader, sessionsReadCapability, sessionTranscriptMaxBytes, validNodeId, validSettingsApply, type BrowserCall, type BrowserState, type HubMessage, type NodeMessage, type ProtocolUpgrade } from "@alter/node-protocol";
 import { detectBrowsers } from "./browser-detect.ts";
 import { readBrowserOutput } from "./browser-files.ts";
 import { loadBrain } from "./brain.ts";
-import { atomicWrite, loadRunConfig, lock, Unpaired, type Config, type Platform } from "./config.ts";
+import { atomicWrite, loadRunConfig, lock, Unpaired, type Config, type NodeFailure, type Platform } from "./config.ts";
 import { applySetting, describeSettings, inventorySettingChanged, sameSettingsPeer, settingsKey } from "./settings.ts";
 import { overrideValue, type Detected, type ExecutorRegistry } from "./executor-plugin.ts";
 import { executors } from "./executors.ts";
 import { readSession } from "./session-read.ts";
 import { listSessions } from "./sessions.ts";
 import { Tasks } from "./tasks.ts";
-import { closedProtocol, incompatibleProtocol, ProtocolVersionError, rejectedProtocol, upgradeProtocolError } from "./protocol.ts";
+import { closedProtocol, incompatibleProtocol, networkErrorCode, ProtocolVersionError, rejectedProtocol, upgradeProtocolError } from "./protocol.ts";
 
 // A revoked or unknown token never recovers by retrying, so callers treat it as a final state.
-export class PairingRejected extends Error {}
+export class PairingRejected extends Error {
+  readonly detailCode?: number;
+  constructor(message: string, detailCode?: number) { super(message); this.detailCode = detailCode; }
+}
 
 async function executeBrowser({ operation, timeoutMs }: BrowserCall, runner: EgoRunner, signal: AbortSignal) {
   if (operation.command === "screenshot") {
@@ -36,8 +40,13 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
   const initial = options.retryMs ?? 1000;
   let delay = initial;
   const done = Promise.withResolvers<void>();
-  const status = (state: string, upgrade?: ProtocolUpgrade) =>
-    atomicWrite(path.join(dir, "status.json"), JSON.stringify({ state, upgrade, pid: process.pid, at: Date.now() }));
+  let lastFailure: NodeFailure | undefined;
+  const status = (state: string, upgrade?: ProtocolUpgrade, failure?: NodeFailure) =>
+    atomicWrite(path.join(dir, "status.json"), JSON.stringify({ state, upgrade, failure, pid: process.pid, at: Date.now() }));
+  function reportFailure(failure: NodeFailure) {
+    lastFailure = failure;
+    status(failure.message, undefined, failure);
+  }
   const send = (m: NodeMessage) => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(m)); };
   const requests = new Set<Promise<void>>();
   const shutdown = new AbortController();
@@ -53,8 +62,10 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     try {
       shutdown.abort();
       await Promise.all([tasks.shutdown(), ...requests]);
-      if (error instanceof ProtocolVersionError) status(error.message, error.upgrade);
-      else status(unpaired ? "未配对" : error ? "配对被拒绝" : "已停止");
+      if (error instanceof ProtocolVersionError) status(error.message, error.upgrade, { code: protocolMismatchCode, message: error.message });
+      else if (error instanceof PairingRejected) status("配对被拒绝", undefined, { code: pairingRejectedCode, message: error.message, detailCode: error.detailCode });
+      else if (error) reportFailure({ code: connectionErrorCode, message: error.message });
+      else status(unpaired ? "未配对" : "已停止");
     } catch (err) {
       done.reject(err);
     } finally {
@@ -67,15 +78,18 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     const config = loadRunConfig(dir);
     const url = new URL(connectPath, config.server);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    status("正在连接");
+    if (!lastFailure) status("正在连接");
     const brain = loadBrain(dir);
+    const localBrain = brain && config.server === `http://127.0.0.1:${brain.port}`;
     const headers: Record<string, string> = { Authorization: "Bearer " + config.token, [protocolVersionHeader]: String(protocolVersion) };
-    if (brain && config.server === `http://127.0.0.1:${brain.port}`) {
+    if (localBrain) {
       headers["X-Alter-Gateway-Secret"] = brain.trustSecret;
       headers["X-Alter-User"] = brain.userId;
     }
     const ws = new WebSocket(url, { headers, handshakeTimeout: 15000 });
     socket = ws;
+    let failed: NodeFailure | undefined;
+    let opened = false;
     const disconnected = new AbortController();
     const browserCalls = new Map<string, AbortController>();
     const socketSignal = AbortSignal.any([shutdown.signal, disconnected.signal]);
@@ -131,6 +145,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
       idle = setTimeout(() => ws.terminate(), options.idleMs ?? 60000);
     }
     ws.on("open", () => {
+      opened = true;
       heartbeat();
       const signal = socketSignal;
       const inventory = detected ?? registry.detect(process.env, signal, config.paths, { config, brain });
@@ -165,7 +180,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
           !m.ackSeq || typeof m.ackSeq !== "object" || Array.isArray(m.ackSeq)) {
           void stop(new Error("welcome 的协议、用户、节点 ID 或确认序号无效")).catch(() => {}); return;
         }
-        online = true; delay = initial; status("在线"); tasks.replay(m.ackSeq);
+        online = true; delay = initial; lastFailure = undefined; status("在线"); tasks.replay(m.ackSeq);
         browserRpc = m.browserRpc === true;
         browserProfile = browserRpc && m.browserProfile === true;
         if (browserProfile && browserState?.backend === "profile") reportBrowser();
@@ -282,11 +297,18 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
         case "ack": tasks.box.ack(m.taskId, m.seq); break;
       }
     });
-    ws.on("error", () => {}); // close drives reconnect; never log request headers.
+    ws.on("error", error => {
+      if (failed || opened) return;
+      const detailCode = networkErrorCode(error);
+      if (detailCode) failed = localBrain
+        ? { code: brainOfflineCode, message: "本地 Brain 离线", detailCode, brain: { location: "local", online: false, name: config.name } }
+        : { code: hubUnreachableCode, message: `无法连接 Hub（${detailCode}）`, detailCode };
+    });
     ws.on("unexpected-response", (_req, res) => {
       void upgradeProtocolError(res).then(error => {
         if (error) return stop(error);
-        if (res.statusCode === 401 || res.statusCode === 403) return stop(new Error("节点身份验证失败"));
+        if (res.statusCode === 401 || res.statusCode === 403) return stop(new PairingRejected(`节点身份验证失败（HTTP ${res.statusCode}）`, res.statusCode));
+        failed = { code: connectionErrorCode, message: `节点连接失败（HTTP ${res.statusCode ?? "?"}）`, detailCode: res.statusCode };
         ws.terminate();
       }).catch(() => {});
     });
@@ -301,11 +323,14 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
       if (closing) return;
       const mismatch = closedProtocol(code, reason.toString());
       if (mismatch) { void stop(mismatch).catch(() => {}); return; }
-      status("等待重连");
+      const unavailable = parseBrainClose(code, reason.toString());
+      if (unavailable) failed = { code: brainOfflineCode, message: "Brain 离线", brain: unavailable.brain };
+      reportFailure(failed ?? { code: connectionErrorCode, message: `节点连接断开（${code}）`, detailCode: code });
+      const ceiling = unavailable ? 5000 : 60000;
       retry = setTimeout(() => {
         try { connect(); } catch (error) { connectionError(error); }
-      }, delay);
-      delay = Math.min(delay * 2, 60000);
+      }, Math.min(delay, ceiling));
+      delay = Math.min(delay * 2, ceiling);
     });
   }
   function connectionError(error: unknown) {

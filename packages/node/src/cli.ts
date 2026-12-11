@@ -154,9 +154,10 @@ async function main([cmd, ...args]: string[]) {
     try { lock(dir, "run")(); } catch { running = true; }
     const status = readNodeStatus(dir);
     const upgrade = c?.token ? status?.upgrade : undefined;
-    const state = running || upgrade ? status?.state ?? "正在启动" : c?.token ? "已停止" : "未配对";
+    const failure = c?.token ? status?.failure : undefined;
+    const state = running || upgrade || failure ? status?.state ?? "正在启动" : c?.token ? "已停止" : "未配对";
     console.log(JSON.stringify({ nodeId: c?.nodeId, name: c?.name, server: c?.server, roots: c?.roots ?? [],
-      state, upgrade, brain: brainStatus(dir) }, null, 2)); return;
+      state, upgrade, failure, brain: brainStatus(dir) }, null, 2)); return;
   }
   if (cmd !== "run") throw new Error(await help());
   const { runNode } = await import("./connection.ts");
