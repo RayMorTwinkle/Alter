@@ -6,6 +6,13 @@ import { skipReason, type Options, type Result } from "./runner.ts";
 import type { Task } from "./tasks.ts";
 
 export const cell = (value: string) => value.replaceAll("|", "\\|").replace(/\s*\n\s*/g, " ");
+
+export function median(values: number[]) {
+  if (!values.length) return "—";
+  values.sort((a, b) => a - b);
+  return String((values[Math.floor((values.length - 1) / 2)]! + values[Math.floor(values.length / 2)]!) / 2);
+}
+
 export function runDetails(rows: Result[]) {
   const lines: string[] = [];
   lines.push("", "## 每次运行", "", "| 任务 | 轮次 | 结果 / 原因 | token（主 / 任务） | 模型调用 | 延迟（ms） | 租用 / 派单 | 审批（工具 / audience / 决定） |",

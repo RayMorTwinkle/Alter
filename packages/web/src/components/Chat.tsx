@@ -1,4 +1,4 @@
-import { ArrowUp, CaretDown, CaretRight, CheckCircle, ListChecks, DownloadSimple, File as FileIcon, Paperclip, Stop, WarningCircle, HandPalm, Wrench, X } from "@phosphor-icons/react";
+import { ArrowBendUpLeft, ArrowUp, CaretDown, CaretRight, CheckCircle, DownloadSimple, File as FileIcon, HandPalm, ListChecks, Paperclip, Stop, WarningCircle, Wrench, X } from "@phosphor-icons/react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { clock, pretty, toolName } from "../format.ts";
 import { useT } from "../i18n.tsx";
@@ -14,9 +14,11 @@ type Props = {
   onAnswer: (id: string, decision: ApprovalDecision, note?: string) => Promise<void>;
   onOpenTask: (taskId: string) => void;
   onOlder?: () => Promise<void>;
+  quote?: string;
+  onClearQuote?: () => void;
 };
 
-export function Chat({ state, onSend, onStop, onAnswer, onOpenTask, onOlder }: Props) {
+export function Chat({ state, onSend, onStop, onAnswer, onOpenTask, onOlder, quote, onClearQuote }: Props) {
   const t = useT();
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
@@ -59,7 +61,7 @@ export function Chat({ state, onSend, onStop, onAnswer, onOpenTask, onOlder }: P
           {state.busy && !state.draft && <div className="typing" aria-label={t.thinking}><i /><i /><i /></div>}
         </div>
       </div>
-      <Composer busy={state.busy} onSend={onSend} onStop={onStop} />
+      <Composer busy={state.busy} onSend={onSend} onStop={onStop} quote={quote} onClearQuote={onClearQuote} />
     </section>
   );
 }
@@ -248,8 +250,9 @@ function Attachments({ files }: { files?: Attachment[] }) {
 
 const maxUpload = 25 * 1024 * 1024;
 
-export function Composer({ busy, onSend, onStop, attach = true, placeholder }: {
+export function Composer({ busy, onSend, onStop, attach = true, placeholder, quote, onClearQuote }: {
   busy: boolean; onSend: (text: string, file?: File) => Promise<void>; onStop: () => void; attach?: boolean; placeholder?: string;
+  quote?: string; onClearQuote?: () => void;
 }) {
   const t = useT();
   const [text, setText] = useState("");
@@ -271,6 +274,8 @@ export function Composer({ busy, onSend, onStop, attach = true, placeholder }: {
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [text]);
+
+  useEffect(() => { if (quote) area.current?.focus(); }, [quote]);
 
   async function submit() {
     const value = text.trim();
@@ -299,6 +304,13 @@ export function Composer({ busy, onSend, onStop, attach = true, placeholder }: {
     <div className="composer-wrap"
       onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
       onDrop={event => { if (attach && event.dataTransfer.files.length) { event.preventDefault(); pick(event.dataTransfer.files[0]); } }}>
+      {quote && (
+        <div className="composer-file">
+          <span className="attachment composer-quote"><ArrowBendUpLeft /><small>{t.replyingTo}</small><span>{quote}</span>
+            <button className="icon-btn" onClick={onClearQuote} title={t.attach.remove} aria-label={t.attach.remove}><X /></button>
+          </span>
+        </div>
+      )}
       {(file || tooLarge) && (
         <div className="composer-file">
           {file

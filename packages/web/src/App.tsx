@@ -20,7 +20,7 @@ import { SettingsPage, type SettingsSection } from "./components/Settings.tsx";
 import { CapabilitiesPage } from "./components/Capabilities.tsx";
 import { I18n, useT } from "./i18n.tsx";
 import { initialState, reduce, userPending, type Action } from "./store.ts";
-import type { ApprovalDecision, GatewayMode, GatewayUser, HeartbeatView, HistoryKind } from "./types.ts";
+import type { ApprovalDecision, GatewayMode, GatewayUser, HeartbeatView, HistoryKind, Notification } from "./types.ts";
 import { defaultLocale, strings, type Locale } from "./strings.ts";
 import { Lead } from "./components/Ui.tsx";
 
@@ -173,7 +173,14 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
     }
   }, [onSignedOut]);
 
-  const onSend = (text: string, file?: File) => guard(() => file ? api.upload(file, text) : api.send(text));
+  // A reply to a notification carries its id, so the Brain sees what it answers and the funnel counts it as acted on.
+  const [replyTo, setReplyTo] = useState<Notification | null>(null);
+  const onSend = (text: string, file?: File) => guard(async () => {
+    if (file) await api.upload(file, text);
+    else await api.send(text, replyTo?.id);
+    setReplyTo(null);
+  });
+  const onReply = (item: Notification) => { setReplyTo(item); setShowNotices(false); go("chat"); };
   const onAnswer = (id: string, decision: ApprovalDecision, note?: string) => guard(() => api.answer(id, decision, note));
   const onStop = () => void guard(() => api.stop()).catch(() => {});
   const onLogout = () => void (user ? gatewayApi.logout() : api.logout()).finally(onSignedOut);
@@ -333,7 +340,8 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
         )}
         {view === "chat" && (
           <main className="workspace">
-            <Chat state={state} onSend={onSend} onStop={onStop} onAnswer={onAnswer} onOpenTask={openTask} onOlder={older("timeline")} />
+            <Chat state={state} onSend={onSend} onStop={onStop} onAnswer={onAnswer} onOpenTask={openTask} onOlder={older("timeline")}
+              quote={replyTo?.title} onClearQuote={() => setReplyTo(null)} />
             <aside className="side">
               {patrol && <div className="side-head">{patrol}</div>}
               <nav className="side-tabs" role="tablist">
@@ -364,7 +372,7 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
       </div>
 
       {desktop && <Onboarding />}
-      {showNotices && <NotificationsSheet items={notices} onClose={() => setShowNotices(false)} onFeedback={onFeedback} onOlder={older("notifications")} />}
+      {showNotices && <NotificationsSheet items={notices} onClose={() => setShowNotices(false)} onFeedback={onFeedback} onReply={onReply} onOlder={older("notifications")} />}
     </div>
     </NodeNames.Provider>
   );

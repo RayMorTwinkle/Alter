@@ -29,7 +29,7 @@ export { classify } from "./triage.ts";
 export { prefilter } from "./events.ts";
 export { interacted } from "./feedback-settings.ts";
 export { funnel } from "./funnel.ts";
-export { Notifications, notificationContext, updateNotification, type Notification, type NotificationContext } from "./notifications.ts";
+export { Notifications, notificationContext, readNotification, updateNotification, type Notification, type NotificationContext } from "./notifications.ts";
 export { PublicOrigin, alterOriginFromRedirect } from "./public-origin.ts";
 export type { ScheduleItem } from "./scheduler.ts";
 export { calendarTime } from "./calendar-time.ts";

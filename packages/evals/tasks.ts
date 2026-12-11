@@ -14,7 +14,7 @@ export type TaskContext = Fixtures & {
 };
 export type Task = {
   id: string;
-  category: "日历" | "浏览器" | "邮箱" | "组合";
+  category: "日历" | "浏览器" | "邮箱" | "组合" | "回复";
   turns: (string | ((c: TaskContext) => string))[];
   setup?(c: TaskContext): void | Promise<void>;
   mailBody?(f: Fixtures): SeedBody;

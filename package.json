@@ -12,6 +12,7 @@
     "eval:judge": "node packages/evals/judge.ts",
     "eval:injection": "node packages/evals/injection.ts",
     "eval:e2e": "node packages/evals/e2e.ts",
+    "eval:reply": "node packages/evals/reply.ts",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test"
   },

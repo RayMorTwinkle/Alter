@@ -259,12 +259,24 @@ export async function addNotification(tx: Tx, item: Omit<Notification, "askFeedb
 }
 
 export const notificationClocks = new WeakMap<Conversation, () => number>();
+
+async function findNotification(tx: Tx, conversationId: Conversation["id"], id: string) {
+  return (await tx.doc(Notifications, conversationId)).entries.find(item => item.id === id)
+    ?? (await tx.doc(DigestDay, conversationId)).overflow.find(item => item.id === id);
+}
+
+export function readNotification(main: Conversation, id: string) {
+  return main.commit(async tx => {
+    const item = await findNotification(tx, main.id, id);
+    if (item) return { id: item.id, title: item.title, body: item.body, heartbeatId: item.heartbeatId };
+  }, context);
+}
+
 export function updateNotification(main: Conversation, id: string, patch: {
   status?: "read"; feedback?: Notification["feedback"]; pushedAt?: number; acted?: true; reply?: { heartbeatId?: string };
 }, at = (notificationClocks.get(main) ?? Date.now)()) {
   return main.commit(async tx => {
-    const item = (await tx.doc(Notifications, main.id)).entries.find(item => item.id === id)
-      ?? (await tx.doc(DigestDay, main.id)).overflow.find(item => item.id === id);
+    const item = await findNotification(tx, main.id, id);
     if (patch.reply) {
       const heartbeatId = item?.heartbeatId ?? patch.reply.heartbeatId;
       if (heartbeatId) await recordAdoption(tx, heartbeatId);

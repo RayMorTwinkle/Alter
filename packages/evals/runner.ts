@@ -21,6 +21,8 @@ type ModelSetup = {
 export type Options = {
   models(dataDir: string): Promise<ModelSetup>;
   timeZone: string; browser: boolean; mail?: MailConfig; approvalTimeoutMs?: number;
+  calendar?: boolean;
+  alter?: Pick<NonNullable<Parameters<typeof openAlter>[5]>, "leasing" | "isolateWorkspace">;
   plugins?: AlterPlugin[];
   mailPlugin?(config: MailConfig): AlterPlugin;
   browserPlugin?(): AlterPlugin;
@@ -129,7 +131,7 @@ export async function runTask(task: Task, options: Options, repeat = 1): Promise
     dataDir = await mkdtemp(join(tmpdir(), "alter-e2e-"));
     const f = fixtures(dataDir, options.timeZone, Date.now());
     const now = () => f.now; // All turns and the oracle share the local date even across midnight.
-    const plugins: AlterPlugin[] = [createCalendarPlugin({ dataDir, timeZone: f.timeZone, now })];
+    const plugins: AlterPlugin[] = options.calendar === false ? [] : [createCalendarPlugin({ dataDir, timeZone: f.timeZone, now })];
     plugins.push(...(options.plugins ?? []));
     if (options.mail) plugins.push((options.mailPlugin ?? createMailPlugin)({ ...options.mail, dataDir: join(dataDir, "mail") }));
     if (options.browser) plugins.push((options.browserPlugin ?? createBrowserPlugin)());
@@ -140,7 +142,7 @@ export async function runTask(task: Task, options: Options, repeat = 1): Promise
     const closeApp = () => app ? app.close() : storage.close(context);
     stops.push(closeApp);
     app = await openAlter(storage, models, mainModel, taskModel, thinking,
-      { plugins, demos: options.demos ?? false, timeZone: f.timeZone, now, approvalTimeoutMs: options.approvalTimeoutMs });
+      { ...options.alter, plugins, demos: options.demos ?? false, timeZone: f.timeZone, now, approvalTimeoutMs: options.approvalTimeoutMs });
     const c: TaskContext = { ...f, app, reply: "", approvals: result.approvals };
     if (task.category === "浏览器" || task.category === "组合") {
       c.web = await startPages(f, task.page?.(f));
