@@ -1506,7 +1506,7 @@ input[type=search].phone-search { width: 100%; }
 .call-banner { position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 40;
   width: min(560px, calc(100% - 24px)); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 12px; align-items: center;
   padding: 12px 14px; border-radius: 16px; background: var(--surface); box-shadow: 0 10px 36px rgba(0, 0, 0, .18), 0 0 0 1px var(--fill); animation: fade .15s; }
-.call-banner .call-actions, .call-banner .call-hint, .call-banner .phone-note { grid-column: 1 / -1; }
+.call-banner .call-popup-head, .call-banner .call-actions, .call-banner .call-hint { grid-column: 1 / -1; }
 .call-pulse { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-size: 18px; animation: ring-pulse 1.4s ease-in-out infinite; }
 @keyframes ring-pulse { 50% { box-shadow: 0 0 0 6px var(--accent-soft); } }
 @media (prefers-reduced-motion: reduce) { .call-pulse { animation: none; } }
@@ -1522,3 +1522,8 @@ input[type=search].phone-search { width: 100%; }
 .call-popup { min-height: 100vh; box-sizing: border-box; display: grid; gap: 10px; align-content: center; padding: 14px 16px; background: var(--surface); -webkit-app-region: drag; }
 .call-popup button { -webkit-app-region: no-drag; }
 .call-popup-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+.call-pulse.live { background: var(--fill); color: var(--ink); animation: none; }
+.call-actions .btn.active { background: var(--ink); color: var(--on-ink); }
+.call-hint .link { font-size: 11px; font-weight: 500; color: var(--muted); }
+.call-warn { color: var(--accent); }
+.call-hint { font-variant-numeric: tabular-nums; }
