@@ -2,6 +2,8 @@ import type { SourceEvent } from "@alter/node-protocol";
 import { addNotification, Notifications, type Notification } from "./notifications.ts";
 import { ROOT_CONVERSATION_ID, type Tx } from "./runtime.ts";
 
+const silenced = "（已静音）";
+
 function finishRing(notice: Notification) {
   notice.title = "来电已结束 · " + notice.title.replace(/^来电：/, "");
   notice.ongoing = false;
@@ -21,10 +23,13 @@ export async function phoneNotification(tx: Tx, node: string, event: SourceEvent
   const { item, at } = event;
   const source = "node-phone-" + node;
   const ringId = source + "-ring-" + item.ref;
-  if (item.type === "phone.ended") {
+  if (item.type === "phone.ended" || item.type === "phone.silenced") {
     const entries = (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries;
     const notice = entries.find(n => n.id === ringId);
-    if (notice && !notice.dismissed) finishRing(notice);
+    if (notice?.ongoing && !notice.dismissed) {
+      if (item.type === "phone.ended") finishRing(notice);
+      else if (!notice.title.endsWith(silenced)) notice.title += silenced;
+    }
     return true;
   }
   if (item.type === "phone.ringing") {
@@ -33,7 +38,7 @@ export async function phoneNotification(tx: Tx, node: string, event: SourceEvent
     const entries = (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries;
     const notice = entries.find(n => n.id === ringId);
     if (notice?.dismissed) return true;
-    if (notice) { notice.title = item.title; notice.expiresAt = now + 120_000; }
+    if (notice) { notice.title = item.title + (notice.title.endsWith(silenced) ? silenced : ""); notice.expiresAt = now + 120_000; }
     else await addNotification(tx, { id: ringId, at: now, source, channel: "alter", kind: "notify", level: "now", title: item.title,
       status: "unread", ongoing: true, expiresAt: now + 120_000 });
     return true;

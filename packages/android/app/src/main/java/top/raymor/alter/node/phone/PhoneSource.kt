@@ -150,13 +150,32 @@ internal class PhoneSource(private val app: Context, private val scope: Coroutin
                         "ref" to current, "type" to "phone.ringing", "title" to "来电：${label(known)}"))
                 }
             } else if (id != null && state in listOf(TelephonyManager.EXTRA_STATE_IDLE, TelephonyManager.EXTRA_STATE_OFFHOOK)) {
-                stage(System.currentTimeMillis(), json("id" to "end:$id", "ref" to id, "type" to "phone.ended", "title" to "来电已结束或接听"))
-                store.writableDatabase.execSQL("DELETE FROM meta WHERE key IN ('ring.id','ring.number')")
+                endRing(id)
             }
         } }
         changed()
         if (state == TelephonyManager.EXTRA_STATE_IDLE) schedule()
     }
+    private fun endRing(id: String) {
+        stage(System.currentTimeMillis(), json("id" to "end:$id", "ref" to id, "type" to "phone.ended", "title" to "来电已结束或接听"))
+        store.writableDatabase.execSQL("DELETE FROM meta WHERE key IN ('ring.id','ring.number')")
+    }
+
+    suspend fun ringId(): String? = lock.withLock { if (active) get("ring.id") else null }
+
+    // Tool execution is on IO. A concurrent PHONE_STATE broadcast may already have ended this ring.
+    suspend fun updateRing(expected: String?, answered: Boolean) {
+        lock.withLock {
+            if (!active) return
+            val id = get("ring.id") ?: return
+            if (expected != null && expected != id) return
+            if (answered) endRing(id)
+            else stage(System.currentTimeMillis(), json("id" to "silenced:$id", "ref" to id,
+                "type" to "phone.silenced", "title" to "来电已静音"))
+        }
+        scope.launch { changed() }
+    }
+
     suspend fun pending(): List<StagedSourceItem> = lock.withLock { withContext(Dispatchers.IO) {
         if (!active) emptyList() else store.readableDatabase.rawQuery("SELECT number,at,item FROM staged ORDER BY number LIMIT 100", null).use { c ->
             buildList { while (c.moveToNext()) add(StagedSourceItem(c.getLong(0), c.getLong(1), JSONObject(c.getString(2)))) }

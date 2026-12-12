@@ -33,11 +33,13 @@ internal object PhoneInventory {
             tool("phone_dial", "Place a call directly on this Android phone. Requires approval for this number. Audio stays on the phone. Never retry automatically.", "irreversible",
                 json("number" to string("Destination phone number.")), "number"),
             tool("phone_calls", "List/search call history on this Android device, newest first. Includes incoming/outgoing/missed/rejected categories and duration in seconds.", "read", filters()),
+            tool("phone_answer", "Answer the ringing call on this phone and enable speakerphone. Audio stays on the phone. Requires approval. Never retry automatically.", "irreversible", json()),
+            tool("phone_silence", "Silence only the current ringtone without rejecting the call. May use a root volume key fallback. Requires approval.", "irreversible", json()),
             tool("phone_hangup", "Reject the ringing call or hang up the current call on this Android device. Requires approval. Returns an explicit unsupported/error result if the system disallows it.", "irreversible", json()),
         )))
     fun detail(enabled: Boolean, missing: List<String>) = when {
         !enabled -> "电话短信插件已关闭。"
         missing.isNotEmpty() -> "缺少权限：${missing.joinToString { it.substringAfterLast('.') }}。请在本机申请权限；有 root 可尝试修复。"
-        else -> "电话短信已就绪。模型发送短信、拨号和挂断须审批；系统可能限制挂断能力。"
+        else -> "电话短信已就绪。模型发送短信、拨号、接听、静音和挂断须审批。"
     }
 }
