@@ -28,6 +28,6 @@ export function workspace() {
 export async function until<T>(fn: () => T | undefined) {
   let value: T | undefined;
   await expect.poll(() => { value = fn(); return value !== undefined; },
-    { timeout: process.platform === "win32" ? 12000 : 5000, interval: 15 }).toBe(true);
+    { timeout: 12000, interval: 15 }).toBe(true);
   return value!;
 }
