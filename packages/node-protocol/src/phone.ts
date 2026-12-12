@@ -2,7 +2,14 @@
 export type PhoneCategory = "verification" | "marketing" | "other";
 export type PhoneQuery = { number?: string; query?: string; since?: number; before?: number; cursor?: string; limit?: number };
 export type PhoneResource = "sms" | "calls" | "contacts";
-export type PhoneOperation = "sms" | "call" | "hangup";
+export const phoneActions = {
+  sms: "phone_send_sms", call: "phone_dial", hangup: "phone_hangup", answer: "phone_answer", silence: "phone_silence",
+} as const;
+export type PhoneOperation = keyof typeof phoneActions;
+export type PhoneActionTool = typeof phoneActions[PhoneOperation];
+export function emptyPhoneAction(op: string) {
+  return op === "hangup" || op === "answer" || op === "silence";
+}
 export type PhoneContact = { id: string; name: string; number: string };
 export type ContactQuery = Pick<PhoneQuery, "number" | "query" | "cursor" | "limit">;
 export type PhoneSendSms = { number: string; body: string; subscriptionId?: number };
@@ -21,7 +28,7 @@ function validCursor(resource: PhoneResource, cursor: string) {
 }
 
 export function validPhoneOperation(op: PhoneOperation, input: Record<string, unknown>) {
-  if (op === "hangup") return Object.keys(input).length === 0;
+  if (emptyPhoneAction(op)) return Object.keys(input).length === 0;
   const { number, body, subscriptionId } = input;
   if (typeof number !== "string" || !/^\+?[0-9][0-9 ()-]{1,30}$/.test(number) || number.replace(/\D/g, "").length < 2) return false;
   if (op === "call") return Object.keys(input).length === 1;

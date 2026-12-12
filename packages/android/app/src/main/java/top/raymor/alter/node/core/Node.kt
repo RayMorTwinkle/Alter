@@ -108,7 +108,7 @@ internal class Controller(private val app: Context) : NodeController {
     }, ::sources,
         ::connection, ::settings, ::applySettings, ::learnBrainId, ::hasValidatedInternet, notices) { call, pair ->
         try {
-            if (call.adapter == "phone") phoneTools.execute(call) { storage.phoneEnabled && pairing?.token == pair.token }
+            if (call.adapter == "phone") phoneTools.execute(call, phoneSource) { storage.phoneEnabled && pairing?.token == pair.token }
             else tools.execute(call, pair) { enabled }
         } finally {
             if (call.adapter == "phone") {
@@ -197,6 +197,7 @@ internal class Controller(private val app: Context) : NodeController {
     }
 
     fun stop() {
+        phoneTools.releaseSpeaker()
         phoneSource.stop()
         lifecycle?.cancel()
         lifecycle = null
@@ -292,6 +293,9 @@ internal class Controller(private val app: Context) : NodeController {
 
     fun phoneBroadcast(intent: Intent, done: () -> Unit) { scope.launch {
         try {
+            if (intent.action == android.telephony.TelephonyManager.ACTION_PHONE_STATE_CHANGED &&
+                intent.getStringExtra(android.telephony.TelephonyManager.EXTRA_STATE) == android.telephony.TelephonyManager.EXTRA_STATE_IDLE)
+                phoneTools.releaseSpeaker()
             if (!storage.phoneEnabled || pairing == null) return@launch
             if (lifecycle == null) Node.start(app)
             phoneSource.configure(storage.phoneEnabled, pairing?.token?.let(::hitHash))

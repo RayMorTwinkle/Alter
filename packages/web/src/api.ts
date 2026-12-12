@@ -77,6 +77,10 @@ export const api = {
     request<PhoneReceipt>("/api/nodes/" + encodeURIComponent(id) + "/phone/sms", { body: input }),
   phoneDial: (id: string, input: { number: string }) =>
     request<PhoneReceipt>("/api/nodes/" + encodeURIComponent(id) + "/phone/call", { body: input }),
+  phoneAnswer: (id: string) =>
+    request<PhoneReceipt>("/api/nodes/" + encodeURIComponent(id) + "/phone/answer", { body: {} }),
+  phoneSilence: (id: string) =>
+    request<PhoneReceipt>("/api/nodes/" + encodeURIComponent(id) + "/phone/silence", { body: {} }),
   phoneHangup: (id: string) =>
     request<PhoneReceipt>("/api/nodes/" + encodeURIComponent(id) + "/phone/hangup", { body: {} }),
   phoneCalls: (id: string, query: PhoneQuery = {}) =>

@@ -1569,15 +1569,25 @@ it("keeps OTP out of triage, updates a live ring across nodes, and reads only th
   try {
     expect(new TextDecoder().decode((await reader.read()).value)).toContain("来电：未知号码");
   } finally { await reader.cancel(); }
-  await send(2, "phone.ringing", "来电：张三", "ring");
-  expect((await other.take("notifications.sync")).items).toMatchObject([{ title: "来电：张三" }]);
-  await send(3, "phone.ended", "结束", "ring");
+  const feed = await stream(web.read);
+  await send(2, "phone.silenced", "静音", "ring");
+  expect((await other.take("notifications.sync")).items).toMatchObject([{ title: "来电：未知号码（已静音）", ongoing: true }]);
+  await send(3, "phone.ringing", "来电：张三", "ring");
+  expect((await other.take("notifications.sync")).items).toMatchObject([{ title: "来电：张三（已静音）", ongoing: true }]);
+  await feed.seen(e => e.event === "notifications" && e.data.some(n => n.ongoing && n.title === "来电：张三（已静音）"));
+  const updated = await web.read("/api/events?phone=1");
+  const phoneStream = updated.body!.getReader();
+  try {
+    expect(new TextDecoder().decode((await phoneStream.read()).value)).toContain("来电：张三（已静音）");
+  } finally { await phoneStream.cancel(); }
+  await send(4, "phone.ended", "结束", "ring");
   expect((await other.take("notifications.sync")).items).toEqual([]);
-  await send(4, "phone.otp", "短信：银行", "012345");
+  await feed.seen(e => e.event === "notifications" && e.data.some(n => n.dismissed && !n.ongoing));
+  await send(5, "phone.otp", "短信：银行", "012345");
   expect((await other.take("notifications.sync")).items).toMatchObject([{ title: "验证码：012345" }]);
   expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries ?? []).toEqual([]);
   expect(web.modelInputs).toEqual([]);
-  await send(5, "phone.missed", "未接来电：张三", "missed");
+  await send(6, "phone.missed", "未接来电：张三", "missed");
   expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries).toMatchObject([{ author: "external" }]);
   const action = web.app.capabilities.toolActions.get(nodeCapability(pairing.id, "phone") + "_phone_send_sms");
   expect(action?.explicitApproval?.({})).toBeDefined();
@@ -1602,22 +1612,27 @@ it("keeps phone actions session-only, checks effects and separates direct reques
   const plugin: NodePluginReport = { id: "phone", name: "电话短信", enabled: true, state: "ok", tools: [
     { name: "phone_contacts", effect: "read" }, { name: "phone_dial", effect: "irreversible" },
     { name: "phone_send_sms", effect: "irreversible" }, { name: "phone_hangup", effect: "irreversible" },
+    { name: "phone_answer", effect: "irreversible" }, { name: "phone_silence", effect: "irreversible" },
   ] };
   await phone.hello([], { ...android, plugins: [plugin], sources: [] });
   const path = "/api/nodes/" + web.created.id + "/phone/";
   const number = "+12345";
-  for (const name of ["phone_dial", "phone_send_sms", "phone_hangup"]) {
+  for (const name of ["phone_dial", "phone_send_sms", "phone_hangup", "phone_answer", "phone_silence"]) {
     const action = web.app.capabilities.toolActions.get(nodeCapability(web.created.id, "phone") + "_" + name);
     expect(action?.explicitApproval?.({ number })).toBeDefined();
   }
   expect((await fetch(web.base + path + "sms", { method: "POST", headers: { "Content-Type": "application/json",
     Authorization: "Bearer " + web.created.token }, body: JSON.stringify({ number, body: "hello" }) })).status).toBe(401);
-  expect((await fetch(web.base + path + "hangup", { method: "POST", headers: {
-    cookie: web.sessionCookie(), origin: "https://other.example" } })).status).toBe(403);
   expect((await web.post(path + "sms", { number, body: " " })).status).toBe(400);
   expect((await web.post(path + "sms", { number, body: "hi", subscriptionId: 0.1 })).status).toBe(400);
   expect((await web.post(path + "call", { number: "*123#" })).status).toBe(400);
-  expect((await web.post(path + "hangup", { number })).status).toBe(400);
+  for (const op of ["hangup", "answer", "silence"]) {
+    expect((await fetch(web.base + path + op, { method: "POST", headers: {
+      Authorization: "Bearer " + web.created.token } })).status).toBe(401);
+    expect((await web.post(path + op, { number })).status).toBe(400);
+    expect((await fetch(web.base + path + op, { method: "POST", headers: {
+      cookie: web.sessionCookie(), origin: "https://other.example" } })).status).toBe(403);
+  }
   expect((await web.read(path + "contacts?since=1")).status).toBe(400);
   const contacts = web.read(path + "contacts?query=Ray&limit=1");
   const lookup = await phone.take("tool.call");
@@ -1629,14 +1644,23 @@ it("keeps phone actions session-only, checks effects and separates direct reques
     ["sms", "phone_send_sms", { number, body: "hi", subscriptionId: 2 }, { number, text: "hi", subscriptionId: 2 }, "已提交，不代表已送达"],
     ["call", "phone_dial", { number }, { number }, "通话在手机上进行"],
     ["hangup", "phone_hangup", {}, {}, "已请求挂断"],
+    ["answer", "phone_answer", {}, {}, "已在手机上接通并开启免提，声音在手机上"],
+    ["silence", "phone_silence", {}, {}, "已请求停止当前来电铃声，未挂断"],
   ] as const) {
     const response = web.post(path + resource, input);
     const call = await phone.take("tool.call");
     expect(call).toMatchObject({ toolName, expectedEffect: "irreversible" });
     expect(call.args).toEqual(args);
     phone.send({ type: "tool.result", callId: call.callId, ok: true, content: message });
-    expect(await (await response).json()).toEqual({ status: resource === "hangup" ? "ok" : "submitted", message });
+    expect(await (await response).json()).toEqual({ status: resource === "sms" || resource === "call" ? "submitted" : "ok", message });
   }
+  const denied = fetch(web.base + path + "answer", { method: "POST", headers: { cookie: web.sessionCookie() } });
+  const request = await phone.take("tool.call");
+  expect(request).toMatchObject({ toolName: "phone_answer", args: {} });
+  phone.send({ type: "tool.result", callId: request.callId, ok: true, isError: true, content: "已在手机上接通，但未确认免提" });
+  const failure = await denied;
+  expect(failure.status).toBe(502);
+  expect(await failure.json()).toEqual({ error: "已在手机上接通，但未确认免提" });
   phone.send({ type: "plugins.state", plugins: [{ ...plugin, state: "error", detail: "缺少权限", tools: [
     { name: "phone_dial", effect: "read" },
   ] }] });

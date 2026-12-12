@@ -1,5 +1,5 @@
 import { expireRings } from "./phone-notifications.ts";
-import { validPhonePage, type PhoneResource, type PhoneOperation, type PhoneReceipt, type NativeNotification } from "@alter/node-protocol";
+import { phoneActions, emptyPhoneAction, validPhonePage, type PhoneResource, type PhoneOperation, type PhoneReceipt, type NativeNotification } from "@alter/node-protocol";
 import { NodePlugins } from "./node-plugins.ts";
 import { NodeBrowser } from "./node-browser.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -102,11 +102,10 @@ export class NodeHub {
   }
 
   async phoneAction(id: string, op: PhoneOperation, input: Record<string, unknown>): Promise<PhoneReceipt> {
-    const name = { sms: "phone_send_sms", call: "phone_dial", hangup: "phone_hangup" } as const;
     const { body, ...rest } = input;
-    const message = await this.phoneRequest(id, name[op], op === "sms" ? { ...rest, text: body } : input);
+    const message = await this.phoneRequest(id, phoneActions[op], op === "sms" ? { ...rest, text: body } : input);
     if (!message.trim()) throw new NodeRpcError(502, "操作结果未知，请检查手机，勿自动重试。");
-    return { status: op === "hangup" ? "ok" : "submitted", message };
+    return { status: emptyPhoneAction(op) ? "ok" : "submitted", message };
   }
 
   private async phoneRequest(id: string, name: Parameters<NodePlugins["phoneTool"]>[1], args: unknown) {
