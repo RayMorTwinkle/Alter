@@ -2,6 +2,7 @@
 
 import type { Hello, HarnessId, NodeAdapterToolSummary, NodePluginReport, NodeSettings, TaskEnd } from "../../node-protocol/src/index.ts";
 
+export type { PhoneSms, PhoneCall, PhoneCategory, PhonePage, PhoneQuery, SmsQuery } from "../../node-protocol/src/phone.ts";
 export type { HarnessId, NativeSession, NodeAdapterToolSummary, NodeSettings, SettingGroup, SettingItem, SettingAction, SettingsChange } from "../../node-protocol/src/index.ts";
 import type { BrowserDetection as NodeBrowserDetection } from "../../node-protocol/src/browser.ts";
 // `recommended` arrives with newer Brains.
@@ -132,6 +133,7 @@ export type ScheduledTask = {
 
 export type Notification = {
   category?: string; // v1.20 external event kind.
+  ongoing?: boolean; dismissed?: boolean; expiresAt?: number;
   id: string; at: number; kind: "reminder" | "event" | "digest" | "goal" | "notify" | "message"; channel?: string; level: "now" | "digest" | "silent";
   title: string; body?: string; source: string; ref?: string; filtered?: "duplicate" | "mute" | "marketing";
   status: "unread" | "read"; feedback?: "useful" | "useless"; pushedAt?: number; heartbeatAt?: number; heartbeatId?: string;

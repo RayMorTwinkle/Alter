@@ -1,3 +1,4 @@
+import { phoneNotification } from "./phone-notifications.ts";
 import { createHash } from "node:crypto";
 import { defineDocFamily } from "@earendil-works/pi-durable";
 import type { Hello, NodeSource, SourceAck, SourceEvent, SourceSequenceError } from "@alter/node-protocol";
@@ -58,7 +59,8 @@ export async function acceptSourceEvent(tx: Tx, main: Conversation, node: NodeSo
   node.sourceAckSeq = seq;
   if (!source)
     return { ...ack, error: { code: "unknown_source", message: "节点未在 hello 中声明此来源" } };
-  if (!sourceEnabled(node, source))
+  const phone = source.adapterId === "phone" && sourceId === "phone-messages";
+  if (!sourceEnabled(node, source) && !phone)
     return { ...ack, error: { code: "source_disabled", message: "消息来源已停用" } };
   const key = sourceKey(node.id, sourceId);
   const ref = key + "/" + digest(item.id);
@@ -66,6 +68,10 @@ export async function acceptSourceEvent(tx: Tx, main: Conversation, node: NodeSo
   if (receipt.received)
     return { ...ack, error: { code: "duplicate_item", message: "此来源的外部消息 ID 已接收" } };
   receipt.received = true;
+  if (phone) {
+    if (await phoneNotification(tx, node.id, { type: "source.event", seq, sourceId, at, item }, receivedAt)) return ack;
+    if (!sourceEnabled(node, source)) return { ...ack, error: { code: "source_disabled", message: "消息来源已停用" } };
+  }
   const title = externalEventTitle(source.name, item.title);
   await appendEvent(tx, main, { source: key, kind: "new-message", untrusted: true, author: "external", at, ref,
     ...(title && { title }),

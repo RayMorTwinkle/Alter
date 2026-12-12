@@ -1545,3 +1545,53 @@ it("reuses a finished Brain task conversation and returns incremental transcript
     items: expect.arrayContaining([expect.objectContaining({ kind: "user", text: "  使用者續接  " })]) });
   expect(continued.items.every((item: { at: number }) => item.at > since)).toBe(true);
 });
+
+it("keeps OTP out of triage, updates a live ring across nodes, and reads only the selected phone", async () => {
+  const web = await fixture();
+  const other = await socket(web, web.created.token);
+  await other.hello([], { ...android, capabilities: ["notifications.sync"] });
+  expect((await other.take("notifications.sync")).items).toEqual([]);
+  const pairing = (await web.app.nodes.create("Phone"))!;
+  const phone = await socket(web, pairing.token);
+  const sourceId = "phone-messages";
+  await phone.hello([], { ...android, plugins: [{ id: "phone", name: "电话短信", enabled: true, state: "ok", tools: [
+    { name: "phone_sms", effect: "read" }, { name: "phone_calls", effect: "read" },
+    { name: "phone_send_sms", effect: "irreversible" },
+  ] }], sources: [{ id: sourceId, adapterId: "phone", name: "短信与未接来电" }] });
+  const send = async (seq: number, type: string, title: string, ref: string) => {
+    phone.send({ type: "source.event", sourceId, seq, at: web.app.now(), item: { id: String(seq), title, type, ref } });
+    expect(await phone.take("source.ack")).toEqual({ type: "source.ack", seq });
+  };
+  await send(1, "phone.ringing", "来电：未知号码", "ring");
+  expect((await other.take("notifications.sync")).items).toMatchObject([{ ongoing: true }]);
+  const desktop = await web.read("/api/events?phone=1");
+  const reader = desktop.body!.getReader();
+  try {
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain("来电：未知号码");
+  } finally { await reader.cancel(); }
+  await send(2, "phone.ringing", "来电：张三", "ring");
+  expect((await other.take("notifications.sync")).items).toMatchObject([{ title: "来电：张三" }]);
+  await send(3, "phone.ended", "结束", "ring");
+  expect((await other.take("notifications.sync")).items).toEqual([]);
+  await send(4, "phone.otp", "短信：银行", "012345");
+  expect((await other.take("notifications.sync")).items).toMatchObject([{ title: "验证码：012345" }]);
+  expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries ?? []).toEqual([]);
+  expect(web.modelInputs).toEqual([]);
+  await send(5, "phone.missed", "未接来电：张三", "missed");
+  expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries).toMatchObject([{ author: "external" }]);
+  const action = web.app.capabilities.toolActions.get(nodeCapability(pairing.id, "phone") + "_phone_send_sms");
+  expect(action?.explicitApproval?.({})).toBeDefined();
+  const path = "/api/nodes/" + pairing.id + "/phone/";
+  expect((await web.read(path + "calls?category=other")).status).toBe(400);
+  expect((await web.read(path + "sms?limit=101")).status).toBe(400);
+  for (const resource of ["sms", "calls"]) {
+    const response = web.read(path + resource + "?limit=2");
+    const call = await phone.take("tool.call");
+    expect(call).toMatchObject({ toolName: "phone_" + resource, expectedEffect: "read", args: { limit: 2 } });
+    phone.send({ type: "tool.result", callId: call.callId, ok: true,
+      content: JSON.stringify({ status: "empty", message: "状态：空结果", items: [] }) });
+    expect(await (await response).json()).toMatchObject({ status: "empty", items: [] });
+  }
+  await phone.close();
+  await expect.poll(async () => (await web.read(path + "sms")).status).toBe(409);
+});

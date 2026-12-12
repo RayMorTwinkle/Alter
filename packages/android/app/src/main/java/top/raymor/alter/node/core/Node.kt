@@ -29,6 +29,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import top.raymor.alter.node.hit.HIT_SOURCE_ID
+import top.raymor.alter.node.phone.PhoneInventory
+import top.raymor.alter.node.phone.PhonePermissions
+import top.raymor.alter.node.phone.PhoneSource
+import top.raymor.alter.node.phone.PhoneTools
 import top.raymor.alter.node.hit.HIT_SOURCE_LOG
 import top.raymor.alter.node.hit.HitConnection
 import top.raymor.alter.node.hit.HitFailure
@@ -44,6 +48,9 @@ private fun NetworkCapabilities?.hasValidatedInternet(): Boolean =
     this != null && hasCapability(NET_CAPABILITY_INTERNET) && hasCapability(NET_CAPABILITY_VALIDATED)
 
 object Node {
+    fun refreshPhone(context: Context) { runtime(context).refreshPhone() }
+    fun phoneBroadcast(context: Context, intent: Intent, done: () -> Unit) { runtime(context).phoneBroadcast(intent, done) }
+
     @Volatile private var instance: Controller? = null
 
     internal fun runtime(context: Context): Controller = instance ?: synchronized(this) {
@@ -73,13 +80,17 @@ internal class Controller(private val app: Context) : NodeController {
     private val storage = NodeStorage(app)
     private val keepAlive = KeepAlive(app)
     private val tools = HitTools(app) { keepAlive.wakeHit(urgent = true) }
+    private val notices = NativeNotices(app)
+    private val phoneTools = PhoneTools(app)
+    private val phoneSource: PhoneSource = PhoneSource(app, scope) { flushPhone() }
+    private val phoneFlushLock = Mutex()
     private val pairingLock = Mutex()
     private val keepAliveLock = Mutex()
     private val pluginRefreshLock = Mutex()
     @Volatile private var pairing = storage.pairing()
     @Volatile private var enabled = storage.hitEnabled
     private val mutable = MutableStateFlow(NodeState(pairing != null, pairing?.server, pairing?.name,
-        plugins = listOf(plugin()), nodeId = pairing?.brainId, locale = storage.locale.tag))
+        plugins = listOf(plugin(), phonePlugin()), nodeId = pairing?.brainId, locale = storage.locale.tag))
     override val state: StateFlow<NodeState> = mutable.asStateFlow()
     private var lifecycle: Job? = null
     private val network = app.getSystemService(ConnectivityManager::class.java)
@@ -92,11 +103,13 @@ internal class Controller(private val app: Context) : NodeController {
     private var recentOutages: List<RecordedOutage> = emptyList()
     private val socket: NodeSocket = NodeSocket(scope, storage, {
         val link = HitConnection.state.value
-        HitInventory.report(enabled, link, plugin(link = link).detail)
+        HitInventory.report(enabled, link, plugin(link = link).detail).put(
+            PhoneInventory.report(storage.phoneEnabled, PhonePermissions.missing(app)))
     }, ::sources,
-        ::connection, ::settings, ::applySettings, ::learnBrainId, ::hasValidatedInternet) { call, pair ->
+        ::connection, ::settings, ::applySettings, ::learnBrainId, ::hasValidatedInternet, notices) { call, pair ->
         try {
-            tools.execute(call, pair) { enabled }
+            if (call.adapter == "phone") phoneTools.execute(call) { storage.phoneEnabled && pairing?.token == pair.token }
+            else tools.execute(call, pair) { enabled }
         } finally {
             // A cancelled HIT read can have already written part of a sync to disk.
             if (lifecycle != null) scope.launch { refreshPlugin() }
@@ -138,6 +151,7 @@ internal class Controller(private val app: Context) : NodeController {
         observingNetwork = runCatching { network.registerDefaultNetworkCallback(networkMonitor) }.isSuccess
         stopVivoObservation = storage.observeVivoConfirmations { socket.settingsChanged() }
         lifecycle = scope.launch {
+            phoneSource.configure(storage.phoneEnabled, pairing?.token?.let(::hitHash))
             launch {
                 HitConnection.state.collect { link ->
                     if (link.bridge != null) keepAlive.hitConnected()
@@ -155,6 +169,7 @@ internal class Controller(private val app: Context) : NodeController {
                 while (true) {
                     val started = SystemClock.elapsedRealtime()
                     pollHitSource()
+                    flushPhone()
                     delay((10_000 - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(1_000))
                 }
             }
@@ -176,6 +191,7 @@ internal class Controller(private val app: Context) : NodeController {
     }
 
     fun stop() {
+        phoneSource.stop()
         lifecycle?.cancel()
         lifecycle = null
         if (observingNetwork) runCatching { network.unregisterNetworkCallback(networkMonitor) }
@@ -187,6 +203,7 @@ internal class Controller(private val app: Context) : NodeController {
     }
 
     private fun sources() = JSONArray().apply {
+        if (storage.phoneEnabled) put(json("id" to PhoneInventory.SOURCE, "name" to "短信与未接来电", "adapterId" to PhoneInventory.ID))
         if (enabled) put(json("id" to HIT_SOURCE_ID, "name" to "哈工大新消息", "adapterId" to HitInventory.ID,
             "defaultEnabled" to false.takeIf { storage.hitSourceWasDisabled }))
     }
@@ -227,6 +244,7 @@ internal class Controller(private val app: Context) : NodeController {
         mutable.value = mutable.value.copy(connection = connection, lastError = error?.reason?.render(s),
             connectionIssue = error?.issue, brain = error?.brain, noNetwork = error?.noNetwork == true,
             outages = recentOutages.map { it.render(s) }, onlineRatio24h = ratio)
+        if (connection == Connection.Online && storage.phoneEnabled) scope.launch { flushPhone() }
         socket.settingsChanged()
     }
 
@@ -250,9 +268,53 @@ internal class Controller(private val app: Context) : NodeController {
         return PluginState(HitInventory.ID, "哈工大", enabled, status, detail, stats)
     }
 
+    private fun phonePlugin(): PluginState {
+        val missing = PhonePermissions.missing(app)
+        return PluginState("phone", "电话短信", storage.phoneEnabled,
+            if (!storage.phoneEnabled) "off" else if (missing.isEmpty()) "ok" else "needs_setup",
+            PhoneInventory.detail(storage.phoneEnabled, missing))
+    }
+
+    fun refreshPhone() { scope.launch {
+        phoneSource.configure(storage.phoneEnabled, pairing?.token?.let(::hitHash))
+        phoneSource.schedule()
+        refreshPlugin(); socket.report()
+    } }
+
+    fun phoneBroadcast(intent: Intent, done: () -> Unit) { scope.launch {
+        try {
+            if (!storage.phoneEnabled || pairing == null) return@launch
+            if (lifecycle == null) Node.start(app)
+            phoneSource.configure(storage.phoneEnabled, pairing?.token?.let(::hitHash))
+            if (intent.action == android.telephony.TelephonyManager.ACTION_PHONE_STATE_CHANGED) {
+                phoneSource.state(intent.getStringExtra(android.telephony.TelephonyManager.EXTRA_STATE).orEmpty(),
+                    intent.getStringExtra(android.telephony.TelephonyManager.EXTRA_INCOMING_NUMBER))
+            } else phoneSource.schedule()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("AlterPhone", "Broadcast failed (${e.javaClass.simpleName})")
+        } finally { done() }
+    } }
+
+    private suspend fun flushPhone(): Unit = phoneFlushLock.withLock {
+        while (storage.phoneEnabled && pairing != null && socket.sourceReady) {
+            val more = pairingLock.withLock {
+                if (!storage.phoneEnabled || pairing == null || !socket.sourceReady) return@withLock false
+                val staged = phoneSource.pending()
+                if (staged.isEmpty()) return@withLock false
+                storage.outbox.appendStaged(PhoneInventory.SOURCE, staged)
+                socket.flushSources()
+                phoneSource.delivered(staged.last().number)
+                true
+            }
+            if (!more) break
+        }
+    }
+
     private suspend fun refreshPlugin(): Unit = pluginRefreshLock.withLock {
         val stats = try { tools.stats() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-        mutable.value = mutable.value.copy(plugins = listOf(plugin(stats)))
+        mutable.value = mutable.value.copy(plugins = listOf(plugin(stats), phonePlugin()))
         socket.settingsChanged()
     }
 
@@ -269,7 +331,9 @@ internal class Controller(private val app: Context) : NodeController {
         withContext(NonCancellable + Dispatchers.Main.immediate) {
             withContext(Dispatchers.IO) { storage.save(paired) }
             socket.configure(null)
+            notices.sync(JSONArray())
             pairing = paired
+            phoneSource.configure(storage.phoneEnabled, hitHash(paired.token))
             connectionError = null
             recentOutages = emptyList()
             mutable.value = mutable.value.copy(paired = true, server = paired.server, name = paired.name, nodeId = paired.brainId,
@@ -294,7 +358,9 @@ internal class Controller(private val app: Context) : NodeController {
             withContext(NonCancellable + Dispatchers.Main.immediate) {
                 withContext(Dispatchers.IO) { storage.save(null) }
                 socket.configure(null)
+                notices.sync(JSONArray())
                 pairing = null
+                phoneSource.configure(false, null)
                 connectionError = null
                 recentOutages = emptyList()
                 mutable.value = mutable.value.copy(paired = false, server = null, name = null, nodeId = null,
@@ -338,7 +404,7 @@ internal class Controller(private val app: Context) : NodeController {
                 val current = mutable.value
                 val stats = current.plugins.find { it.id == HitInventory.ID }?.mirror
                 val s = text()
-                mutable.value = current.copy(locale = preference, plugins = listOf(plugin(stats)),
+                mutable.value = current.copy(locale = preference, plugins = listOf(plugin(stats), phonePlugin()),
                     lastError = connectionError?.reason?.render(s), outages = recentOutages.map { it.render(s) })
             }, reportSettings = {
                 socket.settingsChanged(force = true, immediate = true)
@@ -367,6 +433,12 @@ internal class Controller(private val app: Context) : NodeController {
                 }
                 try {
                     when (action) {
+                        "request-permissions" -> { PhonePermissions.request(app); null }
+                        "grant-permissions" -> {
+                            val granted = PhonePermissions.grantRoot(app)
+                            refreshPhone()
+                            if (granted) null else "仍缺少权限，请使用正常权限申请或检查系统限制。"
+                        }
                         FIX -> if (keepAlive.fixAppLimits(item.substringBefore('.'), keepAliveChecks.orEmpty())) null
                             else s.text("修复失败，请检查 root 权限", "修復失敗，請檢查 root 權限")
                         OPEN_SETTINGS -> if (keepAlive.openSettings(item)) null
@@ -393,6 +465,7 @@ internal class Controller(private val app: Context) : NodeController {
             applyNodeSetting(request, settings(), s,
                 setToggle = { item, on ->
                     when (item) {
+                        "phone.enabled" -> setPluginEnabled("phone", on)
                         HIT_ENABLED -> setPluginEnabled(HitInventory.ID, on)
                         else -> storage.setVivoConfirmed(item, on)
                     }
@@ -424,6 +497,15 @@ internal class Controller(private val app: Context) : NodeController {
     override suspend fun fixKeepAlive(id: String): String? = keepAlive.fix(id)
 
     override suspend fun setPluginEnabled(id: String, enabled: Boolean) {
+        if (id == "phone") {
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                withContext(Dispatchers.IO) { storage.phoneEnabled = enabled }
+                if (!enabled) socket.cancelTools()
+                phoneSource.configure(enabled, pairing?.token?.let(::hitHash))
+                refreshPlugin(); socket.report()
+            }
+            return
+        }
         if (id != HitInventory.ID) return
         withContext(NonCancellable + Dispatchers.Main.immediate) {
             withContext(Dispatchers.IO) { storage.hitEnabled = enabled }

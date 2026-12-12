@@ -12,6 +12,8 @@ import androidx.compose.runtime.getValue
 import top.raymor.alter.node.core.Node
 
 class MainActivity : ComponentActivity() {
+    override fun onResume() { super.onResume(); Node.refreshPhone(this) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

@@ -31,6 +31,7 @@ internal class NodeSocket(
     private val applySettings: suspend (HubFrame.SettingsApply, Pairing) -> SettingsApplyResult,
     private val onNodeId: (Pairing, String) -> Unit,
     private val hasValidatedInternet: () -> Boolean,
+    private val notices: NativeNotices,
     private val runTool: suspend (HubFrame.Call, Pairing) -> ToolOutput,
 ) {
     private val http = nodeHttp.newBuilder().callTimeout(0, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
@@ -283,6 +284,7 @@ internal class NodeSocket(
                 if (code == null) Log.i(HIT_SOURCE_LOG, "Brain ACK seq=${frame.seq}")
                 else Log.w(HIT_SOURCE_LOG, "Brain ACK seq=${frame.seq} [${code.take(48)}]")
             } else if (active.online) when (frame) {
+                is HubFrame.Notices -> notices.sync(frame.items)
                 is HubFrame.Call -> startTool(active, frame)
                 is HubFrame.Cancel -> active.calls[frame.id]?.cancel()
                 is HubFrame.SourceGap -> replaySources(active, (frame.expected - 1).coerceAtLeast(0))

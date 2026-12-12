@@ -1,4 +1,4 @@
-import { attachmentUploadPath, isNodeModelPath, nodeBearer, parseBrowserManagement, parseBrowserRequest, parseBrowserSelection, validSettingsChange } from "@alter/node-protocol";
+import { attachmentUploadPath, isNodeModelPath, nodeBearer, parseBrowserManagement, parseBrowserRequest, parseBrowserSelection, validSettingsChange, validPhoneQuery } from "@alter/node-protocol";
 import { capabilityTools, catalog } from "./catalog.ts";
 import { RESTRICTED_HOST_CAPABILITIES, hostPolicy } from "./role-policy.ts";
 import { attachNodeSockets } from "./node-sockets.ts";
@@ -72,6 +72,9 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
   const passwordHash = digest(options.password);
   const sessions = gatewayMode ? undefined : openSessions(join(options.dataDir, "web-sessions.json"), passwordHash);
   const service = restricted ? undefined : openService(options.dataDir, options.service);
+  let ringExpiry: NodeJS.Timeout | undefined;
+  const nativeClients = new Map<ServerResponse, string>();
+  let notices: import("@alter/node-protocol").NativeNotification[] = [];
   const clients = new Map<ServerResponse, string>();
   // Bytes still queued from a client's initial burst; the stall limit counts only what piles up after it.
   const backlog = new WeakMap<ServerResponse, number>();
@@ -95,6 +98,15 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
   let latestFeedback: Awaited<ReturnType<AlterApp["feedback"]["view"]>>;
   const surface = await observeSurface(app, ({ event, data }) => {
     if (event === "feedback") latestFeedback = data;
+    if (event === "notifications") {
+      notices = app.nodes.publishNotifications(data);
+      clearTimeout(ringExpiry);
+      const next = Math.min(...data.flatMap(n => n.ongoing && n.expiresAt !== undefined ? [n.expiresAt] : []));
+      if (Number.isFinite(next)) ringExpiry = setTimeout(() => {
+        void app.nodes.expirePhoneRings().catch(() => console.warn("Could not expire incoming call"));
+      }, Math.max(1, next - app.now())).unref();
+      for (const client of nativeClients.keys()) write(client, frame("phone", notices));
+    }
     if (!clients.size) return;
     const payload = event === "tasks" || event === "ledger" || event === "notifications" ? historyWindow(event, data) : data;
     const message = frame(event, payload);
@@ -161,6 +173,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     for (const res of clients.keys()) write(res, message);
   });
   const ping = setInterval(() => {
+    for (const res of nativeClients.keys()) write(res, ": ping\n\n");
     for (const res of clients.keys()) write(res, ": ping\n\n");
   }, 20_000).unref();
 
@@ -280,10 +293,23 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       res.setHeader("Set-Cookie", `${cookieName}=${session}; Max-Age=${sessionMs / 1000}; ${cookieOptions}`);
     } else if (logout) {
       if (token) sessions?.delete(token);
+      for (const [client, owner] of nativeClients) if (owner === token) client.end();
       for (const [client, owner] of clients) if (owner === token) { clients.delete(client); client.end(); }
       res.setHeader("Set-Cookie", `${cookieName}=; Max-Age=0; ${cookieOptions}`);
     } else if (method === "GET" && path === "/api/nodes") {
       return json(res, 200, await app.nodes.all());
+    } else if (method === "GET" && /^\/api\/nodes\/[^/]+\/phone\/(sms|calls)$/.test(path)) {
+      const parts = path.split("/");
+      const resource = parts[5] as "sms" | "calls";
+      const params = new URL(req.url!, "http://localhost").searchParams;
+      const query: Record<string, unknown> = Object.create(null);
+      for (const [key, value] of params) {
+        if (Object.hasOwn(query, key)) throw new HttpError(400, "重复的筛选参数");
+        query[key] = ["limit", "since", "before"].includes(key) ? (/^\d+$/.test(value) ? Number(value) : NaN) : value;
+      }
+      if (!validPhoneQuery(query, resource === "sms")) throw new HttpError(400, "无效的电话短信筛选参数");
+      res.setHeader("Cache-Control", "no-store");
+      return json(res, 200, await app.nodes.phone(parts[3]!, resource, query));
     } else if (nodeSettings) {
       const input = await body(req);
       if (!validSettingsChange(input) || Object.keys(input).length !== 2)
@@ -388,6 +414,13 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       const kind = path.split("/")[3]!;
       return json(res, 200, historyPage(kind, query, await readSurfaceHistory(app, surface.snapshot(), kind), surface.fullTimeline()));
     } else if (method === "GET" && path === "/api/events") {
+      if (new URL(req.url!, "http://localhost").searchParams.get("phone") === "1") {
+        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });
+        nativeClients.set(res, token ?? "");
+        res.on("close", () => nativeClients.delete(res));
+        write(res, frame("phone", notices));
+        return;
+      }
       const sources = await sourceList();
       const snapshot = await readSurfaceHistory(app, surface.snapshot());
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
@@ -645,6 +678,9 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     surface.detach();
     for (const res of clients.keys()) res.end();
     clients.clear();
+    for (const res of nativeClients.keys()) res.end();
+    nativeClients.clear();
+    clearTimeout(ringExpiry);
   }
   server.once("close", () => { dispose(); void closeNodes(); });
   return { server, async close() {

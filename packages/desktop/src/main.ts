@@ -1,3 +1,4 @@
+import { listenPhone } from "./phone.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
@@ -45,6 +46,7 @@ function paired() {
   return config?.token ? config : undefined;
 }
 let selectedHub = loadHub(dir);
+let phoneFeed: ReturnType<typeof listenPhone> | undefined;
 function server() {
   if (process.env.ALTER_DESKTOP_SERVER) return new URL(process.env.ALTER_DESKTOP_SERVER).origin;
   let brainServer: string | undefined;
@@ -55,6 +57,7 @@ function server() {
 function rememberHub(origin: string) {
   saveHub(dir, origin);
   selectedHub = origin;
+  phoneFeed?.reconnect();
 }
 const resource = (...parts: string[]) => path.join(app.isPackaged ? process.resourcesPath : __dirname, ...parts);
 
@@ -464,6 +467,8 @@ app.whenReady().then(async () => {
     startTray();
   }
   open(developmentLogin?.username);
+  phoneFeed = listenPhone(server, () => showWindow());
+  app.once("will-quit", phoneFeed.stop);
   if (process.env.ALTER_DESKTOP_UPDATES !== "off") {
     setTimeout(() => {
       void updates.check();
