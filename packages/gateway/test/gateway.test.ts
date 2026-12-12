@@ -1009,3 +1009,58 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
   expect(cancelled.status).toBe(409);
   expect(accounts.find(user.id)?.brain).toBe("local");
 }, 15_000);
+
+test("routes cookie-authenticated call audio and node frames through the user's local Brain tunnel", async () => {
+  const { base, call, login, register } = await fixture();
+  const user = await register(await login("admin", "password"), "audiouser");
+  const cookie = await login(user.username, "password");
+  const { code } = await (await call("/gateway/pairing-codes", "POST", { purpose: "brain" }, cookie)).json();
+  const claim = await call("/gateway/brain/claim", "POST", { code, name: "Mac" });
+  expect(claim.status).toBe(201);
+  const { token, trustSecret } = await claim.json();
+  vi.stubEnv("ALTER_USER_ID", user.id);
+  vi.stubEnv("ALTER_AUTH", "gateway");
+  vi.stubEnv("ALTER_ROLE", "user");
+  vi.stubEnv("ALTER_GATEWAY_SECRET", trustSecret);
+  cleanup.push(() => { vi.unstubAllEnvs(); });
+  const dir = await temp();
+  const config = gatewayConfig({ ALTER_LLM_BASE_URL: "http://127.0.0.1:1/v1", ALTER_LLM_API_KEY: "offline-key",
+    ALTER_MAIN_MODEL: "offline/main", ALTER_TASK_MODEL: "offline/task", ALTER_DATA_DIR: dir });
+  const { models, mainModel, taskModel } = await createGatewayModels(config);
+  const app = await openAlter(await openNodeSqliteStorage(join(dir, "main.sqlite")), models, mainModel, taskModel);
+  cleanup.push(app.close);
+  const brain = await createWebServer(app, { password: "", dataDir: dir });
+  cleanup.push(brain.close);
+  const port = await listen(brain.server);
+  const wsBase = base.replace("http:", "ws:");
+  const relay = new RelayWebSocket(wsBase + "/gateway/brain/connect", { headers: { Authorization: "Bearer " + token } });
+  cleanup.push(() => relay.terminate());
+  relayClient(relay, () => connect({ port, host: "127.0.0.1", allowHalfOpen: true }));
+  await once(relay, "open");
+  const pairing = (await app.nodes.create("Phone"))!;
+  const phone = new RelayWebSocket(wsBase + connectPath, { headers: { Authorization: "Bearer " + pairing.token } });
+  cleanup.push(() => phone.terminate());
+  await once(phone, "open");
+  phone.send(JSON.stringify({ type: "hello", protocol: protocolVersion, nodeId: "phone", name: "Phone", platform: "android",
+    nodeVersion: "24", roots: [], harnesses: [], tasks: [], plugins: [{ id: "phone", name: "电话", state: "ok", enabled: true, tools: [] }] } satisfies Hello));
+  expect(JSON.parse((await once(phone, "message"))[0]).type).toBe("welcome");
+  const url = wsBase + "/api/nodes/" + pairing.id + "/phone/audio?answer=1";
+  const headers = { cookie, origin: base };
+  const client = new RelayWebSocket(url, { headers });
+  cleanup.push(() => client.terminate());
+  const { streamId, codec, type } = JSON.parse((await once(phone, "message"))[0]);
+  expect(type).toBe("phone.audio.start");
+  const busy = new RelayWebSocket(url, { headers });
+  expect((await once(busy, "close"))[0]).toBe(4409);
+  phone.send(JSON.stringify({ type: "phone.audio.started", ok: true, streamId, codec }));
+  expect(JSON.parse((await once(client, "message"))[0])).toEqual({ type: "ready", streamId, codec });
+  const pcm = Buffer.alloc(640, 42);
+  client.send(pcm);
+  const [frame, binary] = await once(phone, "message");
+  expect(binary).toBe(true);
+  expect(frame).toEqual(Buffer.concat([Buffer.from("S" + streamId), pcm]));
+  phone.send(frame);
+  expect(await once(client, "message")).toEqual([pcm, true]);
+  client.close();
+  expect(JSON.parse((await once(phone, "message"))[0])).toEqual({ type: "phone.audio.stop", streamId });
+}, 15_000);
