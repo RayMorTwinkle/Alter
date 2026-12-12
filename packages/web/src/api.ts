@@ -1,3 +1,4 @@
+import type { PhoneSms, PhoneCall, PhonePage, PhoneQuery, SmsQuery } from "./types.ts";
 import type { GatewayAdminUser, GatewayInfo, GatewayInvite, GatewayMode, GatewayPlan, GatewaySettings, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage, BrowserDetection, BrowserPatch } from "./types.ts";
 import type { Node, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery, SettingsChange } from "./types.ts";
 import type { Action } from "./store.ts";
@@ -32,6 +33,12 @@ async function request<T>(path: string, init?: { method?: string; body?: unknown
   return value;
 }
 
+function phonePath(id: string, resource: "sms" | "calls", query: SmsQuery) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) if (value !== undefined) params.set(key, String(value));
+  return '/api/nodes/' + encodeURIComponent(id) + '/phone/' + resource + '?' + params;
+}
+
 export const gatewayApi = {
   login: (username: string, password: string) => request<GatewayUser>("/gateway/login", { body: { username, password } }),
   logout: () => { clearCache(); return request<void>("/gateway/logout", { body: {} }); },
@@ -62,6 +69,10 @@ export const gatewayApi = {
 };
 
 export const api = {
+  phoneSms: (id: string, query: SmsQuery = {}) =>
+    request<PhonePage<PhoneSms>>(phonePath(id, "sms", query), { method: "GET" }),
+  phoneCalls: (id: string, query: PhoneQuery = {}) =>
+    request<PhonePage<PhoneCall>>(phonePath(id, "calls", query), { method: "GET" }),
   nodes: () => request<Node[]>("/api/nodes"),
   nodeSettings: (id: string, body: SettingsChange) => request<{ ok: true }>(`/api/nodes/${encodeURIComponent(id)}/settings`, { body }),
   nodeBrowser: (id: string) => request<BrowserDetection>(`/api/nodes/${encodeURIComponent(id)}/browser`),

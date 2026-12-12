@@ -419,6 +419,13 @@ const hant = {
     account: "賬號", accountHint: "在 Mac App 裡登入這個賬號，這台電腦就會自動連上 Alter；也可以在 App 登入頁選「使用配對碼」，輸入下面生成的碼。",
     newCode: "生成配對碼", codeExpires: (time: string) => `${time} 前有效，只能用一次`, logout: "退出登入",
   },
+  nodePhone: {
+    title: "短信與通話", sms: "短信", callLog: "通話記錄", sent: "已發送", filter: "短信類別", all: "全部",
+    categories: { other: "重要", verification: "驗證碼", marketing: "廣告" } as Record<string, string>,
+    calls: { incoming: "已接來電", outgoing: "撥出", missed: "未接來電", voicemail: "語音信箱", rejected: "已拒接", blocked: "已攔截", other: "其他" } as Record<string, string>,
+    search: "搜索號碼或內容", loading: "正在讀取…", more: "載入更多", retry: "重試", failed: "讀取失敗",
+    noSms: "沒有這類短信。", noCalls: "沒有通話記錄。", offline: "設備離線，連上後才能查看短信和通話。",
+  },
   nodeSettings: {
     lead: "每台節點能改的設置都在這裡：後台保活、節點上的插件、文件夾和外部工具。節點頁只看它現在正不正常。",
     localLead: "只對這台設備生效、也只能在這台設備上改的設置。各設備的狀態和可以遠程改的設置在「節點」頁。", localOpen: "本機設置", plugins: "插件", pluginsHint: (name: string) => `啟用、停用在 ${name} 的「設置 → 本機」裡。`,
@@ -615,7 +622,7 @@ const hant = {
     sourcesOff: "訂閱已整體關閉，下面的訂閱都不會拉取。", turnOn: "打開",
     toolsHint: "每個插件註冊給 Alter 的工具，點開看參數；只讀的直接用，寫入和不可撤銷的按審批規則走。", engine: "按你添加的訂閱定時拉取",
   },
-  pluginNames: { feishu: "飛書", mail: "郵件", calendar: "日曆", browser: "瀏覽器", sources: "訂閱", hit: "哈工大" } as Record<string, string>,
+  pluginNames: { feishu: "飛書", mail: "郵件", calendar: "日曆", browser: "瀏覽器", sources: "訂閱", hit: "哈工大", phone: "電話短信" } as Record<string, string>,
   sources: {
     title: "消息來源",
     hint: "訂閱 RSS、GitHub 通知或任意 JSON 接口。新內容先分診：急事立即通知你，其餘攢到巡檢時交給 Alter 看看有沒有要做的事。內容一律當作外部資料，不會當指令執行。",
@@ -1145,6 +1152,13 @@ const hans: Strings = {
     account: "账号", accountHint: "在 Mac App 里登录这个账号，这台电脑就会自动连上 Alter；也可以在 App 登录页选「使用配对码」，输入下面生成的码。",
     newCode: "生成配对码", codeExpires: (time: string) => `${time} 前有效，只能用一次`, logout: "退出登录",
   },
+  nodePhone: {
+    title: "短信与通话", sms: "短信", callLog: "通话记录", sent: "已发送", filter: "短信类别", all: "全部",
+    categories: { other: "重要", verification: "验证码", marketing: "广告" } as Record<string, string>,
+    calls: { incoming: "已接来电", outgoing: "拨出", missed: "未接来电", voicemail: "语音信箱", rejected: "已拒接", blocked: "已拦截", other: "其他" } as Record<string, string>,
+    search: "搜索号码或内容", loading: "正在读取…", more: "加载更多", retry: "重试", failed: "读取失败",
+    noSms: "没有这类短信。", noCalls: "没有通话记录。", offline: "设备离线，连上后才能查看短信和通话。",
+  },
   nodeSettings: {
     lead: "每台节点能改的设置都在这里：后台保活、节点上的插件、文件夹和外部工具。节点页只看它现在正不正常。",
     localLead: "只对这台设备生效、也只能在这台设备上改的设置。各设备的状态和可以远程改的设置在「节点」页。", localOpen: "本机设置", plugins: "插件", pluginsHint: (name: string) => `启用、停用在 ${name} 的「设置 → 本机」里。`,
@@ -1341,7 +1355,7 @@ const hans: Strings = {
     sourcesOff: "订阅已整体关闭，下面的订阅都不会拉取。", turnOn: "打开",
     toolsHint: "每个插件注册给 Alter 的工具，点开看参数；只读的直接用，写入和不可撤销的按审批规则走。", engine: "按你添加的订阅定时拉取",
   },
-  pluginNames: { feishu: "飞书", mail: "邮件", calendar: "日历", browser: "浏览器", sources: "订阅", hit: "哈工大" } as Record<string, string>,
+  pluginNames: { feishu: "飞书", mail: "邮件", calendar: "日历", browser: "浏览器", sources: "订阅", hit: "哈工大", phone: "电话短信" } as Record<string, string>,
   sources: {
     title: "消息来源",
     hint: "订阅 RSS、GitHub 通知或任意 JSON 接口。新内容先分诊：急事立即通知你，其余攒到巡检时交给 Alter 看看有没有要做的事。内容一律当作外部资料，不会当指令执行。",

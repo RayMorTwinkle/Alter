@@ -14,6 +14,7 @@ internal fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObj
 
 internal sealed interface HubFrame {
     data class Welcome(val userId: String, val sourceAck: Long, val nodeId: String? = null, val pluginReports: Boolean = false) : HubFrame
+    data class Notices(val items: JSONArray) : HubFrame
     data class Ping(val at: Number) : HubFrame
     data class Call(val id: String, val adapter: String, val tool: String, val args: Any?, val effect: String?) : HubFrame
     data class Cancel(val id: String) : HubFrame
@@ -81,6 +82,7 @@ internal object NodeProtocol {
                 require(number("protocol").toDouble() == VERSION.toDouble() && m.optJSONObject("ackSeq") != null)
                 HubFrame.Welcome(required("userId"), m.optLong("sourceAckSeq", 0), m.string("nodeId"), m.optBoolean("pluginReports"))
             }
+            "notifications.sync" -> HubFrame.Notices(m.getJSONArray("items"))
             "ping" -> HubFrame.Ping(number("at"))
             "tool.call" -> HubFrame.Call(required("callId"), required("adapterId"), required("toolName"), m.opt("args"), m.string("expectedEffect"))
             "tool.cancel" -> HubFrame.Cancel(required("callId"))
@@ -99,7 +101,7 @@ internal object NodeProtocol {
 
     fun hello(id: String, name: String, version: String, plugins: JSONArray, sources: JSONArray = JSONArray()) = json(
         "type" to "hello", "protocol" to VERSION, "nodeId" to id, "name" to name,
-        "platform" to "android", "nodeVersion" to version, "harnesses" to JSONArray(),
+        "platform" to "android", "capabilities" to JSONArray(listOf("notifications.sync")), "nodeVersion" to version, "harnesses" to JSONArray(),
         "roots" to JSONArray(), "tasks" to JSONArray(), "plugins" to plugins, "sources" to sources,
     )
 

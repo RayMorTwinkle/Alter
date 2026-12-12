@@ -15,6 +15,7 @@ export type Notification = {
   id: string; at: number; kind: "reminder" | "event" | "digest" | "goal" | "notify" | "message"; channel?: string; level: "now" | "digest" | "silent";
   title: string; body?: string; source: string; category?: string; ref?: string; filtered?: "duplicate" | "mute" | "marketing";
   status: "unread" | "read"; feedback?: "useful" | "useless"; feedbackAt?: number; actedAt?: number;
+  ongoing?: boolean; dismissed?: boolean; expiresAt?: number;
   pushedAt?: number; taskId?: string; heartbeatAt?: number; heartbeatId?: string; askFeedback?: true;
 };
 export const Notifications = conversationDoc<{ entries: Notification[] }>("notifications", () => ({ entries: [] }));
@@ -83,6 +84,7 @@ function append(buffer: Buffer, line: string, limit: number, maxItems = Infinity
 export const WakeNotifications = conversationDoc<{ pushed: Buffer; digest: Buffer; cursor: number; initialized?: true }>(
   "wake-notifications", () => ({ pushed: { count: 0, lines: [] }, digest: { count: 0, lines: [] }, cursor: 0 }));
 function pushed(buffer: Buffer, item: Notification) {
+  if (item.channel === "alter" && item.source.startsWith("node-phone-")) return;
   append(buffer, dataLine([item.id, item.source.slice(0, 48), item.title.slice(0, 140)]), 1420, 20);
 }
 function digest(buffer: Buffer, item: Notification) {

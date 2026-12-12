@@ -30,7 +30,7 @@ class NodeSettingsTest {
 
     @Test fun describesReadOnlyConnectionAndEditableSettingsInTheWireShape() {
         val settings = hans.describe(state, checks, setOf("node.vivo_background"))
-        assertEquals(listOf("connection", "keepalive", "plugin.hit", "device"), settings.groups.map { it.id })
+        assertEquals(listOf("connection", "keepalive", "plugin.hit", "plugin.phone", "device"), settings.groups.map { it.id })
         val connection = settings.groups[0].items
         assertEquals(listOf("connection.status", "connection.online24h", "connection.outage.1",
             "connection.outage.2", "connection.outage.3"), connection.map { it.id })
@@ -52,7 +52,7 @@ class NodeSettingsTest {
         val wire = NodeProtocol.settingsState(settings)
         assertEquals("settings.state", wire.getString("type"))
         val groups = wire.getJSONObject("settings").getJSONArray("groups").objects()
-        assertEquals(listOf("anywhere", "device", "device", "anywhere"), groups.map { it.getString("scope") })
+        assertEquals(listOf("anywhere", "device", "device", "device", "anywhere"), groups.map { it.getString("scope") })
         val plugin = groups[2]
         assertEquals(HitInventory.ID, plugin.getString("pluginId"))
         val enabled = plugin.getJSONArray("items").getJSONObject(0).getJSONObject("control")

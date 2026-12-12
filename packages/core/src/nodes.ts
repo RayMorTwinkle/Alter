@@ -1,3 +1,5 @@
+import { expireRings } from "./phone-notifications.ts";
+import { validPhonePage, type NativeNotification } from "@alter/node-protocol";
 import { NodePlugins } from "./node-plugins.ts";
 import { NodeBrowser } from "./node-browser.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -80,6 +82,33 @@ function usage<K>(tasks: TaskRecord[], keyFor: (runner: NodeRunner) => K | undef
 export class NodeHub {
   readonly userId = process.env.ALTER_USER_ID?.trim() || "admin";
   private peers = new Map<string, NodePeer>();
+  private readonly nativePeers = new WeakSet<NodePeer>();
+  private nativeNotices: NativeNotification[] = [];
+  expirePhoneRings() { return this.main().commit(tx => expireRings(tx, this.now()), context); }
+  publishNotifications(items: import("./notifications.ts").Notification[]) {
+    const now = this.now();
+    this.nativeNotices = items.filter(n => n.channel === "alter" && n.source.startsWith("node-phone-") && n.level === "now" && n.status === "unread" && !n.dismissed &&
+      (n.expiresAt === undefined || n.expiresAt > now) && (n.ongoing || n.at >= now - 120_000))
+      .slice(0, 50).map(({ id, title, body, at, ongoing, expiresAt }) => ({ id, title, body, at, ongoing, expiresAt }));
+    for (const peer of this.peers.values()) if (this.nativePeers.has(peer) && peer.open()) peer.send({ type: "notifications.sync", items: this.nativeNotices });
+    return this.nativeNotices;
+  }
+  async phone(id: string, resource: "sms" | "calls", query: Record<string, unknown>) {
+    const node = (await this.all()).find(node => node.id === id);
+    if (!node) throw new NodeRpcError(404, "找不到此节点");
+    if (!node.online) throw new NodeRpcError(409, "状态：节点离线，请等设备上线后重试。");
+    try {
+      const result = await this.plugins.readPhone(id, resource, query);
+      if (result.isError) {
+        let message = result.content ?? "状态：读取失败";
+        try { message = JSON.parse(message).message ?? message; } catch { /* Plain text receipt. */ }
+        throw new Error(message);
+      }
+      const page: unknown = JSON.parse(result.content ?? "null");
+      if (!validPhonePage(page, resource === "sms")) throw new Error("节点返回无效的电话短信记录");
+      return page;
+    } catch (error) { throw new NodeRpcError(502, error instanceof Error ? error.message : "节点读取失败"); }
+  }
   private pendingSessions = new Map<string, { peer: NodePeer; harness: HarnessId; resolve: (result: SessionsResult) => void }>();
   private pendingReads = new Map<string, { peer: NodePeer; harness: HarnessId; chunks: string[]; size: number;
     resolve: (result: SessionsReadResult) => void; reject: (error: Error) => void }>();
@@ -684,6 +713,10 @@ export class NodeHub {
       this.labels.set(id, label);
       this.sentStops.set(peer, new Set());
       for (const msg of replies) peer.send(msg);
+      if (hello.platform === "android" && hello.capabilities?.includes("notifications.sync")) {
+        this.nativePeers.add(peer);
+        peer.send({ type: "notifications.sync", items: this.nativeNotices.filter(n => (n.expiresAt ?? n.at + 120_000) > this.now()) });
+      }
       this.reconcileBrowserOverrides();
       await this.plugins.update(id, label, peer, hello.plugins);
       this.reportSources();

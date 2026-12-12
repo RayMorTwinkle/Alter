@@ -7,6 +7,7 @@ import { desktop } from "../desktop.ts";
 import type { Node, SettingAction, SettingGroup, SettingItem } from "../types.ts";
 import { LocalNodeSettings } from "./LocalNode.tsx";
 import { NodeBrowser } from "./NodeBrowser.tsx";
+import { NodePhone } from "./NodePhone.tsx";
 import { Empty, ItemIcon, Section, SettingRow, Switch } from "./Ui.tsx";
 
 // The Android app injects this into pages from its paired server; device-only actions (root fixes, system settings) run through it.
@@ -54,6 +55,7 @@ export function NodeDetailBody({ node, agents, onRemoved }: { node: Node; agents
         {!android && <p className="group-hint">{t.pluginsHint(node.name)}</p>}
       </Section>
     )}
+    {node.plugins?.some(p => p.id === "phone" && p.enabled) && <NodePhone node={node} />}
     {rest.map(group => <Group key={group.id} node={node} group={group} android={android} />)}
     {!node.settings && node.platform !== "android" && !node.cloud && (
       <Section title={t.folders} count={node.roots.length || undefined} hint={t.foldersReadonly}>

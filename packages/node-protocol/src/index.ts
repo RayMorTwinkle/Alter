@@ -9,6 +9,8 @@ export { cliEffectFor, validCliEffects, type CliEffectRules, type CliEffects } f
 import type { SettingsApply, SettingsResult, SettingsState } from "./settings.ts";
 export * from "./settings.ts";
 export * from "./connection.ts";
+export * from "./phone.ts";
+import type { NotificationsSync } from "./phone.ts";
 
 export const protocolVersion = 1;
 export const protocolVersionHeader = "x-alter-protocol-version";
@@ -216,7 +218,7 @@ export type SessionsList = { type: "sessions.list"; requestId: string; harness: 
 /** Oldest first. since is an exclusive Unix-millisecond cursor; limit selects the newest matches. */
 export type SessionsRead = { type: "sessions.read"; requestId: string; harness: HarnessId; sessionId: string; since?: number; limit?: number };
 export type ToolCall = { type: "tool.call"; callId: string; adapterId: string; toolName: string; args: unknown; expectedEffect?: Effect };
-export type HubMessage = ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | SourceAck | SourceSequenceError | Ping | Rejected | SessionsList | SessionsRead | SettingsApply;
+export type HubMessage = NotificationsSync | ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | SourceAck | SourceSequenceError | Ping | Rejected | SessionsList | SessionsRead | SettingsApply;
 
 /** Node tokens are `<userId>.<secret>`; the gateway routes by userId, the instance verifies the secret. */
 export function parseNodeToken(token: string): { userId: string; secret: string } | undefined {

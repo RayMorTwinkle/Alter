@@ -175,6 +175,10 @@ internal class NodeStorage(context: Context) {
         return { uiPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
+    var phoneEnabled: Boolean
+        get() = prefs.getBoolean("phone_enabled", false)
+        set(value) { check(prefs.edit().putBoolean("phone_enabled", value).commit()) }
+
     var hitEnabled: Boolean
         get() = prefs.getBoolean("hit_enabled", true)
         set(value) {

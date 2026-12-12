@@ -78,7 +78,7 @@ internal class SettingsText(private val locale: Locale = Locale.getDefault(), pr
     fun text(hans: String, hant: String) = if (simplified) hans else hant
 
     fun describe(node: NodeState, checks: List<KeepAliveCheck>?, confirmedVivo: Set<String>): NodeSettings =
-        NodeSettings(listOf(connection(node), keepAlive(checks, confirmedVivo), plugin(node), device(node)))
+        NodeSettings(listOf(connection(node), keepAlive(checks, confirmedVivo), plugin(node), phone(node, checks), device(node)))
 
     private fun connection(node: NodeState): SettingGroup {
         val (status, state) = when {
@@ -186,6 +186,20 @@ internal class SettingsText(private val locale: Locale = Locale.getDefault(), pr
                 SettingAction(CLEAR, text("清空本地记录", "清空本地記錄"), "danger",
                     confirm = text("清空后下次读取会重新从服务器拉取。", "清空後下次讀取會重新從服務器拉取。")))),
         ), scope = SettingScope.Device, pluginId = HitInventory.ID)
+    }
+
+    private fun phone(node: NodeState, checks: List<KeepAliveCheck>?): SettingGroup {
+        val phone = node.plugins.find { it.id == "phone" }
+        return SettingGroup("plugin.phone", text("电话短信", "電話簡訊"), listOf(
+            SettingItem("phone.enabled", text("启用插件", "啟用插件"), control = SettingControl.Toggle(phone?.enabled == true)),
+            SettingItem("phone.status", text("插件状态", "插件狀態"), detail = phone?.detail,
+                state = if (phone?.status == "ok") "ok" else if (phone?.enabled == true) "warn" else "unknown"),
+            SettingItem("phone.permissions", text("电话短信权限", "電話簡訊權限"),
+                detail = text("在本机申请；系统限制短信和通话记录时可用 root 兜底。", "在本機申請；系統限制簡訊和通話記錄時可用 root 修復。"),
+                actions = listOfNotNull(SettingAction("request-permissions", text("申请权限", "申請權限"), local = true),
+                    SettingAction("grant-permissions", text("Root 授权", "Root 授權"), local = true)
+                        .takeIf { checks.orEmpty().any { check -> check.id == "root" && check.ok } })),
+        ), scope = SettingScope.Device, pluginId = "phone")
     }
 
     private fun device(node: NodeState) = SettingGroup("device", text("设备", "設備"), listOf(

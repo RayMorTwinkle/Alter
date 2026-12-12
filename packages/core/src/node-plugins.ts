@@ -59,7 +59,9 @@ export class NodePlugins {
       const id = plugin.capabilityId;
       // A name-only inventory entry provides metadata but no execution policy.
       const callable = plugin.tools.filter(hasPolicy);
-      const actions = callable.map(({ name, effect }) => ({ name: nodePluginActionName(id, name), effect }));
+      const actions = callable.map(({ name, effect }) => ({ name: nodePluginActionName(id, name), effect,
+        ...(plugin.id === "phone" && ["phone_send_sms", "phone_hangup"].includes(name) && { explicitApproval: () => ({}) }),
+      }));
       await this.replace(id, {
         capability: { id, summary: id + " (" + label + " / " + plugin.name + ")", runsOn: "node", actions },
         selectLocation: async (tx: Tx) => {
@@ -90,6 +92,15 @@ export class NodePlugins {
       });
     }
     for (const fn of this.listeners) fn();
+  }
+
+  async readPhone(node: string, resource: "sms" | "calls", args: unknown) {
+    const current = this.reported.get(node);
+    if (!current?.peer?.open()) throw new Error(await this.services.offline(node));
+    const plugin = current.plugins.find(p => p.id === "phone" && p.enabled && p.state === "ok");
+    const tool = plugin?.tools.find(t => t.name === (resource === "sms" ? "phone_sms" : "phone_calls") && t.effect === "read");
+    if (!plugin || !tool || !hasPolicy(tool)) throw new Error("状态：电话短信插件未启用或读取工具不可用。");
+    return this.call(current.peer, plugin.id, tool, args, AbortSignal.timeout(10_000));
   }
 
   disconnect(peer: NodePeer) {
