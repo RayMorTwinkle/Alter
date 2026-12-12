@@ -29,13 +29,18 @@ Alter 在连续迭代中演化为覆盖 Hub、Brain、桌面与安卓节点的�
 3. **通用插件注册机制与通用节点通知/RPC 总线**：
    - **Brain 插件注册表**：在 `packages/server/src/plugin-registry.ts` 引入统一 `PluginProvider` 契约与 `createPluginRegistry`，内置插件、订阅源、适配器（MCP/CLI/HTTP）、外部自写插件与节点目录均作为等价提供者注册，不再依赖前缀分流。
    - **节点插件通用 RPC**：`NodePlugins.invokeTool` 与 `NodeHub.invokePluginTool` 提供跨插件统一调用能力，`NodePluginToolReport.explicitApproval` 允许插件声明逐次审批；电话查询/操作抽离至独立适配模块 `packages/core/src/node-phone.ts`，服务端 `/api/nodes/*` 路由抽离至 `packages/server/src/node-routes.ts` 并提供通用端点 `POST /api/nodes/:id/plugins/:pluginId/tools/:toolName`。
-   - **通用原生通知与来源处理器总线**：`Notification` 支持 `nativePush` 与 `expiredTitle`，`selectNativeNotifications` / `expireOngoingNotifications` 通用处理任意插件发出的持续性/定时过期原生通知；`NodeSourceHandlerRegistry`（`packages/core/src/node-source-handlers.ts`）替代 `node-sources.ts` 中的硬编码插件判断，服务端 `/api/events?native=1` 作为通用原生通知流入口（兼容 `?phone=1`）。
+   - **通用原生通知与声明式动作总线**：`NativeNotification` 支持 `source`、`nodeId` 与声明式 `actions`（每个动作指向节点插件工具 `{ nodeId, pluginId, tool, args }`）；`Notification` 支持 `nativePush`、`expiredTitle`、`nodeId`、`actions`，`selectNativeNotifications` / `expireOngoingNotifications` 通用处理任意插件发出的持续性/定时过期原生通知；`NodeSourceHandlerRegistry`（`packages/core/src/node-source-handlers.ts`）替代 `node-sources.ts` 中的硬编码插件判断；服务端 `/api/events?native=1` 发出 `event: native`（同时兼容 `?phone=1` 的 `event: phone`），桌面浮窗（`createNoticePopup` / `listenNativeNotifications`）和 Web 横幅/弹窗（`NoticeBanner` / `NoticePopup`）对任意带声明式动作的持续通知自动渲染按钮并经通用节点插件 RPC 执行。
+   - **核心能力命令行化（ADR-0040 第二阶段）**：在 `packages/core/src/commands.ts` 新增 `createPluginCommand` 工厂与 `exclusive` 开关，支持 `read` / `write` / `irreversible` 全效果链路及 Unicode 未加引号参数；将 `cal`（日历）、`mail`（邮件）、`feishu`（飞书）、`memory`（记忆）、`schedule`（定时）统一暴露为 `brain_bash` 可调用命令，同时保留直接工具与租用路径以兼顾效率和既有工作流。
 
-4. **核心大模块拆解**：
+4. **核心大模块与前端大文件拆解**：
    - `broker.ts` 拆为持久化状态与决策层 `broker-state.ts` + 审批流编排层 `broker.ts`。
    - `main.ts` 抽离 LIFO 生命周期容器 `lifecycle.ts` 与主会话提示装配 `main-prompt.ts`。
    - `server.ts` 抽离事件流与背压管理 `sse.ts` 和节点路由 `node-routes.ts`。
+   - `nodes.ts` 拆离 `node-browser-hub.ts`（浏览器协调）、`node-sessions-hub.ts`（会话/设置 RPC）与 `node-selection.ts`（执行器选择与状态拼装），主协调器缩减至约 430 行。
+   - `tasks.ts` 拆离后台任务执行与结案模块 `task-worker.ts`。
+   - `packages/web` 将 `strings.ts`（1501 行）拆为 `strings-hant.ts` / `strings-hans.ts` + 薄聚合入口，`Mesh.tsx` 拆离物理布局引擎 `mesh-layout.ts`，`Capabilities.tsx` 拆离通用插件表单与工具列表组件 `PluginControls.tsx`。
    - `packages/core/src/index.ts` 按领域分组导出，明确内核边界。
+   - `packages/node` 放宽 macOS 下 `dsh` Node 版本探针超时与并发测试 worker 上限，消除并发场景偶发超时。
 
 ## 备选方案
 
