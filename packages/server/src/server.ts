@@ -9,8 +9,8 @@ import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
-  AllowedCapabilities, answerUserPermission, approvalStats, compactMain, parseApprovalDecision, context, funnel, interacted, observeSurface, readNotification, readTranscript, stopMainTurn, submitMessage, updateNotification,
-  validModelOverrides, alterOriginFromRedirect, PublicOrigin, FeedbackError, MainCompactionError, MemoryConflict, MemoryInputError, ModelPoolError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, subscribeHeartbeat, findTask, readSurfaceHistory, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed, type PluginWebExtensions,
+  AllowedCapabilities, answerUserPermission, approvalStats, compactMain, parseApprovalDecision, context, funnel, interacted, readNotification, readTranscript, stopMainTurn, submitMessage, updateNotification,
+  validModelOverrides, alterOriginFromRedirect, PublicOrigin, FeedbackError, MainCompactionError, MemoryConflict, MemoryInputError, ModelPoolError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, findTask, readSurfaceHistory, usageSummary, type AlterApp, PluginHttpError, type PluginWebExtensions,
 } from "@alter/core";
 import { PluginError } from "@alter/plugin-runtime";
 import { AdapterError, adapterPresets, presetConfig } from "@alter/adapters";
@@ -26,6 +26,7 @@ import { historyPage, historyWindow, webSnapshot } from "./history.ts";
 import { createSessionsApi } from "./sessions.ts";
 import { modelPoolRoute } from "./model-pool.ts";
 import { nodeModelRoute } from "./node-models.ts";
+import { createEventHub } from "./sse.ts";
 
 // Cookies ignore ports, so instances sharing a host (production and a smoke run) need their own name.
 const legacyCookie = "alter_session";
@@ -63,47 +64,6 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
   const passwordHash = digest(options.password);
   const sessions = gatewayMode ? undefined : openSessions(join(options.dataDir, "web-sessions.json"), passwordHash);
   const service = openService(options.dataDir, options.service);
-  let ringExpiry: NodeJS.Timeout | undefined;
-  const nativeClients = new Map<ServerResponse, string>();
-  let notices: import("@alter/node-protocol").NativeNotification[] = [];
-  const clients = new Map<ServerResponse, string>();
-  // Bytes still queued from a client's initial burst; the stall limit counts only what piles up after it.
-  const backlog = new WeakMap<ServerResponse, number>();
-  function write(res: ServerResponse, frame: string) {
-    // A disconnected or stalled client can rebuild from a snapshot on reconnect.
-    if (res.destroyed || res.writableLength > (backlog.get(res) ?? 0) + 1024 * 1024) { clients.delete(res); res.destroy(); return; }
-    res.write(frame);
-  }
-  const frame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  let displayed = new Set<string>();
-  let deliveries = Promise.resolve();
-  function webDelivery(items: Notification[]) {
-    const unread = items.filter(item => item.kind !== "event" && item.level === "now" && item.status === "unread" && item.pushedAt === undefined);
-    const fresh = unread.filter(item => !displayed.has(item.id));
-    displayed = new Set(unread.map(item => item.id));
-    if (fresh.length) deliveries = app.notifications.delivered(fresh.reverse()).catch(error => {
-      for (const item of fresh) displayed.delete(item.id);
-      console.warn("Web notification receipt failed", error);
-    });
-  }
-  let latestFeedback: Awaited<ReturnType<AlterApp["feedback"]["view"]>>;
-  const surface = await observeSurface(app, ({ event, data }) => {
-    if (event === "feedback") latestFeedback = data;
-    if (event === "notifications") {
-      notices = app.nodes.publishNotifications(data);
-      clearTimeout(ringExpiry);
-      const next = Math.min(...data.flatMap(n => n.ongoing && n.expiresAt !== undefined ? [n.expiresAt] : []));
-      if (Number.isFinite(next)) ringExpiry = setTimeout(() => {
-        void app.nodes.expireOngoingNotifications().catch(() => console.warn("Could not expire ongoing notifications"));
-      }, Math.max(1, next - app.now())).unref();
-      for (const client of nativeClients.keys()) write(client, frame("phone", notices));
-    }
-    if (!clients.size) return;
-    const payload = event === "tasks" || event === "ledger" || event === "notifications" ? historyWindow(event, data) : data;
-    const message = frame(event, payload);
-    for (const res of clients.keys()) write(res, message);
-    if (event === "notifications" && clients.size) webDelivery(data);
-  }, { timelineHistory: true });
   const { plugins } = options;
   type NodeSourceView = NonNullable<Awaited<ReturnType<AlterApp["nodes"]["all"]>>[number]["sources"]>[number];
   const sourceView = (source: NodeSourceView) => ({ ...source, sourceName: source.name, name: source.name + "（" + source.placement.nodeName + "）" });
@@ -114,59 +74,11 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
   const extraWeb = options.webExtensions ?? [];
   const extensions = () => [...plugins?.web() ?? [], ...extraWeb];
   const hasExternalChannel = () => extensions().some(web => web.externalDelivery);
-  function broadcast(event: string, data: unknown) {
-    const message = frame(event, data);
-    for (const res of clients.keys()) write(res, message);
-  }
-  const publishSources = () => {
-    if (clients.size) void sourceList().then(sources => broadcast("sources", sources)).catch(() => {});
-  };
-  const stopNodeSources = app.nodes.subscribeSources(publishSources);
-  const stopBrainSources = plugins?.sources?.subscribe(publishSources);
-  const feeds = new Map<string, { feed: PluginSseFeed; stop(): void }>();
-  function bindFeeds() {
-    const next = new Map<string, PluginSseFeed>();
-    for (const web of extensions()) for (const feed of web.sse ?? []) {
-      if (feed.event !== "sources" && !next.has(feed.event)) next.set(feed.event, feed);
-    }
-    for (const [event, binding] of feeds) {
-      if (next.get(event) === binding.feed) continue;
-      binding.stop();
-      feeds.delete(event);
-      if (!next.has(event) && clients.size) broadcast(event, binding.feed.cleared ?? null);
-    }
-    for (const [event, feed] of next) {
-      if (feeds.has(event)) continue;
-      const publish = () => { if (clients.size && feeds.get(event)?.feed === feed) broadcast(event, feed.snapshot()); };
-      feeds.set(event, { feed, stop: feed.subscribe(publish) });
-      publish();
-    }
-  }
-  bindFeeds();
-  const publishNodes = () => {
-    if (clients.size) void app.nodes.all().then(nodes => broadcast("nodes", nodes)).catch(() => {});
-  };
-  const stopNodeUpdates = app.nodes.plugins.subscribe(publishNodes);
-  const stopNodeBrowser = app.nodes.subscribeBrowser(publishNodes);
-  const stopNodeSettings = app.nodes.subscribeSettings(publishNodes);
-  const stopPlugins = plugins?.subscribe(() => {
-    bindFeeds();
-    if (clients.size) broadcast("plugins", plugins.list());
-  });
+  const events = await createEventHub(app, { plugins, extensions, sourceList });
+  const { surface } = events;
   const adapters = plugins?.adapters;
   const ext = plugins?.ext;
-  const stopExt = ext?.subscribe(() => {
-    if (clients.size) { broadcast("ext-plugins", ext.list()); broadcast("plugins", plugins!.list()); }
-  });
   const saveSettings = settingsWriter(app);
-  const stopHeartbeat = await subscribeHeartbeat(app.harness, event => {
-    const message = frame("heartbeat", event);
-    for (const res of clients.keys()) write(res, message);
-  });
-  const ping = setInterval(() => {
-    for (const res of nativeClients.keys()) write(res, ": ping\n\n");
-    for (const res of clients.keys()) write(res, ": ping\n\n");
-  }, 20_000).unref();
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -279,9 +191,10 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       sessions!.add(session);
       res.setHeader("Set-Cookie", `${cookieName}=${session}; Max-Age=${sessionMs / 1000}; ${cookieOptions}`);
     } else if (logout) {
-      if (token) sessions?.delete(token);
-      for (const [client, owner] of nativeClients) if (owner === token) client.end();
-      for (const [client, owner] of clients) if (owner === token) { clients.delete(client); client.end(); }
+      if (token) {
+        sessions?.delete(token);
+        events.disconnectSession(token);
+      }
       res.setHeader("Set-Cookie", `${cookieName}=; Max-Age=0; ${cookieOptions}`);
     } else if (path === "/api/nodes" || path.startsWith("/api/nodes/")) {
       if (await handleNodeRoute(app, { req, res, path, method, mutation })) return;
@@ -332,30 +245,10 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     } else if (method === "GET" && path === "/api/events") {
       const params = new URL(req.url!, "http://localhost").searchParams;
       if (params.get("native") === "1" || params.get("phone") === "1") {
-        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });
-        nativeClients.set(res, token ?? "");
-        res.on("close", () => nativeClients.delete(res));
-        write(res, frame("phone", notices));
+        events.attachNative(res, token ?? "");
         return;
       }
-      const sources = await sourceList();
-      const snapshot = await readSurfaceHistory(app, surface.snapshot());
-      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
-      clients.set(res, token ?? "");
-      const stopMemory = app.memory.subscribe(() => {
-        if (clients.has(res)) write(res, frame("memory", app.memory.store.view()));
-      });
-      res.on("close", () => { clients.delete(res); stopMemory(); });
-      backlog.set(res, Infinity);
-      write(res, frame("snapshot", webSnapshot(snapshot, surface.fullTimeline())));
-      if (clients.has(res)) webDelivery(snapshot.notifications);
-      if (surface.partial) write(res, frame("delta", surface.partial));
-      if (plugins) write(res, frame("plugins", plugins.list()));
-      if (ext) write(res, frame("ext-plugins", ext.list()));
-      for (const { feed } of feeds.values()) if (feed.onConnect !== false) write(res, frame(feed.event, feed.snapshot()));
-      write(res, frame("sources", sources));
-      write(res, frame("feedback", latestFeedback));
-      backlog.set(res, res.writableLength);
+      await events.attachWeb(res, token ?? "");
       return;
     } else if (method === "POST" && path === "/api/messages") {
       const { text, notificationId } = await body(req);
@@ -580,29 +473,13 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
   const closeNodes = attachNodeSockets(server, app.nodes);
   function dispose() {
     service?.close();
-    clearInterval(ping);
-    stopHeartbeat();
-    stopPlugins?.();
-    stopNodeUpdates();
-    stopNodeBrowser();
-    stopNodeSettings();
-    stopNodeSources();
-    stopBrainSources?.();
-    stopExt?.();
-    for (const binding of feeds.values()) binding.stop();
-    feeds.clear();
-    surface.detach();
-    for (const res of clients.keys()) res.end();
-    clients.clear();
-    for (const res of nativeClients.keys()) res.end();
-    nativeClients.clear();
-    clearTimeout(ringExpiry);
+    events.dispose();
   }
   server.once("close", () => { dispose(); void closeNodes(); });
   return { server, async close() {
     dispose();
     await closeNodes();
-    await deliveries;
+    await events.flushDeliveries();
     if (server.listening) await new Promise<void>((resolve, reject) => {
       server.close(error => error ? reject(error) : resolve());
       server.closeAllConnections();
