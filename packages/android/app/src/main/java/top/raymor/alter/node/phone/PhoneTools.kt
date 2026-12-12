@@ -3,6 +3,8 @@ package top.raymor.alter.node.phone
 import android.Manifest
 import android.content.Context
 import android.net.Uri
+import android.os.Bundle
+import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.CallLog
 import android.provider.ContactsContract
 import android.provider.Telephony
@@ -36,17 +38,25 @@ internal class PhoneTools(private val app: Context) {
         try {
             require(enabled()) { "电话短信插件已关闭。" }
             val args = call.args as? JSONObject ?: json()
-            val effect = if (call.tool in listOf("phone_sms", "phone_calls")) "read" else "irreversible"
+            val effect = if (call.tool in listOf("phone_sms", "phone_calls", "phone_contacts")) "read" else "irreversible"
             require(call.effect == effect) { "操作效果与审批不一致，请重新审批。" }
             val result = when (call.tool) {
                 "phone_sms" -> { permission(Manifest.permission.READ_SMS); listSms(args) }
                 "phone_calls" -> { permission(Manifest.permission.READ_CALL_LOG); listCalls(args) }
+                "phone_contacts" -> { permission(Manifest.permission.READ_CONTACTS); listContacts(args) }
+                "phone_dial" -> {
+                    permission(Manifest.permission.CALL_PHONE)
+                    require(args.length() == 1) { "拨号仅支持 number。" }
+                    val number = destination(args)
+                    require(enabled()) { "插件已关闭，未拨号。" }
+                    app.getSystemService(TelecomManager::class.java).placeCall(Uri.fromParts("tel", number, null), Bundle.EMPTY)
+                    json("status" to "submitted", "message" to "状态：已请求拨打 $number，通话在手机上进行。")
+                }
                 "phone_send_sms" -> {
                     permission(Manifest.permission.SEND_SMS)
                     require(args.keys().asSequence().all { it in setOf("number", "text", "subscriptionId") }) { "未知发送参数。" }
-                    val number = args.string("number").orEmpty()
+                    val number = destination(args)
                     val text = args.string("text").orEmpty()
-                    require(number.matches(Regex("\\+?[0-9][0-9 ()-]{1,30}"))) { "请输入完整电话号码。" }
                     require(text.isNotBlank() && text.length <= 4000) { "短信正文须为 1 至 4000 个字符。" }
                     @Suppress("DEPRECATION")
                     val manager = if (args.has("subscriptionId")) {
@@ -59,7 +69,7 @@ internal class PhoneTools(private val app: Context) {
                     // No automatic retry: the modem may have accepted a previous part before an exception.
                     if (parts.size == 1) manager.sendTextMessage(number, null, text, null, null)
                     else manager.sendMultipartTextMessage(number, null, parts, null, null)
-                    json("status" to "submitted", "message" to "状态：已提交 ${parts.size} 段短信至 $number，尚未确认送达。")
+                    json("status" to "submitted", "message" to "状态：已提交，不代表已送达。共 ${parts.size} 段短信至 $number。")
                 }
                 "phone_hangup" -> {
                     permission(Manifest.permission.ANSWER_PHONE_CALLS)
@@ -76,6 +86,34 @@ internal class PhoneTools(private val app: Context) {
         catch (e: SecurityException) { ToolOutput(json("status" to "error", "message" to "状态：系统拒绝访问，请检查电话短信权限或系统拨号器限制。").toString(), true) }
         catch (e: IllegalArgumentException) { ToolOutput(json("status" to "error", "message" to "状态：${e.message}").toString(), true) }
         catch (_: Exception) { ToolOutput(json("status" to "error", "message" to "状态：操作失败；如为发送，提交结果可能不确定，请先检查系统短信，勿自动重发。").toString(), true) }
+    }
+
+    private fun destination(args: JSONObject): String {
+        val number = args.string("number").orEmpty()
+        require(number.matches(Regex("\\+?[0-9][0-9 ()-]{1,30}")) && number.count { it.isDigit() } >= 2) { "请输入完整电话号码。" }
+        return number
+    }
+
+    private fun listContacts(args: JSONObject): JSONObject {
+        require(args.keys().asSequence().all { it in setOf("number", "query", "cursor", "limit") }) { "未知联系人筛选参数。" }
+        val limit = if (args.has("limit")) args.getInt("limit") else 30
+        require(limit in 1..100) { "limit 须为 1 至 100。" }
+        val cursor = args.string("cursor") ?: "0@0"
+        require(cursor.matches(Regex("0@[0-9]+")) && cursor.drop(2).toLongOrNull() != null) { "翻页游标无效。" }
+        val query = args.string("query").orEmpty()
+        val filter = args.string("number").orEmpty()
+        val rows = mutableListOf<JSONObject>()
+        app.contentResolver.query(Phone.CONTENT_URI, arrayOf(Phone._ID, Phone.DISPLAY_NAME, Phone.NUMBER),
+            "_id > ?", arrayOf(cursor.drop(2)), "_id ASC")?.use { c ->
+            while (c.moveToNext()) {
+                val name = c.getString(1).orEmpty()
+                val number = c.getString(2).orEmpty()
+                if (number.isBlank() || !number.contains(filter) || (!name.contains(query, true) && !number.contains(query))) continue
+                rows += json("id" to c.getString(0), "name" to name, "number" to number)
+                if (rows.size > limit) break
+            }
+        } ?: error("联系人不可用")
+        return page(rows, limit)
     }
 
     private data class Filter(val selection: String, val args: Array<String>, val limit: Int)
@@ -137,7 +175,7 @@ internal class PhoneTools(private val app: Context) {
         val shown = rows.take(limit).takeWhile { budget -= it.toString().length; budget >= 0 }
         val last = shown.lastOrNull()
         return json("status" to if (shown.isEmpty()) "empty" else "ok", "message" to "状态：${if (shown.isEmpty()) "空结果" else "成功"}，共 ${shown.size} 条。",
-            "items" to JSONArray(shown), "nextCursor" to if (rows.size > shown.size && last != null) "${last.getLong("at")}@${last.getString("id")}" else null)
+            "items" to JSONArray(shown), "nextCursor" to if (rows.size > shown.size && last != null) "${last.optLong("at", 0)}@${last.getString("id")}" else null)
     }
 }
 internal fun callCategory(type: Int) = when (type) {

@@ -111,8 +111,12 @@ internal class Controller(private val app: Context) : NodeController {
             if (call.adapter == "phone") phoneTools.execute(call) { storage.phoneEnabled && pairing?.token == pair.token }
             else tools.execute(call, pair) { enabled }
         } finally {
-            // A cancelled HIT read can have already written part of a sync to disk.
-            if (lifecycle != null) scope.launch { refreshPlugin() }
+            if (call.adapter == "phone") {
+                if (PhonePermissions.missing(app) != lastPhonePermissions) refreshPhone()
+            } else if (lifecycle != null) {
+                // A cancelled HIT read can have already written part of a sync to disk.
+                scope.launch { refreshPlugin() }
+            }
         }
     }
 
@@ -168,6 +172,8 @@ internal class Controller(private val app: Context) : NodeController {
             launch {
                 while (true) {
                     val started = SystemClock.elapsedRealtime()
+                    // External pm grants need not cause an activity transition or broadcast.
+                    if (storage.phoneEnabled && PhonePermissions.missing(app) != lastPhonePermissions) refreshPhone()
                     pollHitSource()
                     flushPhone()
                     delay((10_000 - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(1_000))
@@ -275,10 +281,13 @@ internal class Controller(private val app: Context) : NodeController {
             PhoneInventory.detail(storage.phoneEnabled, missing))
     }
 
+    private var lastPhonePermissions = PhonePermissions.missing(app)
     fun refreshPhone() { scope.launch {
+        lastPhonePermissions = PhonePermissions.missing(app)
+        socket.report()
+        refreshPlugin()
         phoneSource.configure(storage.phoneEnabled, pairing?.token?.let(::hitHash))
         phoneSource.schedule()
-        refreshPlugin(); socket.report()
     } }
 
     fun phoneBroadcast(intent: Intent, done: () -> Unit) { scope.launch {

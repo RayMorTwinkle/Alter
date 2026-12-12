@@ -1,4 +1,4 @@
-import { attachmentUploadPath, isNodeModelPath, nodeBearer, parseBrowserManagement, parseBrowserRequest, parseBrowserSelection, validSettingsChange, validPhoneQuery } from "@alter/node-protocol";
+import { attachmentUploadPath, isNodeModelPath, nodeBearer, parseBrowserManagement, parseBrowserRequest, parseBrowserSelection, validSettingsChange, validPhoneQuery, validPhoneOperation, type PhoneOperation, type PhoneResource } from "@alter/node-protocol";
 import { capabilityTools, catalog } from "./catalog.ts";
 import { RESTRICTED_HOST_CAPABILITIES, hostPolicy } from "./role-policy.ts";
 import { attachNodeSockets } from "./node-sockets.ts";
@@ -255,10 +255,12 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     const skillEndpoint = path === "/api/skills" || path.startsWith("/api/skills/");
     const modelPoolEndpoint = path === "/api/model-pool" || path.startsWith("/api/model-pool/");
     const nodeBrowser = /^\/api\/nodes\/([^/]+)\/browser(?:\/(install|open-extension))?$/.exec(path);
+    const phoneAction = method === "POST" && /^\/api\/nodes\/([^/]+)\/phone\/(sms|call|hangup)$/.exec(path);
     const nodeSettings = method === "POST" && /^\/api\/nodes\/([^/]+)\/settings$/.exec(path);
     const browserPost = method === "POST" && nodeBrowser?.[2];
     const settingsRestore = method === "POST" && /^\/api\/settings\/history\/([^/]+)\/restore$/.exec(path);
     const noBody = !req.headers["transfer-encoding"] && !Number(req.headers["content-length"]);
+    const bodylessHangup = phoneAction && phoneAction[2] === "hangup" && noBody;
     const bodylessBrowser = browserPost && noBody;
     const bodylessRestore = settingsRestore && noBody;
     const bodylessSkillMutation = skillEndpoint && (method === "DELETE" || method === "POST" && /^\/api\/skills\/[^/]+\/copy$/.test(path));
@@ -270,7 +272,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     if (bodylessModelMutation && req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin) {
       throw new HttpError(403, "Cross-origin model pool mutation");
     }
-    if (method !== "GET" && method !== "HEAD" && !bodylessSkillMutation && !bodylessModelMutation && !bodylessBrowser && !bodylessRestore && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+    if (method !== "GET" && method !== "HEAD" && !bodylessSkillMutation && !bodylessModelMutation && !bodylessHangup && !bodylessBrowser && !bodylessRestore && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       throw new HttpError(415, "Content-Type must be application/json");
     }
     if (nodeSource && method === "PATCH") {
@@ -298,18 +300,26 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       res.setHeader("Set-Cookie", `${cookieName}=; Max-Age=0; ${cookieOptions}`);
     } else if (method === "GET" && path === "/api/nodes") {
       return json(res, 200, await app.nodes.all());
-    } else if (method === "GET" && /^\/api\/nodes\/[^/]+\/phone\/(sms|calls)$/.test(path)) {
+    } else if (method === "GET" && /^\/api\/nodes\/[^/]+\/phone\/(sms|calls|contacts)$/.test(path)) {
       const parts = path.split("/");
-      const resource = parts[5] as "sms" | "calls";
+      const resource = parts[5] as PhoneResource;
       const params = new URL(req.url!, "http://localhost").searchParams;
       const query: Record<string, unknown> = Object.create(null);
       for (const [key, value] of params) {
         if (Object.hasOwn(query, key)) throw new HttpError(400, "重复的筛选参数");
         query[key] = ["limit", "since", "before"].includes(key) ? (/^\d+$/.test(value) ? Number(value) : NaN) : value;
       }
-      if (!validPhoneQuery(query, resource === "sms")) throw new HttpError(400, "无效的电话短信筛选参数");
+      if (!validPhoneQuery(query, resource)) throw new HttpError(400, "无效的电话短信筛选参数");
       res.setHeader("Cache-Control", "no-store");
       return json(res, 200, await app.nodes.phone(parts[3]!, resource, query));
+    } else if (phoneAction) {
+      if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin)
+        throw new HttpError(403, "Cross-origin phone mutation");
+      const op = phoneAction[2] as PhoneOperation;
+      const input = await body(req, op === "hangup");
+      if (!validPhoneOperation(op, input)) throw new HttpError(400, "无效的电话短信操作参数");
+      res.setHeader("Cache-Control", "no-store");
+      return json(res, 200, await app.nodes.phoneAction(phoneAction[1]!, op, input));
     } else if (nodeSettings) {
       const input = await body(req);
       if (!validSettingsChange(input) || Object.keys(input).length !== 2)

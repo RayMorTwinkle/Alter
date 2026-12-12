@@ -1,5 +1,5 @@
 import { expireRings } from "./phone-notifications.ts";
-import { validPhonePage, type NativeNotification } from "@alter/node-protocol";
+import { validPhonePage, type PhoneResource, type PhoneOperation, type PhoneReceipt, type NativeNotification } from "@alter/node-protocol";
 import { NodePlugins } from "./node-plugins.ts";
 import { NodeBrowser } from "./node-browser.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -93,21 +93,38 @@ export class NodeHub {
     for (const peer of this.peers.values()) if (this.nativePeers.has(peer) && peer.open()) peer.send({ type: "notifications.sync", items: this.nativeNotices });
     return this.nativeNotices;
   }
-  async phone(id: string, resource: "sms" | "calls", query: Record<string, unknown>) {
+  async phone(id: string, resource: PhoneResource, query: Record<string, unknown>) {
+    const content = await this.phoneRequest(id, `phone_${resource}`, query);
+    let page: unknown;
+    try { page = JSON.parse(content); } catch { /* rejected below */ }
+    if (!validPhonePage(page, resource)) throw new NodeRpcError(502, "节点返回无效的电话短信记录");
+    return page;
+  }
+
+  async phoneAction(id: string, op: PhoneOperation, input: Record<string, unknown>): Promise<PhoneReceipt> {
+    const name = { sms: "phone_send_sms", call: "phone_dial", hangup: "phone_hangup" } as const;
+    const { body, ...rest } = input;
+    const message = await this.phoneRequest(id, name[op], op === "sms" ? { ...rest, text: body } : input);
+    if (!message.trim()) throw new NodeRpcError(502, "操作结果未知，请检查手机，勿自动重试。");
+    return { status: op === "hangup" ? "ok" : "submitted", message };
+  }
+
+  private async phoneRequest(id: string, name: Parameters<NodePlugins["phoneTool"]>[1], args: unknown) {
     const node = (await this.all()).find(node => node.id === id);
     if (!node) throw new NodeRpcError(404, "找不到此节点");
     if (!node.online) throw new NodeRpcError(409, "状态：节点离线，请等设备上线后重试。");
     try {
-      const result = await this.plugins.readPhone(id, resource, query);
+      const result = await this.plugins.phoneTool(id, name, args);
       if (result.isError) {
         let message = result.content ?? "状态：读取失败";
         try { message = JSON.parse(message).message ?? message; } catch { /* Plain text receipt. */ }
         throw new Error(message);
       }
-      const page: unknown = JSON.parse(result.content ?? "null");
-      if (!validPhonePage(page, resource === "sms")) throw new Error("节点返回无效的电话短信记录");
-      return page;
-    } catch (error) { throw new NodeRpcError(502, error instanceof Error ? error.message : "节点读取失败"); }
+      return result.content ?? "";
+    } catch (error) {
+      const message = error instanceof Error && error.message || "节点请求失败";
+      throw new NodeRpcError(502, message + (name === "phone_send_sms" ? " 请先核对手机短信，勿自动重发。" : ""));
+    }
   }
   private pendingSessions = new Map<string, { peer: NodePeer; harness: HarnessId; resolve: (result: SessionsResult) => void }>();
   private pendingReads = new Map<string, { peer: NodePeer; harness: HarnessId; chunks: string[]; size: number;

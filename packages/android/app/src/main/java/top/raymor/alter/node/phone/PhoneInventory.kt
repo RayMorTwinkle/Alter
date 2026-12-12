@@ -21,19 +21,23 @@ internal object PhoneInventory {
     fun report(enabled: Boolean, missing: List<String>) = json(
         "id" to ID, "name" to "电话短信", "enabled" to enabled,
         // Keep reads available with partial permissions; each operation checks exactly what it needs.
-        "state" to if (enabled) "ok" else "off", "detail" to detail(enabled, missing),
+        "state" to when { !enabled -> "off"; missing.isNotEmpty() -> "error"; else -> "ok" }, "detail" to detail(enabled, missing),
         "tools" to JSONArray(listOf(
             tool("phone_sms", "List/search this Android device's SMS, newest first. Categories: verification (with extracted code), marketing, other. Filters and nextCursor apply to the device SMS store.", "read",
                 filters().put("category", json("type" to "string", "enum" to JSONArray(listOf("verification", "marketing", "other"))))),
             tool("phone_send_sms", "Send SMS from this Android device. Always requires approval for the exact number and text. Optional subscriptionId selects a SIM; a multi-SIM device without a default SMS SIM requires it. Receipt confirms submission only, not delivery. Never retry automatically after an uncertain result.", "irreversible",
                 json("number" to string("Destination phone number."), "text" to string("Complete SMS text."),
                     "subscriptionId" to json("type" to "integer", "minimum" to 0)), "number", "text"),
+            tool("phone_contacts", "Search phone contacts by name or number. One row per phone number.", "read",
+                filters().apply { remove("since"); remove("before") }),
+            tool("phone_dial", "Place a call directly on this Android phone. Requires approval for this number. Audio stays on the phone. Never retry automatically.", "irreversible",
+                json("number" to string("Destination phone number.")), "number"),
             tool("phone_calls", "List/search call history on this Android device, newest first. Includes incoming/outgoing/missed/rejected categories and duration in seconds.", "read", filters()),
             tool("phone_hangup", "Reject the ringing call or hang up the current call on this Android device. Requires approval. Returns an explicit unsupported/error result if the system disallows it.", "irreversible", json()),
         )))
     fun detail(enabled: Boolean, missing: List<String>) = when {
         !enabled -> "电话短信插件已关闭。"
         missing.isNotEmpty() -> "缺少权限：${missing.joinToString { it.substringAfterLast('.') }}。请在本机申请权限；有 root 可尝试修复。"
-        else -> "电话短信已就绪。短信发送须审批；系统可能限制挂断能力。"
+        else -> "电话短信已就绪。模型发送短信、拨号和挂断须审批；系统可能限制挂断能力。"
     }
 }

@@ -10,6 +10,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceResponse
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import top.raymor.alter.node.BuildConfig
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -149,9 +150,16 @@ private fun WebApp(server: String, cookie: String?, nodeId: String?, node: NodeC
             cookies.setAcceptCookie(true)
             cookie?.let { cookies.setCookie(server, it) }
             cookies.flush()
+            if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
             WebView(ctx).apply {
                 // wrap_content makes Chromium size the page to its content, so `height: 100%` collapses to 0.
                 layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                // Honor index.html's width=device-width, initial-scale=1 at the screen density.
+                // Overview mode can shrink the entire page to fit overflowing content.
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = false
+                setInitialScale(0)
+                settings.textZoom = (resources.configuration.fontScale * 100).toInt().coerceIn(100, 120)
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false

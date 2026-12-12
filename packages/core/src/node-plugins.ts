@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { Effect, NodePluginReport, NodePluginToolReport, ToolResult } from "@alter/node-protocol";
+import type { Effect, PhoneResource, NodePluginReport, NodePluginToolReport, ToolResult } from "@alter/node-protocol";
 import { attachmentPrompt, type Attachment } from "./attachments.ts";
 import { defineTool, reply, type Tx } from "./runtime.ts";
 import type { AlterPlugin } from "./capabilities.ts";
@@ -60,7 +60,7 @@ export class NodePlugins {
       // A name-only inventory entry provides metadata but no execution policy.
       const callable = plugin.tools.filter(hasPolicy);
       const actions = callable.map(({ name, effect }) => ({ name: nodePluginActionName(id, name), effect,
-        ...(plugin.id === "phone" && ["phone_send_sms", "phone_hangup"].includes(name) && { explicitApproval: () => ({}) }),
+        ...(plugin.id === "phone" && ["phone_send_sms", "phone_dial", "phone_hangup"].includes(name) && { explicitApproval: () => ({}) }),
       }));
       await this.replace(id, {
         capability: { id, summary: id + " (" + label + " / " + plugin.name + ")", runsOn: "node", actions },
@@ -94,12 +94,14 @@ export class NodePlugins {
     for (const fn of this.listeners) fn();
   }
 
-  async readPhone(node: string, resource: "sms" | "calls", args: unknown) {
+  async phoneTool(node: string, name: `phone_${PhoneResource}` | "phone_send_sms" | "phone_dial" | "phone_hangup", args: unknown) {
     const current = this.reported.get(node);
     if (!current?.peer?.open()) throw new Error(await this.services.offline(node));
-    const plugin = current.plugins.find(p => p.id === "phone" && p.enabled && p.state === "ok");
-    const tool = plugin?.tools.find(t => t.name === (resource === "sms" ? "phone_sms" : "phone_calls") && t.effect === "read");
-    if (!plugin || !tool || !hasPolicy(tool)) throw new Error("状态：电话短信插件未启用或读取工具不可用。");
+    // A missing unrelated permission must not block direct actions. Android checks each operation.
+    const plugin = current.plugins.find(p => p.id === "phone" && p.enabled && (p.state === "ok" || p.state === "error"));
+    const effect = ["phone_sms", "phone_calls", "phone_contacts"].includes(name) ? "read" : "irreversible";
+    const tool = plugin?.tools.find(t => t.name === name && t.effect === effect);
+    if (!plugin || !tool || !hasPolicy(tool)) throw new Error("状态：电话短信插件未启用或工具不可用。");
     return this.call(current.peer, plugin.id, tool, args, AbortSignal.timeout(10_000));
   }
 

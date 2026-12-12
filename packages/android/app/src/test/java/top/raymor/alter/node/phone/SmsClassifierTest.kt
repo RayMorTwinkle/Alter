@@ -21,4 +21,19 @@ class SmsClassifierTest {
             "您的包裹已到，取件码123456", "【顺丰】单号123456789正在派送", "快递柜取货码 5678，请及时领取", "今晚一起吃饭吗？"))
             assertEquals("other", SmsClassifier.classify("10695555", body).category)
     }
+    @Test fun serviceMessagesNeedPromotionBeyondFooter() {
+        for (body in listOf("【闲鱼】宝贝有人付款了", "你有一条用户私聊未回复", "话费/流量账单已送达", "订购成功提醒",
+            "已办理", "下单", "订单", "退款", "取件码", "发货", "到账", "扣款")) {
+            assertEquals(body, "other", SmsClassifier.classify("106123", "$body，回T退订").category)
+        }
+        for (word in listOf("优惠", "低至", "8折", "抢购", "领券", "福利", "特惠", "秒杀", "限时"))
+            assertEquals(word, "marketing", SmsClassifier.classify("10086", "下单享$word，回T退订").category)
+    }
+
+    @Test fun inventoryTracksMissingPermissions() {
+        val missing = listOf("android.permission.CALL_PHONE")
+        assertEquals("off", PhoneInventory.report(false, missing).getString("state"))
+        assertEquals("error", PhoneInventory.report(true, missing).getString("state"))
+        assertEquals("ok", PhoneInventory.report(true, emptyList()).getString("state"))
+    }
 }
