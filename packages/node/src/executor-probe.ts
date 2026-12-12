@@ -43,7 +43,7 @@ function compareVersions(a: string, b: string) {
 
 async function nodeVersion(file: string, env: NodeJS.ProcessEnv, signal: AbortSignal, exec: ProbeExec) {
   try {
-    const { code, stdout } = await boundedProbe(1000, signal, signal => exec(file, ["--version"], { env, signal }));
+    const { code, stdout } = await boundedProbe(3000, signal, signal => exec(file, ["--version"], { env, signal }));
     if (code === 0) return stdout.trim().match(/^v?(\d+\.\d+\.\d+(?:-[\w.-]+)?)(?:\+[\w.-]+)?$/)?.[1];
   } catch { signal.throwIfAborted(); }
 }
