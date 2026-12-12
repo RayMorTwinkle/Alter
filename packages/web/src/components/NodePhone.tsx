@@ -305,3 +305,81 @@ export function NodePhone({ node }: { node: Node }) {
     </Section>
   );
 }
+
+type Ring = { id: string; title: string; nodeId: string; muted: boolean };
+
+// An incoming call: an ongoing notice from a phone node ("node-phone-<nodeId>") that has not ended.
+export function ringingCall(notices: { id: string; title: string; source: string; ongoing?: boolean; dismissed?: boolean; expiresAt?: number }[], id?: string): Ring | undefined {
+  const now = Date.now();
+  const ring = notices.find(n => n.ongoing && !n.dismissed && n.source.startsWith("node-phone-") && (n.expiresAt ?? Infinity) > now && (!id || n.id === id));
+  if (!ring) return;
+  const muted = /已静音|已靜音/.test(ring.title);
+  return { id: ring.id, nodeId: ring.source.slice("node-phone-".length), muted,
+    title: ring.title.replace(/^(来电|來電)[:：]\s*/, "").replace(/\s*[·（(]?\s*(已静音|已靜音)\s*[)）]?/, "") };
+}
+
+// Answer (on the phone's speaker for now), hang up or silence. The same buttons serve the in-app banner and the desktop popup.
+function CallActions({ ring, onDone }: { ring: Ring; onDone?: () => void }) {
+  const t = useT().nodePhone;
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  async function run(kind: "answer" | "hangup" | "silence") {
+    setBusy(kind); setError("");
+    try {
+      await (kind === "answer" ? api.phoneAnswer(ring.nodeId) : kind === "hangup" ? api.phoneHangup(ring.nodeId) : api.phoneSilence(ring.nodeId));
+      if (kind !== "silence") onDone?.();
+    } catch (err) { setError((err as Error).message); }
+    setBusy("");
+  }
+  return <>
+    <div className="call-actions">
+      <button className="btn call-answer" disabled={!!busy} onClick={() => void run("answer")}><Phone weight="fill" /> {busy === "answer" ? t.working : t.answer}</button>
+      <button className="btn call-hangup" disabled={!!busy} onClick={() => void run("hangup")}><PhoneX weight="fill" /> {busy === "hangup" ? t.working : t.hangup}</button>
+      <button className="btn" disabled={!!busy || ring.muted} onClick={() => void run("silence")}>{ring.muted ? t.muted : t.silence}</button>
+    </div>
+    {error && <p className="phone-note error" role="alert">{error}</p>}
+  </>;
+}
+
+export function CallBanner({ notices, nodes }: { notices: Parameters<typeof ringingCall>[0]; nodes: Node[] }) {
+  const t = useT().nodePhone;
+  const ring = ringingCall(notices);
+  if (!ring) return null;
+  const device = nodes.find(n => n.id === ring.nodeId)?.name;
+  return (
+    <div className="call-banner" role="alertdialog" aria-label={t.incoming}>
+      <span className="call-pulse"><PhoneIncoming weight="fill" /></span>
+      <span className="call-who"><small>{t.incoming}{device && ` · ${device}`}</small><b>{ring.title}</b></span>
+      <CallActions ring={ring} />
+      <small className="call-hint">{t.answerHint}</small>
+    </div>
+  );
+}
+
+type PopupBridge = { callPopup?: { close(): void; focusMain(): void } };
+const popupBridge = () => (globalThis as { alterDesktop?: PopupBridge }).alterDesktop?.callPopup;
+
+// The desktop's always-on-top window: the same card, alone. The window is loaded ahead of time and hidden,
+// so a call shows at once; without an id it follows whichever call is ringing, and hides itself when that ends.
+export function CallPopup({ id, notices, nodes }: { id?: string; notices: Parameters<typeof ringingCall>[0]; nodes: Node[] }) {
+  const t = useT().nodePhone;
+  const ring = ringingCall(notices, id || undefined);
+  const shown = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (ring) shown.current = ring.id;
+    else if (shown.current) { shown.current = undefined; popupBridge()?.close(); }
+  }, [ring?.id]);
+  if (!ring) return <div className="call-popup"><p className="group-hint">{t.ended}</p></div>;
+  const device = nodes.find(n => n.id === ring.nodeId)?.name;
+  return (
+    <div className="call-popup" role="alertdialog" aria-label={t.incoming}>
+      <div className="call-popup-head">
+        <span className="call-pulse"><PhoneIncoming weight="fill" /></span>
+        <span className="call-who"><small>{t.incoming}{device && ` · ${device}`}</small><b>{ring.title}</b></span>
+        <button className="icon-btn ghost" onClick={() => popupBridge()?.close()} aria-label={t.dismiss}>×</button>
+      </div>
+      <CallActions ring={ring} onDone={() => popupBridge()?.close()} />
+      <small className="call-hint">{t.answerHint}</small>
+    </div>
+  );
+}

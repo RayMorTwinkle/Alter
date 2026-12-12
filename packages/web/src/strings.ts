@@ -420,6 +420,8 @@ const hant = {
     newCode: "生成配對碼", codeExpires: (time: string) => `${time} 前有效，只能用一次`, logout: "退出登入",
   },
   nodePhone: {
+    incoming: "來電", answer: "接聽", silence: "靜音", muted: "已靜音", ended: "通話已結束", dismiss: "關閉",
+    answerHint: "接聽會在手機上接通並打開免提；在電腦上直接通話還沒做。",
     title: "電話短信", entry: "短信、通話記錄、聯繫人", entryHint: "在這台手機上看短信、回短信、撥號", open: "打開",
     sms: "短信", callLog: "通話記錄", contacts: "聯繫人", me: "我", back: "返回", older: "更早的短信",
     compose: "寫短信", dialPad: "撥號", dial: "在手機上撥出", text: "發短信", hangup: "掛斷", send: "發送", working: "處理中…",
@@ -1159,6 +1161,8 @@ const hans: Strings = {
     newCode: "生成配对码", codeExpires: (time: string) => `${time} 前有效，只能用一次`, logout: "退出登录",
   },
   nodePhone: {
+    incoming: "来电", answer: "接听", silence: "静音", muted: "已静音", ended: "通话已结束", dismiss: "关闭",
+    answerHint: "接听会在手机上接通并打开免提；在电脑上直接通话还没做。",
     title: "电话短信", entry: "短信、通话记录、联系人", entryHint: "在这台手机上看短信、回短信、拨号", open: "打开",
     sms: "短信", callLog: "通话记录", contacts: "联系人", me: "我", back: "返回", older: "更早的短信",
     compose: "写短信", dialPad: "拨号", dial: "在手机上拨出", text: "发短信", hangup: "挂断", send: "发送", working: "处理中…",

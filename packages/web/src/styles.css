@@ -1501,3 +1501,24 @@ input[type=search].phone-search { width: 100%; }
   .phone-bar-actions > * { flex: 1; }
   .phone-dial .input { width: auto; flex: 1; }
 }
+
+/* An incoming call: a banner over the app, or the whole page in the desktop's always-on-top popup. */
+.call-banner { position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 40;
+  width: min(560px, calc(100% - 24px)); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 12px; align-items: center;
+  padding: 12px 14px; border-radius: 16px; background: var(--surface); box-shadow: 0 10px 36px rgba(0, 0, 0, .18), 0 0 0 1px var(--fill); animation: fade .15s; }
+.call-banner .call-actions, .call-banner .call-hint, .call-banner .phone-note { grid-column: 1 / -1; }
+.call-pulse { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-size: 18px; animation: ring-pulse 1.4s ease-in-out infinite; }
+@keyframes ring-pulse { 50% { box-shadow: 0 0 0 6px var(--accent-soft); } }
+@media (prefers-reduced-motion: reduce) { .call-pulse { animation: none; } }
+.call-who { display: grid; min-width: 0; }
+.call-who small { font-size: 12px; color: var(--muted); }
+.call-who b { font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.call-actions { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; }
+.call-actions .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.btn.call-answer { background: var(--ink); color: var(--on-ink); }
+.btn.call-hangup { background: var(--accent); color: #fff; }
+.btn.call-answer:hover:not(:disabled), .btn.call-hangup:hover:not(:disabled) { filter: brightness(1.08); }
+.call-hint { font-size: 11px; color: var(--faint); }
+.call-popup { min-height: 100vh; box-sizing: border-box; display: grid; gap: 10px; align-content: center; padding: 14px 16px; background: var(--surface); -webkit-app-region: drag; }
+.call-popup button { -webkit-app-region: no-drag; }
+.call-popup-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; }
