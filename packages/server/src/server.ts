@@ -1,6 +1,7 @@
-import { attachmentUploadPath, isNodeModelPath, nodeBearer, parseBrowserManagement, parseBrowserRequest, parseBrowserSelection, validSettingsChange, validPhoneQuery, validPhoneOperation, emptyPhoneAction, type PhoneOperation, type PhoneResource } from "@alter/node-protocol";
+import { attachmentUploadPath, isNodeModelPath, nodeBearer } from "@alter/node-protocol";
 import { capabilityTools, catalog } from "./catalog.ts";
 import { attachNodeSockets } from "./node-sockets.ts";
+import { handleNodeRoute, isBodylessNodeMutation } from "./node-routes.ts";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -9,7 +10,7 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
   AllowedCapabilities, answerUserPermission, approvalStats, compactMain, parseApprovalDecision, context, funnel, interacted, observeSurface, readNotification, readTranscript, stopMainTurn, submitMessage, updateNotification,
-  validModelOverrides, validHarness, alterOriginFromRedirect, PublicOrigin, FeedbackError, MainCompactionError, MemoryConflict, MemoryInputError, ModelPoolError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, subscribeHeartbeat, findTask, readSurfaceHistory, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed, type PluginWebExtensions,
+  validModelOverrides, alterOriginFromRedirect, PublicOrigin, FeedbackError, MainCompactionError, MemoryConflict, MemoryInputError, ModelPoolError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, subscribeHeartbeat, findTask, readSurfaceHistory, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed, type PluginWebExtensions,
 } from "@alter/core";
 import { PluginError } from "@alter/plugin-runtime";
 import { AdapterError, adapterPresets, presetConfig } from "@alter/adapters";
@@ -93,7 +94,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       clearTimeout(ringExpiry);
       const next = Math.min(...data.flatMap(n => n.ongoing && n.expiresAt !== undefined ? [n.expiresAt] : []));
       if (Number.isFinite(next)) ringExpiry = setTimeout(() => {
-        void app.nodes.expirePhoneRings().catch(() => console.warn("Could not expire incoming call"));
+        void app.nodes.expireOngoingNotifications().catch(() => console.warn("Could not expire ongoing notifications"));
       }, Math.max(1, next - app.now())).unref();
       for (const client of nativeClients.keys()) write(client, frame("phone", notices));
     }
@@ -243,25 +244,20 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     if (nodeSource && method === "DELETE") throw new HttpError(405, "节点来源由节点声明，可通过 enabled 停用");
     const skillEndpoint = path === "/api/skills" || path.startsWith("/api/skills/");
     const modelPoolEndpoint = path === "/api/model-pool" || path.startsWith("/api/model-pool/");
-    const nodeBrowser = /^\/api\/nodes\/([^/]+)\/browser(?:\/(install|open-extension))?$/.exec(path);
-    const phoneAction = method === "POST" && /^\/api\/nodes\/([^/]+)\/phone\/(sms|call|hangup|answer|silence)$/.exec(path);
-    const nodeSettings = method === "POST" && /^\/api\/nodes\/([^/]+)\/settings$/.exec(path);
-    const browserPost = method === "POST" && nodeBrowser?.[2];
     const settingsRestore = method === "POST" && /^\/api\/settings\/history\/([^/]+)\/restore$/.exec(path);
     const noBody = !req.headers["transfer-encoding"] && !Number(req.headers["content-length"]);
-    const bodylessPhoneAction = phoneAction && emptyPhoneAction(phoneAction[2]!) && noBody;
-    const bodylessBrowser = browserPost && noBody;
+    const bodylessNodeMutation = isBodylessNodeMutation(req, method, path);
     const bodylessRestore = settingsRestore && noBody;
     const bodylessSkillMutation = skillEndpoint && (method === "DELETE" || method === "POST" && /^\/api\/skills\/[^/]+\/copy$/.test(path));
     const bodylessModelMutation = modelPoolEndpoint && (method === "DELETE" || method === "POST" &&
-      /^\/api\/model-pool\/providers\/[^/]+\/(?:refresh|test)$/.test(path) && !req.headers["transfer-encoding"] && !Number(req.headers["content-length"]));
+      /^\/api\/model-pool\/providers\/[^/]+\/(?:refresh|test)$/.test(path) && noBody);
     if (bodylessSkillMutation && req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin) {
       throw new HttpError(403, "Cross-origin skill mutation");
     }
     if (bodylessModelMutation && req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin) {
       throw new HttpError(403, "Cross-origin model pool mutation");
     }
-    if (method !== "GET" && method !== "HEAD" && !bodylessSkillMutation && !bodylessModelMutation && !bodylessPhoneAction && !bodylessBrowser && !bodylessRestore && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+    if (method !== "GET" && method !== "HEAD" && !bodylessSkillMutation && !bodylessModelMutation && !bodylessNodeMutation && !bodylessRestore && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       throw new HttpError(415, "Content-Type must be application/json");
     }
     if (nodeSource && method === "PATCH") {
@@ -287,87 +283,9 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       for (const [client, owner] of nativeClients) if (owner === token) client.end();
       for (const [client, owner] of clients) if (owner === token) { clients.delete(client); client.end(); }
       res.setHeader("Set-Cookie", `${cookieName}=; Max-Age=0; ${cookieOptions}`);
-    } else if (method === "GET" && path === "/api/nodes") {
-      return json(res, 200, await app.nodes.all());
-    } else if (method === "GET" && /^\/api\/nodes\/[^/]+\/phone\/(sms|calls|contacts)$/.test(path)) {
-      const parts = path.split("/");
-      const resource = parts[5] as PhoneResource;
-      const params = new URL(req.url!, "http://localhost").searchParams;
-      const query: Record<string, unknown> = Object.create(null);
-      for (const [key, value] of params) {
-        if (Object.hasOwn(query, key)) throw new HttpError(400, "重复的筛选参数");
-        query[key] = ["limit", "since", "before"].includes(key) ? (/^\d+$/.test(value) ? Number(value) : NaN) : value;
-      }
-      if (!validPhoneQuery(query, resource)) throw new HttpError(400, "无效的电话短信筛选参数");
-      res.setHeader("Cache-Control", "no-store");
-      return json(res, 200, await app.nodes.phone(parts[3]!, resource, query));
-    } else if (phoneAction) {
-      if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin)
-        throw new HttpError(403, "Cross-origin phone mutation");
-      const op = phoneAction[2] as PhoneOperation;
-      const input = await body(req, emptyPhoneAction(op));
-      if (!validPhoneOperation(op, input)) throw new HttpError(400, "无效的电话短信操作参数");
-      res.setHeader("Cache-Control", "no-store");
-      return json(res, 200, await app.nodes.phoneAction(phoneAction[1]!, op, input));
-    } else if (nodeSettings) {
-      const input = await body(req);
-      if (!validSettingsChange(input) || Object.keys(input).length !== 2)
-        throw new HttpError(400, "请提供 item 和 value 或 action 其中之一");
-      await app.nodes.applySettings(nodeSettings[1]!, input);
-      return mutation(200, { ok: true });
-    } else if (nodeBrowser && (browserPost || !nodeBrowser[2] && (method === "GET" || method === "PUT"))) {
-      const browser = app.capabilities.manifests.find(cap => cap.id === "browser");
-      if (!browser || browser.runsOn === "server") throw new HttpError(403, "节点浏览器配置已停用");
-      const node = nodeBrowser[1]!;
-      if (method === "GET") return json(res, 200, await app.nodes.manageBrowser(node, { action: "detect" }));
-      if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin)
-        throw new HttpError(403, "Cross-origin browser mutation");
-      if (browserPost === "install") return mutation(200, await app.nodes.manageBrowser(node, { action: "install" }));
-      if (browserPost === "open-extension") {
-        const input = bodylessBrowser ? {} : await body(req, true);
-        const request = parseBrowserManagement({ action: "open_extension", browser: input.browser });
-        if (!request || Object.keys(input).some(key => key !== "browser"))
-          throw new HttpError(400, "请提供 detect 返回的浏览器 ID，或使用节点当前选择的浏览器。");
-        return mutation(200, await app.nodes.manageBrowser(node, request));
-      }
-      const input = await body(req);
-      if (Object.keys(input).some(key => key !== "backend" && key !== "browser" && key !== "extensionToken"))
-        throw new HttpError(400, "无效的浏览器设置");
-      const { backend, browser: channel } = input;
-      const selection = parseBrowserSelection({ backend, browser: channel });
-      if (!selection) throw new HttpError(400, "请选择 ego、off，或为 existing、profile 提供 detect 返回的浏览器 ID");
-      if (Object.hasOwn(input, "extensionToken")) {
-        const request = parseBrowserRequest({ ...input, action: "configure" });
-        if (!request) throw new HttpError(400, "扩展令牌必须是非空字符串或 null。");
-        const origin = new URL(requestOrigin(req));
-        if (origin.protocol !== "https:" && !["127.0.0.1", "[::1]", "localhost"].includes(origin.hostname))
-          throw new HttpError(403, "扩展令牌只能通过 HTTPS 或本机回环连接提交。");
-        return mutation(200, await app.nodes.manageBrowser(node, request));
-      }
-      const request = selection.backend === "existing" ? { action: "use_existing" as const, browser: selection.browser }
-        : selection.backend === "profile" ? { action: "use_profile" as const, browser: selection.browser }
-        : { action: selection.backend === "off" ? "use_off" as const : "use_ego" as const };
-      return mutation(200, await app.nodes.manageBrowser(node, request));
-    } else if (method === "GET" && /^\/api\/nodes\/[^/]+\/sessions$/.test(path)) {
-      const query = new URL(req.url!, "http://localhost").searchParams;
-      const harness = query.get("harness");
-      if (!validHarness.check(harness)) throw new HttpError(400, "Invalid harness");
-      return json(res, 200, await app.nodes.sessions(path.split("/")[3]!, harness, query.get("cwd") ?? undefined));
-    } else if (method === "POST" && path === "/api/nodes") {
-      const { name } = await body(req);
-      if (typeof name !== "string" || !name.trim() || name.length > 128 || /[\x00-\x1f\x7f]/.test(name)) throw new HttpError(400, "Invalid node name");
-      const origin = URL.parse(req.headers.origin ?? `http://${req.headers.host}`);
-      if (!origin || !["https:", "http:"].includes(origin.protocol)) throw new HttpError(400, "Invalid server origin");
-      const created = await app.nodes.create(name.trim());
-      if (!created) throw new HttpError(409, "Node name already exists");
-      const sh = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
-      const ps = (s: string) => "'" + s.replace(/['‘’‚‛]/g, c => "'" + c) + "'";
-      const env = { ALTER_SERVER: origin.origin, ALTER_TOKEN: created.token, ALTER_NAME: name.trim() };
-      return mutation(201, { ...created,
-        installCommandPowerShell: Object.entries(env).map(([k, v]) => `$env:${k}=${ps(v)}; `).join("") + `irm ${ps(origin.origin + "/node/install.ps1")} | iex`,
-        installCommandUnix: `curl -fsSL ${sh(origin.origin + "/node/install.sh")} | ` + Object.entries(env).map(([k, v]) => `${k}=${sh(v)} `).join("") + "sh" });
-    } else if (method === "DELETE" && /^\/api\/nodes\/[^/]+$/.test(path)) {
-      if (!await app.nodes.revoke(path.split("/")[3]!)) throw new HttpError(404, "Unknown node");
+    } else if (path === "/api/nodes" || path.startsWith("/api/nodes/")) {
+      if (await handleNodeRoute(app, { req, res, path, method, mutation })) return;
+      throw new HttpError(404, "Unknown endpoint");
     } else if (method === "GET" && path === "/api/service") {
       return json(res, 200, service.state());
     } else if (method === "POST" && path === "/api/service/restart") {
@@ -412,7 +330,8 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       const kind = path.split("/")[3]!;
       return json(res, 200, historyPage(kind, query, await readSurfaceHistory(app, surface.snapshot(), kind), surface.fullTimeline()));
     } else if (method === "GET" && path === "/api/events") {
-      if (new URL(req.url!, "http://localhost").searchParams.get("phone") === "1") {
+      const params = new URL(req.url!, "http://localhost").searchParams;
+      if (params.get("native") === "1" || params.get("phone") === "1") {
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });
         nativeClients.set(res, token ?? "");
         res.on("close", () => nativeClients.delete(res));

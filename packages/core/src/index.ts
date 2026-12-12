@@ -51,4 +51,6 @@ export { taskWorkingDirectory } from "./task-workspace.ts";
 export { withAbortSignal } from "@earendil-works/chord/context";
 export { PluginHttpError, type PluginRoute, type PluginRouteContext, type PluginSseFeed, type PluginWebExtensions } from "./plugin-web.ts";
 export { nodePluginActionName, nodeCapability } from "./node-plugins.ts";
+export { nodeSourceHandlers, NodeSourceHandlerRegistry, type NodeSourceHandler } from "./node-source-handlers.ts";
+export { expireOngoingNotifications, selectNativeNotifications } from "./notifications.ts";
 export { attachmentName, AttachmentTooLarge, imageType, maxAttachmentBytes, type Attachment, type AttachmentStore, type FileDelivery } from "./attachments.ts";

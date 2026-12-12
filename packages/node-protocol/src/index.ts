@@ -102,7 +102,7 @@ export type Usage = { inputTokens?: number; outputTokens?: number; cacheReadToke
 
 export type NodeAdapterToolSummary = { name: string; description: string; effect: Effect; defaultEffect: Effect; inputSchema?: Record<string, unknown> };
 export type NodePluginToolReport = {
-  name: string; description?: string; effect?: Effect; defaultEffect?: Effect; inputSchema?: Record<string, unknown>;
+  name: string; description?: string; effect?: Effect; defaultEffect?: Effect; explicitApproval?: boolean; inputSchema?: Record<string, unknown>;
 };
 export type NodePluginReport = {
   id: string; name: string; enabled: boolean;

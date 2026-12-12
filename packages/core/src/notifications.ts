@@ -15,10 +15,29 @@ export type Notification = {
   id: string; at: number; kind: "reminder" | "event" | "digest" | "goal" | "notify" | "message"; channel?: string; level: "now" | "digest" | "silent";
   title: string; body?: string; source: string; category?: string; ref?: string; filtered?: "duplicate" | "mute" | "marketing";
   status: "unread" | "read"; feedback?: "useful" | "useless"; feedbackAt?: number; actedAt?: number;
-  ongoing?: boolean; dismissed?: boolean; expiresAt?: number;
+  ongoing?: boolean; dismissed?: boolean; expiresAt?: number; nativePush?: true; expiredTitle?: string;
   pushedAt?: number; taskId?: string; heartbeatAt?: number; heartbeatId?: string; askFeedback?: true;
 };
 export const Notifications = conversationDoc<{ entries: Notification[] }>("notifications", () => ({ entries: [] }));
+
+export function selectNativeNotifications(items: readonly Notification[], now: number) {
+  return items.filter(n => n.channel === "alter" && (n.nativePush || n.ongoing || n.source.startsWith("node-phone-")) &&
+    n.level === "now" && n.status === "unread" && !n.dismissed &&
+    (n.expiresAt === undefined || n.expiresAt > now) && (n.ongoing || n.at >= now - 120_000))
+    .slice(0, 50).map(({ id, title, body, at, ongoing, expiresAt }) => ({ id, title, body, at, ongoing, expiresAt }));
+}
+
+export async function expireOngoingNotifications(tx: Tx, now: number) {
+  for (const notice of (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries) {
+    if (notice.ongoing && notice.expiresAt !== undefined && notice.expiresAt <= now) {
+      if (notice.expiredTitle) notice.title = notice.expiredTitle;
+      else if (notice.source.startsWith("node-phone-")) notice.title = "来电已结束 · " + notice.title.replace(/^来电：/, "");
+      notice.ongoing = false;
+      notice.dismissed = true;
+      notice.status = "read";
+    }
+  }
+}
 
 export async function notificationContext(main: Conversation, item: Pick<Notification, "taskId" | "heartbeatId" | "heartbeatAt">) {
   if (!item.taskId && !item.heartbeatId) return;

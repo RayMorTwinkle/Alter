@@ -1,5 +1,6 @@
-import { expireRings } from "./phone-notifications.ts";
-import { phoneActions, emptyPhoneAction, validPhonePage, type PhoneResource, type PhoneOperation, type PhoneReceipt, type NativeNotification } from "@alter/node-protocol";
+import { expireOngoingNotifications, selectNativeNotifications, type Notification } from "./notifications.ts";
+import { queryNodePhone, runNodePhoneAction } from "./node-phone.ts";
+import type { Effect, PhoneResource, PhoneOperation, PhoneReceipt, NativeNotification } from "@alter/node-protocol";
 import { NodePlugins } from "./node-plugins.ts";
 import { NodeBrowser } from "./node-browser.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -82,36 +83,22 @@ export class NodeHub {
   private peers = new Map<string, NodePeer>();
   private readonly nativePeers = new WeakSet<NodePeer>();
   private nativeNotices: NativeNotification[] = [];
-  expirePhoneRings() { return this.main().commit(tx => expireRings(tx, this.now()), context); }
-  publishNotifications(items: import("./notifications.ts").Notification[]) {
-    const now = this.now();
-    this.nativeNotices = items.filter(n => n.channel === "alter" && n.source.startsWith("node-phone-") && n.level === "now" && n.status === "unread" && !n.dismissed &&
-      (n.expiresAt === undefined || n.expiresAt > now) && (n.ongoing || n.at >= now - 120_000))
-      .slice(0, 50).map(({ id, title, body, at, ongoing, expiresAt }) => ({ id, title, body, at, ongoing, expiresAt }));
+  expireOngoingNotifications() { return this.main().commit(tx => expireOngoingNotifications(tx, this.now()), context); }
+  expirePhoneRings() { return this.expireOngoingNotifications(); }
+  publishNotifications(items: Notification[]) {
+    this.nativeNotices = selectNativeNotifications(items, this.now());
     for (const peer of this.peers.values()) if (this.nativePeers.has(peer) && peer.open()) peer.send({ type: "notifications.sync", items: this.nativeNotices });
     return this.nativeNotices;
   }
-  async phone(id: string, resource: PhoneResource, query: Record<string, unknown>) {
-    const content = await this.phoneRequest(id, `phone_${resource}`, query);
-    let page: unknown;
-    try { page = JSON.parse(content); } catch { /* rejected below */ }
-    if (!validPhonePage(page, resource)) throw new NodeRpcError(502, "节点返回无效的电话短信记录");
-    return page;
-  }
 
-  async phoneAction(id: string, op: PhoneOperation, input: Record<string, unknown>): Promise<PhoneReceipt> {
-    const { body, ...rest } = input;
-    const message = await this.phoneRequest(id, phoneActions[op], op === "sms" ? { ...rest, text: body } : input);
-    if (!message.trim()) throw new NodeRpcError(502, "操作结果未知，请检查手机，勿自动重试。");
-    return { status: emptyPhoneAction(op) ? "ok" : "submitted", message };
-  }
-
-  private async phoneRequest(id: string, name: Parameters<NodePlugins["phoneTool"]>[1], args: unknown) {
+  async invokePluginTool(id: string, pluginId: string, toolName: string, args: unknown, options: {
+    effect?: Effect; allowErroredPlugin?: boolean; timeoutMs?: number; unavailableMessage?: string; errorSuffix?: string;
+  } = {}) {
     const node = (await this.all()).find(node => node.id === id);
     if (!node) throw new NodeRpcError(404, "找不到此节点");
     if (!node.online) throw new NodeRpcError(409, "状态：节点离线，请等设备上线后重试。");
     try {
-      const result = await this.plugins.phoneTool(id, name, args);
+      const result = await this.plugins.invokeTool(id, pluginId, toolName, args, options);
       if (result.isError) {
         let message = result.content ?? "状态：读取失败";
         try { message = JSON.parse(message).message ?? message; } catch { /* Plain text receipt. */ }
@@ -120,8 +107,16 @@ export class NodeHub {
       return result.content ?? "";
     } catch (error) {
       const message = error instanceof Error && error.message || "节点请求失败";
-      throw new NodeRpcError(502, message + (name === "phone_send_sms" ? " 请先核对手机短信，勿自动重发。" : ""));
+      throw new NodeRpcError(502, message + (options.errorSuffix ?? ""));
     }
+  }
+
+  phone(id: string, resource: PhoneResource, query: Record<string, unknown>) {
+    return queryNodePhone((...a) => this.invokePluginTool(...a), (s, m) => new NodeRpcError(s, m), id, resource, query);
+  }
+
+  phoneAction(id: string, op: PhoneOperation, input: Record<string, unknown>): Promise<PhoneReceipt> {
+    return runNodePhoneAction((...a) => this.invokePluginTool(...a), (s, m) => new NodeRpcError(s, m), id, op, input);
   }
   private pendingSessions = new Map<string, { peer: NodePeer; harness: HarnessId; resolve: (result: SessionsResult) => void }>();
   private pendingReads = new Map<string, { peer: NodePeer; harness: HarnessId; chunks: string[]; size: number;
