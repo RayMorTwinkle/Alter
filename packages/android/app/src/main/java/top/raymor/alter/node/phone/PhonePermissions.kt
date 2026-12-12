@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 internal object PhonePermissions {
     val required = arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS,
         Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CONTACTS,
-        Manifest.permission.ANSWER_PHONE_CALLS)
+        Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.CALL_PHONE)
     fun missing(context: Context) = required.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
     fun has(context: Context, permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
     suspend fun grantRoot(context: Context): Boolean = withContext(Dispatchers.IO) {

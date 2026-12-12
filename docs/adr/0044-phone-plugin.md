@@ -1,23 +1,32 @@
 # ADR-0044 安卓节点「电话短信」插件
 
-- 状态为第一阶段已接受，真机验收待做。第二、三阶段为设计方向。
+- 状态为第一阶段已接受，T508N 已完成首轮试测，本轮修复与新增操作待真机复验。第二、三阶段为设计方向。
 - 日期为 2026-12-12。关联 [ADR-0035](0035-plugins-by-placement-and-registration.md)、[ADR-0041](0041-android-node.md)、[ADR-0042](0042-node-settings.md)。
 
 ## 第一阶段
 
-每台安卓设备在「设置 → 本机」单独开启 `phone`，默认关闭。节点通过插件清单声明能力。权限申请和 root 修复只能由本机发起。正常申请 READ_SMS、RECEIVE_SMS、SEND_SMS、READ_CALL_LOG、READ_PHONE_STATE、READ_CONTACTS、ANSWER_PHONE_CALLS。已获 root 授权的设备可尝试用 su 执行 pm grant。安装器白名单、系统角色和厂商策略仍可能限制访问。插件列出实际缺失项，各工具独立检查所需权限。
+每台安卓设备在「设置 → 本机」单独开启 `phone`，默认关闭。节点通过插件清单声明能力。权限申请和 root 修复只能由本机发起。正常申请 READ_SMS、RECEIVE_SMS、SEND_SMS、READ_CALL_LOG、READ_PHONE_STATE、READ_CONTACTS、ANSWER_PHONE_CALLS、CALL_PHONE。已获 root 授权的设备可尝试用 su 执行 pm grant。安装器白名单、系统角色和厂商策略仍可能限制访问。插件列出实际缺失项，各工具独立检查所需权限。缺权限时本机显示需要设置（warn），协议上报 error。回前台、权限申请返回、root 修复后重报，工具调用后和后台轮询发现权限变化时也重报。Brain 仅在 ok 时注册模型工具。网页仍可调用已启用插件中具备相应权限的工具。
 
 - `phone_sms` 和 `phone_calls` 只读系统记录，时间倒序，支持关键词、号码、时间区间和翻页。短信支持分类。广告留在系统短信库。
-- `phone_send_sms` 和 `phone_hangup` 是不可逆操作，Brain 每次单独请求用户审批。发送回执只确认提交，未知结果不自动重试。挂断用 [TelecomManager.endCall](https://developer.android.com/reference/android/telecom/TelecomManager#endCall())，API 29 已弃用，可能被系统拒绝。响铃时可拒接，通话中可挂断。
-- 网页接口为 `GET /api/nodes/:id/phone/sms` 和 `GET /api/nodes/:id/phone/calls`。参数为 number、query、since（含）、before（不含）、cursor、limit（默认 30，上限 100），时间为 Unix 毫秒。短信另有 category，值为 verification、marketing 或 other。返回 `{status, message, items, nextCursor?}`。详见 [协议类型](../../packages/node-protocol/src/phone.ts)。在线实时调用指定设备，离线返回 409。网页列表不写本地请求缓存，Brain 不镜像全量记录。
+- `phone_contacts` 只读联系人，每个号码一行。`GET /api/nodes/:id/phone/contacts` 支持 query（名字或号码子串）、number（号码子串）、cursor、limit（默认 30，上限 100）。按号码记录 ID 升序分页，返回 `{status, message, items: [{id, name, number}], nextCursor?}`，翻页时原样传回游标并保留筛选项。
+- 模型调用 `phone_send_sms`、`phone_dial`、`phone_hangup` 都是不可逆操作，Brain 每次单独请求用户审批。拨号通过 [TelecomManager.placeCall](https://developer.android.com/reference/android/telecom/TelecomManager#placeCall(android.net.Uri,%20android.os.Bundle)) 在手机上直接发起，系统可能要求选择 SIM 或拒绝请求。发送回执只确认提交，未知结果不自动重试。挂断用 [TelecomManager.endCall](https://developer.android.com/reference/android/telecom/TelecomManager#endCall())，API 29 已弃用，可能被系统拒绝。响铃时可拒接，通话中可挂断。
+- 登录用户在本人节点页直接点击即确认，使用同源会话，节点令牌不能代替登录。以下 POST 不经过模型审批，不自动重试。成功返回 `{status, message}`，失败返回非 2xx 和 `{error}`，结果不明时先检查手机。
+  - `POST /api/nodes/:id/phone/sms` 接收 `{number, body, subscriptionId?}`，正文 1–4000 字符，转为节点工具的 text。回执 submitted 表示已提交，不代表已送达。
+  - `POST /api/nodes/:id/phone/call` 接收 `{number}`，回执 submitted 表示已请求拨号，通话在手机上进行。
+  - `POST /api/nodes/:id/phone/hangup` 接收空请求体或 `{}`，系统接受挂断或拒接时返回 ok。
+- 网页记录接口为 `GET /api/nodes/:id/phone/sms` 和 `GET /api/nodes/:id/phone/calls`。参数为 number、query、since（含）、before（不含）、cursor、limit（默认 30，上限 100），时间为 Unix 毫秒。短信另有 category，值为 verification、marketing 或 other。返回 `{status, message, items, nextCursor?}`。详见 [协议类型](../../packages/node-protocol/src/phone.ts)。在线实时调用指定设备，离线返回 409。网页列表不写本地请求缓存，Brain 不镜像全量记录。
 
 ## 分流和通知
 
-启用时从系统库当前最大 ID 起步。短信广播和内容观察器触发增量读取，SQLite 同事务保存游标和待发条目。按配对隔离，通过节点 outbox、序号确认和 Brain 条目去重恢复断线。短信先识别验证码，再看退订、营销词等，106 号段需结合内容判断。验证码只发送号码或联系人摘要与提取的码。普通短信进入 phone-messages 分诊。
+启用时从系统库当前最大 ID 起步。短信广播和内容观察器触发增量读取，SQLite 同事务保存游标和待发条目。按配对隔离，通过节点 outbox、序号确认和 Brain 条目去重恢复断线。短信先识别验证码。付款、订单、账单、私聊、订购成功等服务短信即使含退订页脚，也须同时有优惠、限时、折扣等促销词才判广告。106 号段需结合内容判断。验证码只发送号码或联系人摘要与提取的码。普通短信进入 phone-messages 分诊。
 
 PHONE_STATE 广播立即触发推送，重复广播补齐号码时复用同一响铃 ID。接听、挂断或回到空闲时更新原通知，原生端撤销。只在系统通话记录标记 missed 时另发未接通知并送分诊。停用信息源只停止分诊，插件开关控制整个采集。断线后过期的响铃和验证码不补响。
 
 Brain 将直接通知写入本账号的通知中心。网页走既有 SSE，Electron 主进程用同一登录会话订阅精简 SSE（关闭窗口后托盘仍可接收），安卓通过已认证节点 WebSocket 声明 notifications.sync 并按 ID 同步系统通知。直接通知不转发飞书，也不写入主会话的已推送摘要。验证码会保存在 Alter 通知历史中。平台通知权限和系统勿扰设置影响弹出效果。
+
+## 安卓内嵌网页
+
+WebView 使用页面的 device-width 和初始比例，关闭全页缩小，文字随系统字号在 100%–120% 范围调整。若视图宽度不超过 900dp 但网页仍未命中 900px 断点，则关闭宽视口，按视图宽度布局。仅 debug 构建开启远程调试。T508N 复验需对照 360dp 下的 innerWidth、devicePixelRatio 和 matchMedia 结果，区分视口问题与页面样式兼容问题。
 
 ## 第二阶段 · 录音、转写和总结
 

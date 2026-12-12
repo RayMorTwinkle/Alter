@@ -1,4 +1,4 @@
-import type { PhoneSms, PhoneCall, PhonePage, PhoneQuery, SmsQuery } from "./types.ts";
+import type { PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneReceipt, PhoneSendSms, PhonePage, PhoneQuery, SmsQuery } from "./types.ts";
 import type { GatewayAdminUser, GatewayInfo, GatewayInvite, GatewayMode, GatewayPlan, GatewaySettings, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage, BrowserDetection, BrowserPatch } from "./types.ts";
 import type { Node, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery, SettingsChange } from "./types.ts";
 import type { Action } from "./store.ts";
@@ -33,7 +33,7 @@ async function request<T>(path: string, init?: { method?: string; body?: unknown
   return value;
 }
 
-function phonePath(id: string, resource: "sms" | "calls", query: SmsQuery) {
+function phonePath(id: string, resource: "sms" | "calls" | "contacts", query: SmsQuery) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) if (value !== undefined) params.set(key, String(value));
   return '/api/nodes/' + encodeURIComponent(id) + '/phone/' + resource + '?' + params;
@@ -71,6 +71,14 @@ export const gatewayApi = {
 export const api = {
   phoneSms: (id: string, query: SmsQuery = {}) =>
     request<PhonePage<PhoneSms>>(phonePath(id, "sms", query), { method: "GET" }),
+  phoneContacts: (id: string, query: ContactQuery = {}) =>
+    request<PhonePage<PhoneContact>>(phonePath(id, "contacts", query), { method: "GET" }),
+  phoneSendSms: (id: string, input: PhoneSendSms) =>
+    request<PhoneReceipt>("/api/nodes/" + encodeURIComponent(id) + "/phone/sms", { body: input }),
+  phoneDial: (id: string, input: { number: string }) =>
+    request<PhoneReceipt>("/api/nodes/" + encodeURIComponent(id) + "/phone/call", { body: input }),
+  phoneHangup: (id: string) =>
+    request<PhoneReceipt>("/api/nodes/" + encodeURIComponent(id) + "/phone/hangup", { body: {} }),
   phoneCalls: (id: string, query: PhoneQuery = {}) =>
     request<PhonePage<PhoneCall>>(phonePath(id, "calls", query), { method: "GET" }),
   nodes: () => request<Node[]>("/api/nodes"),

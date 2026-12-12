@@ -1595,3 +1595,52 @@ it("keeps OTP out of triage, updates a live ring across nodes, and reads only th
   await phone.close();
   await expect.poll(async () => (await web.read(path + "sms")).status).toBe(409);
 });
+
+it("keeps phone actions session-only, checks effects and separates direct requests from model approvals", async () => {
+  const web = await fixture();
+  const phone = await socket(web, web.created.token);
+  const plugin: NodePluginReport = { id: "phone", name: "电话短信", enabled: true, state: "ok", tools: [
+    { name: "phone_contacts", effect: "read" }, { name: "phone_dial", effect: "irreversible" },
+    { name: "phone_send_sms", effect: "irreversible" }, { name: "phone_hangup", effect: "irreversible" },
+  ] };
+  await phone.hello([], { ...android, plugins: [plugin], sources: [] });
+  const path = "/api/nodes/" + web.created.id + "/phone/";
+  const number = "+12345";
+  for (const name of ["phone_dial", "phone_send_sms", "phone_hangup"]) {
+    const action = web.app.capabilities.toolActions.get(nodeCapability(web.created.id, "phone") + "_" + name);
+    expect(action?.explicitApproval?.({ number })).toBeDefined();
+  }
+  expect((await fetch(web.base + path + "sms", { method: "POST", headers: { "Content-Type": "application/json",
+    Authorization: "Bearer " + web.created.token }, body: JSON.stringify({ number, body: "hello" }) })).status).toBe(401);
+  expect((await fetch(web.base + path + "hangup", { method: "POST", headers: {
+    cookie: web.sessionCookie(), origin: "https://other.example" } })).status).toBe(403);
+  expect((await web.post(path + "sms", { number, body: " " })).status).toBe(400);
+  expect((await web.post(path + "sms", { number, body: "hi", subscriptionId: 0.1 })).status).toBe(400);
+  expect((await web.post(path + "call", { number: "*123#" })).status).toBe(400);
+  expect((await web.post(path + "hangup", { number })).status).toBe(400);
+  expect((await web.read(path + "contacts?since=1")).status).toBe(400);
+  const contacts = web.read(path + "contacts?query=Ray&limit=1");
+  const lookup = await phone.take("tool.call");
+  expect(lookup).toMatchObject({ toolName: "phone_contacts", expectedEffect: "read", args: { query: "Ray", limit: 1 } });
+  const page = { status: "ok", message: "成功", items: [{ id: "3", name: "Ray", number }], nextCursor: "0@3" };
+  phone.send({ type: "tool.result", callId: lookup.callId, ok: true, content: JSON.stringify(page) });
+  expect(await (await contacts).json()).toEqual(page);
+  for (const [resource, toolName, input, args, message] of [
+    ["sms", "phone_send_sms", { number, body: "hi", subscriptionId: 2 }, { number, text: "hi", subscriptionId: 2 }, "已提交，不代表已送达"],
+    ["call", "phone_dial", { number }, { number }, "通话在手机上进行"],
+    ["hangup", "phone_hangup", {}, {}, "已请求挂断"],
+  ] as const) {
+    const response = web.post(path + resource, input);
+    const call = await phone.take("tool.call");
+    expect(call).toMatchObject({ toolName, expectedEffect: "irreversible" });
+    expect(call.args).toEqual(args);
+    phone.send({ type: "tool.result", callId: call.callId, ok: true, content: message });
+    expect(await (await response).json()).toEqual({ status: resource === "hangup" ? "ok" : "submitted", message });
+  }
+  phone.send({ type: "plugins.state", plugins: [{ ...plugin, state: "error", detail: "缺少权限", tools: [
+    { name: "phone_dial", effect: "read" },
+  ] }] });
+  await expect.poll(async () => (await web.app.nodes.all())[0]?.plugins?.[0]?.state).toBe("error");
+  expect((await web.post(path + "call", { number })).status).toBe(502);
+  expect(phone.frames.some(f => f.type === "tool.call")).toBe(false);
+});

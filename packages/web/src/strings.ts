@@ -420,7 +420,9 @@ const hant = {
     newCode: "生成配對碼", codeExpires: (time: string) => `${time} 前有效，只能用一次`, logout: "退出登入",
   },
   nodePhone: {
-    title: "短信與通話", sms: "短信", callLog: "通話記錄", sent: "已發送", filter: "短信類別", all: "全部",
+    title: "電話短信", sms: "短信", callLog: "通話記錄", contacts: "聯繫人", noContacts: "沒有聯繫人。", searchContacts: "搜索名字或號碼", pick: "填入上面的號碼",
+    number: "號碼", message: "短信內容", dial: "在手機上撥出", hangup: "掛斷", send: "發送短信", working: "處理中…",
+    confirmSms: (n: string) => `用這台手機給 ${n} 發這條短信？`, composeHint: "電話在手機上接通，要在手機旁邊說話。短信已提交不代表已送達。", sent: "已發送", filter: "短信類別", all: "全部",
     categories: { other: "重要", verification: "驗證碼", marketing: "廣告" } as Record<string, string>,
     calls: { incoming: "已接來電", outgoing: "撥出", missed: "未接來電", voicemail: "語音信箱", rejected: "已拒接", blocked: "已攔截", other: "其他" } as Record<string, string>,
     search: "搜索號碼或內容", loading: "正在讀取…", more: "載入更多", retry: "重試", failed: "讀取失敗",
@@ -1153,7 +1155,9 @@ const hans: Strings = {
     newCode: "生成配对码", codeExpires: (time: string) => `${time} 前有效，只能用一次`, logout: "退出登录",
   },
   nodePhone: {
-    title: "短信与通话", sms: "短信", callLog: "通话记录", sent: "已发送", filter: "短信类别", all: "全部",
+    title: "电话短信", sms: "短信", callLog: "通话记录", contacts: "联系人", noContacts: "没有联系人。", searchContacts: "搜索名字或号码", pick: "填入上面的号码",
+    number: "号码", message: "短信内容", dial: "在手机上拨出", hangup: "挂断", send: "发送短信", working: "处理中…",
+    confirmSms: (n: string) => `用这台手机给 ${n} 发这条短信？`, composeHint: "电话在手机上接通，要在手机旁边说话。短信已提交不代表已送达。", sent: "已发送", filter: "短信类别", all: "全部",
     categories: { other: "重要", verification: "验证码", marketing: "广告" } as Record<string, string>,
     calls: { incoming: "已接来电", outgoing: "拨出", missed: "未接来电", voicemail: "语音信箱", rejected: "已拒接", blocked: "已拦截", other: "其他" } as Record<string, string>,
     search: "搜索号码或内容", loading: "正在读取…", more: "加载更多", retry: "重试", failed: "读取失败",
