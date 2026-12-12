@@ -47,9 +47,24 @@ WebView 使用页面的 device-width 和初始比例，关闭全页缩小，文�
 
 ## 第三阶段 · AI 代接与跨端接听
 
-难点是将远端或 AI 的音频注入蜂窝通话上行。按芯片与设备配置实现音频适配层，统一接口包含 probe、open、readDownlink、writeUplink、close。贡献者可独立补充机型配置、路由恢复和双向音频测试。探测失败保留本机接听。
+音频适配参考 MIT 许可的 [pulpoff/gsm2sip](https://github.com/pulpoff/gsm2sip)。其公开适配涵盖高通、Exynos、联发科、Tensor 的部分机型。后续可按芯片补充探测、上下行读写、路由恢复和双向音频测试。
 
-借鉴 MIT 许可的 [pulpoff/gsm2sip](https://github.com/pulpoff/gsm2sip)。其公开适配涵盖高通、Exynos、联发科、Tensor 的部分机型，展锐 ums9620 需实测。先让远端振铃，远端确认接听并准备好音频后才接通蜂窝侧。主叫取消、远端超时或本机先接时同步取消其他端。
+### 远程接听
+
+T508N（Android 13、展锐 ums9620）由已配对的安卓节点负责接听和蜂窝音频，Brain 中转双向音频，不依赖 WebRTC 或 coturn。原有 phone_answer 仍是手机免提接听。远程流与电话短信插件开关联动，每个节点仅一路。以下是两端共同约定，客户端和 Brain 由各自实现。
+
+- 客户端使用登录 cookie 连接 WebSocket `GET /api/nodes/:id/phone/audio?answer=1`，网关模式经 hub 转到对应用户的 Brain。0 表示接管现有通话。第二个客户端返回 409 或 4409「已有设备在接听」。
+- Brain 通过已有节点 WebSocket 发 `{type:"phone.audio.start",streamId,codec:"pcm16le/16000",answer:boolean}`。节点在响铃时调用 acceptRingingCall 并等待 OFFHOOK，或以 answer=false 接管 OFFHOOK。先接听再启动音频，启动失败可能已接通，保留本机通话。返回 `{type:"phone.audio.started",streamId,ok,error?,codec}`。接听后由 Brain 撤销各端来电通知，可注明接听设备。电话状态变化仍通过原有电话事件同步。
+- 成功后 Brain 发客户端 `{type:"ready",streamId,codec}`。PCM16 小端、单声道、16000 Hz，每个二进制消息 20 ms（640 字节）。客户端双向裸 PCM，节点双向增加 0x53 和 36 字节 ASCII UUID 前缀。节点发下行、收上行。暂不协商 Opus。
+- 客户端断开时 Brain 发 `{type:"phone.audio.stop",streamId}`，仅停止音频。挂断仍用 POST /phone/hangup。停止、挂断或错误时节点回 `{type:"phone.audio.ended",streamId,reason}`，Brain 向客户端发 `{type:"ended",reason}` 后关闭。节点连接丢失时本地立即清理，Brain 根据断线结束客户端，不跨会话续传。
+
+#### Android 13 路由与权限
+
+[模块安装和实测步骤](../../packages/android/magisk/README.md)。按 [AOSP 权限定义](https://android.googlesource.com/platform/frameworks/base/+/android-13.0.0_r1/core/res/AndroidManifest.xml)及 [AudioPolicyService 检查](https://android.googlesource.com/platform/frameworks/av/+/android-13.0.0_r1/services/audiopolicy/service/AudioPolicyInterfaceImpl.cpp)，普通 Telephony Rx 采集用 CAPTURE_AUDIO_OUTPUT、RECORD_AUDIO，Telephony Tx 用 MODIFY_PHONE_STATE。按部署约定同时列入 MODIFY_AUDIO_ROUTING（策略重路由场景使用），普通首选设备路径不单独要求它。未使用 CALL_REDIRECTION 标志，无需另授 CALL_AUDIO_INTERCEPTION。READ_PHONE_STATE 用于通话状态，ANSWER_PHONE_CALLS 用于接听，MODIFY_AUDIO_SETTINGS 用于本机音量和路由。运行时授权与 priv-app 白名单分开。
+
+AudioRecord 顺序尝试 VOICE_DOWNLINK、VOICE_CALL（可能含本地上行和回声）、DEFAULT 指定 Telephony Rx。AudioTrack 用 VOICE_COMMUNICATION 和线性 PCM，首选 Telephony Tx（voice_tx），先写静音再校验实际路由，参见 [AudioPolicyManager](https://android.googlesource.com/platform/frameworks/av/+/android-13.0.0_r1/services/audiopolicy/managerdefault/AudioPolicyManager.cpp)。端口声明、初始化成功或读到非空缓冲都不能证明对端听得到，需真机回环确认。
+
+本机优先听筒、降低通话音量，退出恢复。[setMicrophoneMute](https://developer.android.com/reference/android/media/AudioManager#setMicrophoneMute(boolean)) 控制全局麦克风静音，接口没有承诺独立保留 Tx 注入。展锐 HAL/基带的混音顺序待实测。默认关闭，可能混入环境音，私有文件开关可做对照测试。静音、全零 PCM、蓝牙、双卡和通话切换均需真机验证。
 
 ## 待定 · 第三方插件跨节点同步
 
