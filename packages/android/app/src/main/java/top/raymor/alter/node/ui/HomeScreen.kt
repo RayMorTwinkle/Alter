@@ -1,9 +1,12 @@
 package top.raymor.alter.node.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -53,6 +56,7 @@ import top.raymor.alter.node.core.Connection
 import top.raymor.alter.node.core.ConnectionIssue
 import top.raymor.alter.node.core.NodeController
 import top.raymor.alter.node.core.installNodeBridge
+import top.raymor.alter.node.core.nodeWebOrigin
 
 /**
  * Paired home: a slim native bar over the web app. The pill opens the web 設置 → 節點 card for this device;
@@ -132,12 +136,39 @@ fun HomeScreen(node: NodeController, s: Strings) {
     }
 }
 
+internal fun allowsWebMicrophone(server: String, source: String, resources: Array<String>): Boolean {
+    val expected = nodeWebOrigin(server) ?: return false
+    return resources.singleOrNull() == PermissionRequest.RESOURCE_AUDIO_CAPTURE && nodeWebOrigin(source) == expected
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun WebApp(server: String, cookie: String?, nodeId: String?, node: NodeController, onLoad: (String?) -> Unit, onReady: (WebView) -> Unit) {
     val scope = rememberCoroutineScope()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         scope.launch { node.runKeepAliveChecks() }
+    }
+    var microphone by remember { mutableStateOf<PermissionRequest?>(null) }
+    // Cancellation by WebView does not cancel the Activity permission dialog.
+    var asking by remember { mutableStateOf(false) }
+    fun eligible(request: PermissionRequest): Boolean {
+        val current = node.state.value
+        return current.server == server && current.nodeId == nodeId &&
+            allowsWebMicrophone(server, request.origin.toString(), request.resources)
+    }
+    fun denyPending() {
+        val request = microphone
+        microphone = null
+        request?.deny()
+    }
+    val askMicrophone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        asking = false
+        val request = microphone
+        microphone = null
+        if (request != null) {
+            if (granted && eligible(request)) request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+            else request.deny()
+        }
     }
     var pending by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
@@ -165,7 +196,10 @@ private fun WebApp(server: String, cookie: String?, nodeId: String?, node: NodeC
                 settings.mediaPlaybackRequiresUserGesture = false
                 webViewClient = object : WebViewClient() {
                     private var failed: String? = null
-                    override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) { failed = null }
+                    override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                        denyPending()
+                        failed = null
+                    }
                     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                         if (request.isForMainFrame) failed = "${error.description} (${error.errorCode})"
                     }
@@ -176,6 +210,28 @@ private fun WebApp(server: String, cookie: String?, nodeId: String?, node: NodeC
                     override fun onPageFinished(view: WebView, url: String?) { onLoad(failed) }
                 }
                 webChromeClient = object : WebChromeClient() {
+                    override fun onPermissionRequest(request: PermissionRequest) {
+                        when {
+                            !eligible(request) || asking -> request.deny()
+                            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ->
+                                request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                            else -> {
+                                microphone = request
+                                asking = true
+                                try {
+                                    askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+                                } catch (_: IllegalStateException) {
+                                    asking = false
+                                    denyPending()
+                                }
+                            }
+                        }
+                    }
+
+                    override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                        if (microphone === request) microphone = null
+                    }
+
                     override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
                         pending?.onReceiveValue(null)
                         pending = callback
@@ -189,6 +245,6 @@ private fun WebApp(server: String, cookie: String?, nodeId: String?, node: NodeC
                 onReady(this)
             }
         },
-        onRelease = { it.destroy() },
+        onRelease = { denyPending(); it.destroy() },
     )
 }

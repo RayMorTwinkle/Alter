@@ -1,3 +1,4 @@
+import { configureMicrophone } from "./microphone.ts";
 import { createCallPopup } from "./call-popup.ts";
 import { listenPhone } from "./phone.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
@@ -211,6 +212,10 @@ async function activateBrain(code: string, userId?: string) {
 }
 
 function bridge(updates: ReturnType<typeof createUpdater>, popup: ReturnType<typeof createCallPopup>) {
+  handle("desktop:call-hold", (event, active: unknown) => {
+    if (typeof active === "boolean" && popup.owns(event.sender) && event.senderFrame === event.sender.mainFrame)
+      popup.hold(active);
+  });
   handle("desktop:call-close", event => {
     if (popup.owns(event.sender) && event.senderFrame === event.sender.mainFrame) popup.close();
   });
@@ -466,7 +471,7 @@ app.whenReady().then(async () => {
   await initializeLoginPath();
   try { writeNodeShim(tools, process.execPath); }
   catch (error) { console.error("写入 App 的 Node 启动脚本失败", error); }
-  session.defaultSession.setPermissionRequestHandler((_wc, _permission, done) => done(false));
+  configureMicrophone(session.defaultSession, trustedUrl);
   const updates = startUpdater();
   const popup = createCallPopup(server, webPreferences());
   bridge(updates, popup);

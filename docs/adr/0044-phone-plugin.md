@@ -35,11 +35,36 @@ WebView 使用页面的 device-width 和初始比例，关闭全页缩小，文�
 
 参考 [BCR](https://github.com/chenxiaolong/BCR)，针对 root、系统级权限和 ROM 验证双向录音。独立开关，明确录音提示、保留期限、转写位置和删除策略。用真实通话检查上下行缺失、蓝牙、双卡和通话中断后文件完整性，再接入转写和总结。
 
+## 远程接听
+
+远程接听与原来的手机免提接听分开。网页、桌面和 WebView 使用同源登录 cookie，连接 `wss://alter.raymor.top/api/nodes/:id/phone/audio?answer=1`（本地 HTTP 用 `ws:`）。`answer=1` 接听响铃来电，`answer=0` 接管已接通的通话。网关检查会话和 Origin，按用户选择 Brain，经 `proxyUpgrade` 透传。Mac 上的 Brain 主动连接 `/gateway/brain/connect`，Hub 在该连接中复用双向字节流。Brain 验证网关身份或直连会话。无需 WebRTC 或 coturn，不落盘音频。
+
+- Brain 在现有节点 WebSocket 上发 `{type:"phone.audio.start",streamId,codec:"pcm16le/16000",answer:boolean}`。节点回 `{type:"phone.audio.started",streamId,ok,error?,codec}`。启动期间也独占此节点，第二个客户端收到 `ended` 和关闭码 4409「已有设备在接听」。
+- 成功后 Brain 撤销该节点的响铃通知，先给客户端发送文本 `{type:"ready",streamId,codec}`。之后每个二进制消息是 20 ms 裸 PCM，16 kHz、单声道、16 位小端，共 640 字节，单向 32 KB/s。节点侧两个方向都在 PCM 前加 `0x53` 和 36 字节 ASCII UUID。节点发来对方声音，客户端发来上行声音。当前只接受 `pcm16le/16000`。
+- 每方向最多 20 帧在途，另保留最近 30 帧，积压丢旧帧，超过一秒的排队帧不再发送。使用标准 WebSocket Ping/Pong 检测隧道背压和断线。启动超时 15 秒。
+- 客户端断开时 Brain 发 `{type:"phone.audio.stop",streamId}`。节点在停止、挂断或错误时发 `{type:"phone.audio.ended",streamId,reason}`。Brain 向仍在线的客户端发送文本 `{type:"ended",reason}` 后关闭，节点通知结束用 1000，启动失败、节点断线或超时用 1011，客户端帧格式错误用 1003（超过消息上限由 WebSocket 层用 1009 拒绝）。关闭音频不保证挂断，挂断仍调用 `POST /api/nodes/:id/phone/hangup`。启动失败时先检查手机通话状态，避免重复接听。
+- T508N（展锐 ums9620）的策略声明了 Telephony Rx 和 Telephony Tx（voice_tx）。远程模式不开免提，尽量隔离本机麦克风、降低听筒音量。策略声明不能证明实际可采集或注入，需设备端另行验证。
+
 ## 第三阶段 · AI 代接与跨端接听
 
-难点是将远端或 AI 的音频注入蜂窝通话上行。按芯片与设备配置实现音频适配层，统一接口包含 probe、open、readDownlink、writeUplink、close。贡献者可独立补充机型配置、路由恢复和双向音频测试。探测失败保留本机接听。
+音频适配参考 MIT 许可的 [pulpoff/gsm2sip](https://github.com/pulpoff/gsm2sip)。其公开适配涵盖高通、Exynos、联发科、Tensor 的部分机型。后续可按芯片补充探测、上下行读写、路由恢复和双向音频测试。
 
-借鉴 MIT 许可的 [pulpoff/gsm2sip](https://github.com/pulpoff/gsm2sip)。其公开适配涵盖高通、Exynos、联发科、Tensor 的部分机型，展锐 ums9620 需实测。先让远端振铃，远端确认接听并准备好音频后才接通蜂窝侧。主叫取消、远端超时或本机先接时同步取消其他端。
+### 远程接听
+
+T508N（Android 13、展锐 ums9620）由已配对的安卓节点负责接听和蜂窝音频，Brain 中转双向音频，不依赖 WebRTC 或 coturn。原有 phone_answer 仍是手机免提接听。远程流与电话短信插件开关联动，每个节点仅一路。以下是两端共同约定，客户端和 Brain 由各自实现。
+
+- 客户端使用登录 cookie 连接 WebSocket `GET /api/nodes/:id/phone/audio?answer=1`，网关模式经 hub 转到对应用户的 Brain。0 表示接管现有通话。第二个客户端返回 409 或 4409「已有设备在接听」。
+- Brain 通过已有节点 WebSocket 发 `{type:"phone.audio.start",streamId,codec:"pcm16le/16000",answer:boolean}`。节点在响铃时调用 acceptRingingCall 并等待 OFFHOOK，或以 answer=false 接管 OFFHOOK。先接听再启动音频，启动失败可能已接通，保留本机通话。返回 `{type:"phone.audio.started",streamId,ok,error?,codec}`。接听后由 Brain 撤销各端来电通知，可注明接听设备。电话状态变化仍通过原有电话事件同步。
+- 成功后 Brain 发客户端 `{type:"ready",streamId,codec}`。PCM16 小端、单声道、16000 Hz，每个二进制消息 20 ms（640 字节）。客户端双向裸 PCM，节点双向增加 0x53 和 36 字节 ASCII UUID 前缀。节点发下行、收上行。暂不协商 Opus。
+- 客户端断开时 Brain 发 `{type:"phone.audio.stop",streamId}`，仅停止音频。挂断仍用 POST /phone/hangup。停止、挂断或错误时节点回 `{type:"phone.audio.ended",streamId,reason}`，Brain 向客户端发 `{type:"ended",reason}` 后关闭。节点连接丢失时本地立即清理，Brain 根据断线结束客户端，不跨会话续传。
+
+#### Android 13 路由与权限
+
+[模块安装和实测步骤](../../packages/android/magisk/README.md)。按 [AOSP 权限定义](https://android.googlesource.com/platform/frameworks/base/+/android-13.0.0_r1/core/res/AndroidManifest.xml)及 [AudioPolicyService 检查](https://android.googlesource.com/platform/frameworks/av/+/android-13.0.0_r1/services/audiopolicy/service/AudioPolicyInterfaceImpl.cpp)，普通 Telephony Rx 采集用 CAPTURE_AUDIO_OUTPUT、RECORD_AUDIO，Telephony Tx 用 MODIFY_PHONE_STATE。按部署约定同时列入 MODIFY_AUDIO_ROUTING（策略重路由场景使用），普通首选设备路径不单独要求它。未使用 CALL_REDIRECTION 标志，无需另授 CALL_AUDIO_INTERCEPTION。READ_PHONE_STATE 用于通话状态，ANSWER_PHONE_CALLS 用于接听，MODIFY_AUDIO_SETTINGS 用于本机音量和路由。运行时授权与 priv-app 白名单分开。
+
+AudioRecord 顺序尝试 VOICE_DOWNLINK、VOICE_CALL（可能含本地上行和回声）、DEFAULT 指定 Telephony Rx。AudioTrack 用 VOICE_COMMUNICATION 和线性 PCM，首选 Telephony Tx（voice_tx），先写静音再校验实际路由，参见 [AudioPolicyManager](https://android.googlesource.com/platform/frameworks/av/+/android-13.0.0_r1/services/audiopolicy/managerdefault/AudioPolicyManager.cpp)。端口声明、初始化成功或读到非空缓冲都不能证明对端听得到，需真机回环确认。
+
+本机优先听筒、降低通话音量，退出恢复。[setMicrophoneMute](https://developer.android.com/reference/android/media/AudioManager#setMicrophoneMute(boolean)) 控制全局麦克风静音，接口没有承诺独立保留 Tx 注入。展锐 HAL/基带的混音顺序待实测。默认关闭，可能混入环境音，私有文件开关可做对照测试。静音、全零 PCM、蓝牙、双卡和通话切换均需真机验证。
 
 ## 待定 · 第三方插件跨节点同步
 

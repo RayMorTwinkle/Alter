@@ -294,7 +294,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       sessions!.add(session);
       res.setHeader("Set-Cookie", `${cookieName}=${session}; Max-Age=${sessionMs / 1000}; ${cookieOptions}`);
     } else if (logout) {
-      if (token) sessions?.delete(token);
+      if (token) { sessions?.delete(token); sockets.logout(token); }
       for (const [client, owner] of nativeClients) if (owner === token) client.end();
       for (const [client, owner] of clients) if (owner === token) { clients.delete(client); client.end(); }
       res.setHeader("Set-Cookie", `${cookieName}=; Max-Age=0; ${cookieOptions}`);
@@ -671,7 +671,15 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       else json(res, 500, { error: "Internal server error" });
     });
   });
-  const closeNodes = attachNodeSockets(server, app.nodes);
+  const sockets = attachNodeSockets(server, app.nodes, req => {
+    try {
+      if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin) return 403;
+      if (!allowsRoute(req.url!.split("?")[0]!, "GET")) return 403;
+      if (trustedGateway(req)) return "";
+      const token = readCookie(req, cookieFor(req)) ?? readCookie(req, legacyCookie);
+      return token && sessions?.has(token) ? token : 401;
+    } catch { return 400; }
+  });
   function dispose() {
     service?.close();
     clearInterval(ping);
@@ -692,10 +700,10 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     nativeClients.clear();
     clearTimeout(ringExpiry);
   }
-  server.once("close", () => { dispose(); void closeNodes(); });
+  server.once("close", () => { dispose(); void sockets.close(); });
   return { server, async close() {
     dispose();
-    await closeNodes();
+    await sockets.close();
     await deliveries;
     if (server.listening) await new Promise<void>((resolve, reject) => {
       server.close(error => error ? reject(error) : resolve());

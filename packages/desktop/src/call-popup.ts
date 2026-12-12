@@ -3,6 +3,10 @@ import type { NativeNotification } from "../../node-protocol/src/phone.ts";
 
 type Notice = NativeNotification & { source?: string };
 
+const placeholder = "data:text/html;charset=utf-8," + encodeURIComponent(
+  "<body style='padding:24px;background:#f6f6f6;font:18px system-ui'>Alter · 来电<br>请在手机上接听</body>"
+);
+
 function isCall(item: Notice) {
   // NodeHub currently filters by source but omits it from the SSE projection.
   // Only accept the ring ID format from phoneNotification on those older feeds.
@@ -13,12 +17,24 @@ function isCall(item: Notice) {
 
 export function createCallPopup(origin: () => string, preferences: WebPreferences) {
   const width = 380, height = 168, inset = 16;
-  let current: { win: BrowserWindow; ready: boolean; callId?: string } | undefined;
+  let current: { win: BrowserWindow; ready: boolean; held: boolean; callId?: string } | undefined;
+  let snapshot: Notice[] = [];
   let ringing: string | undefined;
   let expiry: NodeJS.Timeout | undefined;
   const dismissed = new Set<string>();
 
+  function log(event: string, details: object = {}) {
+    console.log("[call-popup]", event, { window: current?.win.id, ringing, ...details });
+  }
+
+  function hide(reason: string) {
+    if (!current) return;
+    log("hide", { reason });
+    current.win.hide();
+  }
+
   function destroy() {
+    if (current) log("destroy");
     const previous = current;
     current = undefined;
     if (previous && !previous.win.isDestroyed()) previous.win.destroy();
@@ -26,32 +42,54 @@ export function createCallPopup(origin: () => string, preferences: WebPreference
 
   function reset() {
     clearTimeout(expiry);
+    snapshot = [];
     ringing = undefined;
     dismissed.clear();
     destroy();
   }
 
   function show() {
-    if (!current?.ready || !ringing || dismissed.has(ringing)) return;
+    if (!current || !ringing || dismissed.has(ringing)) return;
     const area = screen.getPrimaryDisplay().workArea;
     current.win.setPosition(area.x + area.width - width - inset, area.y + inset);
     current.win.showInactive();
+    log("show", { ready: current.ready, visible: current.win.isVisible() });
   }
 
   function navigate(win: BrowserWindow, callId?: string) {
     const url = new URL("/app?popup=call", origin());
     if (callId) url.search += "&id=" + encodeURIComponent(callId);
-    const page = { win, ready: false, callId };
+    const page = { win, ready: false, held: false, callId };
     current = page;
-    void win.loadURL(url.href).then(() => {
+    const id = win.id;
+    async function request(target: string) {
+      const started = Date.now();
+      const details = { window: id, url: target === placeholder ? "data:call-placeholder" : target };
+      log("load-start", details);
+      try {
+        await win.loadURL(target);
+        log("load-complete", { ...details, ms: Date.now() - started, stale: current !== page });
+        return true;
+      } catch (error) {
+        log("load-failed", { ...details, error, stale: current !== page });
+        return false;
+      }
+    }
+    async function open() {
+      if (callId) {
+        // Never gate native visibility on the network or the first renderer paint.
+        show();
+        await request(placeholder);
+        if (current !== page) return;
+      }
+      const loaded = await request(url.href);
       if (current !== page) return;
-      page.ready = true;
-      show();
-    }).catch(error => {
-      if (current !== page) return;
-      console.error("加载来电弹窗失败", error);
-      destroy();
-    });
+      if (loaded) page.ready = true;
+      else if (page.held) return;
+      else if (callId) await request(placeholder);
+      else destroy();
+    }
+    void open();
   }
 
   function load(callId?: string) {
@@ -60,9 +98,13 @@ export function createCallPopup(origin: () => string, preferences: WebPreference
       show: false, frame: false, transparent: true, resizable: false, fullscreenable: false,
       minimizable: false, maximizable: false, skipTaskbar: true, hiddenInMissionControl: true,
       acceptFirstMouse: true, alwaysOnTop: true, type: process.platform === "darwin" ? "panel" : undefined,
-      webPreferences: preferences,
+      focusable: true, webPreferences: { ...preferences, backgroundThrottling: false },
     });
+    const id = win.id;
+    log("create", { window: id, callId });
+    win.setBackgroundColor("#f6f6f6");
     win.once("closed", () => {
+      log("closed", { window: id });
       if (current?.win !== win) return;
       current = undefined;
     });
@@ -70,9 +112,14 @@ export function createCallPopup(origin: () => string, preferences: WebPreference
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     win.excludedFromShownWindowsMenu = true;
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-    win.webContents.on("will-navigate", event => event.preventDefault());
+    win.webContents.on("will-navigate", event => {
+      log("blocked-navigation", { url: event.url });
+      event.preventDefault();
+    });
     win.webContents.on("will-redirect", event => {
-      if (event.isMainFrame) event.preventDefault();
+      if (!event.isMainFrame) return;
+      log("blocked-redirect", { url: event.url });
+      event.preventDefault();
     });
     navigate(win, callId);
   }
@@ -83,19 +130,25 @@ export function createCallPopup(origin: () => string, preferences: WebPreference
     const active = items.filter(item => isCall(item) && (item.expiresAt ?? item.at + 120_000) > now);
     for (const id of dismissed) if (!active.some(item => item.id === id)) dismissed.delete(id);
     const latest = active.sort((a, b) => b.at - a.at)[0];
-    const previous = ringing;
-    ringing = latest?.id;
+    log("sync", { items: items.map(item => ({
+      id: item.id, call: !!isCall(item), ttl: (item.expiresAt ?? item.at + 120_000) - now,
+    })), selected: latest?.id });
     if (latest) expiry = setTimeout(() => sync(active), (latest.expiresAt ?? latest.at + 120_000) - now);
 
+    // Keep the live document (including its microphone and socket) until hang-up.
+    snapshot = active;
+    if (current?.held) return;
+    const previous = ringing;
+    ringing = latest?.id;
     if (!latest) {
-      if (previous) current?.win.hide();
+      if (previous) hide("ended");
       // The authenticated phone stream sends an initial snapshot even when idle.
       if (!current) load();
       else if (current.callId) navigate(current.win);
       return;
     }
     if (dismissed.has(latest.id)) {
-      current?.win.hide();
+      hide("dismissed");
       return;
     }
     if (current && previous === latest.id) return;
@@ -108,9 +161,15 @@ export function createCallPopup(origin: () => string, preferences: WebPreference
   return {
     sync, reset,
     owns: (sender: WebContents) => current?.win.webContents === sender,
+    hold(active: boolean) {
+      if (!current || current.held === active) return;
+      current.held = active;
+      log("hold", { active });
+      if (!active) sync(snapshot);
+    },
     close() {
       if (ringing) dismissed.add(ringing);
-      current?.win.hide();
+      hide("dismissed");
     },
   };
 }

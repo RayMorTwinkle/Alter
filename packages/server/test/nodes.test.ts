@@ -31,7 +31,7 @@ const phoneSettings = (enabled = true): NodeSettings => ({ groups: [{ id: "reade
 async function socket(web: Pick<Web, "base">, token: string) {
   const ws = new WebSocket(web.base.replace("http:", "ws:") + connectPath, { headers: { Authorization: "Bearer " + token } });
   const frames: HubMessage[] = [];
-  ws.on("message", data => frames.push(JSON.parse(data.toString())));
+  ws.on("message", (data, binary) => { if (!binary) frames.push(JSON.parse(data.toString())); });
   const closed = once(ws, "close");
   cleanup.push(async () => { ws.terminate(); await closed; });
   await once(ws, "open");
@@ -42,7 +42,7 @@ async function socket(web: Pick<Web, "base">, token: string) {
   }
   const send = (m: NodeMessage) => ws.send(JSON.stringify(m));
   const hello = async (tasks: Hello["tasks"] = [], fields: Partial<Hello> = {}) => { send({ ...device, tasks, ...fields }); return take("welcome"); };
-  return { send, take, hello, frames, closed, close: async () => { ws.close(); await closed; } };
+  return { ws, send, take, hello, frames, closed, close: async () => { ws.close(); await closed; } };
 }
 
 async function fixture({ now, judge, ...alterOptions }: { now?: () => number; approvalDefaultMs?: number; approvalTimeoutMs?: number;
@@ -1667,4 +1667,66 @@ it("keeps phone actions session-only, checks effects and separates direct reques
   await expect.poll(async () => (await web.app.nodes.all())[0]?.plugins?.[0]?.state).toBe("error");
   expect((await web.post(path + "call", { number })).status).toBe(502);
   expect(phone.frames.some(f => f.type === "tool.call")).toBe(false);
+});
+
+it("relays a single remote call, clears ringing, and releases both ends on disconnect", async () => {
+  const web = await fixture();
+  const phone = await socket(web, web.created.token);
+  await phone.hello([], { ...android, capabilities: ["notifications.sync"],
+    plugins: [{ id: "phone", name: "电话短信", enabled: true, state: "ok", tools: [] }],
+    sources: [{ id: "phone-messages", adapterId: "phone", name: "来电" }] });
+  await phone.take("notifications.sync");
+  phone.send({ type: "source.event", sourceId: "phone-messages", seq: 1, at: web.app.now(),
+    item: { id: "1", title: "来电：张三", type: "phone.ringing", ref: "ring" } });
+  await phone.take("source.ack");
+  expect((await phone.take("notifications.sync")).items).toMatchObject([{ ongoing: true }]);
+  const url = web.base.replace("http:", "ws:") + "/api/nodes/" + web.created.id + "/phone/audio?answer=";
+  const headers = { cookie: web.sessionCookie(), origin: web.base };
+  for (const [status, auth] of [[401, {}], [403, { ...headers, origin: "https://other.example" }]] as const) {
+    const socket = new WebSocket(url + "1", { headers: auth });
+    const [, res] = await once(socket, "unexpected-response");
+    expect(res.statusCode).toBe(status);
+    res.resume();
+  }
+  function connect(answer: number) {
+    const client = new WebSocket(url + answer, { headers });
+    cleanup.push(() => client.terminate());
+    return client;
+  }
+  const client = connect(1);
+  const start = await phone.take("phone.audio.start");
+  const { streamId, codec } = start;
+  expect(start).toMatchObject({ codec: "pcm16le/16000", answer: true });
+  const busy = connect(1);
+  const [code, reason] = await once(busy, "close");
+  expect([code, reason.toString()]).toEqual([4409, "已有设备在接听"]);
+  const ready = once(client, "message");
+  phone.send({ type: "phone.audio.started", ok: true, streamId, codec });
+  expect(JSON.parse((await ready)[0])).toEqual({ type: "ready", streamId, codec });
+  expect((await phone.take("notifications.sync")).items).toEqual([]);
+  const pcm = Buffer.alloc(640, 123);
+  const framed = Buffer.concat([Buffer.from("S" + streamId), pcm]);
+  const up = once(phone.ws, "message");
+  client.send(pcm);
+  expect(await up).toEqual([framed, true]);
+  const down = once(client, "message");
+  phone.ws.send(Buffer.concat([Buffer.from("S" + randomUUID()), Buffer.alloc(640)]));
+  phone.ws.send(framed);
+  expect(await down).toEqual([pcm, true]);
+  client.terminate();
+  expect(await phone.take("phone.audio.stop")).toEqual({ type: "phone.audio.stop", streamId });
+  const next = connect(0);
+  const takeover = await phone.take("phone.audio.start");
+  expect(takeover.answer).toBe(false);
+  const closed = once(next, "close"), ended = once(next, "message");
+  phone.send({ type: "phone.audio.ended", streamId, reason: "stale" });
+  phone.send({ type: "phone.audio.ended", streamId: takeover.streamId, reason: "对方挂断" });
+  expect(JSON.parse((await ended)[0])).toEqual({ type: "ended", reason: "对方挂断" });
+  expect((await closed)[0]).toBe(1000);
+  const last = connect(0);
+  await phone.take("phone.audio.start");
+  const lost = once(last, "message"), failed = once(last, "close");
+  await phone.close();
+  expect(JSON.parse((await lost)[0])).toEqual({ type: "ended", reason: "节点断开" });
+  expect((await failed)[0]).toBe(1011);
 });

@@ -61,6 +61,7 @@ await build({
     npmRebuild: false,
     artifactName: "Alter-${version}-${arch}.${ext}",
     mac: { icon: join(here, "build/icon.icns"), category: "public.app-category.productivity", identity: null,
+      extendInfo: { NSMicrophoneUsageDescription: "Alter 在电脑上接听手机来电时需要使用麦克风" },
       hardenedRuntime: false, gatekeeperAssess: false, darkModeSupport: true },
     afterPack: context => {
       const app = join(context.appOutDir, "Alter.app");

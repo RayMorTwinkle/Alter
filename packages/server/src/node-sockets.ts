@@ -2,7 +2,8 @@ import type { Server, IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { posix, win32 } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
-import { browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeAuthenticatedHeader, nodeBearer, protocolMismatch,
+import { phoneAudio } from "./phone-audio.ts";
+import { decodeStreamFrame, validStreamId, browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeAuthenticatedHeader, nodeBearer, protocolMismatch,
   validBrowserToolName, protocolVersion, validNodePluginId, validNodeAttachmentId, validNodeId, validSettingsResult, validSettingsState,
   type HubMessage, type NodeMessage, type NodePluginReport } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
@@ -63,6 +64,9 @@ function validBrowser(value: unknown) {
 
 function valid(m: unknown): m is NodeMessage {
   if (!record(m)) return false;
+  if (m.type === "phone.audio.started") return validStreamId(m.streamId) && typeof m.ok === "boolean" &&
+    string(m.codec) && m.codec.length <= 64 && bounded(m.error, 1024);
+  if (m.type === "phone.audio.ended") return validStreamId(m.streamId) && string(m.reason) && m.reason.length <= 1024;
   if (m.type === "hello") return m.protocol === protocolVersion && validNodeId(m.nodeId) && id(m.name) && (m.plugins === undefined || validPlugins(m.plugins)) &&
     (m.browser === undefined || validBrowser(m.browser)) &&
     (m.browserProfile === undefined || m.browserProfile === true && m.browser !== undefined) &&
@@ -125,7 +129,10 @@ function valid(m: unknown): m is NodeMessage {
     (m.report.fullReportPath === undefined || absolute(m.report.fullReportPath));
 }
 
-export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
+export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"],
+  session: (req: IncomingMessage) => string | number) {
+  const audio = phoneAudio(nodes);
+  const clients = new WebSocketServer({ noServer: true, maxPayload: 4096 });
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false });
   const online = new Set<WebSocket>();
   const draining = new Set<Promise<void>>();
@@ -138,8 +145,9 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
     const peer = {
       open: () => ws.readyState === WebSocket.OPEN,
       send: (message: HubMessage) => { if (peer.open()) ws.send(JSON.stringify(message)); },
-      close: () => ws.close(1008),
+      close: () => { audio.disconnect(ws); ws.close(1008); },
     };
+    audio.sockets.set(peer, ws);
     function reject(reason: string) {
       if (peer.open()) { peer.send({ type: "rejected", reason }); peer.close(); }
     }
@@ -150,7 +158,12 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
     let queued = 0;
     ws.on("message", (raw, binary) => {
       idle.refresh();
-      if (binary) { ws.close(1003); return; }
+      if (binary) {
+        const frame = ready && Buffer.isBuffer(raw) && decodeStreamFrame(raw);
+        if (!frame) ws.close(1003);
+        else audio.frame(ws, frame.streamId, frame.payload);
+        return;
+      }
       if (++queued === 32) ws.pause();
       pending = pending.then(async () => {
         if (!node) return;
@@ -180,6 +193,9 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
           await nodes.hello(node, peer, msg);
           ready = true;
           if (peer.open()) online.add(ws);
+        } else if (msg.type === "phone.audio.started" || msg.type === "phone.audio.ended") {
+          if (!ready) throw new Error("Expected hello");
+          audio.event(ws, node, msg);
         } else if (ready && msg.type !== "hello") await nodes.receive(node, peer, msg);
         else throw new Error("Expected hello");
       }).catch(error => {
@@ -191,6 +207,7 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
     const closed = new Promise<void>(resolve => ws.once("close", () => {
       clearTimeout(idle);
       online.delete(ws);
+      audio.disconnect(ws);
       void pending.then(() => node ? nodes.disconnect(node, peer) : undefined)
         .catch(err => console.error("Node disconnect failed", err)).finally(resolve);
     }));
@@ -198,8 +215,17 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
     void closed.then(() => draining.delete(closed));
   }
   const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    if (req.url?.split("?")[0] !== connectPath) { socket.destroy(); return; }
     socket.on("error", () => socket.destroy());
+    if (req.url?.split("?")[0] !== connectPath) {
+      const match = /^\/api\/nodes\/([\w-]+)\/phone\/audio\?answer=([01])$/.exec(req.url ?? "");
+      const owner = match ? session(req) : 400;
+      if (!match || typeof owner === "number") {
+        socket.end(`HTTP/1.1 ${owner} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
+        return;
+      }
+      clients.handleUpgrade(req, socket, head, ws => audio.connect(ws, owner, match[1]!, match[2] === "1"));
+      return;
+    }
     const token = nodeBearer(req.headers.authorization);
     void (async () => {
       const node = token ? await nodes.authenticate(token) : undefined;
@@ -214,11 +240,14 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"]) {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping", at: Date.now() } satisfies HubMessage));
     }
   }, 20_000).unref();
-  return async () => {
+  async function close() {
     clearInterval(timer);
+    for (const ws of clients.clients) ws.terminate();
+    clients.close();
     server.off("upgrade", upgrade);
     for (const ws of wss.clients) ws.terminate();
     wss.close();
     await Promise.all(draining);
-  };
+  }
+  return { close, logout: audio.logout };
 }
