@@ -2,11 +2,11 @@ import { useSyncExternalStore } from "react";
 import { phoneAudioUrl } from "./api.ts";
 
 // Two-way call audio for a phone node, relayed by our own server (ADR-0044, "remote answer").
-// Wire format: 16 kHz mono PCM16LE, 20 ms frames, raw binary WebSocket frames; text frames carry ready/ended.
+// Wire format: G.711 μ-law, 8 kHz mono, 20 ms (160-byte) binary WebSocket frames; text frames carry ready/ended.
 // One call at a time per page; the state lives outside React so the banner, popup and panel share it.
 
-export const RATE = 16000;
-const FRAME = 320; // samples per 20 ms
+export const RATE = 8000;
+const FRAME = 160; // samples (and bytes) per 20 ms
 
 export type CallPhase = "connecting" | "live" | "ended";
 export type CallState = {
@@ -23,30 +23,41 @@ export function useCall() {
   return useSyncExternalStore(l => { listeners.add(l); return () => listeners.delete(l); }, () => state);
 }
 
-// Mic in: collect 128-sample render quanta into 20 ms frames. Speaker out: a small jitter buffer that
-// waits for ~60 ms before playing, and drops the oldest audio past ~400 ms so a stalled link catches up.
+// Mic in: collect 128-sample render quanta into 20 ms μ-law frames. Speaker out: a small jitter buffer that
+// waits for ~120 ms before playing, and drops the oldest audio past ~600 ms so a stalled link catches up.
 const worklets = `
+function ulaw(v) {
+  let s = Math.round(v < 0 ? -v * 0x8000 : v * 0x7fff);
+  const sign = v < 0 ? 0x80 : 0;
+  s = Math.min(s, 32635) + 0x84;
+  let e = 7;
+  while (e > 0 && !(s & (0x80 << e))) e--;
+  return ~(sign | (e << 4) | ((s >> (e + 3)) & 0x0f)) & 0xff;
+}
+function linear(code) {
+  const u = ~code & 0xff, m = ((((u & 0x0f) << 3) + 0x84) << ((u >> 4) & 7)) - 0x84;
+  return u & 0x80 ? -m : m;
+}
 class Mic extends AudioWorkletProcessor {
-  constructor() { super(); this.buf = new Int16Array(${FRAME}); this.n = 0; this.mute = false;
+  constructor() { super(); this.buf = new Uint8Array(${FRAME}); this.n = 0; this.mute = false;
     this.port.onmessage = e => { this.mute = !!e.data.mute; }; }
   process(inputs) {
     const ch = inputs[0] && inputs[0][0];
     if (!ch) return true;
     for (let i = 0; i < ch.length; i++) {
-      const v = this.mute ? 0 : Math.max(-1, Math.min(1, ch[i]));
-      this.buf[this.n++] = v < 0 ? v * 0x8000 : v * 0x7fff;
-      if (this.n === ${FRAME}) { this.port.postMessage(this.buf.buffer, [this.buf.buffer]); this.buf = new Int16Array(${FRAME}); this.n = 0; }
+      this.buf[this.n++] = ulaw(this.mute ? 0 : Math.max(-1, Math.min(1, ch[i])));
+      if (this.n === ${FRAME}) { this.port.postMessage(this.buf.buffer, [this.buf.buffer]); this.buf = new Uint8Array(${FRAME}); this.n = 0; }
     }
     return true;
   }
 }
 class Speaker extends AudioWorkletProcessor {
   constructor() { super(); this.q = []; this.off = 0; this.size = 0; this.primed = false;
-    this.port.onmessage = e => { const f = new Int16Array(e.data); this.q.push(f); this.size += f.length;
-      while (this.size > ${RATE * 0.4}) { const d = this.q.shift(); this.size -= d.length - this.off; this.off = 0; } }; }
+    this.port.onmessage = e => { const f = Int16Array.from(new Uint8Array(e.data), linear); this.q.push(f); this.size += f.length;
+      while (this.size > ${RATE * 0.6}) { const d = this.q.shift(); this.size -= d.length - this.off; this.off = 0; } }; }
   process(_inputs, outputs) {
     const out = outputs[0][0];
-    if (!this.primed) { if (this.size < ${RATE * 0.06}) { out.fill(0); return true; } this.primed = true; }
+    if (!this.primed) { if (this.size < ${RATE * 0.12}) { out.fill(0); return true; } this.primed = true; }
     for (let i = 0; i < out.length; i++) {
       const f = this.q[0];
       if (!f) { out.fill(0, i); this.primed = false; break; }
@@ -64,7 +75,7 @@ let session: { ws: WebSocket; ctx?: AudioContext; mic?: MediaStream; micNode?: A
 
 async function startAudio(ws: WebSocket) {
   const s = session!;
-  // Chrome resamples both the mic and the output to the context rate, so the wire stays 16 kHz end to end.
+  // Chrome resamples both the mic and the output to the context rate, so the wire stays 8 kHz end to end.
   const ctx = s.ctx = new AudioContext({ sampleRate: RATE, latencyHint: "interactive" });
   await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklets], { type: "text/javascript" })));
   const speaker = new AudioWorkletNode(ctx, "alter-speaker", { numberOfInputs: 0, outputChannelCount: [1] });

@@ -1,5 +1,6 @@
-export const phoneAudioCodec = "pcm16le/16000";
-export const phoneAudioFrameBytes = 640;
+// G.711 μ-law, 8 kHz mono, 20 ms per frame (160 bytes). 16 kHz PCM16 was four times this and choked the hub link.
+export const phoneAudioCodec = "pcmu/8000";
+export const phoneAudioFrameBytes = 160;
 type Codec = typeof phoneAudioCodec;
 
 export type PhoneAudioCommand =

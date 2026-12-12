@@ -58,6 +58,13 @@ export async function phoneNotification(tx: Tx, node: string, event: SourceEvent
     }
     return item.type === "phone.otp";
   }
+  if (item.type === "sms") {
+    // Every non-marketing SMS also reaches each signed-in device; marketing never leaves the phone. It still goes to triage.
+    if (at >= now - 86_400_000 && at <= now + 30_000)
+      await addNotification(tx, { id: source + "-" + encodeURIComponent(item.id).replaceAll("%", "_"), at: now, source, channel: "alter", kind: "notify",
+        level: "now", title: item.title, ...(item.body && { body: item.body.slice(0, 280) }), status: "unread" });
+    return false;
+  }
   // Reject unrecognized special event types instead of letting them enter the conversation.
   return item.type?.startsWith("phone.") === true;
 }

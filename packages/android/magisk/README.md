@@ -27,7 +27,7 @@ am start-foreground-service -n "$p/.core.NodeService" -a "$p.DEBUG_CALL_AUDIO"
 logcat -s AlterCallAudio
 ```
 
-先看权限、输入输出设备、三种录音初始化和 Tx 首选设备设置。空闲时端口可能不可用，初始化成功也不能证明真实路由。仅在双方同意的测试通话中执行下列命令，会向对方播放 2 秒 1 kHz 音，并在私有 files/call-downlink.pcm 覆盖写入 5 秒下行（160000 字节，s16le、16 kHz、单声道）。测试后删除录音。确认日志显示本次保存成功，核对对方听感、录音内容及本机是否泄音。
+先看权限、输入输出设备、三种录音初始化和 Tx 首选设备设置。空闲时端口可能不可用，初始化成功也不能证明真实路由。仅在双方同意的测试通话中执行下列命令，会向对方播放 2 秒 1 kHz 音，并在私有 files/call-downlink.pcm 覆盖写入 5 秒下行（80000 字节，s16le、8 kHz、单声道）。测试后删除录音。确认日志显示本次保存成功，核对对方听感、录音内容及本机是否泄音。
 
 ```sh
 am start-foreground-service -n "$p/.core.NodeService" -a "$p.DEBUG_CALL_AUDIO_LOOP"

@@ -12,13 +12,13 @@ import android.util.Log
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.sync.Mutex
-import top.raymor.alter.node.core.PhonePcm.SIZE
+import top.raymor.alter.node.core.PhonePcm.PCM as SIZE
 import java.io.File
 
 internal class CallAudio(private val app: Context, private val releaseSpeaker: () -> Unit = {}) {
     companion object {
         const val TAG = "AlterCallAudio"
-        private const val RATE = 16000
+        private const val RATE = 8000
         private val hardware = Mutex()
         private val required = listOf("CAPTURE_AUDIO_OUTPUT", "MODIFY_PHONE_STATE", "RECORD_AUDIO",
             "READ_PHONE_STATE", "MODIFY_AUDIO_SETTINGS")

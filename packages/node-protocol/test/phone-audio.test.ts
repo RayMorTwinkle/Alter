@@ -5,7 +5,7 @@ it("preserves the exact S + ASCII UUID + PCM layout and rejects malformed header
   const id = "12345678-1234-4321-8765-123456789abc";
   const pcm = new Uint8Array(phoneAudioFrameBytes).fill(0xff);
   const bytes = encodeStreamFrame(id, pcm);
-  expect(bytes.length).toBe(677);
+  expect(bytes.length).toBe(37 + phoneAudioFrameBytes);
   expect(bytes.slice(0, 37)).toEqual(new TextEncoder().encode("S" + id));
   expect(decodeStreamFrame(bytes)).toEqual({ streamId: id, payload: pcm });
   expect(decodeStreamFrame(bytes.slice(0, 37))).toBeUndefined();

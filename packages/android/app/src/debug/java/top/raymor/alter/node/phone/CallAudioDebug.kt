@@ -50,11 +50,11 @@ private class Finished : RuntimeException()
 
 private suspend fun loopback(app: Context, device: CallAudio) {
     val input = Channel<ByteArray>(100)
-    val tone = ByteBuffer.allocate(PhonePcm.SIZE).order(ByteOrder.LITTLE_ENDIAN)
-    repeat(320) { tone.putShort((4000 * sin(2 * PI * it / 16)).toInt().toShort()) }
+    val tone = ByteBuffer.allocate(PhonePcm.PCM).order(ByteOrder.LITTLE_ENDIAN)
+    repeat(PhonePcm.PCM / 2) { tone.putShort((4000 * sin(2 * PI * it / 8)).toInt().toShort()) }
     repeat(100) { input.trySend(tone.array()) }
     val file = File(app.filesDir, "call-downlink.pcm")
-    val data = ByteBuffer.allocate(250 * PhonePcm.SIZE)
+    val data = ByteBuffer.allocate(250 * PhonePcm.PCM)
     try {
         device.run(false, input, { Log.i(TAG, "Tx routed, injecting 1kHz") }) {
             data.put(it)
