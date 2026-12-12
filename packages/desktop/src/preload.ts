@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld("alterDesktop", {
     disable: (discardLocal?: boolean): Promise<void> => ipcRenderer.invoke("desktop:brain-disable", discardLocal),
   },
   callPopup: {
+    hold: (active: boolean) => { void ipcRenderer.invoke("desktop:call-hold", active); },
     close: () => { void ipcRenderer.invoke("desktop:call-close"); },
     focusMain: () => { void ipcRenderer.invoke("desktop:call-focus-main"); },
   },

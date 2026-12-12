@@ -8,7 +8,9 @@ class TestWindow extends EventEmitter {
   constructor(readonly options: BrowserWindowConstructorOptions) { super(); windows.push(this); }
   webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() });
   loaded = Promise.withResolvers<void>();
-  loadURL = vi.fn((_url: string) => this.loaded.promise);
+  loadURL = vi.fn((url: string) => url.startsWith("data:") ? Promise.resolve() : this.loaded.promise);
+  setBackgroundColor = vi.fn();
+  isVisible = () => true;
   setAlwaysOnTop = vi.fn();
   setVisibleOnAllWorkspaces = vi.fn();
   showInactive = vi.fn();
@@ -40,7 +42,7 @@ it("preloads once and reuses the hidden panel across calls and title changes", a
     skipTaskbar: true, acceptFirstMouse: true, webPreferences: preferences });
   expect(win.loadURL).toHaveBeenCalledWith("https://example.org/app?popup=call");
   win.loaded.resolve();
-  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
   expect(win.showInactive).not.toHaveBeenCalled();
   popup.close();
   popup.sync([call]);
@@ -68,8 +70,8 @@ it("invalidates old sessions and ignores late loads after switching accounts", a
   expect(windows).toHaveLength(1);
   popup.sync([]);
   old.loaded.resolve();
-  await Promise.resolve();
-  expect(old.showInactive).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(old.showInactive).toHaveBeenCalledOnce();
   const next = windows[1]!;
   expect(next.loadURL).toHaveBeenCalledWith("https://example.org/app?popup=call");
   expect(popup.owns(old.webContents as unknown as WebContents)).toBe(false);
@@ -82,16 +84,20 @@ it("falls back when preload is pending or destroyed and re-arms after a cold cal
   popup.sync([call]);
   const [pending, cold] = windows;
   expect(pending!.destroy).toHaveBeenCalledOnce();
+  expect(cold!.showInactive).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(0);
   expect(cold!.loadURL).toHaveBeenCalledWith("https://example.org/app?popup=call&id=a%2Fb%20%3F%26");
   popup.sync([]);
   expect(cold!.loadURL).toHaveBeenLastCalledWith("https://example.org/app?popup=call");
   pending!.loaded.resolve();
   cold!.loaded.resolve();
-  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
   expect(pending!.showInactive).not.toHaveBeenCalled();
-  expect(cold!.showInactive).not.toHaveBeenCalled();
+  expect(cold!.showInactive).toHaveBeenCalledOnce();
   cold!.destroy();
   popup.sync([call]);
+  expect(windows[2]!.showInactive).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(0);
   expect(windows[2]!.loadURL).toHaveBeenCalledWith("https://example.org/app?popup=call&id=a%2Fb%20%3F%26");
 });
 
@@ -103,6 +109,8 @@ it("keeps a single panel and ignores late loads when switching cold calls", asyn
     show: false, skipTaskbar: true, acceptFirstMouse: true, webPreferences: preferences });
   expect(first.setAlwaysOnTop).toHaveBeenCalledWith(true, "floating");
   expect(first.setVisibleOnAllWorkspaces).toHaveBeenCalledWith(true, expect.objectContaining({ visibleOnFullScreen: true }));
+  expect(first.showInactive).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(0);
   expect(first.loadURL).toHaveBeenCalledWith("https://example.org/app?popup=call&id=a%2Fb%20%3F%26");
   const newer = { ...call, id: "b", at: call.at + 1 };
   popup.sync([call, newer]);
@@ -114,8 +122,8 @@ it("keeps a single panel and ignores late loads when switching cold calls", asyn
   expect(popup.owns(second.webContents as unknown as WebContents)).toBe(true);
   first.loaded.resolve();
   second.loaded.resolve();
-  await Promise.resolve();
-  expect(first.showInactive).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(first.showInactive).toHaveBeenCalledOnce();
   expect(second.showInactive).toHaveBeenCalledOnce();
   popup.sync([]);
   expect(second.hide).toHaveBeenCalledOnce();
@@ -127,7 +135,7 @@ it("filters by source, supports existing Brain IDs and respects manual dismissal
   popup.sync([{ ...legacy, source: "other" }, { ...call, ongoing: false }, { ...call, expiresAt: call.at },
     { ...legacy, id: "node-phone-a-otp" }]);
   windows[0]!.loaded.resolve();
-  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
   expect(windows[0]!.showInactive).not.toHaveBeenCalled();
   popup.sync([legacy]);
   popup.close();
@@ -147,7 +155,7 @@ it("extends the deadline without reloading, then falls back to a still-ringing c
   const { popup, call } = fixture();
   popup.sync([]);
   windows[0]!.loaded.resolve();
-  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
   const other = { ...call, id: "previous", at: call.at - 1, expiresAt: call.at + 3000 };
   popup.sync([other, { ...call, expiresAt: call.at + 1000 }]);
   popup.sync([other, { ...call, title: "已静音", expiresAt: call.at + 2000 }]);
@@ -161,4 +169,77 @@ it("extends the deadline without reloading, then falls back to a still-ringing c
   expect(windows[0]!.hide).toHaveBeenCalledOnce();
   expect(windows[0]!.loadURL).toHaveBeenCalledOnce();
   expect(windows).toHaveLength(1);
+});
+
+it("keeps a stalled or failed call visible without recreating it on repeated sync", async () => {
+  const { popup, call } = fixture();
+  popup.sync([call]);
+  const win = windows[0]!;
+  expect(win.setBackgroundColor).toHaveBeenCalledWith("#f6f6f6");
+  expect(win.showInactive).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(3100);
+  popup.sync([call]);
+  expect(windows).toHaveLength(1);
+  expect(win.hide).not.toHaveBeenCalled();
+  win.loaded.reject(new Error("offline"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(win.loadURL).toHaveBeenLastCalledWith(expect.stringMatching(/^data:/));
+  expect(win.destroy).not.toHaveBeenCalled();
+  win.destroy();
+  popup.sync([call]);
+  expect(windows[1]!.showInactive).toHaveBeenCalledOnce();
+});
+
+it("holds the cold document across withdrawal and a manual hide until hang-up", async () => {
+  const { popup, call, preferences } = fixture();
+  popup.sync([call]);
+  await vi.advanceTimersByTimeAsync(0);
+  const win = windows[0]!;
+  expect(win.options).toMatchObject({ focusable: true, webPreferences: { backgroundThrottling: false } });
+  expect(preferences).not.toHaveProperty("backgroundThrottling");
+  popup.hold(true);
+  popup.sync([]);
+  popup.sync([]);
+  expect(win.hide).not.toHaveBeenCalled();
+  expect(win.showInactive).toHaveBeenCalledOnce();
+  popup.close();
+  expect(win.hide).toHaveBeenCalledOnce();
+  popup.sync([]);
+  expect(win.loadURL).toHaveBeenCalledTimes(2);
+  expect(win.destroy).not.toHaveBeenCalled();
+  popup.hold(false);
+  expect(win.loadURL).toHaveBeenLastCalledWith("https://example.org/app?popup=call");
+});
+
+it("defers replacement while held and drops the hold on session reset", () => {
+  const { popup, call } = fixture();
+  popup.sync([call]);
+  popup.hold(true);
+  popup.sync([{ ...call, id: "next" }]);
+  expect(windows[0]!.destroy).not.toHaveBeenCalled();
+  popup.hold(false);
+  expect(windows[1]!.showInactive).toHaveBeenCalledOnce();
+  popup.hold(true);
+  popup.reset();
+  expect(windows[1]!.destroy).toHaveBeenCalledOnce();
+  popup.sync([call]);
+  popup.sync([]);
+  expect(windows[2]!.hide).toHaveBeenCalledOnce();
+});
+
+it("rechecks expiry on release and keeps a still-ringing panel", async () => {
+  const { popup, call } = fixture();
+  popup.sync([]);
+  const win = windows[0]!;
+  win.loaded.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  popup.sync([call]);
+  popup.hold(true);
+  popup.hold(false);
+  popup.hold(true);
+  vi.advanceTimersByTime(121000);
+  expect(win.hide).not.toHaveBeenCalled();
+  popup.hold(false);
+  expect(win.hide).toHaveBeenCalledOnce();
+  expect(win.loadURL).toHaveBeenCalledOnce();
 });
