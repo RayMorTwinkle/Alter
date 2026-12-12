@@ -1589,6 +1589,10 @@ it("keeps OTP out of triage, updates a live ring across nodes, and reads only th
   expect(web.modelInputs).toEqual([]);
   await send(6, "phone.missed", "未接来电：张三", "missed");
   expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries).toMatchObject([{ author: "external" }]);
+  await send(7, "sms", "短信：张三", "sms");
+  expect((await other.take("notifications.sync")).items).toEqual(expect.arrayContaining([expect.objectContaining({ title: "未接来电：张三" })]));
+  expect((await other.take("notifications.sync")).items).toEqual(expect.arrayContaining([expect.objectContaining({ title: "短信：张三" })]));
+  expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries).toHaveLength(2);
   const action = web.app.capabilities.toolActions.get(nodeCapability(pairing.id, "phone") + "_phone_send_sms");
   expect(action?.explicitApproval?.({})).toBeDefined();
   const path = "/api/nodes/" + pairing.id + "/phone/";
@@ -1696,7 +1700,7 @@ it("relays a single remote call, clears ringing, and releases both ends on disco
   const client = connect(1);
   const start = await phone.take("phone.audio.start");
   const { streamId, codec } = start;
-  expect(start).toMatchObject({ codec: "pcm16le/16000", answer: true });
+  expect(start).toMatchObject({ codec: "pcmu/8000", answer: true });
   const busy = connect(1);
   const [code, reason] = await once(busy, "close");
   expect([code, reason.toString()]).toEqual([4409, "已有设备在接听"]);
@@ -1704,13 +1708,13 @@ it("relays a single remote call, clears ringing, and releases both ends on disco
   phone.send({ type: "phone.audio.started", ok: true, streamId, codec });
   expect(JSON.parse((await ready)[0])).toEqual({ type: "ready", streamId, codec });
   expect((await phone.take("notifications.sync")).items).toEqual([]);
-  const pcm = Buffer.alloc(640, 123);
+  const pcm = Buffer.alloc(160, 123);
   const framed = Buffer.concat([Buffer.from("S" + streamId), pcm]);
   const up = once(phone.ws, "message");
   client.send(pcm);
   expect(await up).toEqual([framed, true]);
   const down = once(client, "message");
-  phone.ws.send(Buffer.concat([Buffer.from("S" + randomUUID()), Buffer.alloc(640)]));
+  phone.ws.send(Buffer.concat([Buffer.from("S" + randomUUID()), Buffer.alloc(160)]));
   phone.ws.send(framed);
   expect(await down).toEqual([pcm, true]);
   client.terminate();

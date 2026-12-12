@@ -10,29 +10,44 @@ class PhoneAudioTest {
     private val start = HubFrame.AudioStart(id, PhonePcm.CODEC, true)
 
     @Test fun wireFormat() {
-        val samples = ByteArray(640) { it.toByte() }
-        val bytes = PhonePcm.encode(id, samples)
-        assertEquals(677, bytes.size)
+        val pcm = ByteArray(PhonePcm.PCM)
+        for (i in 0 until PhonePcm.SIZE) { val v = (i * 397 % 60000) - 30000; pcm[2 * i] = v.toByte(); pcm[2 * i + 1] = (v shr 8).toByte() }
+        val bytes = PhonePcm.encode(id, pcm)
+        assertEquals(197, bytes.size)
         assertEquals("S$id", bytes.substring(0, 37).utf8())
         val decoded = PhonePcm.decode(bytes)!!
         assertEquals(id, decoded.first)
-        assertArrayEquals(samples, decoded.second)
-        assertArrayEquals(samples, bytes.substring(37).toByteArray())
+        for (i in 0 until PhonePcm.SIZE) {
+            val sent = (pcm[2 * i].toInt() and 0xff) or (pcm[2 * i + 1].toInt() shl 8)
+            val got = (decoded.second[2 * i].toInt() and 0xff) or (decoded.second[2 * i + 1].toInt() shl 8)
+            // μ-law keeps about 3% relative error, plus a small absolute floor near zero.
+            assertTrue("$sent -> $got", kotlin.math.abs(sent - got) <= maxOf(16, kotlin.math.abs(sent) / 16))
+        }
+    }
+
+    @Test fun ulawMatchesG711() {
+        // Reference points from ITU-T G.711 (encoder output after inversion).
+        assertEquals(0xff.toByte(), PhonePcm.ulaw(0))
+        assertEquals(0x80.toByte(), PhonePcm.ulaw(32767))
+        assertEquals(0x00.toByte(), PhonePcm.ulaw(-32768))
+        assertEquals(0, PhonePcm.linear(0xff.toByte()))
+        assertEquals(32124, PhonePcm.linear(0x80.toByte()))
+        assertEquals(-32124, PhonePcm.linear(0x00.toByte()))
     }
 
     @Test fun rejectInvalidBinary() {
-        val valid = PhonePcm.encode(id, ByteArray(640)).toByteArray()
-        for (bytes in listOf(valid.copyOf(676), valid.copyOf(678), valid.clone().apply { this[0] = 0 },
+        val valid = PhonePcm.encode(id, ByteArray(PhonePcm.PCM)).toByteArray()
+        for (bytes in listOf(valid.copyOf(196), valid.copyOf(198), valid.clone().apply { this[0] = 0 },
             valid.clone().apply { this[9] = 65 }, valid.clone().apply { this[1] = -1 })) {
             assertNull(PhonePcm.decode(bytes.toByteString()))
         }
-        assertThrows(IllegalArgumentException::class.java) { PhonePcm.encode(id, ByteArray(639)) }
-        assertThrows(IllegalArgumentException::class.java) { PhonePcm.encode("short", ByteArray(640)) }
+        assertThrows(IllegalArgumentException::class.java) { PhonePcm.encode(id, ByteArray(PhonePcm.PCM - 1)) }
+        assertThrows(IllegalArgumentException::class.java) { PhonePcm.encode("short", ByteArray(PhonePcm.PCM)) }
     }
 
     @Test fun controlFrames() {
         for (answer in listOf(true, false)) {
-            val raw = """{"type":"phone.audio.start","streamId":"$id","codec":"pcm16le/16000","answer":$answer}"""
+            val raw = """{"type":"phone.audio.start","streamId":"$id","codec":"pcmu/8000","answer":$answer}"""
             assertEquals(start.copy(answer = answer), NodeProtocol.decode(raw))
         }
         assertEquals(HubFrame.AudioStop(id), NodeProtocol.decode("""{"type":"phone.audio.stop","streamId":"$id"}"""))

@@ -8,19 +8,22 @@ import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import top.raymor.alter.node.phone.CallAudio
 
+// The wire carries G.711 μ-law at 8 kHz (160 bytes per 20 ms): a quarter of 16 kHz PCM16, which the hub's
+// Cloudflare link could not sustain. On the device the call audio stays PCM16 (PCM bytes per frame).
 internal object PhonePcm {
-    const val CODEC = "pcm16le/16000"
-    const val SIZE = 640
+    const val CODEC = "pcmu/8000"
+    const val SIZE = 160
+    const val PCM = 320
     private const val HEADER = 37
     private val uuid = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
     fun valid(id: String) = uuid.matches(id)
 
     fun encode(id: String, pcm: ByteArray): ByteString {
-        require(valid(id) && pcm.size == SIZE)
+        require(valid(id) && pcm.size == PCM)
         val bytes = ByteArray(HEADER + SIZE)
         bytes[0] = 0x53
         id.toByteArray(Charsets.US_ASCII).copyInto(bytes, 1)
-        pcm.copyInto(bytes, HEADER)
+        for (i in 0 until SIZE) bytes[HEADER + i] = ulaw((pcm[2 * i].toInt() and 0xff) or (pcm[2 * i + 1].toInt() shl 8))
         return bytes.toByteString()
     }
 
@@ -28,7 +31,27 @@ internal object PhonePcm {
         if (bytes.size != HEADER + SIZE || bytes[0].toInt() != 0x53) return null
         val id = bytes.substring(1, HEADER).utf8()
         if (!valid(id)) return null
-        return id to bytes.substring(HEADER).toByteArray()
+        val pcm = ByteArray(PCM)
+        for (i in 0 until SIZE) {
+            val v = linear(bytes[HEADER + i])
+            pcm[2 * i] = v.toByte(); pcm[2 * i + 1] = (v shr 8).toByte()
+        }
+        return id to pcm
+    }
+
+    private const val BIAS = 0x84
+    fun ulaw(sample: Int): Byte {
+        var s = sample.toShort().toInt()
+        val sign = if (s < 0) 0x80 else 0
+        s = minOf(if (s < 0) -s else s, 32635) + BIAS
+        var exponent = 7
+        while (exponent > 0 && s and (0x80 shl exponent) == 0) exponent--
+        return (sign or (exponent shl 4) or ((s shr (exponent + 3)) and 0x0f)).inv().toByte()
+    }
+    fun linear(code: Byte): Int {
+        val u = code.toInt().inv() and 0xff
+        val magnitude = ((((u and 0x0f) shl 3) + BIAS) shl ((u shr 4) and 7)) - BIAS
+        return if (u and 0x80 != 0) -magnitude else magnitude
     }
 }
 

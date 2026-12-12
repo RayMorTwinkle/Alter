@@ -39,8 +39,8 @@ WebView 使用页面的 device-width 和初始比例，关闭全页缩小，文�
 
 远程接听与原来的手机免提接听分开。网页、桌面和 WebView 使用同源登录 cookie，连接 `wss://alter.raymor.top/api/nodes/:id/phone/audio?answer=1`（本地 HTTP 用 `ws:`）。`answer=1` 接听响铃来电，`answer=0` 接管已接通的通话。网关检查会话和 Origin，按用户选择 Brain，经 `proxyUpgrade` 透传。Mac 上的 Brain 主动连接 `/gateway/brain/connect`，Hub 在该连接中复用双向字节流。Brain 验证网关身份或直连会话。无需 WebRTC 或 coturn，不落盘音频。
 
-- Brain 在现有节点 WebSocket 上发 `{type:"phone.audio.start",streamId,codec:"pcm16le/16000",answer:boolean}`。节点回 `{type:"phone.audio.started",streamId,ok,error?,codec}`。启动期间也独占此节点，第二个客户端收到 `ended` 和关闭码 4409「已有设备在接听」。
-- 成功后 Brain 撤销该节点的响铃通知，先给客户端发送文本 `{type:"ready",streamId,codec}`。之后每个二进制消息是 20 ms 裸 PCM，16 kHz、单声道、16 位小端，共 640 字节，单向 32 KB/s。节点侧两个方向都在 PCM 前加 `0x53` 和 36 字节 ASCII UUID。节点发来对方声音，客户端发来上行声音。当前只接受 `pcm16le/16000`。
+- Brain 在现有节点 WebSocket 上发 `{type:"phone.audio.start",streamId,codec:"pcmu/8000",answer:boolean}`。节点回 `{type:"phone.audio.started",streamId,ok,error?,codec}`。启动期间也独占此节点，第二个客户端收到 `ended` 和关闭码 4409「已有设备在接听」。
+- 成功后 Brain 撤销该节点的响铃通知，先给客户端发送文本 `{type:"ready",streamId,codec}`。之后每个二进制消息是 20 ms 的 G.711 μ-law，8 kHz、单声道，共 160 字节，单向 8 KB/s。节点侧两个方向都在音频前加 `0x53` 和 36 字节 ASCII UUID。节点发来对方声音，客户端发来上行声音。当前只接受 `pcmu/8000`。最初用 16 kHz PCM16（640 字节、32 KB/s），实测经 Hub 与 Cloudflare 只到达约两成：转发窗口 20 帧小于约 1 s 往返，且四次进出 SM 超过其约 100 KB/s 回源带宽；改为 μ-law 并把窗口放到 100 帧。之后可换 Opus 恢复宽带音质。
 - 每方向最多 20 帧在途，另保留最近 30 帧，积压丢旧帧，超过一秒的排队帧不再发送。使用标准 WebSocket Ping/Pong 检测隧道背压和断线。启动超时 15 秒。
 - 客户端断开时 Brain 发 `{type:"phone.audio.stop",streamId}`。节点在停止、挂断或错误时发 `{type:"phone.audio.ended",streamId,reason}`。Brain 向仍在线的客户端发送文本 `{type:"ended",reason}` 后关闭，节点通知结束用 1000，启动失败、节点断线或超时用 1011，客户端帧格式错误用 1003（超过消息上限由 WebSocket 层用 1009 拒绝）。关闭音频不保证挂断，挂断仍调用 `POST /api/nodes/:id/phone/hangup`。启动失败时先检查手机通话状态，避免重复接听。
 - T508N（展锐 ums9620）的策略声明了 Telephony Rx 和 Telephony Tx（voice_tx）。远程模式不开免提，尽量隔离本机麦克风、降低听筒音量。策略声明不能证明实际可采集或注入，需设备端另行验证。
@@ -54,8 +54,8 @@ WebView 使用页面的 device-width 和初始比例，关闭全页缩小，文�
 T508N（Android 13、展锐 ums9620）由已配对的安卓节点负责接听和蜂窝音频，Brain 中转双向音频，不依赖 WebRTC 或 coturn。原有 phone_answer 仍是手机免提接听。远程流与电话短信插件开关联动，每个节点仅一路。以下是两端共同约定，客户端和 Brain 由各自实现。
 
 - 客户端使用登录 cookie 连接 WebSocket `GET /api/nodes/:id/phone/audio?answer=1`，网关模式经 hub 转到对应用户的 Brain。0 表示接管现有通话。第二个客户端返回 409 或 4409「已有设备在接听」。
-- Brain 通过已有节点 WebSocket 发 `{type:"phone.audio.start",streamId,codec:"pcm16le/16000",answer:boolean}`。节点在响铃时调用 acceptRingingCall 并等待 OFFHOOK，或以 answer=false 接管 OFFHOOK。先接听再启动音频，启动失败可能已接通，保留本机通话。返回 `{type:"phone.audio.started",streamId,ok,error?,codec}`。接听后由 Brain 撤销各端来电通知，可注明接听设备。电话状态变化仍通过原有电话事件同步。
-- 成功后 Brain 发客户端 `{type:"ready",streamId,codec}`。PCM16 小端、单声道、16000 Hz，每个二进制消息 20 ms（640 字节）。客户端双向裸 PCM，节点双向增加 0x53 和 36 字节 ASCII UUID 前缀。节点发下行、收上行。暂不协商 Opus。
+- Brain 通过已有节点 WebSocket 发 `{type:"phone.audio.start",streamId,codec:"pcmu/8000",answer:boolean}`。节点在响铃时调用 acceptRingingCall 并等待 OFFHOOK，或以 answer=false 接管 OFFHOOK。先接听再启动音频，启动失败可能已接通，保留本机通话。返回 `{type:"phone.audio.started",streamId,ok,error?,codec}`。接听后由 Brain 撤销各端来电通知，可注明接听设备。电话状态变化仍通过原有电话事件同步。
+- 成功后 Brain 发客户端 `{type:"ready",streamId,codec}`。G.711 μ-law、单声道、8000 Hz，每个二进制消息 20 ms（160 字节）；节点内部仍以 PCM16 采集和播放，在收发时编解码。客户端双向裸 μ-law，节点双向增加 0x53 和 36 字节 ASCII UUID 前缀。节点发下行、收上行。暂不协商 Opus。
 - 客户端断开时 Brain 发 `{type:"phone.audio.stop",streamId}`，仅停止音频。挂断仍用 POST /phone/hangup。停止、挂断或错误时节点回 `{type:"phone.audio.ended",streamId,reason}`，Brain 向客户端发 `{type:"ended",reason}` 后关闭。节点连接丢失时本地立即清理，Brain 根据断线结束客户端，不跨会话续传。
 
 #### Android 13 路由与权限

@@ -4,6 +4,9 @@ import { encodeStreamFrame } from "@alter/node-protocol";
 
 // bufferedAmount only sees the first hop. Ping markers also bound bytes already
 // handed to the gateway tunnel, without requiring application-level receipts.
+// The window must cover the round trip: through the hub and Cloudflare that is ~1 s,
+// and a 20-frame (400 ms) window let through only a quarter of the audio.
+const WINDOW = 100, PING_EVERY = 5;
 function writer(ws: WebSocket, id: string) {
   const queue: { at: number; bytes: Uint8Array }[] = [];
   let sent = 0, confirmed = 0;
@@ -19,11 +22,11 @@ function writer(ws: WebSocket, id: string) {
     flush();
   }
   function flush() {
-    while (queue.length && sent - confirmed < 20 && ws.readyState === WebSocket.OPEN && ws.bufferedAmount < 4096) {
+    while (queue.length && sent - confirmed < WINDOW && ws.readyState === WebSocket.OPEN && ws.bufferedAmount < 4096) {
       const frame = queue.shift()!;
       if (Date.now() - frame.at > 1000) continue;
       ws.send(frame.bytes);
-      if (++sent % 10 === 0) ping();
+      if (++sent % PING_EVERY === 0) ping();
     }
   }
   ws.on("pong", pong);
