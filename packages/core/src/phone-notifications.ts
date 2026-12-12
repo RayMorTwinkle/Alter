@@ -1,4 +1,4 @@
-import type { SourceEvent } from "@alter/node-protocol";
+import type { NativeNotificationAction, SourceEvent } from "@alter/node-protocol";
 import { addNotification, expireOngoingNotifications, Notifications, type Notification } from "./notifications.ts";
 import { nodeSourceHandlers } from "./node-source-handlers.ts";
 import { ROOT_CONVERSATION_ID, type Tx } from "./runtime.ts";
@@ -9,11 +9,20 @@ function endedRingTitle(title: string) {
   return "来电已结束 · " + title.replace(/^来电：/, "");
 }
 
+function ringActions(nodeId: string, muted: boolean): NativeNotificationAction[] {
+  return [
+    { id: "answer", label: "接听", style: "primary", invoke: { nodeId, pluginId: "phone", tool: "phone_answer" } },
+    { id: "hangup", label: "挂断", style: "danger", invoke: { nodeId, pluginId: "phone", tool: "phone_hangup" } },
+    { id: "silence", label: muted ? "已静音" : "静音", style: "default", keepOpen: true, disabled: muted, invoke: { nodeId, pluginId: "phone", tool: "phone_silence" } },
+  ];
+}
+
 function finishRing(notice: Notification) {
   notice.title = notice.expiredTitle ?? endedRingTitle(notice.title);
   notice.ongoing = false;
   notice.dismissed = true;
   notice.status = "read";
+  notice.actions = undefined;
 }
 
 export const expireRings = expireOngoingNotifications;
@@ -28,7 +37,10 @@ export async function phoneNotification(tx: Tx, node: string, event: SourceEvent
     const notice = entries.find(n => n.id === ringId);
     if (notice?.ongoing && !notice.dismissed) {
       if (item.type === "phone.ended") finishRing(notice);
-      else if (!notice.title.endsWith(silenced)) notice.title += silenced;
+      else {
+        if (!notice.title.endsWith(silenced)) notice.title += silenced;
+        notice.actions = ringActions(node, true);
+      }
     }
     return true;
   }
@@ -38,11 +50,22 @@ export async function phoneNotification(tx: Tx, node: string, event: SourceEvent
     const entries = (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries;
     const notice = entries.find(n => n.id === ringId);
     if (notice?.dismissed) return true;
-    const title = item.title + (notice?.title.endsWith(silenced) ? silenced : "");
+    const muted = notice?.title.endsWith(silenced) === true;
+    const title = item.title + (muted ? silenced : "");
     const expiredTitle = endedRingTitle(item.title);
-    if (notice) { notice.title = title; notice.expiredTitle = expiredTitle; notice.expiresAt = now + 120_000; }
-    else await addNotification(tx, { id: ringId, at: now, source, channel: "alter", kind: "notify", level: "now", title,
-      expiredTitle, nativePush: true, status: "unread", ongoing: true, expiresAt: now + 120_000 });
+    const actions = ringActions(node, muted);
+    if (notice) {
+      notice.title = title;
+      notice.expiredTitle = expiredTitle;
+      notice.nodeId = node;
+      notice.actions = actions;
+      notice.expiresAt = now + 120_000;
+    } else {
+      await addNotification(tx, {
+        id: ringId, at: now, source, nodeId: node, channel: "alter", kind: "notify", level: "now", title,
+        expiredTitle, nativePush: true, actions, status: "unread", ongoing: true, expiresAt: now + 120_000,
+      });
+    }
     return true;
   }
   if (item.type === "phone.otp" || item.type === "phone.missed") {

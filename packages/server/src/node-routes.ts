@@ -21,6 +21,7 @@ export function isBodylessNodeMutation(req: IncomingMessage, method: string | un
   if (!noBody || method !== "POST") return false;
   const nodeBrowser = /^\/api\/nodes\/([^/]+)\/browser\/(install|open-extension)$/.exec(path);
   if (nodeBrowser) return true;
+  if (/^\/api\/nodes\/([^/]+)\/plugins\/([^/]+)\/tools\/([^/]+)$/.test(path)) return true;
   const phoneAction = /^\/api\/nodes\/([^/]+)\/phone\/(sms|call|hangup|answer|silence)$/.exec(path);
   return !!(phoneAction && emptyPhoneAction(phoneAction[2]!));
 }

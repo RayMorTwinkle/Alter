@@ -62,7 +62,7 @@ export function listenPhone(origin: () => string, show: () => void, change: (sta
     void (async () => {
       while (!signal.aborted) {
         try {
-          const response = await net.fetch(new URL("/api/events?phone=1", origin()).href,
+          const response = await net.fetch(new URL("/api/events?native=1", origin()).href,
             { credentials: "include", redirect: "error", signal });
           if (signal.aborted) break;
           if (response.status === 401 || response.status === 403) resetSession();
@@ -77,7 +77,7 @@ export function listenPhone(origin: () => string, show: () => void, change: (sta
               const frames = pending.split(/\r?\n\r?\n/);
               pending = frames.pop()!;
               for (const frame of frames) {
-                const data = /^event: phone\r?\ndata: (.+)$/.exec(frame)?.[1];
+                const data = /^event: (?:native|phone)\r?\ndata: (.+)$/.exec(frame)?.[1];
                 if (data) sync(JSON.parse(data));
               }
             }
@@ -97,3 +97,5 @@ export function listenPhone(origin: () => string, show: () => void, change: (sta
     stop: () => { cookies.off("changed", changed); controller?.abort(); resetSession(); },
   };
 }
+
+export const listenNativeNotifications = listenPhone;

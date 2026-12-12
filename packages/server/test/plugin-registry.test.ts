@@ -34,12 +34,18 @@ it("dispatches plugin lookups, views, tools, web extensions and lifecycle across
 it("selects generic native-pushed and ongoing notifications from any plugin source", () => {
   const now = 1_000_000;
   const items: Notification[] = [
-    { id: "n1", at: now - 5_000, kind: "notify", channel: "alter", level: "now", title: "WeChat call", source: "node-wechat-1", status: "unread", ongoing: true, expiresAt: now + 60_000 },
+    {
+      id: "n1", at: now - 5_000, kind: "notify", channel: "alter", level: "now", title: "WeChat call", source: "node-wechat-1",
+      nodeId: "node-1", status: "unread", ongoing: true, expiresAt: now + 60_000,
+      actions: [{ id: "accept", label: "接听", style: "primary", invoke: { nodeId: "node-1", pluginId: "wechat", tool: "accept" } }],
+    },
     { id: "n2", at: now - 5_000, kind: "notify", channel: "alter", level: "now", title: "Custom alert", source: "ext-custom", status: "unread", nativePush: true },
     { id: "n3", at: now - 5_000, kind: "notify", channel: "alter", level: "now", title: "Expired", source: "node-wechat-1", status: "unread", ongoing: true, expiresAt: now - 1 },
     { id: "n4", at: now - 5_000, kind: "notify", channel: "alter", level: "now", title: "Regular web notice", source: "calendar", status: "unread" },
   ];
-  expect(selectNativeNotifications(items, now).map(n => n.id)).toEqual(["n1", "n2"]);
+  const selected = selectNativeNotifications(items, now);
+  expect(selected.map(n => n.id)).toEqual(["n1", "n2"]);
+  expect(selected[0]).toMatchObject({ source: "node-wechat-1", nodeId: "node-1", actions: [{ id: "accept", label: "接听" }] });
 
   const handlers = new NodeSourceHandlerRegistry();
   const stop = handlers.register({ id: "wechat", match: s => s.adapterId === "wechat", handle: async () => true });

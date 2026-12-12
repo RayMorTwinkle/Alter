@@ -1,3 +1,4 @@
+import type { NativeNotification, NativeNotificationAction } from "@alter/node-protocol";
 import { isUserChannel } from "./user-channels.ts";
 import { FeedbackOutcomes, interacted, triageScope } from "./feedback-settings.ts";
 import { defineDocFamily } from "@earendil-works/pi-durable";
@@ -16,15 +17,20 @@ export type Notification = {
   title: string; body?: string; source: string; category?: string; ref?: string; filtered?: "duplicate" | "mute" | "marketing";
   status: "unread" | "read"; feedback?: "useful" | "useless"; feedbackAt?: number; actedAt?: number;
   ongoing?: boolean; dismissed?: boolean; expiresAt?: number; nativePush?: true; expiredTitle?: string;
+  nodeId?: string; actions?: NativeNotificationAction[];
   pushedAt?: number; taskId?: string; heartbeatAt?: number; heartbeatId?: string; askFeedback?: true;
 };
 export const Notifications = conversationDoc<{ entries: Notification[] }>("notifications", () => ({ entries: [] }));
 
-export function selectNativeNotifications(items: readonly Notification[], now: number) {
+export function selectNativeNotifications(items: readonly Notification[], now: number): NativeNotification[] {
   return items.filter(n => n.channel === "alter" && (n.nativePush || n.ongoing || n.source.startsWith("node-phone-")) &&
     n.level === "now" && n.status === "unread" && !n.dismissed &&
     (n.expiresAt === undefined || n.expiresAt > now) && (n.ongoing || n.at >= now - 120_000))
-    .slice(0, 50).map(({ id, title, body, at, ongoing, expiresAt }) => ({ id, title, body, at, ongoing, expiresAt }));
+    .slice(0, 50).map(({ id, title, body, at, ongoing, expiresAt, source, nodeId, actions }) => ({
+      id, title, body, at, ongoing, expiresAt, source,
+      ...(nodeId && { nodeId }),
+      ...(actions?.length && { actions }),
+    }));
 }
 
 export async function expireOngoingNotifications(tx: Tx, now: number) {
@@ -35,6 +41,7 @@ export async function expireOngoingNotifications(tx: Tx, now: number) {
       notice.ongoing = false;
       notice.dismissed = true;
       notice.status = "read";
+      notice.actions = undefined;
     }
   }
 }

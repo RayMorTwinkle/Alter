@@ -21,7 +21,7 @@ export async function createEventHub(
 ) {
   const { plugins, extensions, sourceList } = options;
   let ringExpiry: NodeJS.Timeout | undefined;
-  const nativeClients = new Map<ServerResponse, string>();
+  const nativeClients = new Map<ServerResponse, { token: string; event: "native" | "phone" }>();
   let notices: NativeNotification[] = [];
   const clients = new Map<ServerResponse, string>();
   // Bytes still queued from a client's initial burst; the stall limit counts only what piles up after it.
@@ -65,8 +65,9 @@ export async function createEventHub(
       if (Number.isFinite(next)) ringExpiry = setTimeout(() => {
         void app.nodes.expireOngoingNotifications().catch(() => console.warn("Could not expire ongoing notifications"));
       }, Math.max(1, next - app.now())).unref();
-      const nativeFrame = formatSseFrame("phone", notices);
-      for (const client of nativeClients.keys()) write(client, nativeFrame);
+      const nativeFrame = formatSseFrame("native", notices);
+      const phoneFrame = formatSseFrame("phone", notices);
+      for (const [client, meta] of nativeClients) write(client, meta.event === "native" ? nativeFrame : phoneFrame);
     }
     if (!clients.size) return;
     const payload = event === "tasks" || event === "ledger" || event === "notifications" ? historyWindow(event, data) : data;
@@ -124,14 +125,14 @@ export async function createEventHub(
   return {
     surface,
     disconnectSession(token: string) {
-      for (const [client, owner] of nativeClients) if (owner === token) client.end();
+      for (const [client, meta] of nativeClients) if (meta.token === token) client.end();
       for (const [client, owner] of clients) if (owner === token) { clients.delete(client); client.end(); }
     },
-    attachNative(res: ServerResponse, token: string) {
+    attachNative(res: ServerResponse, token: string, event: "native" | "phone" = "native") {
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });
-      nativeClients.set(res, token);
+      nativeClients.set(res, { token, event });
       res.on("close", () => nativeClients.delete(res));
-      write(res, formatSseFrame("phone", notices));
+      write(res, formatSseFrame(event, notices));
     },
     async attachWeb(res: ServerResponse, token: string) {
       const sources = await sourceList();

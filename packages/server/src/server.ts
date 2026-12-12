@@ -245,7 +245,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     } else if (method === "GET" && path === "/api/events") {
       const params = new URL(req.url!, "http://localhost").searchParams;
       if (params.get("native") === "1" || params.get("phone") === "1") {
-        events.attachNative(res, token ?? "");
+        events.attachNative(res, token ?? "", params.get("native") === "1" ? "native" : "phone");
         return;
       }
       await events.attachWeb(res, token ?? "");

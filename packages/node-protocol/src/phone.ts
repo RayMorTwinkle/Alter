@@ -20,7 +20,19 @@ export type PhoneSms = { id: string; number: string; body: string; at: number; d
 export type PhoneCall = { id: string; number: string; at: number; name?: string; duration: number;
   category: "incoming" | "outgoing" | "missed" | "voicemail" | "rejected" | "blocked" | "other" };
 export type PhonePage<T> = { status: "ok" | "empty"; message: string; items: T[]; nextCursor?: string };
-export type NativeNotification = { id: string; title: string; body?: string; at: number; ongoing?: boolean; expiresAt?: number };
+export type JsonArg = string | number | boolean | null | JsonArg[] | { [key: string]: JsonArg };
+export type NativeNotificationAction = {
+  id: string;
+  label: string;
+  style?: "primary" | "danger" | "default";
+  keepOpen?: boolean;
+  disabled?: boolean;
+  invoke: { nodeId: string; pluginId: string; tool: string; args?: Record<string, JsonArg> };
+};
+export type NativeNotification = {
+  id: string; title: string; body?: string; at: number; ongoing?: boolean; expiresAt?: number;
+  source?: string; nodeId?: string; actions?: NativeNotificationAction[];
+};
 export type NotificationsSync = { type: "notifications.sync"; items: NativeNotification[] };
 
 function validCursor(resource: PhoneResource, cursor: string) {

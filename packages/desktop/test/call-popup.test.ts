@@ -162,3 +162,21 @@ it("extends the deadline without reloading, then falls back to a still-ringing c
   expect(windows[0]!.loadURL).toHaveBeenCalledOnce();
   expect(windows).toHaveLength(1);
 });
+
+it("triggers the floating popup for any ongoing notification that declares actions", async () => {
+  const { popup } = fixture();
+  popup.sync([]);
+  windows[0]!.loaded.resolve();
+  await Promise.resolve();
+  popup.sync([{
+    id: "wx-voice-1", source: "node-wechat-1", nodeId: "node-1",
+    title: "微信语音通话：张三", at: Date.now(), ongoing: true,
+    actions: [
+      { id: "accept", label: "接听", style: "primary", invoke: { nodeId: "node-1", pluginId: "wechat", tool: "wechat_accept" } },
+      { id: "decline", label: "挂断", style: "danger", invoke: { nodeId: "node-1", pluginId: "wechat", tool: "wechat_decline" } },
+    ],
+  }]);
+  expect(windows[0]!.showInactive).toHaveBeenCalledOnce();
+  popup.sync([]);
+  expect(windows[0]!.hide).toHaveBeenCalledOnce();
+});

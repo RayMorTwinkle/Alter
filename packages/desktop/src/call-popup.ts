@@ -3,12 +3,13 @@ import type { NativeNotification } from "@alter/node-protocol";
 
 type Notice = NativeNotification & { source?: string };
 
-function isCall(item: Notice) {
-  // NodeHub currently filters by source but omits it from the SSE projection.
-  // Only accept the ring ID format from phoneNotification on those older feeds.
-  return item.ongoing && (item.source === undefined
+function isInteractiveNotice(item: Notice) {
+  if (!item.ongoing) return false;
+  if (item.actions && item.actions.length > 0) return true;
+  // Older Brain feeds omitted source and actions; accept the phone ring ID format on those feeds.
+  return item.source === undefined
     ? /^node-phone-.+-ring-.+$/.test(item.id)
-    : item.source.startsWith("node-phone-"));
+    : item.source.startsWith("node-phone-");
 }
 
 export function createCallPopup(origin: () => string, preferences: WebPreferences) {
@@ -80,7 +81,7 @@ export function createCallPopup(origin: () => string, preferences: WebPreference
   function sync(items: Notice[]) {
     clearTimeout(expiry);
     const now = Date.now();
-    const active = items.filter(item => isCall(item) && (item.expiresAt ?? item.at + 120_000) > now);
+    const active = items.filter(item => isInteractiveNotice(item) && (item.expiresAt ?? item.at + 120_000) > now);
     for (const id of dismissed) if (!active.some(item => item.id === id)) dismissed.delete(id);
     const latest = active.sort((a, b) => b.at - a.at)[0];
     const previous = ringing;
@@ -114,3 +115,5 @@ export function createCallPopup(origin: () => string, preferences: WebPreference
     },
   };
 }
+
+export const createNoticePopup = createCallPopup;
