@@ -9,10 +9,13 @@
 
 - `phone_sms` 和 `phone_calls` 只读系统记录，时间倒序，支持关键词、号码、时间区间和翻页。短信支持分类。广告留在系统短信库。
 - `phone_contacts` 只读联系人，每个号码一行。`GET /api/nodes/:id/phone/contacts` 支持 query（名字或号码子串）、number（号码子串）、cursor、limit（默认 30，上限 100）。按号码记录 ID 升序分页，返回 `{status, message, items: [{id, name, number}], nextCursor?}`，翻页时原样传回游标并保留筛选项。
-- 模型调用 `phone_send_sms`、`phone_dial`、`phone_hangup` 都是不可逆操作，Brain 每次单独请求用户审批。拨号通过 [TelecomManager.placeCall](https://developer.android.com/reference/android/telecom/TelecomManager#placeCall(android.net.Uri,%20android.os.Bundle)) 在手机上直接发起，系统可能要求选择 SIM 或拒绝请求。发送回执只确认提交，未知结果不自动重试。挂断用 [TelecomManager.endCall](https://developer.android.com/reference/android/telecom/TelecomManager#endCall())，API 29 已弃用，可能被系统拒绝。响铃时可拒接，通话中可挂断。
+- 模型调用 `phone_send_sms`、`phone_dial`、`phone_hangup`、`phone_answer`、`phone_silence` 均按不可逆操作处理，Brain 每次单独请求用户审批。拨号通过 [TelecomManager.placeCall](https://developer.android.com/reference/android/telecom/TelecomManager#placeCall(android.net.Uri,%20android.os.Bundle)) 在手机上直接发起，系统可能要求选择 SIM 或拒绝请求。发送回执只确认提交，未知结果不自动重试。挂断用 [TelecomManager.endCall](https://developer.android.com/reference/android/telecom/TelecomManager#endCall())，API 29 已弃用，可能被系统拒绝。响铃时可拒接，通话中可挂断。
+- `phone_answer` 仅在响铃时调用 [acceptRingingCall](https://developer.android.com/reference/android/telecom/TelecomManager#acceptRingingCall())（API 29 起弃用）。等到 OFFHOOK 后申请手机扬声器并回读路由。清单声明普通权限 MODIFY_AUDIO_SETTINGS。Android 12 起用 [setCommunicationDevice](https://developer.android.com/reference/android/media/AudioManager#setCommunicationDevice(android.media.AudioDeviceInfo))，旧版用 isSpeakerphoneOn，通话结束释放本次申请。系统电话应用有路由优先权，接通但免提未确认时明确报错，切勿重新接听。声音始终在手机侧。
+- `phone_silence` 先调 [silenceRinger](https://developer.android.com/reference/android/telecom/TelecomManager#silenceRinger())，通常需要默认拨号器角色或 MODIFY_PHONE_STATE。权限拒绝时尝试 su，确认 root 且仍在响铃后仅发送一次 KEYCODE_VOLUME_DOWN。[AOSP 的音量键处理](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/policy/PhoneWindowManager.java) 在响铃时调用 silenceRinger。该操作不拒接，不设置全局静音。回执只确认请求，系统不提供铃声停止的确认信号。铃声尚未播放、厂商按键策略或按键到达前通话状态改变均可能影响结果，后两种情况下可能调低音量。
 - 登录用户在本人节点页直接点击即确认，使用同源会话，节点令牌不能代替登录。以下 POST 不经过模型审批，不自动重试。成功返回 `{status, message}`，失败返回非 2xx 和 `{error}`，结果不明时先检查手机。
   - `POST /api/nodes/:id/phone/sms` 接收 `{number, body, subscriptionId?}`，正文 1–4000 字符，转为节点工具的 text。回执 submitted 表示已提交，不代表已送达。
   - `POST /api/nodes/:id/phone/call` 接收 `{number}`，回执 submitted 表示已请求拨号，通话在手机上进行。
+  - `POST /api/nodes/:id/phone/answer` 和 `POST /api/nodes/:id/phone/silence` 均接收空请求体或 `{}`，操作执行时的当前响铃来电。成功返回 `{status: "ok", message}`，分别说明手机免提和仅停止铃声的效果。无响铃、不支持或权限不足时返回错误。
   - `POST /api/nodes/:id/phone/hangup` 接收空请求体或 `{}`，系统接受挂断或拒接时返回 ok。
 - 网页记录接口为 `GET /api/nodes/:id/phone/sms` 和 `GET /api/nodes/:id/phone/calls`。参数为 number、query、since（含）、before（不含）、cursor、limit（默认 30，上限 100），时间为 Unix 毫秒。短信另有 category，值为 verification、marketing 或 other。返回 `{status, message, items, nextCursor?}`。详见 [协议类型](../../packages/node-protocol/src/phone.ts)。在线实时调用指定设备，离线返回 409。网页列表不写本地请求缓存，Brain 不镜像全量记录。
 
@@ -20,7 +23,7 @@
 
 启用时从系统库当前最大 ID 起步。短信广播和内容观察器触发增量读取，SQLite 同事务保存游标和待发条目。按配对隔离，通过节点 outbox、序号确认和 Brain 条目去重恢复断线。短信先识别验证码。付款、订单、账单、私聊、订购成功等服务短信即使含退订页脚，也须同时有优惠、限时、折扣等促销词才判广告。106 号段需结合内容判断。验证码只发送号码或联系人摘要与提取的码。普通短信进入 phone-messages 分诊。
 
-PHONE_STATE 广播立即触发推送，重复广播补齐号码时复用同一响铃 ID。接听、挂断或回到空闲时更新原通知，原生端撤销。只在系统通话记录标记 missed 时另发未接通知并送分诊。停用信息源只停止分诊，插件开关控制整个采集。断线后过期的响铃和验证码不补响。
+PHONE_STATE 广播立即触发推送，重复广播补齐号码时复用同一响铃 ID。静音请求成功后按原 ref 发送 `phone.silenced`，通知保留并追加「（已静音）」，后续 `phone.ringing` 补全联系人时保留标记。接听（含免提失败）、挂断或回到空闲时用 `phone.ended` 撤销响铃通知。只在系统通话记录标记 missed 时另发未接通知并送分诊。停用信息源只停止分诊，插件开关控制整个采集。断线后过期的响铃和验证码不补响。
 
 Brain 将直接通知写入本账号的通知中心。网页走既有 SSE，Electron 主进程用同一登录会话订阅精简 SSE（关闭窗口后托盘仍可接收），安卓通过已认证节点 WebSocket 声明 notifications.sync 并按 ID 同步系统通知。直接通知不转发飞书，也不写入主会话的已推送摘要。验证码会保存在 Alter 通知历史中。平台通知权限和系统勿扰设置影响弹出效果。
 

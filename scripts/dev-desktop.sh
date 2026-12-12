@@ -316,7 +316,15 @@ fi
 rsync -a --delete "$electron_source/dist/Electron.app/" "$state/Electron.app/"
 # The stock bundle carries Electron's icon; give the dev app Alter's so the Dock shows it.
 cp "$repo/packages/desktop/build/icon.icns" "$state/Electron.app/Contents/Resources/electron.icns"
-touch "$state/Electron.app"
+# usernoted validates the running bundle against Launch Services. Register it
+# explicitly so we can still exec Electron and track its PID and working directory.
+plist="$state/Electron.app/Contents/Info.plist"
+/usr/bin/plutil -replace CFBundleIdentifier -string top.raymor.alter.dev "$plist"
+/usr/bin/plutil -replace CFBundleName -string "Alter Dev" "$plist"
+/usr/bin/plutil -replace CFBundleDisplayName -string "Alter Dev" "$plist"
+/usr/bin/codesign --force --deep --sign - "$state/Electron.app"
+/usr/bin/codesign --verify --deep --strict "$state/Electron.app"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$state/Electron.app"
 rsync -a --delete "$repo/packages/desktop/dist/" "$state/dist/"
 rsync -a "$repo/packages/desktop/package.json" "$state/"
 mkdir -p -- "$state/build"

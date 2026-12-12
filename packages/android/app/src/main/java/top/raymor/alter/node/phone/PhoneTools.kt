@@ -34,7 +34,10 @@ internal class PhoneTools(private val app: Context) {
         val missing = names.filterNot { PhonePermissions.has(app, it) }
         require(missing.isEmpty()) { "缺少权限：${missing.joinToString { it.substringAfterLast('.') }}；请在本机设置申请。" }
     }
-    suspend fun execute(call: HubFrame.Call, enabled: () -> Boolean): ToolOutput = withContext(Dispatchers.IO) {
+    private val device = AndroidCallDevice(app)
+    fun releaseSpeaker() { runCatching { device.release() } }
+
+    suspend fun execute(call: HubFrame.Call, source: PhoneSource, enabled: () -> Boolean): ToolOutput = withContext(Dispatchers.IO) {
         try {
             require(enabled()) { "电话短信插件已关闭。" }
             val args = call.args as? JSONObject ?: json()
@@ -70,6 +73,16 @@ internal class PhoneTools(private val app: Context) {
                     if (parts.size == 1) manager.sendTextMessage(number, null, text, null, null)
                     else manager.sendMultipartTextMessage(number, null, parts, null, null)
                     json("status" to "submitted", "message" to "状态：已提交，不代表已送达。共 ${parts.size} 段短信至 $number。")
+                }
+                "phone_answer", "phone_silence" -> {
+                    require(args.length() == 0) { "接听和静音不接受参数。" }
+                    permission(Manifest.permission.READ_PHONE_STATE)
+                    val answer = call.tool == "phone_answer"
+                    if (answer) permission(Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.MODIFY_AUDIO_SETTINGS)
+                    val ring = source.ringId()
+                    return@withContext IncomingCall(device).run(answer,
+                        current = { enabled() && (ring == null || source.ringId() == ring) },
+                        updated = { if (enabled()) source.updateRing(ring, answer) })
                 }
                 "phone_hangup" -> {
                     permission(Manifest.permission.ANSWER_PHONE_CALLS)
