@@ -32,6 +32,7 @@ internal class NodeSocket(
     private val onNodeId: (Pairing, String) -> Unit,
     private val hasValidatedInternet: () -> Boolean,
     private val notices: NativeNotices,
+    val audio: PhoneAudio,
     private val runTool: suspend (HubFrame.Call, Pairing) -> ToolOutput,
 ) {
     private val http = nodeHttp.newBuilder().callTimeout(0, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
@@ -141,6 +142,7 @@ internal class NodeSocket(
         retry = null
         val prior = session
         session = null
+        audio.stop("disconnected")
         prior?.let {
             it.watchdog?.cancel()
             it.calls.values.toList().forEach(Job::cancel)
@@ -179,7 +181,16 @@ internal class NodeSocket(
                 scope.launch { if (session === active) receive(active, text) }
             }
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                scope.launch { disconnect(active, NodeMessage("网关发送了无效的二进制节点消息", "網關發送了無效的二進制節點消息")) }
+                val frame = PhonePcm.decode(bytes)
+                scope.launch {
+                    if (session !== active || !active.online) return@launch
+                    if (frame == null) {
+                        disconnect(active, NodeMessage("无效二进制消息", "無效二進制訊息"))
+                        return@launch
+                    }
+                    active.lastFrame = SystemClock.elapsedRealtime()
+                    audio.receive(frame.first, frame.second)
+                }
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 scope.launch {
@@ -284,6 +295,11 @@ internal class NodeSocket(
                 if (code == null) Log.i(HIT_SOURCE_LOG, "Brain ACK seq=${frame.seq}")
                 else Log.w(HIT_SOURCE_LOG, "Brain ACK seq=${frame.seq} [${code.take(48)}]")
             } else if (active.online) when (frame) {
+                is HubFrame.AudioStart -> audio.start(frame, database.phoneEnabled, { send(active, it) }) { bytes ->
+                    // OkHttp is thread-safe. Drop stale audio under backpressure.
+                    active.wire.queueSize() > 16_384 || active.wire.send(bytes)
+                }
+                is HubFrame.AudioStop -> audio.stop("stopped", frame.id)
                 is HubFrame.Notices -> notices.sync(frame.items)
                 is HubFrame.Call -> startTool(active, frame)
                 is HubFrame.Cancel -> active.calls[frame.id]?.cancel()
@@ -310,6 +326,7 @@ internal class NodeSocket(
         reportSettings(active, force = true)
         if ((reconnect != null || active.sourceDeclaration != sources().toString()) && session === active) {
             // Wait for the peer's close so the result and state reach it before the new hello.
+            audio.stop("reconnecting")
             active.renaming = true
             active.online = false
             if (active.wire.close(1000, null)) {

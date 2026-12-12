@@ -1,0 +1,244 @@
+@file:Suppress("DEPRECATION")
+
+package top.raymor.alter.node.phone
+
+import android.content.Context
+import android.media.*
+import android.os.Build
+import android.os.SystemClock.elapsedRealtime
+import android.telephony.TelephonyManager.CALL_STATE_OFFHOOK
+import android.telephony.TelephonyManager.CALL_STATE_RINGING
+import android.util.Log
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.sync.Mutex
+import top.raymor.alter.node.core.PhonePcm.SIZE
+import java.io.File
+
+internal class CallAudio(private val app: Context, private val releaseSpeaker: () -> Unit = {}) {
+    companion object {
+        const val TAG = "AlterCallAudio"
+        private const val RATE = 16000
+        private val hardware = Mutex()
+        private val required = listOf("CAPTURE_AUDIO_OUTPUT", "MODIFY_PHONE_STATE", "RECORD_AUDIO",
+            "READ_PHONE_STATE", "MODIFY_AUDIO_SETTINGS")
+        val permissions = required + listOf("MODIFY_AUDIO_ROUTING", "ANSWER_PHONE_CALLS")
+    }
+    class Failure(reason: String) : Exception(reason)
+    private val audio = app.getSystemService(AudioManager::class.java)
+    private val call = AndroidCallDevice(app)
+    enum class Source(val value: Int) {
+        DOWNLINK(MediaRecorder.AudioSource.VOICE_DOWNLINK),
+        CALL(MediaRecorder.AudioSource.VOICE_CALL),
+        RX(MediaRecorder.AudioSource.DEFAULT)
+    }
+
+    suspend fun exclusive(block: suspend () -> Unit) {
+        if (!hardware.tryLock()) throw Failure("busy")
+        try { block() } finally { hardware.unlock() }
+    }
+
+    fun telephony(direction: Int) = audio.getDevices(direction)
+        .firstOrNull { it.type == AudioDeviceInfo.TYPE_TELEPHONY }
+
+    fun recorder(source: Source): AudioRecord {
+        val channel = AudioFormat.CHANNEL_IN_MONO
+        val format = AudioFormat.ENCODING_PCM_16BIT
+        val min = AudioRecord.getMinBufferSize(RATE, channel, format)
+        val record = AudioRecord(source.value, RATE, channel, format, maxOf(min, SIZE * 5))
+        try {
+            check(record.state == AudioRecord.STATE_INITIALIZED)
+            if (source == Source.RX) {
+                val rx = telephony(AudioManager.GET_DEVICES_INPUTS) ?: throw Failure("rx_missing")
+                check(record.setPreferredDevice(rx))
+            }
+            return record
+        } catch (e: Exception) {
+            record.release()
+            throw e
+        }
+    }
+
+    fun track(): AudioTrack {
+        val tx = telephony(AudioManager.GET_DEVICES_OUTPUTS) ?: throw Failure("tx_missing")
+        val channel = AudioFormat.CHANNEL_OUT_MONO
+        val format = AudioFormat.ENCODING_PCM_16BIT
+        val output = AudioTrack.Builder()
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(channel).setEncoding(format).build())
+            .setBufferSizeInBytes(maxOf(SIZE * 4, AudioTrack.getMinBufferSize(RATE, channel, format)))
+            .setTransferMode(AudioTrack.MODE_STREAM).build()
+        try {
+            if (output.state != AudioTrack.STATE_INITIALIZED || !output.setPreferredDevice(tx))
+                throw Failure("tx_preference_failed")
+            return output
+        } catch (e: Exception) {
+            output.release()
+            throw e
+        }
+    }
+
+    private suspend fun capture(): AudioRecord {
+        for (source in Source.entries) {
+            val record = try { recorder(source) } catch (e: Exception) {
+                Log.w(TAG, "$source init: ${e.javaClass.simpleName}")
+                continue
+            }
+            var keep = false
+            try {
+                record.startRecording()
+                check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+                val probe = ByteArray(SIZE)
+                withTimeoutOrNull(900) {
+                    while (true) {
+                        val n = record.read(probe, 0, SIZE, AudioRecord.READ_NON_BLOCKING)
+                        check(n >= 0)
+                        if (n > 0 && record.activeRecordingConfiguration?.isClientSilenced != true &&
+                            (source != Source.RX || record.routedDevice?.type == AudioDeviceInfo.TYPE_TELEPHONY)) {
+                            keep = true
+                            break
+                        }
+                        delay(10)
+                    }
+                }
+                if (keep) {
+                    Log.i(TAG, "capture=$source")
+                    return record
+                }
+                Log.w(TAG, "$source no usable capture")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "$source start: ${e.javaClass.simpleName}")
+            } finally {
+                if (!keep) record.release()
+            }
+        }
+        throw Failure("capture_failed")
+    }
+
+    private fun requireCall() {
+        if (call.state != CALL_STATE_OFFHOOK) throw Failure("call_ended")
+    }
+
+    private suspend fun answerCall() {
+        if (call.state != CALL_STATE_RINGING) throw Failure("not_ringing")
+        currentCoroutineContext().ensureActive()
+        call.accept()
+        withTimeoutOrNull(5000) {
+            while (call.state == CALL_STATE_RINGING) delay(50)
+            requireCall()
+        } ?: throw Failure("answer_timeout")
+    }
+
+    // Only undo changes owned by this session.
+    private suspend fun remoteMode(block: suspend () -> Unit) {
+        val stream = AudioManager.STREAM_VOICE_CALL
+        val volume = audio.getStreamVolume(stream)
+        val low = minOf(volume, maxOf(1, audio.getStreamMinVolume(stream)))
+        var selected = false
+        var muted = false
+        try {
+            releaseSpeaker()
+            if (Build.VERSION.SDK_INT >= 31) {
+                val ear = audio.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                selected = ear != null && audio.setCommunicationDevice(ear)
+            } else if (audio.isSpeakerphoneOn) {
+                audio.isSpeakerphoneOn = false
+                selected = true
+            }
+            if (low != volume) audio.setStreamVolume(stream, low, 0)
+            if (File(app.filesDir, "call-audio-mute").exists() && !audio.isMicrophoneMute) {
+                audio.isMicrophoneMute = true
+                muted = true
+                if (!audio.isMicrophoneMute) throw Failure("mute_failed")
+            }
+            block()
+        } finally {
+            if (muted) runCatching { audio.isMicrophoneMute = false }
+            runCatching {
+                if (low != volume && audio.getStreamVolume(stream) == low) audio.setStreamVolume(stream, volume, 0)
+            }
+            if (selected) runCatching {
+                if (Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice()
+                else if (call.state == CALL_STATE_OFFHOOK) audio.isSpeakerphoneOn = true
+            }
+        }
+    }
+
+    suspend fun run(answer: Boolean, input: ReceiveChannel<ByteArray>, ready: suspend () -> Unit,
+                    downlink: (ByteArray) -> Unit) = exclusive {
+        for (name in required) {
+            if (!PhonePermissions.has(app, "android.permission.$name")) throw Failure("missing_$name")
+        }
+        if (telephony(AudioManager.GET_DEVICES_OUTPUTS) == null) throw Failure("tx_missing")
+        if (answer) answerCall() else requireCall()
+        remoteMode {
+            val record = capture()
+            try {
+                val output = track()
+                try {
+                    output.play()
+                    val silence = ByteArray(SIZE)
+                    withTimeoutOrNull(1200) {
+                        do {
+                            write(output, silence)
+                            delay(20)
+                        } while (output.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY)
+                    } ?: throw Failure("tx_not_routed")
+                    requireCall()
+                    if (call.onSpeaker) throw Failure("speaker_active")
+                    ready()
+                    coroutineScope {
+                        launch {
+                            var next = elapsedRealtime()
+                            while (isActive) {
+                                if (output.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY) throw Failure("tx_route_lost")
+                                write(output, input.tryReceive().getOrNull() ?: silence)
+                                next = maxOf(next + 20, elapsedRealtime())
+                                delay(maxOf(1, next - elapsedRealtime()))
+                            }
+                        }
+                        val frame = ByteArray(SIZE)
+                        var offset = 0
+                        var last = elapsedRealtime()
+                        var checkAt = last
+                        while (isActive) {
+                            val now = elapsedRealtime()
+                            if (now >= checkAt) {
+                                requireCall()
+                                if (call.onSpeaker) throw Failure("speaker_active")
+                                if (record.activeRecordingConfiguration?.isClientSilenced == true) throw Failure("capture_silenced")
+                                if (record.preferredDevice != null && record.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY)
+                                    throw Failure("rx_route_lost")
+                                checkAt = now + 200
+                            }
+                            val n = record.read(frame, offset, SIZE - offset, AudioRecord.READ_NON_BLOCKING)
+                            if (n < 0 || now - last > 1500) throw Failure("capture_stalled")
+                            if (n == 0) { delay(4); continue }
+                            offset += n
+                            if (offset == SIZE) {
+                                downlink(frame)
+                                offset = 0
+                                last = now
+                            }
+                        }
+                    }
+                } finally { output.release() }
+            } finally { record.release() }
+        }
+    }
+
+    private suspend fun write(output: AudioTrack, frame: ByteArray) {
+        var offset = 0
+        val deadline = elapsedRealtime() + 1000
+        while (offset < SIZE) {
+            currentCoroutineContext().ensureActive()
+            val n = output.write(frame, offset, SIZE - offset, AudioTrack.WRITE_NON_BLOCKING)
+            if (n < 0 || elapsedRealtime() > deadline) throw Failure("tx_stalled")
+            if (n == 0) delay(4)
+            offset += n
+        }
+    }
+}
