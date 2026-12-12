@@ -101,11 +101,6 @@ export type Usage = { inputTokens?: number; outputTokens?: number; cacheReadToke
 // ---- node → hub ----------------------------------------------------------
 
 export type NodeAdapterToolSummary = { name: string; description: string; effect: Effect; defaultEffect: Effect; inputSchema?: Record<string, unknown> };
-/** Legacy Web UI type. Node adapter management and inventory have been removed. */
-export type NodeAdapterSummary = {
-  id: string; name: string; kind: "mcp" | "cli" | "http"; capabilityId: string; enabled: boolean;
-  state: "off" | "connecting" | "ok" | "error"; detail?: string; tools: NodeAdapterToolSummary[]; effects: Record<string, Effect>;
-};
 export type NodePluginToolReport = {
   name: string; description?: string; effect?: Effect; defaultEffect?: Effect; inputSchema?: Record<string, unknown>;
 };

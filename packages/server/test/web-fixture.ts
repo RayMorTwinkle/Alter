@@ -5,9 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect } from "vitest";
 import { createGatewayModels, gatewayConfig, openAlter, openNodeSqliteStorage,
-  type HeartbeatEvent, type MemoryItem, type SurfaceEvent } from "@alter/core";
-import { createCalendarPlugin } from "@alter/plugin-calendar";
-import type { createFeishuConnector, FeishuPairing } from "@alter/plugin-feishu";
+  type HeartbeatEvent, type MemoryItem, type PluginWebExtensions, type SurfaceEvent } from "@alter/core";
+import { calendarWeb, createCalendarPlugin } from "@alter/plugin-calendar";
+import { feishuSetupWeb, feishuWeb, type createFeishuConnector, type FeishuPairing } from "@alter/plugin-feishu";
+import { sourcesWeb } from "@alter/plugin-sources";
 import { fakeGateway, say } from "../../core/test/fixtures/gateway.ts";
 import type { PluginManager } from "../src/plugin-manager.ts";
 import type { ServiceOptions } from "../src/service.ts";
@@ -40,7 +41,11 @@ export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) 
     cleanup.push(app.close);
     const manager = makePlugins?.(app, dir);
     if (manager) { cleanup.push(manager.close); await manager.start(); }
-    const web = await createWebServer(app, { password: "offline secret", dist, dataDir: dir, plugins: manager, calendar, feishu, feishuAccount: connector?.account, service });
+    const webExtensions: PluginWebExtensions[] = [];
+    if (calendar) webExtensions.push(calendarWeb(calendar));
+    if (feishu || connector?.account) webExtensions.push(feishuWeb(feishu, connector?.account));
+    if (!manager) webExtensions.push(feishuSetupWeb(), sourcesWeb());
+    const web = await createWebServer(app, { password: "offline secret", dist, dataDir: dir, plugins: manager, webExtensions, service });
     cleanup.push(web.close);
     web.server.listen(0, "127.0.0.1");
     await once(web.server, "listening");

@@ -1,6 +1,5 @@
 import { attachmentUploadPath, isNodeModelPath, nodeBearer, parseBrowserManagement, parseBrowserRequest, parseBrowserSelection, validSettingsChange, validPhoneQuery, validPhoneOperation, emptyPhoneAction, type PhoneOperation, type PhoneResource } from "@alter/node-protocol";
 import { capabilityTools, catalog } from "./catalog.ts";
-import { RESTRICTED_HOST_CAPABILITIES, hostPolicy } from "./role-policy.ts";
 import { attachNodeSockets } from "./node-sockets.ts";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -10,9 +9,8 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
   AllowedCapabilities, answerUserPermission, approvalStats, compactMain, parseApprovalDecision, context, funnel, interacted, observeSurface, readNotification, readTranscript, stopMainTurn, submitMessage, updateNotification,
-  validModelOverrides, validHarness, alterOriginFromRedirect, PublicOrigin, FeedbackError, MainCompactionError, MemoryConflict, MemoryInputError, ModelPoolError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, subscribeHeartbeat, findTask, readSurfaceHistory, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed,
+  validModelOverrides, validHarness, alterOriginFromRedirect, PublicOrigin, FeedbackError, MainCompactionError, MemoryConflict, MemoryInputError, ModelPoolError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, subscribeHeartbeat, findTask, readSurfaceHistory, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed, type PluginWebExtensions,
 } from "@alter/core";
-import { legacyPluginWeb, type LegacyPluginOptions } from "./legacy-plugin-options.ts";
 import { PluginError } from "@alter/plugin-runtime";
 import { AdapterError, adapterPresets, presetConfig } from "@alter/adapters";
 import type { WebPluginManager } from "./plugins.ts";
@@ -40,16 +38,9 @@ const notificationPatch = schema.compile(schema.obj({
   status: schema.opt(schema.lit("read")), feedback: schema.opt(schema.oneOf(["useful", "useless"])),
 }));
 
-function legacyMemory(req: IncomingMessage) {
-  const format = new URL(req.url!, "http://localhost").searchParams.get("memory");
-  if (format) return format === "legacy";
-  return req.headers["sec-fetch-dest"] === "empty" && req.headers.accept === "*/*";
-}
-
-export type { Agenda } from "./legacy-plugin-options.ts";
-
-type WebOptions = LegacyPluginOptions & {
+type WebOptions = {
   password: string; dataDir: string; dist?: string; plugins?: WebPluginManager;
+  webExtensions?: PluginWebExtensions[];
   service?: ServiceOptions;
 };
 
@@ -67,11 +58,10 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     return update;
   }
   const gatewayMode = process.env.ALTER_AUTH === "gateway";
-  const { restricted, allowsRoute } = hostPolicy();
   if (!gatewayMode && !options.password) throw new Error("Missing ALTER_WEB_PASSWORD");
   const passwordHash = digest(options.password);
   const sessions = gatewayMode ? undefined : openSessions(join(options.dataDir, "web-sessions.json"), passwordHash);
-  const service = restricted ? undefined : openService(options.dataDir, options.service);
+  const service = openService(options.dataDir, options.service);
   let ringExpiry: NodeJS.Timeout | undefined;
   const nativeClients = new Map<ServerResponse, string>();
   let notices: import("@alter/node-protocol").NativeNotification[] = [];
@@ -120,8 +110,8 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     const nodes = await app.nodes.all();
     return [...plugins?.sources?.list() ?? [], ...nodes.flatMap(node => (node.sources ?? []).map(sourceView))];
   }
-  const fallback = legacyPluginWeb(options, !plugins, !restricted);
-  const extensions = () => [...plugins?.web() ?? [], ...fallback];
+  const extraWeb = options.webExtensions ?? [];
+  const extensions = () => [...plugins?.web() ?? [], ...extraWeb];
   const hasExternalChannel = () => extensions().some(web => web.externalDelivery);
   function broadcast(event: string, data: unknown) {
     const message = frame(event, data);
@@ -224,7 +214,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     }
     const routeContext = { req, res, path, origin: () => requestOrigin(req), body: () => body(req),
       json: (status: number, data: unknown) => json(res, status, data), mutation };
-    if (!restricted && route?.publicCallback && method === "GET" && typeof route.path === "string") {
+    if (route?.publicCallback && method === "GET" && typeof route.path === "string") {
       return route.handle(routeContext);
     }
     const cookieName = cookieFor(req);
@@ -237,7 +227,6 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     // Move a still valid pre-port session to the per-port name without asking for the password again.
     if (legacy && !logout && !trusted && sessions?.has(legacy)) res.setHeader("Set-Cookie", [
       `${cookieName}=${legacy}; Max-Age=${sessionMs / 1000}; ${cookieOptions}`, `${legacyCookie}=; Max-Age=0; ${cookieOptions}`]);
-    if (!allowsRoute(path, method)) throw new HttpError(403, "Administrator instance required");
     if (!login && !logout) {
       const origin = alterOriginFromRedirect(requestOrigin(req));
       if (origin) await rememberOrigin(origin);
@@ -380,8 +369,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     } else if (method === "DELETE" && /^\/api\/nodes\/[^/]+$/.test(path)) {
       if (!await app.nodes.revoke(path.split("/")[3]!)) throw new HttpError(404, "Unknown node");
     } else if (method === "GET" && path === "/api/service") {
-      return json(res, 200, service?.state() ?? { supported: false, managed: false, autostart: false, keepAlive: false,
-        preventSleep: false, restrictedCapabilities: RESTRICTED_HOST_CAPABILITIES });
+      return json(res, 200, service.state());
     } else if (method === "POST" && path === "/api/service/restart") {
       if (!service?.restart) throw new HttpError(409, "Container runtime required");
       const restart = service.restart();
@@ -435,9 +423,8 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       const snapshot = await readSurfaceHistory(app, surface.snapshot());
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
       clients.set(res, token ?? "");
-      const entryStream = new URL(req.url!, "http://localhost").searchParams.get("memory") === "entries";
-      const stopMemory = app.memory.subscribe(items => {
-        if (clients.has(res)) write(res, frame("memory", entryStream ? app.memory.store.view() : items));
+      const stopMemory = app.memory.subscribe(() => {
+        if (clients.has(res)) write(res, frame("memory", app.memory.store.view()));
       });
       res.on("close", () => { clients.delete(res); stopMemory(); });
       backlog.set(res, Infinity);
@@ -521,7 +508,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     } else if (method === "POST" && /^\/api\/feedback\/changes\/[^/]+\/undo$/.test(path)) {
       await app.feedback.undo(path.split("/")[4]!);
     } else if (method === "GET" && path === "/api/memory") {
-      return json(res, 200, legacyMemory(req) ? app.memory.list() : app.memory.store.view());
+      return json(res, 200, app.memory.store.view());
     } else if (method === "GET" && path === "/api/memory/changes") {
       return json(res, 200, app.memory.store.changes());
     } else if (method === "POST" && /^\/api\/memory\/changes\/[^/]+\/undo$/.test(path)) {

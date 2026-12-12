@@ -434,7 +434,6 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
   const [plugins, setPlugins] = useState<PluginView[] | null>(() => peek<PluginView[]>("/api/plugins") ?? null);
   const [catalog, setCatalog] = useState<CatalogItem[]>(() => peek<CatalogItem[]>("/api/catalog") ?? []);
   const [tools, setTools] = useState<CapabilityTools[]>(() => peek<CapabilityTools[]>("/api/capabilities/tools") ?? []);
-  const [restricted, setRestricted] = useState<string[]>(() => peek<ServiceState>("/api/service")?.restrictedCapabilities ?? []);
   const [open, setOpen] = useState<string | null>(openPlugin ?? null);
   const [error, setError] = useState("");
   const { feishu, refresh } = useFeishu();
@@ -443,7 +442,6 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
     api.capabilityTools().then(setTools, () => {});
   };
   useEffect(() => {
-    api.service().then(state => setRestricted(state.restrictedCapabilities ?? []), () => {});
     api.plugins().then(setPlugins, err => setError(String(err.message ?? err)));
     reloadMeta();
   }, []);
@@ -511,17 +509,9 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
             </Section>
           )}
           <Section title={s.groups.external} count={external.length || undefined} hint={s.groupHints.external}>
-            {restricted.includes("adapters") ? (
-              <div className="empty-card">
-                <b>{c.restrictedAdaptersTitle}</b>
-                <span>{c.restrictedAdaptersHint}</span>
-                {onOpenComputers && <button className="btn" onClick={onOpenComputers}>{c.openNodes}</button>}
-              </div>
-            ) : <>
-              <Adapters />
-            </>}
+            <Adapters />
           </Section>
-          {!restricted.includes("ext-plugins") && (extPlugins.length > 0 || community.length > 0) && (
+          {(extPlugins.length > 0 || community.length > 0) && (
             <Section title={s.groups.community} hint={all.ext.hint}><ExtPlugins plugins={extPlugins} /></Section>
           )}
         </>}

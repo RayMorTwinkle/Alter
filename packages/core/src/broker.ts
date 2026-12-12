@@ -200,63 +200,22 @@ export function answerUserPermission(main: Conversation, answer: Answer, onDeliv
 export async function migrateRequests(tx: Tx, main: Conversation, at: number, timeout: number) {
   const { pending } = await tx.doc(Requests, main.id);
   const tasks = (await tx.doc(Tasks, main.id)).byId;
-  const audit = await tx.doc(Audit, main.id);
-  for (const entry of audit.entries) {
-    if (entry.decision === "park" && !entry.audience && (Reflect.get(entry, "tainted") || tasks[entry.taskId]?.permission === "auto")) {
-      entry.audience = "user";
-    }
-    const effect = normalizeEffect(entry.effect);
-    if (entry.effect !== effect) entry.effect = effect;
-    Reflect.deleteProperty(entry, "tainted");
-  }
-  for (const lease of Object.values((await tx.doc(LeaseHistory, main.id)).byId)) Reflect.deleteProperty(lease, "tainted");
   for (const review of Object.values((await tx.doc(Reviews, main.id)).byId)) {
-    if (review.timeoutAt !== undefined && review.judgment?.inScope && review.itemCount && !review.ended && !review.user) {
-      review.judgeAllowedAt ??= review.timeoutAt;
-    }
-    if ((review.user as string | undefined) === "statement") review.user = "once";
-    // Only restore tool-wide windows from approvals that granted them.
     if (review.user === "once" && review.userAt !== undefined && review.userAt + onceWindow > at &&
-        review.tool && review.tool !== "brain_bash" && review.taskId && !Reflect.get(review, "exact")) {
+        review.tool && review.tool !== "brain_bash" && review.taskId) {
       const caller = await currentCaller(tx, main, review.taskId, tasks[review.taskId]);
       if (caller !== undefined) await rememberOnce(tx, caller, review.tool, review.userAt, review.callEffect);
     }
-    if ((review.user as string | undefined) === "task-full") {
-      review.user = "capability";
-      const task = review.taskId && tasks[review.taskId];
-      if (!task || (await tx.doc(TaskIdentity, task.conversationId)).taskId !== review.taskId) continue;
-      const scope = await tx.doc(ScopeDoc, task.conversationId);
-      const capability = audit.entries.find(e => e.taskId === review.taskId && e.tool === review.tool)?.capability;
-      Reflect.deleteProperty(scope, "full");
-      if (capability) {
-        scope.capabilities ??= [];
-        if (!scope.capabilities.includes(capability)) scope.capabilities.push(capability);
-      }
-    }
   }
   for (const req of Object.values(pending)) {
-    Reflect.deleteProperty(req, "effect");
-    Reflect.deleteProperty(req, "taint");
-    Reflect.deleteProperty(req, "tainted");
-    if (req.taskId === "main" && req.tool === "enable_tool") {
-      await tx.signal(req.toolTask, Decision, req.wakeKey ?? req.id, { allow: true });
-      delete pending[req.id];
-      continue;
-    }
     if (req.taskId === "main" && !req.leaseId) {
       const leases = await tx.doc(Leases, main.id);
       const key = activeLease(leases.lastUsed, req.capability, req.tool.slice(req.capability.length + 1));
       const id = key && leases.records?.[key];
-      // A replacement lease has a newer tool task than the old card.
       if (key && (!id || Number(id) < req.toolTask)) req.leaseId = id ?? key;
     }
-    if (req.audience === "main" || req.tool === "request_capability") {
-      await tx.signal(req.toolTask, Decision, req.id, { allow: false });
-      delete pending[req.id];
-    } else {
-      req.expiresAt ??= at + timeout;
-      req.statement ??= [];
-    }
+    req.expiresAt ??= at + timeout;
+    req.statement ??= [];
   }
 }
 

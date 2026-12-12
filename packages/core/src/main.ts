@@ -28,7 +28,7 @@ import {
   GenerationTask, Harness, hook, hookTask, LiveDoc, ProviderDoc, reply, storageDirectories, ToolTask, type Conversation,
   type ConversationId, type EntryId, type HarnessOptions, type ModelRef, type ModelThinkingLevel, type Storage, type JsonObject, type ToolRegistration, type TaskId, type Tx,
 } from "./runtime.ts";
-import { defaultApprovalTimeoutMs, isAdminInstance, proactiveConfig, validateApprovalTimeout } from "./config.ts";
+import { defaultApprovalTimeoutMs, proactiveConfig, validateApprovalTimeout } from "./config.ts";
 import { observeDeployResult } from "./deploy-report.ts";
 import { defaultTimeZone, inputClock } from "./clock.ts";
 import { calendarTime } from "./calendar-time.ts";
@@ -74,7 +74,6 @@ export async function openAlter(
   const memoryTurns = consolidationThreshold(options.memoryConsolidationTurns ?? Number(process.env.ALTER_MEMORY_CONSOLIDATION_TURNS ?? 250));
   const timeZone = options.timeZone ?? defaultTimeZone;
   const now = options.now ?? Date.now;
-  const admin = isAdminInstance();
   const skillsDir = skillsDirectory();
   const registry = createRegistry();
   const clock = inputClock(options.timeZone, options.now);
@@ -97,11 +96,10 @@ export async function openAlter(
   if (options.isolateWorkspace && !settingsDir) throw new Error("Isolated workspace requires an instance data directory");
   const workspaceBoundary = options.isolateWorkspace ? join(settingsDir!, "workspace") : undefined;
   const settings = openSettings(settingsDir, proactive.heartbeat, feedback.settings, workspaceBoundary, now, options.pluginSettings);
-  const skills = openSkills(skillsDir, settingsDir, admin, settings, now);
+  const skills = openSkills(skillsDir, settingsDir, settings, now);
   await skills.refresh();
   if (plugins.some(plugin => plugin.capability.id === "brain")) throw new Error("Reserved capability: brain");
-  // The desktop launcher marks a user-owned process. The shared cloud launcher clears that marker.
-  const brain = (admin || process.env.ALTER_BRAIN_LOCAL === "1") && settingsDir && process.platform !== "win32"
+  const brain = settingsDir && process.platform !== "win32"
     ? createBrainShell(resolve(settingsDir), skillsDir, timeZone, settings, skills, (): ConversationId => main.id,
       (): ReadonlyMap<string, CommandDeclaration> => capabilities.commands)
     : undefined;
@@ -612,7 +610,7 @@ export async function openAlter(
   try {
     for (const channel of options.userChannels ?? []) registerUserChannel(main, channel);
     for (const surface of options.surfaces ?? []) stops.push(await startSurface(app, surface));
-    if (admin && settingsDir) stops.push(await observeDeployResult(main, settingsDir, now));
+    if (settingsDir) stops.push(await observeDeployResult(main, settingsDir, now));
   } catch (error) { await app.close(); throw error; }
   return app;
 }

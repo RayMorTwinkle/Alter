@@ -63,7 +63,7 @@ export type ModelProvider = { id: string; name: string; baseUrl: string; readonl
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type ChainEntry = { provider: string; model: string; thinking?: ThinkingLevel };
 export type ModelPool = { providers: ModelProvider[]; chains: { main: ChainEntry[]; task: ChainEntry[] } };
-export type ServiceState = { supported: boolean; autostart: boolean; keepAlive: boolean; preventSleep: boolean; managed: boolean; runtime?: "container"; restrictedCapabilities?: ("browser" | "adapters" | "ext-plugins" | "cli" | "feishu" | "service")[]; failedNode?: string };
+export type ServiceState = { supported: boolean; autostart: boolean; keepAlive: boolean; preventSleep: boolean; managed: boolean; runtime?: "container"; failedNode?: string };
 export type ServiceFlag = "autostart" | "keepAlive" | "preventSleep";
 export type Settings = { compactAtTokens: number; approvalModel: "on" | "off"; heartbeat: HeartbeatSettings & Partial<HeartbeatCadence>; workspaceRoot: string;
   config?: { systemPath: string; userPath: string }; configError?: string };

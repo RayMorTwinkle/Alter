@@ -150,22 +150,3 @@ it("watches the configured SM log and deduplicates the result across restart", a
   const restarted = await open();
   expect(await reports(restarted)).toHaveLength(1);
 });
-
-it("ignores deployment results and omits the Brain shell in ordinary user instances", async () => {
-  vi.stubEnv("ALTER_USER_ID", "roommate");
-  vi.stubEnv("ALTER_ROLE", "user");
-  const skills = join(dir, "builtin-skills");
-  vi.stubEnv("ALTER_SKILLS_DIR", skills);
-  await mkdir(join(skills, "alter"), { recursive: true });
-  await writeFile(join(skills, "alter", "SKILL.md"), "---\nname: alter\ndescription: 使用 Alter\nadmin_files: [self-dev.md]\n---\n使用说明\n");
-  await writeFile(join(skills, "alter", "self-dev.md"), "部署说明\n");
-  await writeResult("rollback_failed", before);
-  const started = await open();
-  await started.main.waitForIdle(context);
-  expect(await reports(started)).toEqual([]);
-  expect(started.capabilities.toolActions.has("brain_bash")).toBe(false);
-  const turn = await started.main.submit({ type: "input", content: "查看可用技能" }, context);
-  expect((await turn.wait(context)).status).toBe("done");
-  const { messages } = await started.main.context(context);
-  expect(getCurrentSystemPrompt(messages)).toContain("alter — 使用 Alter");
-});

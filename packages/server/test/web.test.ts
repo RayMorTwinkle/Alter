@@ -554,35 +554,31 @@ it("authenticates memory routes and streams full lists for tool writes, expiry a
   const edit = (method: string, id: string, value?: unknown) => fetch(web.base + "/api/memory/" + id, {
     method, headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: JSON.stringify(value),
   });
-  expect((await web.read("/api/memory?memory=legacy")).status).toBe(401);
+  expect((await web.read("/api/memory")).status).toBe(401);
   expect((await edit("PATCH", "1", { text: "test" })).status).toBe(401);
   expect((await edit("DELETE", "1")).status).toBe(401);
   await web.login();
-  expect(await (await web.read("/api/memory?memory=legacy")).json()).toEqual([]);
   expect(await (await web.read("/api/memory")).json()).toEqual({ index: "", entries: [], needsConsolidation: false });
-  const feed = await stream(web.read);
-  const indexed = await stream<ReturnType<typeof web.app.memory.store.view>>(path => web.read(path + "?memory=entries"));
+  const indexed = await stream<ReturnType<typeof web.app.memory.store.view>>(web.read);
   const profile = web.app.memory.save({ kind: "profile", text: "用中文回答" });
   await indexed.seen(e => e.event === "memory" && e.data.entries[0]?.id === profile && e.data.index.includes("用中文回答"));
-  const browser = await fetch(web.base + "/api/memory", { headers: { cookie: web.sessionCookie(), "Sec-Fetch-Dest": "empty", Accept: "*/*" } });
-  expect(await browser.json()).toMatchObject([{ id: profile, text: "用中文回答" }]);
   await web.post("/api/messages", { text: "记下" });
-  await feed.seen(e => e.event === "memory" && e.data.length === 2 && e.data[0]?.status === "active");
-  const [goal, other] = await (await web.read("/api/memory?memory=legacy")).json() as MemoryItem[];
+  await indexed.seen(e => e.event === "memory" && e.data.entries.length === 2 && e.data.entries[0]?.status === "active");
+  const { entries: [goal, other] } = await (await web.read("/api/memory")).json() as ReturnType<typeof web.app.memory.store.view>;
   expect(other?.id).toBe(profile);
-  expect(goal).toMatchObject({ kind: "goal", text: "参加考试", due: 101 });
+  expect(goal).toMatchObject({ type: "goal", body: "参加考试", dueAt: 101 });
   at = 102;
-  const expired = await (await web.read("/api/memory?memory=legacy")).json();
-  expect(expired[0]).toMatchObject({ id: goal!.id, status: "pending", updatedAt: at });
-  await feed.seen(e => e.event === "memory" && e.data[0]?.status === "pending");
+  const expired = await (await web.read("/api/memory")).json() as ReturnType<typeof web.app.memory.store.view>;
+  expect(expired.entries[0]).toMatchObject({ id: goal!.id, status: "pending", updatedAt: at });
+  await indexed.seen(e => e.event === "memory" && e.data.entries[0]?.status === "pending");
   for (const invalid of [{}, { text: " " }, { status: "bad" }, { due: "123" }, { kind: "fact" }]) {
     expect((await edit("PATCH", goal!.id, invalid)).status).toBe(400);
   }
   expect((await edit("PATCH", profile, { due: 205 })).status).toBe(400);
   expect((await edit("PATCH", goal!.id, { text: "期末考试", status: "active", due: 200 })).status).toBe(204);
-  await feed.seen(e => e.event === "memory" && e.data.length === 2 && e.data[0]?.text === "期末考试" && e.data[0]?.due === 200);
+  await indexed.seen(e => e.event === "memory" && e.data.entries.length === 2 && e.data.entries[0]?.body === "期末考试" && e.data.entries[0]?.dueAt === 200);
   expect((await edit("DELETE", profile)).status).toBe(204);
-  await feed.seen(e => e.event === "memory" && e.data.length === 1 && e.data[0]?.id === goal!.id);
+  await indexed.seen(e => e.event === "memory" && e.data.entries.length === 1 && e.data.entries[0]?.id === goal!.id);
   expect((await edit("PATCH", profile, { text: "已删除" })).status).toBe(404);
   expect((await edit("DELETE", profile)).status).toBe(404);
   const history = await (await web.read("/api/memory/changes")).json();
@@ -598,7 +594,7 @@ it("authenticates memory routes and streams full lists for tool writes, expiry a
   await web.close();
   const reopened = await web.reopen();
   await reopened.login();
-  expect(await (await reopened.read("/api/memory?memory=legacy")).json()).toEqual([{ ...goal, text: "期末考试", status: "active", due: 200, updatedAt: at }]);
+  expect((await (await reopened.read("/api/memory")).json()).entries).toMatchObject([{ id: goal!.id, body: "期末考试", status: "active", dueAt: 200, updatedAt: at }]);
 });
 
 it("publishes the notification list and persists independent read and feedback updates", async () => {

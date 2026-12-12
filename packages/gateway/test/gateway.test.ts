@@ -444,7 +444,7 @@ test("admin authorization, registration, revocation, login throttle and static l
   expect((await call("/gateway/login", "POST", { username: user.username, password: "newpassword" })).status).toBe(401);
   expect((await call(endpoint, "PATCH", { disabled: false, role: "admin" }, admin)).status).toBe(200);
   const promoted = await login(user.username, "newpassword");
-  expect(await (await call("/instance", "GET", undefined, promoted)).json()).toMatchObject({ id: user.id, role: "user" });
+  expect(await (await call("/instance", "GET", undefined, promoted)).json()).toMatchObject({ id: user.id });
   expect((await call("/gateway/admin/users", "GET", undefined, promoted)).status).toBe(200);
   const password = "incorrect";
   for (let i = 0; i < 10; i++) expect((await call("/gateway/login", "POST", { username: "nobody", password }, "", { "X-Real-IP": "192.0.2.1" })).status).toBe(401);
@@ -788,17 +788,12 @@ test("production gateway starts a real restricted server, reopens accounts and r
   const cookie = await login(user.username, "password");
   const service = await call("/api/service", "GET", undefined, cookie);
   expect(service.status).toBe(200);
-  expect(await service.json()).toMatchObject({ supported: false, restrictedCapabilities: ["browser", "adapters", "ext-plugins", "cli", "feishu", "service"] });
+  expect(await service.json()).toMatchObject({ supported: expect.any(Boolean) });
   expect((await fetch("http://127.0.0.1:" + childPort + "/")).status).toBe(401);
   expect((await fetch("http://127.0.0.1:" + childPort + "/api/state", { headers: { "X-Alter-Gateway-Secret": "wrong", cookie } })).status).toBe(401);
   for (const path of ["/api/login", "/api/logout"]) expect((await call(path, "POST", {}, cookie)).status).toBe(404);
-  for (const path of ["/api/adapters/presets", "/api/ext-plugins", "/api/plugins/cli-local/check",
-    "/api/feishu", "/api/plugins/feishu/guide", "/api/feishu/oauth/callback"]) {
-    expect((await call(path, "GET", undefined, cookie)).status).toBe(403);
-  }
-  expect((await call("/api/service", "PUT", { autostart: true }, cookie)).status).toBe(403);
   const plugins = await (await call("/api/plugins", "GET", undefined, cookie)).json();
-  expect(plugins.map((p: { id: string }) => p.id).sort()).toEqual(["browser", "calendar", "mail", "sources"]);
+  expect(plugins.map((p: { id: string }) => p.id).sort()).toEqual(["browser", "calendar", "feishu", "mail", "sources"]);
   expect(await (await call("/api/plugins/browser/check", "POST", {}, cookie)).json()).toMatchObject({
     enabled: true, status: { state: "error", detail: "没有在线的电脑提供浏览器" },
   });
@@ -879,7 +874,7 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
   const { userId, token, trustSecret, env } = await claimed.json();
   expect(userId).toBe(user.id);
   expect(token).toMatch(/^brain\.[\w-]+\.[\w-]{43}$/);
-  expect(env).toEqual({ ALTER_USER_ID: user.id, ALTER_AUTH: "gateway", ALTER_ROLE: "user", ALTER_BROWSER: "node",
+  expect(env).toEqual({ ALTER_USER_ID: user.id, ALTER_AUTH: "gateway", ALTER_BROWSER: "node",
     ALTER_LLM_BASE_URL: base + "/gateway/llm/v1" });
   expect(() => process.kill(pid, 0)).toThrow();
   expect(accounts.find(user.id)?.brain).toBe("local");

@@ -216,7 +216,7 @@ export const api = {
   calendar: () => request<Agenda>("/api/calendar"),
   feishu: () => request<FeishuPairing>("/api/feishu"),
   disconnectFeishu: () => request<void>("/api/feishu/account/disconnect", { method: "POST", body: {} }),
-  memory: () => request<MemoryView>("/api/memory?memory=entries"),
+  memory: () => request<MemoryView>("/api/memory"),
   memoryChanges: () => request<MemoryChange[]>("/api/memory/changes"),
   undoMemoryChange: (id: string) => request<void>(`/api/memory/changes/${encodeURIComponent(id)}/undo`, { body: {} }),
   compact: () => request<{ before?: number; after?: number }>("/api/compact", { body: {} }),
@@ -253,7 +253,7 @@ export function connect(dispatch: (action: Action) => void, onUnauthorized: () =
   function start() {
     source?.close();
     open = false;
-    const current = source = new EventSource("/api/events?memory=entries");
+    const current = source = new EventSource("/api/events");
     current.onopen = () => {
       live();
       // Changes made while disconnected are not replayed; a 404 means this server has no calendar.

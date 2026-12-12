@@ -26,7 +26,7 @@ export async function listen(server: Server, port: number, host: string) {
 
 async function start() {
   const development = process.env.ALTER_RUNTIME === "development";
-  const managed = (process.env.ALTER_ROLE === "user" || development) && process.env.ALTER_AUTH === "gateway" && !!process.send;
+  const managed = process.env.ALTER_AUTH === "gateway" && !!process.send;
   await initializeLoginPath();
   if (!managed && !development && process.env.ALTER_RUNTIME !== "container") loadRepoEnv();
   const password = process.env.ALTER_WEB_PASSWORD ?? "";
@@ -37,12 +37,12 @@ async function start() {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid ALTER_WEB_PORT");
   const config = gatewayConfig();
   const { models, mainModel, taskModel, thinking } = await createGatewayModels(config, {
-    providerFetch: modelProviderFetch(process.env.ALTER_ROLE !== "user"),
+    providerFetch: modelProviderFetch(true),
   });
   await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
   const app = await openAlter(
     await openNodeSqliteStorage(join(config.dataDir, "main.sqlite")), models, mainModel, taskModel, thinking,
-    { demos: false, isolateWorkspace: process.env.ALTER_ROLE === "user" || development, deferredLeases: true, pluginSettings: nativePluginSettings, timeZone: config.timeZone, approvalTimeoutMs: config.approvalTimeoutMs },
+    { demos: false, isolateWorkspace: development, deferredLeases: true, pluginSettings: nativePluginSettings, timeZone: config.timeZone, approvalTimeoutMs: config.approvalTimeoutMs },
   );
   try {
     const plugins = installedPlugins(app, config.dataDir);

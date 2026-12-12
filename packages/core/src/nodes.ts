@@ -24,8 +24,6 @@ type StoredPlugin = Omit<NodePluginReport, "tools"> & {
 type NodeRecord = NodeSourceState & Pick<Hello, "name" | "harnesses" | "roots" | "cloud" | "ghVersion"> & {
   id: string; hash: string; deviceId?: string; platform: Hello["platform"] | null; createdAt: number; lastSeen: number | null;
   plugins?: StoredPlugin[];
-  // Persisted by earlier versions of the Brain.
-  nativeAdapters?: StoredPlugin[]; adapterIds?: string[];
 };
 const Nodes = conversationDoc<{ records: NodeRecord[] }>("paired-nodes", () => ({ records: [] }));
 const NodeAttachments = defineDocFamily<{ file?: Attachment }, null>({ kind: "alter.node-attachment", version: 1,
@@ -196,7 +194,7 @@ export class NodeHub {
     const { records } = await tx.doc(Nodes, this.main().id);
     const day = this.services.date();
     return records.map(record => {
-      const { hash, deviceId, plugins, nativeAdapters, adapterIds, sourceAckSeq, disabledSources, enabledSources, sourceStats, sources, ...node } = record;
+      const { hash, deviceId, plugins, sourceAckSeq, disabledSources, enabledSources, sourceStats, sources, ...node } = record;
       const online = this.online(node.id);
       const inventory = this.plugins.inventory(node.id);
       const capabilities = online ? this.advertised.get(node.id) : undefined;
@@ -226,8 +224,8 @@ export class NodeHub {
   }
   async restorePlugins() {
     const records = await this.main().commit(async tx => (await tx.doc(Nodes, this.main().id)).records
-      .filter(node => (node.plugins ?? node.nativeAdapters)?.length)
-      .map(node => ({ id: node.id, name: node.name, plugins: JSON.stringify((node.plugins ?? node.nativeAdapters)!.map(
+      .filter(node => node.plugins?.length)
+      .map(node => ({ id: node.id, name: node.name, plugins: JSON.stringify(node.plugins!.map(
         ({ id, name, enabled, state, detail, tools }) => ({ id, name, enabled, state, detail, tools }))) })), context);
     for (const { id, name, plugins } of records) await this.plugins.update(id, name, undefined, JSON.parse(plugins));
   }
@@ -263,7 +261,7 @@ export class NodeHub {
     await this.main().commit(async tx => {
       const node = (await tx.doc(Nodes, this.main().id)).records.find(node => node.id === id);
       if (!node) throw new NodeRpcError(401, "Unauthorized node");
-      if (!(node.plugins ?? node.nativeAdapters)?.some(plugin => plugin.id === input.source)) throw new NodeRpcError(404, "节点未声明此插件");
+      if (!node.plugins?.some(plugin => plugin.id === input.source)) throw new NodeRpcError(404, "节点未声明此插件");
     }, context);
     const attachmentId = randomUUID();
     const file = await this.services.attachments.receive(input, file => this.main().commit(async tx => {
@@ -665,8 +663,6 @@ export class NodeHub {
         if (node.deviceId && node.name !== hello.name) node.name = hello.name;
         Object.assign(node, { deviceId: hello.nodeId, platform: hello.platform, harnesses: hello.harnesses, roots: hello.roots, lastSeen: this.now() });
         node.plugins = (hello.plugins ?? []) as StoredPlugin[];
-        delete node.nativeAdapters;
-        delete node.adapterIds;
         if (hello.sources) node.sources = hello.sources.map(({ id, name, adapterId, defaultEnabled }) =>
           ({ id, name, adapterId, ...(defaultEnabled === false && { defaultEnabled }) }));
         else delete node.sources;

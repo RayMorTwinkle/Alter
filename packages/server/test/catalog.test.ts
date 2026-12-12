@@ -18,8 +18,6 @@ const sharedTools = ["memory_delete", "memory_read", "memory_search", "memory_wr
 const taskTools = ["finish", "sleep"];
 
 it("lists only the core tools registered for the current instance", async () => {
-  vi.stubEnv("ALTER_ROLE", "user");
-  cleanup.push(() => { vi.unstubAllEnvs(); });
   const web = await setup(undefined, true, undefined, undefined, undefined, undefined, { leasing: false });
   await web.login();
   expect(web.app.capabilities.toolActions.has("calendar_list")).toBe(true);
@@ -31,6 +29,7 @@ it("lists only the core tools registered for the current instance", async () => 
   const tools = entries[0]!.tools;
   expect(tools.map(({ name }) => name).sort()).toEqual([
     ...mainTools.filter(name => name !== "enable_tool"), ...sharedTools, ...taskTools,
+    ...(process.platform === "win32" ? [] : ["brain_bash"]),
   ].sort());
 });
 

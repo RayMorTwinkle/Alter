@@ -230,31 +230,6 @@ it("leases without review and judges the write against ten recent original user 
   expect(await approvalStats(f.app.main)).toEqual({ modelAllowed: 1, askedUser: 0, userApproved: 0, userDenied: 0 });
 });
 
-it("migrates stored approval modes, audit effects and statement decisions on reopen", async () => {
-  const f = await setup([], positive, true);
-  const effects = ["write-local", "external-send", "unknown"];
-  await f.app.main.commit(async tx => {
-    const audit = await tx.doc(Audit, f.app.main.id);
-    for (const effect of effects) {
-      audit.entries.push(JSON.parse(JSON.stringify({ taskId: "legacy", tool: "legacy_tool", capability: "legacy", action: "tool",
-        effect, decision: "allow", at: 1, tainted: true })));
-    }
-    (await tx.doc(Reviews, f.app.main.id)).byId.legacy = JSON.parse('{"user":"statement"}');
-  }, context);
-  await f.close();
-  const path = join(f.dir!, "settings.json");
-  await writeFile(path, JSON.stringify({ approvalModel: "shadow" }));
-  const g = await f.reopen();
-  expect(g.app.settings.approvalModel).toBe("on");
-  await expect(readFile(path, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-  expect(await readFile(join(f.dir!, "config/user.yaml"), "utf8")).not.toMatch(/^approvalModel:/m);
-  const audit = await g.app.main.commit(tx => readApprovalHistory(tx, g.app.main.id), context);
-  expect(audit?.entries.map(e => e.effect)).toEqual(["write", "write", "irreversible"]);
-  for (const entry of audit!.entries) expect(entry).not.toHaveProperty("tainted");
-  expect((await approvalStats(g.app.main)).userApproved).toBe(1);
-  expect(isApprovalDecision("statement")).toBe(false);
-});
-
 it("requires a user decision for an unrecognized runtime effect even with an in-scope statement", async () => {
   const tool = "fixture_delete";
   const f = await setup([call(tool, {}), finish]);
@@ -318,31 +293,6 @@ it("uses the inclusive two-hour boundary and keeps up to 8000 characters of comp
   expect(await window()).toBeUndefined();
   await add("新", at);
   expect(await window()).toEqual(["新"]);
-});
-
-it("migrates a legacy task-wide decision to its capability and keeps existing statement items", async () => {
-  const f = await setup([send(), call("fixture_delete", {}), send("again"), call("fixture_erase", {}), finish], positive, true);
-  f.app.settings.set("off");
-  await f.start();
-  const firstRequest = await f.park();
-  await f.decide(firstRequest.id, "capability");
-  const held = await f.park("fixture_delete");
-  await f.app.main.commit(async tx => {
-    const task = (await tx.doc(Tasks, f.app.main.id)).byId[held.taskId]!;
-    const scope = await tx.doc(ScopeDoc, task.conversationId);
-    delete scope.capabilities;
-    Object.assign(scope, { full: true, items: [first], declarations: ["legacy"] });
-    Object.assign((await tx.doc(Reviews, f.app.main.id)).byId[firstRequest.id]!, { user: "task-full" });
-  }, context);
-  await f.close();
-  const g = await f.reopen();
-  g.app.harness.resume();
-  await g.decide(held.id, "once");
-  const other = await g.park("fixture_erase");
-  expect(other.statement).toEqual([{ ...first, isNew: false }]);
-  expect(g.app.demo.outbox).toEqual(["again"]);
-  expect((await g.app.harness.snapshot(Reviews, g.app.main.id, context))?.byId[firstRequest.id]?.user).toBe("capability");
-  await g.decide(other.id, "deny");
 });
 
 it.each(["once", "capability"] as const)("does not carry %s into a task continuing the same conversation", async decision => {

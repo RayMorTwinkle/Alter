@@ -837,7 +837,8 @@ it("receives paired owner images on demand and routes file sends through the app
   expect(requests.at(-1)).toContain(png.toString("base64"));
   await f.send("self", "发回给我");
   await f.app.main.waitForIdle(context);
-  expect(requests.at(-1)).not.toContain(png.toString("base64"));
+  // Main context stays append-only until compaction (b4629cd).
+  expect(requests.at(-1)).toContain(png.toString("base64"));
   expect(sendFile).toHaveBeenCalledExactlyOnceWith("private", "screen.png", "image/png", png);
   await f.send("other", "转发附件");
   await expect.poll(() => f.feed.snapshot().pending.map(row => row.tool)).toEqual(["send_file"]);

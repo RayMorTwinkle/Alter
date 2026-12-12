@@ -1,4 +1,3 @@
-import { hostPolicy } from "./role-policy.ts";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,8 +20,7 @@ export type WebPluginManager = PluginManager & {
 export const nativePluginSettings = [browserDescription, calendarDescription, feishuDescription, mailDescription];
 
 export function installedPlugins(app: AlterApp, dataDir: string, env = process.env, options: Parameters<typeof openSources>[2] = {}) {
-  const { restricted, allowsPlugin } = hostPolicy(env);
-  const mode = restricted || env.ALTER_BROWSER === "node" ? "node" : env.ALTER_BROWSER === "local" ? "local" : "auto";
+  const mode = env.ALTER_BROWSER === "node" ? "node" : env.ALTER_BROWSER === "local" ? "local" : "auto";
   const secrets = openSecrets(dataDir);
   const sources = openSources(secrets, app.timeZone, { now: app.now, ...options });
   const definitions: PluginDefinition[] = [
@@ -38,9 +36,9 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
       open: (_env, changed) => browserInstance(undefined, { mode, nodes: app.nodes }, changed) },
     { description: sources.description, setupWeb: () => sourcesWeb(sources), open: () => ({ plugin: sources.plugin, status: () => ({ state: "ok" }) }) },
   ];
-  const manager = createPluginManager(app, dataDir, definitions.filter(def => allowsPlugin(def.description.id)), env, secrets);
-  const ext = restricted ? undefined : externalPlugins(app, dataDir, secrets);
-  const adapters = restricted ? undefined : openAdapters(app, dataDir, secrets);
+  const manager = createPluginManager(app, dataDir, definitions, env, secrets);
+  const ext = externalPlugins(app, dataDir, secrets);
+  const adapters = openAdapters(app, dataDir, secrets);
   return { ...manager, builtin: manager.list, sources, ext, adapters,
     subscribe(fn: () => void) {
       const offManager = manager.subscribe(fn), offAdapters = adapters?.subscribe(fn);

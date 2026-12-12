@@ -120,12 +120,12 @@ it("lists, reads, copies, toggles, updates, versions, restores and deletes skill
     { name: "alter", description: "Use alter", source: "builtin", overrides: false, enabled: true, locked: true, files: [],
       updatedAt: expect.any(Number), updatedBy: null },
     { name: "lookup", description: "Use lookup", source: "builtin", overrides: false, enabled: true, locked: false,
-      files: ["guide.md"], updatedAt: expect.any(Number), updatedBy: null },
+      files: ["guide.md", "private/notes.md", "secret.md"], updatedAt: expect.any(Number), updatedBy: null },
   ] });
   expect(await (await api("GET", "/lookup")).json()).toEqual({ ...builtins.skills[1], content: content("lookup", "Builtin", true) });
   expect(await (await api("GET", "/lookup/files/guide.md")).json()).toEqual({ path: "guide.md", content: "Guide" });
-  await error(await api("GET", "/lookup/files/secret.md"), 404);
-  await error(await api("GET", "/lookup/files/private/notes.md"), 404);
+  expect(await (await api("GET", "/lookup/files/secret.md")).json()).toEqual({ path: "secret.md", content: "Secret" });
+  expect(await (await api("GET", "/lookup/files/private/notes.md")).json()).toEqual({ path: "private/notes.md", content: "Notes" });
   await error(await api("PUT", "/lookup", { content: content("lookup", "Change") }), 409, /copy/i);
   await error(await api("DELETE", "/lookup"), 409);
   await error(await api("PUT", "/lookup/files/guide.md", { content: "Change" }), 409);
@@ -151,7 +151,7 @@ it("lists, reads, copies, toggles, updates, versions, restores and deletes skill
   const copied = await (await api("POST", "/lookup/copy")).json();
   expect(copied).toEqual({ ...builtins.skills[1], source: "user", overrides: true, updatedBy: "user", updatedAt: expect.any(Number) });
   await error(await api("POST", "/lookup/copy"), 409);
-  await expect(readFile(join(dir, "skills", "lookup", "secret.md"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(join(dir, "skills", "lookup", "secret.md"), "utf8")).toBe("Secret");
   const disabled = await api("PATCH", "/lookup", { enabled: false });
   expect(await disabled.json()).toEqual({ ...copied, enabled: false });
   expect(await readFile(join(dir, "config/user.yaml"), "utf8")).toMatch(/skills:\n  disabled:\n    - lookup/);
@@ -181,7 +181,7 @@ it("lists, reads, copies, toggles, updates, versions, restores and deletes skill
   expect((await (await api("GET", "/lookup")).json()).source).toBe("builtin");
   const lookupVersions = (await (await api("GET", "/lookup/history")).json()).entries;
   expect(lookupVersions).toHaveLength(5);
-  expect(await (await api("POST", "/lookup/restore", { id: first.id })).json()).toMatchObject({ source: "user", overrides: true, files: ["guide.md"] });
+  expect(await (await api("POST", "/lookup/restore", { id: first.id })).json()).toMatchObject({ source: "user", overrides: true, files: ["guide.md", "private/notes.md", "secret.md"] });
   expect(await (await api("GET", "/lookup")).json()).toMatchObject({ content: content("lookup", "Builtin", true) });
   expect((await api("POST", "/lookup/restore", { id: lookupVersions[2].id })).status).toBe(200);
   expect(await (await api("GET", file)).json()).toEqual({ path, content: "echo hi" });
@@ -196,14 +196,12 @@ it("lists, reads, copies, toggles, updates, versions, restores and deletes skill
   expect((await (await api("GET", "/mine/history")).json()).entries).toHaveLength(20);
 });
 
-it.each([false, true])("filters copied admin files and rejects unsafe attachment reads and writes (admin %s)", async admin => {
-  const { api, base, dir, sessionCookie } = await fixture(admin);
+it("copies skill attachments and rejects unsafe attachment reads and writes", async () => {
+  const { api, base, dir, sessionCookie } = await fixture();
   const copied = await (await api("POST", "/lookup/copy")).json();
-  expect(copied.files).toEqual(admin ? ["guide.md", "private/notes.md", "secret.md"] : ["guide.md"]);
-  expect((await api("GET", "/lookup/files/private/notes.md")).status).toBe(admin ? 200 : 404);
-  const exported = readFile(join(dir, "node-skills", "current", "lookup", "private", "notes.md"), "utf8");
-  if (admin) expect(await exported).toBe("Notes");
-  else await expect(exported).rejects.toMatchObject({ code: "ENOENT" });
+  expect(copied.files).toEqual(["guide.md", "private/notes.md", "secret.md"]);
+  expect((await api("GET", "/lookup/files/private/notes.md")).status).toBe(200);
+  expect(await readFile(join(dir, "node-skills", "current", "lookup", "private", "notes.md"), "utf8")).toBe("Notes");
   const folder = join(dir, "skills", "lookup");
   const outside = join(dir, "outside.txt");
   await writeFile(outside, "keep");

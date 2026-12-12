@@ -314,7 +314,7 @@ createServer(async (req, res) => {
     if (req.method === "PATCH") Object.assign(settings, await body(req));
     return json(res, 200, settings);
   }
-  if (path === "/api/service") return json(res, 200, { supported: false, autostart: false, keepAlive: false, preventSleep: false, managed: false, restrictedCapabilities: ["browser", "adapters", "ext-plugins", "cli", "feishu", "service"] });
+  if (path === "/api/service") return json(res, 200, { supported: false, autostart: false, keepAlive: false, preventSleep: false, managed: false });
   if (path === "/api/nodes") return json(res, 200, [
     { id: "node-mac", name: "MacBook Pro", platform: "darwin", online: true, createdAt: now - 86_400_000, lastSeen: now,
       roots: ["/Users/Ray/Documents"], harnesses: [{ id: "codex", version: "0.166.0", available: true }],
