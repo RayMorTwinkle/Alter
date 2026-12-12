@@ -2,8 +2,19 @@ import { net, Notification, session } from "electron";
 import { setTimeout as delay } from "node:timers/promises";
 import type { NativeNotification } from "../../node-protocol/src/phone.ts";
 
+// Last submission result, not a permission query or a guarantee of banner visibility.
+export type NotificationStatus = "unknown" | "available" | "unavailable";
+
 // The macOS tray survives closing the window. Use the signed-in Electron session even without a renderer.
-export function listenPhone(origin: () => string, show: () => void) {
+export function listenPhone(origin: () => string, show: () => void, change: (status: NotificationStatus) => void,
+  popup: { sync(items: NativeNotification[]): void; reset(): void }) {
+  const supported = Notification.isSupported();
+  let status: NotificationStatus = supported ? "unknown" : "unavailable";
+  function update(next: NotificationStatus) {
+    if (status === next) return;
+    status = next;
+    change(next);
+  }
   const shown = new Map<string, { title: string; notice: Notification; timer: NodeJS.Timeout }>();
   function close(id: string) {
     const entry = shown.get(id);
@@ -13,6 +24,8 @@ export function listenPhone(origin: () => string, show: () => void) {
     shown.delete(id);
   }
   function sync(items: NativeNotification[]) {
+    try { popup.sync(items); } catch (error) { console.error("同步来电弹窗失败", error); }
+    if (!supported) return;
     const now = Date.now();
     for (const id of shown.keys()) if (!items.some(n => n.id === id)) close(id);
     for (const item of items) {
@@ -23,20 +36,36 @@ export function listenPhone(origin: () => string, show: () => void) {
       const notice = new Notification({ title: item.title, body: item.body ?? "Alter", silent,
         timeoutType: item.ongoing ? "never" : "default" });
       notice.on("click", show);
-      notice.show();
       shown.set(item.id, { title: item.title, notice, timer: setTimeout(() => close(item.id), ttl) });
+      notice.once("show", () => {
+        if (shown.get(item.id)?.notice === notice) update("available");
+      });
+      function failed(error: unknown) {
+        console.error("系统通知发送失败", error);
+        if (shown.get(item.id)?.notice !== notice) return;
+        close(item.id);
+        update("unavailable");
+      }
+      notice.once("failed", (_event, error) => failed(error));
+      try { notice.show(); } catch (error) { failed(error); }
     }
   }
   let controller: AbortController | undefined;
+  function resetSession() {
+    popup.reset();
+    for (const id of shown.keys()) close(id);
+  }
   function restart() {
     controller?.abort();
-    sync([]);
+    resetSession();
     const { signal } = controller = new AbortController();
     void (async () => {
       while (!signal.aborted) {
         try {
           const response = await net.fetch(new URL("/api/events?phone=1", origin()).href,
             { credentials: "include", redirect: "error", signal });
+          if (signal.aborted) break;
+          if (response.status === 401 || response.status === 403) resetSession();
           if (response.ok && response.body && response.headers.get("content-type")?.startsWith("text/event-stream")) {
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
@@ -60,12 +89,11 @@ export function listenPhone(origin: () => string, show: () => void) {
   }
   const cookies = session.defaultSession.cookies;
   const changed = (_event: unknown, cookie: Electron.Cookie) => { if (cookie.name.startsWith("alter_")) restart(); };
-  if (Notification.isSupported()) {
-    cookies.on("changed", changed);
-    restart();
-  }
+  cookies.on("changed", changed);
+  restart();
   return {
-    reconnect: () => { if (Notification.isSupported()) restart(); },
-    stop: () => { cookies.off("changed", changed); controller?.abort(); sync([]); },
+    status: () => status,
+    reconnect: restart,
+    stop: () => { cookies.off("changed", changed); controller?.abort(); resetSession(); },
   };
 }

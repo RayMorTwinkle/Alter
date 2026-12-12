@@ -1,3 +1,4 @@
+import { createCallPopup } from "./call-popup.ts";
 import { listenPhone } from "./phone.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname } from "node:os";
@@ -209,7 +210,13 @@ async function activateBrain(code: string, userId?: string) {
   await startNode(helper(), loadOptions(dir), true);
 }
 
-function bridge(updates: ReturnType<typeof createUpdater>) {
+function bridge(updates: ReturnType<typeof createUpdater>, popup: ReturnType<typeof createCallPopup>) {
+  handle("desktop:call-close", event => {
+    if (popup.owns(event.sender) && event.senderFrame === event.sender.mainFrame) popup.close();
+  });
+  handle("desktop:call-focus-main", event => {
+    if (popup.owns(event.sender) && event.senderFrame === event.sender.mainFrame) showWindow();
+  });
   handle("desktop:hub", () => hubInfo(server()));
   handle("desktop:set-hub", (event, input: unknown) => {
     if (event.senderFrame !== event.sender.mainFrame) throw new Error("请在 Alter 主窗口切换网关");
@@ -312,6 +319,7 @@ function bridge(updates: ReturnType<typeof createUpdater>) {
     await ensureNode();
   });
   handle("desktop:node-stop", () => stopNode(label));
+  handle("desktop:notification-status", () => phoneFeed?.status() ?? "unknown");
   handle("desktop:update-status", () => updates.status());
   handle("desktop:update-check", () => updates.check());
   handle("desktop:update-install", () => updates.install().then(() => null, (error: Error) => error.message));
@@ -327,6 +335,18 @@ function bridge(updates: ReturnType<typeof createUpdater>) {
   }).then(() => null, (error: Error) => error.message));
 }
 
+function broadcast(channel: string, state: unknown) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue;
+    const sender = win.webContents;
+    if (sender.isDestroyed()) continue;
+    const frame = sender.mainFrame;
+    if (frame && !frame.detached && trustedUrl(frame.url)) {
+      sender.send(channel, state);
+    }
+  }
+}
+
 function startUpdater() {
   const cache = isolated ? path.join(dir, "updates") : path.join(homedir(), "Library/Caches/Alter/updates");
   const errorFile = path.join(dir, "desktop-update-error");
@@ -339,17 +359,7 @@ function startUpdater() {
   }
   return createUpdater({ current: app.getVersion(), packaged: app.isPackaged, arch: process.arch,
     executable: process.execPath, cache, server, fetch: (input, init) => net.fetch(input, init), previousError,
-    change: state => {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (win.isDestroyed()) continue;
-        const sender = win.webContents;
-        if (sender.isDestroyed()) continue;
-        const frame = sender.mainFrame;
-        if (frame && !frame.detached && trustedUrl(frame.url)) {
-          sender.send("desktop:update-state", state);
-        }
-      }
-    },
+    change: state => broadcast("desktop:update-state", state),
     replace: async (next, current, version, requirement) => {
       mkdirSync(dir, { recursive: true });
       await startReplacement(next, current, { cache, errorFile, version, requirement });
@@ -368,6 +378,11 @@ async function startPairedNode() {
   }
 }
 
+function webPreferences() {
+  return { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true,
+    session: session.defaultSession, additionalArguments: [`--alter-desktop-version=${app.getVersion()}`] };
+}
+
 let mainWindow: BrowserWindow | undefined;
 function open(devUser?: string) {
   const win = mainWindow = new BrowserWindow({
@@ -376,8 +391,7 @@ function open(devUser?: string) {
     show: !developmentLogin,
     titleBarStyle: "hiddenInset", trafficLightPosition: { x: 18, y: 20 }, vibrancy: "sidebar",
     visualEffectState: "followWindow", backgroundColor: "#00000000",
-    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true,
-      additionalArguments: [`--alter-desktop-version=${app.getVersion()}`] },
+    webPreferences: webPreferences(),
   });
   const origin = new URL(server()).origin;
   keepAlterInWindow(win, server);
@@ -454,7 +468,8 @@ app.whenReady().then(async () => {
   catch (error) { console.error("写入 App 的 Node 启动脚本失败", error); }
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, done) => done(false));
   const updates = startUpdater();
-  bridge(updates);
+  const popup = createCallPopup(server, webPreferences());
+  bridge(updates, popup);
   if (developmentLogin) await signInForDevelopment(developmentLogin);
   else {
     await startPairedNode().catch(error => console.error("启动节点或记录 App 版本失败", error));
@@ -467,7 +482,7 @@ app.whenReady().then(async () => {
     startTray();
   }
   open(developmentLogin?.username);
-  phoneFeed = listenPhone(server, () => showWindow());
+  phoneFeed = listenPhone(server, () => showWindow(), status => broadcast("desktop:notification-state", status), popup);
   app.once("will-quit", phoneFeed.stop);
   if (process.env.ALTER_DESKTOP_UPDATES !== "off") {
     setTimeout(() => {

@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import type { BrainStatus } from "../../node/src/brain.ts";
 import type { HarnessInfo, HarnessProgress } from "./harnesses.ts";
 import type { Options } from "./helper.ts";
+import type { NotificationStatus } from "./phone.ts";
 import type { UpdateState } from "./updater.ts";
 import type { DesktopHub } from "./hub.ts";
 
@@ -45,6 +46,18 @@ contextBridge.exposeInMainWorld("alterDesktop", {
     status: (): Promise<BrainStatus> => ipcRenderer.invoke("desktop:brain-status"),
     enable: (code: string): Promise<void> => ipcRenderer.invoke("desktop:brain-enable", code),
     disable: (discardLocal?: boolean): Promise<void> => ipcRenderer.invoke("desktop:brain-disable", discardLocal),
+  },
+  callPopup: {
+    close: () => { void ipcRenderer.invoke("desktop:call-close"); },
+    focusMain: () => { void ipcRenderer.invoke("desktop:call-focus-main"); },
+  },
+  notifications: {
+    status: (): Promise<NotificationStatus> => ipcRenderer.invoke("desktop:notification-status"),
+    onChange: (cb: (status: NotificationStatus) => void) => {
+      const listener = (_event: IpcRendererEvent, status: NotificationStatus) => cb(status);
+      ipcRenderer.on("desktop:notification-state", listener);
+      return () => { ipcRenderer.removeListener("desktop:notification-state", listener); };
+    },
   },
   updates: {
     status: (): Promise<UpdateState> => ipcRenderer.invoke("desktop:update-status"),

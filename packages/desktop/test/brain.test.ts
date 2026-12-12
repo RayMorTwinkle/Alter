@@ -37,7 +37,8 @@ async function fixture(onTestFinished: TestContext["onTestFinished"], isPackaged
     },
     dialog: {}, ipcMain: { handle: (name: string, handler: () => void) => handlers.set(name, handler) },
     Menu: { setApplicationMenu() {}, buildFromTemplate() {} },
-    net: { fetch }, session: { defaultSession: { setPermissionRequestHandler() {} } }, shell: {},
+    Notification: { isSupported: () => false },
+    net: { fetch }, session: { defaultSession: { cookies: new EventEmitter(), setPermissionRequestHandler() {} } }, shell: {},
     Tray: class { on() {} isDestroyed() { return false; } setToolTip() {} destroy() {} },
   }));
   vi.doMock("@alter/task-workspace/login-path", () => ({ initializeLoginPath: async () => {}, prependSearchPath: (path: string) => path }));
@@ -67,6 +68,12 @@ async function fixture(onTestFinished: TestContext["onTestFinished"], isPackaged
   const invoke = (name: string, ...args: unknown[]) => handlers.get("desktop:" + name)!(authorized, ...args);
   return { dir, open, handlers, invoke, fetch, loadURL, enableBrain, disableBrain, loadBrain, pendingBrainServer, startNode, stopNode, status, authorized };
 }
+
+it("reports unavailable notifications when Electron lacks support", async ({ onTestFinished }) => {
+  const f = await fixture(onTestFinished);
+  await f.open();
+  expect(await f.invoke("notification-status")).toBe("unavailable");
+});
 
 it.for([false, true])("gates the runtime override for setup and the helper with isPackaged=%s", async (isPackaged, { onTestFinished }) => {
   const f = await fixture(onTestFinished, isPackaged);

@@ -65,3 +65,25 @@ it("exposes the hub selection and sign-out bridge", async () => {
   await bridge.signOut();
   expect(invoke.mock.calls).toEqual([["desktop:hub"], ["desktop:set-hub", hub.server], ["desktop:sign-out"]]);
 });
+
+it("reads notification status and unsubscribes from changes", async () => {
+  await import("../src/preload.ts");
+  const { notifications } = expose.mock.calls[0]![1];
+  invoke.mockResolvedValueOnce("unknown");
+  expect(await notifications.status()).toBe("unknown");
+  expect(invoke).toHaveBeenCalledWith("desktop:notification-status");
+  const change = vi.fn();
+  const unsubscribe = notifications.onChange(change);
+  renderer.emit("desktop:notification-state", {}, "unavailable");
+  unsubscribe();
+  renderer.emit("desktop:notification-state", {}, "available");
+  expect(change.mock.calls).toEqual([["unavailable"]]);
+});
+
+it("exposes fire-and-forget call popup controls", async () => {
+  await import("../src/preload.ts");
+  const { callPopup } = expose.mock.calls[0]![1];
+  expect(callPopup.focusMain()).toBeUndefined();
+  expect(callPopup.close()).toBeUndefined();
+  expect(invoke.mock.calls).toEqual([["desktop:call-focus-main"], ["desktop:call-close"]]);
+});
