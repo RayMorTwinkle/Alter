@@ -466,3 +466,36 @@ it("prints script results and read content without Playwright wrappers in short 
   expect(await stdout("browser find --text missing")).toBe("状态：工具出错\nSearch failed.\nTry again.\n下一步：查看错误原因，处理后再决定是否重试。\n");
   expect(await stdout("browser snapshot")).toBe("状态：成功\n- Page URL: https://example.test/\n- Page Title: Example\n```yaml\n- heading Example\n```\n");
 }, 35_000);
+
+it("exposes core capabilities (cal, memory, schedule) as brain_bash commands alongside direct tools", async () => {
+  const web = await fixture(Date.now, true);
+  await web.bash("cal --help");
+  await expect.poll(web.pending).toHaveLength(1);
+  await web.answer("window");
+  await web.idle();
+  const calHelp = web.inputs.at(-1)!;
+  expect(calHelp).toContain("cal — 本地日历日程管理");
+  expect(calHelp).toContain("list");
+
+  await web.bash("cal list --receipt json");
+  await web.idle();
+  const calList = JSON.parse(JSON.parse(web.inputs.at(-1)!).stdout);
+  expect(calList.status).toBe("ok");
+
+  await web.bash("memory write --title 咖啡偏好 --type preference --body 喜欢无糖美式 --receipt json");
+  await web.idle();
+  const written = JSON.parse(JSON.parse(web.inputs.at(-1)!).stdout);
+  expect(written.status).toBe("ok");
+
+  await web.bash("memory search --query 美式 --receipt json");
+  await web.idle();
+  const found = JSON.parse(JSON.parse(web.inputs.at(-1)!).stdout);
+  expect(found.status).toBe("ok");
+  expect(JSON.stringify(found.output)).toContain("喜欢无糖美式");
+
+  await web.bash("schedule list --receipt json");
+  await web.idle();
+  const schedList = JSON.parse(JSON.parse(web.inputs.at(-1)!).stdout);
+  expect(schedList.status).toBe("ok");
+  expect(await web.pending()).toEqual([]);
+}, 20_000);

@@ -123,6 +123,7 @@ export function createCapabilityRegistry(plugins: readonly AlterPlugin[] = [], d
   const providers = new Map(plugins.map(plugin => [plugin.capability.id, plugin]));
   const commands = new Map<string, CommandDeclaration>();
   const commandCapabilities = new Map<string, string>();
+  const exclusiveCommandCapabilities = new Set<string>();
   for (const { capability, tools, describe, command } of plugins) {
     const names = new Set(tools.map(tool => tool.name));
     if (names.size !== tools.length || names.size !== capability.actions.length ||
@@ -134,6 +135,7 @@ export function createCapabilityRegistry(plugins: readonly AlterPlugin[] = [], d
       if (commands.has(command.name)) throw new Error("Duplicate command: " + command.name);
       commands.set(command.name, command);
       commandCapabilities.set(capability.id, command.name);
+      if (command.exclusive !== false) exclusiveCommandCapabilities.add(capability.id);
     }
   }
   async function describe(call: ApprovalCall, state: DescribeState) {
@@ -155,7 +157,7 @@ export function createCapabilityRegistry(plugins: readonly AlterPlugin[] = [], d
   }
   const selector = (id: string) => providers.get(id)?.selectLocation;
   const locationPolicy = (id: string) => providers.get(id)?.locationPolicy;
-  return { manifests, toolActions, activeDemos, commands, commandCapabilities, describe, locations, selector, locationPolicy };
+  return { manifests, toolActions, activeDemos, commands, commandCapabilities, exclusiveCommandCapabilities, describe, locations, selector, locationPolicy };
 }
 export type CapabilityRegistry = ReturnType<typeof createCapabilityRegistry>;
 export const { toolActions } = createCapabilityRegistry();

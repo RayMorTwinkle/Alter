@@ -233,7 +233,7 @@ export async function openAlter(
     const offered = tools().filter(tool => {
       const { capability, action } = capabilities.toolActions.get(tool.name)!;
       return forMainOnly(tool) || capability === "memory" ||
-        (leasing && !capabilities.commandCapabilities.has(capability) && activeLease(lastUsed, capability, action));
+        (leasing && !capabilities.exclusiveCommandCapabilities.has(capability) && activeLease(lastUsed, capability, action));
     });
     await configure(tx, id, { modelTools: [...controls, ...offered] });
   }
@@ -243,7 +243,7 @@ export async function openAlter(
     const history = await tx.doc(LeaseHistory, main.id);
     for (const key of Object.keys(leases.lastUsed)) {
       const [capability = "", action] = key.split("/");
-      if (capability === "brain" || capabilities.commandCapabilities.has(capability)) {
+      if (capability === "brain" || capabilities.exclusiveCommandCapabilities.has(capability)) {
         delete leases.lastUsed[key];
         delete leases.records?.[key];
         continue;

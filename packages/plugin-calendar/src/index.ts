@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { defineDocFamily, defineTool, historyDays, reply, schema, withStrictToolArguments, type AlterPlugin, type ScheduleEvents } from "@alter/core";
+import { createPluginCommand, defineDocFamily, defineTool, historyDays, reply, schema, withStrictToolArguments, type AlterPlugin, type ScheduleEvents } from "@alter/core";
 import { calendarTime } from "./time.ts";
 
 const { bool, obj, opt, str } = schema;
@@ -135,6 +135,42 @@ export function createCalendarPlugin({ dataDir, timeZone, now = Date.now }: {
     },
     subscribe,
   };
+  const capability: AlterPlugin["capability"] = { id: "calendar", summary: "calendar（日历，可管理标题、时间、地点、备注）", mainLeasable: true, actions: [
+    { name: "list", effect: "read" }, { name: "create", effect: "write" }, { name: "update", effect: "write" },
+    { name: "delete", effect: "write" }, { name: "restore", effect: "write" },
+  ] };
+  const tools = [
+    defineTool({ name: "calendar_list", description: "List events overlapping [from, to), sorted by start. Defaults to seven local dates from today.",
+      parameters: obj({ from: opt(date), to: opt(date), includeDeleted: opt(bool()) }), replay: "safe",
+      execute: async ({ from, to, includeDeleted }) => {
+        const start = from === undefined ? time.midnight(now()) : time.parse(from).ms;
+        const end = to === undefined ? time.midnight(start, 7) : time.parse(to).ms;
+        if (end <= start) throw new Error("Range end must be after start");
+        const rows = overlapping(start, end, includeDeleted ?? false);
+        return reply(JSON.stringify(rows.map(display)));
+      } }),
+    defineTool({ name: "calendar_create", description: "Create a calendar event. Default duration is one hour or one local date for all-day events. All-day end dates are exclusive.",
+      parameters: obj({ title, start: date, ...fields }), replay: "safe", async execute(args, api, ctx) {
+        const id = await api.commit(async tx => {
+          const intent = await tx.doc(Created, String(api.taskId), null);
+          return intent.id ??= `evt_${randomUUID()}`;
+        }, ctx);
+        return save(args, id);
+      } }),
+    withStrictToolArguments(defineTool({ name: "calendar_update", description: "Edit at least one field of an event by ID. Set both start and end to replace the interval.",
+      parameters: obj({ id, title: opt(title), start: opt(date), ...fields }),
+      execute: async ({ id, ...args }) => save(args, id, true) }),
+    ({ id: _, ...args }) => Object.values(args).some(value => value !== undefined) ? undefined
+      : 'provide at least one updatable field: "title", "start", "end", "allDay", "location" or "notes"'),
+    defineTool({ name: "calendar_delete", description: "Soft-delete an event by ID.",
+      parameters: obj({ id }), execute: async ({ id }) => setDeleted(id, true) }),
+    defineTool({ name: "calendar_restore", description: "Restore a soft-deleted event by ID.",
+      parameters: obj({ id }), execute: async ({ id }) => setDeleted(id, false) }),
+  ];
+  const command = createPluginCommand({
+    name: "cal", description: "本地日历日程管理", capability, tools,
+    examples: { list: { from: "2026-04-01", to: "2026-04-08" }, create: { title: "周会", start: "2026-04-02T10:00" } },
+  });
   return {
     timeZone,
     describe({ tool, arguments: { id } }) {
@@ -151,38 +187,9 @@ export function createCalendarPlugin({ dataDir, timeZone, now = Date.now }: {
       }));
     },
     subscribe,
-    capability: { id: "calendar", summary: "calendar（日历，可管理标题、时间、地点、备注）", mainLeasable: true, actions: [
-      { name: "list", effect: "read" }, { name: "create", effect: "write" }, { name: "update", effect: "write" },
-      { name: "delete", effect: "write" }, { name: "restore", effect: "write" },
-    ] },
-    tools: [
-      defineTool({ name: "calendar_list", description: "List events overlapping [from, to), sorted by start. Defaults to seven local dates from today.",
-        parameters: obj({ from: opt(date), to: opt(date), includeDeleted: opt(bool()) }), replay: "safe",
-        execute: async ({ from, to, includeDeleted }) => {
-          const start = from === undefined ? time.midnight(now()) : time.parse(from).ms;
-          const end = to === undefined ? time.midnight(start, 7) : time.parse(to).ms;
-          if (end <= start) throw new Error("Range end must be after start");
-          const rows = overlapping(start, end, includeDeleted ?? false);
-          return reply(JSON.stringify(rows.map(display)));
-        } }),
-      defineTool({ name: "calendar_create", description: "Create a calendar event. Default duration is one hour or one local date for all-day events. All-day end dates are exclusive.",
-        parameters: obj({ title, start: date, ...fields }), replay: "safe", async execute(args, api, ctx) {
-          const id = await api.commit(async tx => {
-            const intent = await tx.doc(Created, String(api.taskId), null);
-            return intent.id ??= `evt_${randomUUID()}`;
-          }, ctx);
-          return save(args, id);
-        } }),
-      withStrictToolArguments(defineTool({ name: "calendar_update", description: "Edit at least one field of an event by ID. Set both start and end to replace the interval.",
-        parameters: obj({ id, title: opt(title), start: opt(date), ...fields }),
-        execute: async ({ id, ...args }) => save(args, id, true) }),
-      ({ id: _, ...args }) => Object.values(args).some(value => value !== undefined) ? undefined
-        : 'provide at least one updatable field: "title", "start", "end", "allDay", "location" or "notes"'),
-      defineTool({ name: "calendar_delete", description: "Soft-delete an event by ID.",
-        parameters: obj({ id }), execute: async ({ id }) => setDeleted(id, true) }),
-      defineTool({ name: "calendar_restore", description: "Restore a soft-deleted event by ID.",
-        parameters: obj({ id }), execute: async ({ id }) => setDeleted(id, false) }),
-    ],
+    capability,
+    command,
+    tools,
     async start() {
       await mkdir(dataDir, { recursive: true });
       db = new DatabaseSync(join(dataDir, "calendar.sqlite"));

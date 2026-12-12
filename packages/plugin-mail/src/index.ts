@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { dataDirectory, defineTool, reply, schema, withStrictToolArguments, type AlterPlugin, type AttachmentStore } from "@alter/core";
+import { createPluginCommand, dataDirectory, defineTool, reply, schema, withStrictToolArguments, type AlterPlugin, type AttachmentStore } from "@alter/core";
 import { composeBody, type BodyArgs } from "./compose-body.ts";
 import { saveAttachment } from "./attachment.ts";
 import { defaultClients, withImap, type MailClients, type Message } from "./client.ts";
@@ -34,7 +34,7 @@ export function createMailPlugin(config: MailConfig, clients: MailClients = defa
     if (legacyAccepted) return { ...original, text: [args.text, original?.text].filter(value => value).join("\n\n") };
     return composeBody(args, attachments, original);
   }
-  return {
+  const plugin: AlterPlugin = {
     capability: { id: "mail", mainLeasable: true, actions: [
       { name: "folders", effect: "read" }, { name: "search", effect: "read" }, { name: "read", effect: "read" },
       { name: "attachment", effect: "read" }, { name: "contacts", effect: "read" },
@@ -152,6 +152,11 @@ export function createMailPlugin(config: MailConfig, clients: MailClients = defa
       } catch (error) { await stopSent(); throw error; }
     },
   };
+  plugin.command = createPluginCommand({
+    name: "mail", description: "邮件检索、阅读、草稿与发送", capability: plugin.capability, tools: plugin.tools,
+    examples: { search: { unseen: true, limit: 10 }, read: { uid: 1 } },
+  });
+  return plugin;
 }
 
 export { mailDescription, mailInstance } from "./settings.ts";

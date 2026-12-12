@@ -72,7 +72,7 @@ function readChain(command: string, names: ReadonlyMap<string, CommandDeclaratio
   function part(line: string) {
     const text = line.trimStart();
     // Validate only literal shell words here. The executable and Broker handle the operation and its effect.
-    const client = /^([a-z][a-z0-9-]*)(?:[ \t]+(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*"))*[ \t]*$/.exec(text);
+    const client = /^([a-z][a-z0-9-]*)(?:[ \t]+(?:[\w\p{L}\p{N}./:@%+=,-]+|'[^']*'|"[^"$`\\]*"))*[ \t]*$/u.exec(text);
     if (client && names.has(client[1]!)) {
       usesCommand = true;
       return { paths: [] };

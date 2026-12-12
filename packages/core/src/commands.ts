@@ -4,10 +4,10 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withCancel } from "@earendil-works/chord/context";
-import type { Context, JsonObject, ToolExecutionApi, Tx } from "./runtime.ts";
+import type { Context, JsonObject, ToolExecutionApi, ToolRegistration, Tx } from "./runtime.ts";
 import { schemaReference, toolArgumentError } from "./tool-validation.ts";
 
-type CommandEffect = "read" | "write";
+type CommandEffect = "read" | "write" | "irreversible";
 type ArgumentSchema = Record<string, unknown> & { type?: string; description?: string; enum?: unknown[]; default?: unknown; const?: unknown;
   properties?: Record<string, ArgumentSchema>; required?: string[]; items?: ArgumentSchema; minimum?: number;
   anyOf?: ArgumentSchema[]; oneOf?: ArgumentSchema[]; allOf?: ArgumentSchema[] };
@@ -17,8 +17,53 @@ export type CommandSubcommand = {
 };
 export type CommandDeclaration = {
   name: string; description: string;
+  /** When false, main session may call this capability both via CLI command and direct/leased tool. Defaults to true. */
+  exclusive?: boolean;
   subcommands(tx: Tx, node?: string, name?: string): Promise<CommandSubcommand[]>;
 };
+
+export type PluginCommandOptions = {
+  name: string;
+  description: string;
+  capability: { id: string; actions: readonly { name: string; effect: string; effectFor?(args: unknown): string }[] };
+  tools: readonly ToolRegistration[];
+  exclusive?: boolean;
+  examples?: Record<string, JsonObject>;
+  available?: (tx: Tx) => boolean | Promise<boolean>;
+};
+
+export function createPluginCommand(options: PluginCommandOptions): CommandDeclaration {
+  const prefix = options.capability.id + "_";
+  const actionsByName = new Map(options.capability.actions.map(action => [action.name, action]));
+  const subs: CommandSubcommand[] = [];
+  for (const tool of options.tools) {
+    if (!tool.name.startsWith(prefix)) continue;
+    const actionName = tool.name.slice(prefix.length);
+    const policy = actionsByName.get(actionName);
+    if (!policy) continue;
+    const subName = actionName.replaceAll("_", "-");
+    subs.push({
+      name: subName,
+      tool: tool.name,
+      description: tool.description,
+      parameters: tool.parameters as object,
+      ...(options.examples?.[subName] && { example: options.examples[subName] }),
+      effect(args) {
+        const eff = policy.effectFor ? policy.effectFor(args) : policy.effect;
+        return eff === "read" || eff === "write" ? eff : "irreversible";
+      },
+    });
+  }
+  return {
+    name: options.name,
+    description: options.description,
+    exclusive: options.exclusive ?? false,
+    async subcommands(tx, _node, name) {
+      if (options.available && !(await options.available(tx))) return [];
+      return name === undefined ? subs : subs.filter(sub => sub.name === name);
+    },
+  };
+}
 type Prepared = { name: string; subcommand: string; arguments: JsonObject; effect: CommandEffect };
 type Status = keyof typeof exitCodes;
 const exitCodes = { ok: 0, tool_error: 1, usage_error: 2, denied: 3, awaiting_approval: 4 } as const;
@@ -106,8 +151,12 @@ function example(command: string, sub: CommandSubcommand) {
 
 function help(command: CommandDeclaration, subs: CommandSubcommand[], detailed: boolean) {
   const header = detailed ? command.name + " " + subs[0]!.name : command.name;
+  const acceptsNode = subs.some(sub => {
+    const root = sub.parameters as ArgumentSchema;
+    return Object.hasOwn(exampleShape(root, root).properties ?? {}, "node");
+  });
   const lines = [header + " — " + (detailed ? subs[0]!.description : command.description),
-    "指定电脑用 --node <名称或 ID>。",
+    ...(acceptsNode ? ["指定电脑用 --node <名称或 ID>。"] : []),
     "每条命令默认给出简短回执，--full 或 ALTER_RECEIPT=full 始终显示完整纯文本（含动作生成的快照）。",
     "脚本编排用 --receipt json 或 ALTER_RECEIPT=json 获取完整 JSON 回执。",
     "参数可混用 --json '<object>' 和 --<param>，同名字段以旗标为准，顺序不限。",
@@ -201,7 +250,7 @@ async function prepare(command: CommandDeclaration, argv: string[], api: ToolExe
   } catch (error) { return commandReceipt("usage_error", errorText(error)); }
 }
 
-const commandKey = /^command:(read|write):[a-f0-9-]+(?::(full))?$/;
+const commandKey = /^command:(read|write|irreversible):[a-f0-9-]+(?::(full))?$/;
 export function isCapabilityCommandCall(id: string | undefined) {
   return id !== undefined && id.includes("/") && commandKey.test(id.slice(id.lastIndexOf("/") + 1));
 }
@@ -373,7 +422,7 @@ export async function withCommandEnvironment<T>(names: Iterable<string>, lookup:
       if (req.url === "/prepare" && Array.isArray(payload.argv) && payload.argv.every(arg => typeof arg === "string")) {
         send(await prepare(command, payload.argv as string[], api, requests.context));
       } else if (req.url === "/call" && typeof payload.subcommand === "string" && isObject(payload.arguments) &&
-          (payload.effect === "read" || payload.effect === "write")) {
+          (payload.effect === "read" || payload.effect === "write" || payload.effect === "irreversible")) {
         send(await execute(command, { name: payload.name, subcommand: payload.subcommand, arguments: payload.arguments, effect: payload.effect },
           payload.full === true, api, requests.context));
       } else send(commandReceipt("usage_error", "无效的命令请求。"), 400);

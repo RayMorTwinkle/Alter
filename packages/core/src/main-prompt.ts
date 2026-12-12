@@ -54,7 +54,7 @@ export function createMainPrompt(options: {
   const prompt = memoryPrompt(memory, async tx => {
     const inventory = await nodes.list(tx);
     const descriptions = await Promise.all(capabilities.manifests
-      .filter(cap => cap.actions.length && cap.id !== "brain" && !capabilities.commandCapabilities.has(cap.id)).map(async cap => {
+      .filter(cap => cap.actions.length && cap.id !== "brain" && !capabilities.exclusiveCommandCapabilities.has(cap.id)).map(async cap => {
         const location = await capabilities.locations(cap, inventory);
         const hosts = [...(location.server ? ["Brain"] : []),
           ...inventory.filter(node => location.nodes.includes(node.id)).map(node => node.name)];

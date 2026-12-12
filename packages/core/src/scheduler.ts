@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { bool } from "@earendil-works/pi-schema";
 import { calendarTime, dailyMinutes } from "./calendar-time.ts";
 import type { Capability } from "./capabilities.ts";
+import { createPluginCommand } from "./commands.ts";
 import { addNotification } from "./notifications.ts";
 import {
   context, conversationDoc, createRegistry, defineExtension, defineSignal, defineTask,
@@ -163,5 +164,6 @@ export function createScheduler(main: () => Conversation, registry: ReturnType<t
   }
 
   const capability: Capability = { id: "schedule", mainLeasable: false, actions: scheduled.actions };
-  return { register, migrate, ensureAdaptive, create: (input: Input) => create(input), list, cancel, capability, tools: scheduled.tools };
+  const command = createPluginCommand({ name: "schedule", description: "定时提醒、任务与唤醒安排", capability, tools: scheduled.tools });
+  return { register, migrate, ensureAdaptive, create: (input: Input) => create(input), list, cancel, capability, command, tools: scheduled.tools };
 }
