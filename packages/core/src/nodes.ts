@@ -1,5 +1,5 @@
-import { expireRings } from "./phone-notifications.ts";
-import { phoneActions, emptyPhoneAction, validPhonePage, type PhoneResource, type PhoneOperation, type PhoneReceipt, type NativeNotification } from "@alter/node-protocol";
+import { answerRings, expireRings } from "./phone-notifications.ts";
+import { type PhoneAudioEvent, phoneActions, emptyPhoneAction, validPhonePage, type PhoneResource, type PhoneOperation, type PhoneReceipt, type NativeNotification } from "@alter/node-protocol";
 import { NodePlugins } from "./node-plugins.ts";
 import { NodeBrowser } from "./node-browser.ts";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -84,6 +84,12 @@ export class NodeHub {
   private peers = new Map<string, NodePeer>();
   private readonly nativePeers = new WeakSet<NodePeer>();
   private nativeNotices: NativeNotification[] = [];
+  phoneAudioPeer(id: string) {
+    const peer = this.peers.get(id);
+    if (peer?.open() && this.plugins.inventory(id).some(p => p.id === "phone" && p.enabled &&
+        (p.state === "ok" || p.state === "error"))) return peer;
+  }
+  phoneAnswered(id: string) { return this.main().commit(tx => answerRings(tx, id), context); }
   expirePhoneRings() { return this.main().commit(tx => expireRings(tx, this.now()), context); }
   publishNotifications(items: import("./notifications.ts").Notification[]) {
     const now = this.now();
@@ -782,7 +788,7 @@ export class NodeHub {
     }, context);
   }
 
-  receive(id: string, peer: NodePeer, msg: Exclude<NodeMessage, Hello>) {
+  receive(id: string, peer: NodePeer, msg: Exclude<NodeMessage, Hello | PhoneAudioEvent>) {
     return this.serial(async () => {
       if (this.peers.get(id) !== peer) throw new Error("Stale connection");
       if (msg.type === "settings.state") {

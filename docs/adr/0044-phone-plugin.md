@@ -35,6 +35,16 @@ WebView 使用页面的 device-width 和初始比例，关闭全页缩小，文�
 
 参考 [BCR](https://github.com/chenxiaolong/BCR)，针对 root、系统级权限和 ROM 验证双向录音。独立开关，明确录音提示、保留期限、转写位置和删除策略。用真实通话检查上下行缺失、蓝牙、双卡和通话中断后文件完整性，再接入转写和总结。
 
+## 远程接听
+
+远程接听与原来的手机免提接听分开。网页、桌面和 WebView 使用同源登录 cookie，连接 `wss://alter.raymor.top/api/nodes/:id/phone/audio?answer=1`（本地 HTTP 用 `ws:`）。`answer=1` 接听响铃来电，`answer=0` 接管已接通的通话。网关检查会话和 Origin，按用户选择 Brain，经 `proxyUpgrade` 透传。Mac 上的 Brain 主动连接 `/gateway/brain/connect`，Hub 在该连接中复用双向字节流。Brain 验证网关身份或直连会话。无需 WebRTC 或 coturn，不落盘音频。
+
+- Brain 在现有节点 WebSocket 上发 `{type:"phone.audio.start",streamId,codec:"pcm16le/16000",answer:boolean}`。节点回 `{type:"phone.audio.started",streamId,ok,error?,codec}`。启动期间也独占此节点，第二个客户端收到 `ended` 和关闭码 4409「已有设备在接听」。
+- 成功后 Brain 撤销该节点的响铃通知，先给客户端发送文本 `{type:"ready",streamId,codec}`。之后每个二进制消息是 20 ms 裸 PCM，16 kHz、单声道、16 位小端，共 640 字节，单向 32 KB/s。节点侧两个方向都在 PCM 前加 `0x53` 和 36 字节 ASCII UUID。节点发来对方声音，客户端发来上行声音。当前只接受 `pcm16le/16000`。
+- 每方向最多 20 帧在途，另保留最近 30 帧，积压丢旧帧，超过一秒的排队帧不再发送。使用标准 WebSocket Ping/Pong 检测隧道背压和断线。启动超时 15 秒。
+- 客户端断开时 Brain 发 `{type:"phone.audio.stop",streamId}`。节点在停止、挂断或错误时发 `{type:"phone.audio.ended",streamId,reason}`。Brain 向仍在线的客户端发送文本 `{type:"ended",reason}` 后关闭，节点通知结束用 1000，启动失败、节点断线或超时用 1011，客户端帧格式错误用 1003（超过消息上限由 WebSocket 层用 1009 拒绝）。关闭音频不保证挂断，挂断仍调用 `POST /api/nodes/:id/phone/hangup`。启动失败时先检查手机通话状态，避免重复接听。
+- T508N（展锐 ums9620）的策略声明了 Telephony Rx 和 Telephony Tx（voice_tx）。远程模式不开免提，尽量隔离本机麦克风、降低听筒音量。策略声明不能证明实际可采集或注入，需设备端另行验证。
+
 ## 第三阶段 · AI 代接与跨端接听
 
 难点是将远端或 AI 的音频注入蜂窝通话上行。按芯片与设备配置实现音频适配层，统一接口包含 probe、open、readDownlink、writeUplink、close。贡献者可独立补充机型配置、路由恢复和双向音频测试。探测失败保留本机接听。

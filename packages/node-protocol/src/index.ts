@@ -10,6 +10,8 @@ import type { SettingsApply, SettingsResult, SettingsState } from "./settings.ts
 export * from "./settings.ts";
 export * from "./connection.ts";
 export * from "./phone.ts";
+export * from "./phone-audio.ts";
+import type { PhoneAudioCommand, PhoneAudioEvent } from "./phone-audio.ts";
 import type { NotificationsSync } from "./phone.ts";
 
 export const protocolVersion = 1;
@@ -187,7 +189,7 @@ export type SessionsResult = { type: "sessions.result"; requestId: string; harne
 export type SessionsReadResult = { type: "sessions.read.result"; requestId: string; harness: HarnessId; items: TranscriptItem[];
   cwd?: string; inRoots?: boolean; error?: string };
 export type SessionsReadChunk = { type: "sessions.read.chunk"; requestId: string; harness: HarnessId; data: string };
-export type NodeMessage = { type: "browser.state"; browser: BrowserState } | { type: "plugins.state"; plugins: NodePluginReport[] } | ToolResult | BrowserResult | Hello | SourceEvent | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk | SettingsState | SettingsResult;
+export type NodeMessage = PhoneAudioEvent | { type: "browser.state"; browser: BrowserState } | { type: "plugins.state"; plugins: NodePluginReport[] } | ToolResult | BrowserResult | Hello | SourceEvent | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk | SettingsState | SettingsResult;
 
 // ---- hub → node ----------------------------------------------------------
 
@@ -218,7 +220,7 @@ export type SessionsList = { type: "sessions.list"; requestId: string; harness: 
 /** Oldest first. since is an exclusive Unix-millisecond cursor; limit selects the newest matches. */
 export type SessionsRead = { type: "sessions.read"; requestId: string; harness: HarnessId; sessionId: string; since?: number; limit?: number };
 export type ToolCall = { type: "tool.call"; callId: string; adapterId: string; toolName: string; args: unknown; expectedEffect?: Effect };
-export type HubMessage = NotificationsSync | ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | SourceAck | SourceSequenceError | Ping | Rejected | SessionsList | SessionsRead | SettingsApply;
+export type HubMessage = PhoneAudioCommand | NotificationsSync | ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | SourceAck | SourceSequenceError | Ping | Rejected | SessionsList | SessionsRead | SettingsApply;
 
 /** Node tokens are `<userId>.<secret>`; the gateway routes by userId, the instance verifies the secret. */
 export function parseNodeToken(token: string): { userId: string; secret: string } | undefined {

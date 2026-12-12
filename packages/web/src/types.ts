@@ -2,6 +2,7 @@
 
 import type { Hello, HarnessId, NodeAdapterToolSummary, NodePluginReport, NodeSettings, TaskEnd } from "../../node-protocol/src/index.ts";
 
+export type { PhoneAudioMessage } from "../../node-protocol/src/phone-audio.ts";
 export type { PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneOperation, PhoneReceipt, PhoneSendSms, PhoneCategory, PhonePage, PhoneQuery, SmsQuery } from "../../node-protocol/src/phone.ts";
 export type { HarnessId, NativeSession, NodeAdapterToolSummary, NodeSettings, SettingGroup, SettingItem, SettingAction, SettingsChange } from "../../node-protocol/src/index.ts";
 import type { BrowserDetection as NodeBrowserDetection } from "../../node-protocol/src/browser.ts";

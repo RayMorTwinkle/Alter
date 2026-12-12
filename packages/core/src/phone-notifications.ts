@@ -11,6 +11,12 @@ function finishRing(notice: Notification) {
   notice.status = "read";
 }
 
+export async function answerRings(tx: Tx, node: string) {
+  for (const notice of (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries) {
+    if (notice.ongoing && notice.source === "node-phone-" + node) finishRing(notice);
+  }
+}
+
 export async function expireRings(tx: Tx, now: number) {
   for (const notice of (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries) {
     if (notice.ongoing && notice.source.startsWith("node-phone-") && notice.expiresAt !== undefined && notice.expiresAt <= now)
