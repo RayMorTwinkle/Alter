@@ -5,9 +5,9 @@ import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
-import { parseNodeToken } from "../../node-protocol/src/index.ts";
-import { atomicWrite, configDir, loadConfig, pair, saveConfig, unpair } from "../../node/src/config.ts";
-import { brainStatus, disableBrain, enableBrain, hasPendingBrain, loadBrain, pendingBrainServer } from "../../node/src/brain.ts";
+import { parseNodeToken } from "@alter/node-protocol";
+import { atomicWrite, configDir, loadConfig, pair, saveConfig, unpair } from "@alter/node/config";
+import { brainStatus, disableBrain, enableBrain, hasPendingBrain, loadBrain, pendingBrainServer } from "@alter/node/brain";
 import { initializeLoginPath, prependSearchPath } from "@alter/task-workspace/login-path";
 import { installHarness, installPiOnStartup, listHarnesses, writeNodeShim } from "./harnesses.ts";
 import { defaultLabel, loadOptions, loadPendingRoots, nodeState, savePendingRoots, setRoots, startNode, stopNode, trayStatus,

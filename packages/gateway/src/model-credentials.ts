@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 
-export { modelProxyPath } from "../../core/src/model-upstream.ts";
+export { modelProxyPath } from "@alter/core/model-upstream";
 
 export function instanceModelToken(secret: string, userId: string) {
   const signature = createHmac("sha256", secret).update("model-proxy:instance:" + userId).digest("base64url");

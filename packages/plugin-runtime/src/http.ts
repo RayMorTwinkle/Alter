@@ -1,25 +1,12 @@
 import { lookup } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
-import { BlockList, isIP } from "node:net";
+import { isIP } from "node:net";
+import { publicAddress } from "@alter/core/net";
 import { containsCredential } from "./credentials.ts";
 import { check, record, type Effect, type Manifest } from "./manifest.ts";
 
-const blocked = new BlockList();
-for (const [ip, bits] of Object.entries({
-  "0.0.0.0": 8, "10.0.0.0": 8, "100.64.0.0": 10, "127.0.0.0": 8, "169.254.0.0": 16, "172.16.0.0": 12,
-  "192.0.0.0": 24, "192.0.2.0": 24, "192.31.196.0": 24, "192.52.193.0": 24, "192.88.99.0": 24,
-  "192.168.0.0": 16, "192.175.48.0": 24, "198.18.0.0": 15, "198.51.100.0": 24, "203.0.113.0": 24, "224.0.0.0": 3,
-  "168.63.129.16": 32,
-})) blocked.addSubnet(ip, bits, "ipv4");
-for (const [ip, bits] of Object.entries({ "2001::": 23, "2001:db8::": 32, "2002::": 16, "2620:4f:8000::": 48, "3fff::": 20 }))
-  blocked.addSubnet(ip, bits, "ipv6");
-const global6 = new BlockList();
-global6.addSubnet("2000::", 3, "ipv6");
-export function publicAddress(ip: string) {
-  return isIP(ip) === 4 ? !blocked.check(ip, "ipv4") :
-    isIP(ip) === 6 && global6.check(ip, "ipv6") && !blocked.check(ip, "ipv6");
-}
+export { publicAddress };
 export class NetworkViolation extends Error {}
 function permit(ok: unknown, message: string): asserts ok { if (!ok) throw new NetworkViolation(message); }
 export type HttpAudit = { plugin: string; method: string; host?: string; decision: "allow" | "deny" | "error"; reason?: string };

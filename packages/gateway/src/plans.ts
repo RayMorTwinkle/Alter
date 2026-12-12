@@ -1,4 +1,4 @@
-import { HttpError } from "../../server/src/static.ts";
+import { HttpError } from "@alter/server/static";
 
 export type Stage = { hours: number | null; window: "stage" | "day" | "month"; limit: number | null };
 export type Plan = { id: string; name: string; stages: Stage[] };

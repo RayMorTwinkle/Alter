@@ -3,7 +3,7 @@ import { open } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { HttpError } from "../../server/src/static.ts";
+import { HttpError } from "@alter/server/static";
 
 async function releaseFile(dir: string, name: string) {
   // Open and stat the same file so a concurrent publish cannot change the advertised size.

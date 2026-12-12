@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
-import type { BrainStatus } from "../../node/src/brain.ts";
+import type { BrainStatus } from "@alter/node/brain";
 import type { HarnessInfo, HarnessProgress } from "./harnesses.ts";
 import type { Options } from "./helper.ts";
 import type { NotificationStatus } from "./phone.ts";

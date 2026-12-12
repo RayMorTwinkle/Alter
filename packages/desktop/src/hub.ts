@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { atomicWrite } from "../../node/src/config.ts";
+import { atomicWrite } from "@alter/node/config";
 
 export const officialHub = "https://alter.raymor.top";
 export type DesktopHub = { server: string; official: boolean };

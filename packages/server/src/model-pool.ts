@@ -1,46 +1,14 @@
-import { lookup } from "node:dns/promises";
-import http, { type IncomingMessage } from "node:http";
-import https from "node:https";
-import { isIP } from "node:net";
-import { Readable } from "node:stream";
+import type { IncomingMessage } from "node:http";
 import { ModelPoolError, type ModelFetch, type ModelPool } from "@alter/core";
-import { publicAddress } from "../../plugin-runtime/src/http.ts";
+import { createPublicHttpFetch } from "@alter/core/net";
 import { body } from "./http.ts";
 import { HttpError } from "./static.ts";
 
 export function modelProviderFetch(allowPrivate = true): ModelFetch | undefined {
   if (allowPrivate) return;
-  return async (url, init) => {
-    const blocked = () => new ModelPoolError(400, "模型供应商地址必须指向公网");
-    const host = url.hostname.replace(/^\[|\]$/g, "");
-    if (isIP(host) && !publicAddress(host)) throw blocked();
-    const transport = url.protocol === "https:" ? https : http;
-    return new Promise((resolve, reject) => {
-      const req = transport.request(url, { method: init.method, headers: Object.fromEntries(new Headers(init.headers)),
-        signal: init.signal ?? undefined, agent: false,
-        lookup(hostname, options, cb) {
-          void lookup(hostname, { all: true }).then(addresses => {
-            const first = addresses[0];
-            if (!first || !addresses.every(({ address }) => publicAddress(address))) cb(blocked(), "", 0);
-            else if (options.all) cb(null, addresses);
-            else cb(null, first.address, first.family);
-          }, error => cb(error, "", 0));
-        },
-      }, res => {
-        const status = res.statusCode!;
-        if (status < 200 || status > 599) { res.destroy(); reject(new Error("Invalid upstream status")); return; }
-        const headers = new Headers();
-        for (const [key, value] of Object.entries(res.headers)) if (typeof value === "string") headers.set(key, value);
-        if ([204, 205, 304].includes(status)) {
-          res.resume();
-          resolve(new Response(null, { status, headers }));
-        } else resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, { status, headers }));
-      });
-      req.on("error", reject);
-      req.on("upgrade", (_, socket) => { socket.destroy(); reject(new Error("Unexpected upstream upgrade")); });
-      req.end(typeof init.body === "string" ? init.body : undefined);
-    });
-  };
+  return createPublicHttpFetch({
+    privateError: () => new ModelPoolError(400, "模型供应商地址必须指向公网"),
+  });
 }
 
 export async function modelPoolRoute(pool: ModelPool | undefined, path: string, req: IncomingMessage): Promise<{ status: number; data?: unknown }> {

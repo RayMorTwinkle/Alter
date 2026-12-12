@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
-import { HttpError } from "../../server/src/static.ts";
+import { HttpError } from "@alter/server/static";
 import { defaultTokenQuota, monthlyPlan, officialTrialId, planFields, seededPlans, type HubSettings, type Plan } from "./plans.ts";
 
 const derive = promisify(scrypt);

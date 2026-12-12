@@ -1,5 +1,5 @@
 import { BrowserWindow, screen, type WebContents, type WebPreferences } from "electron";
-import type { NativeNotification } from "../../node-protocol/src/phone.ts";
+import type { NativeNotification } from "@alter/node-protocol";
 
 type Notice = NativeNotification & { source?: string };
 

@@ -1,6 +1,6 @@
 import { net, Notification, session } from "electron";
 import { setTimeout as delay } from "node:timers/promises";
-import type { NativeNotification } from "../../node-protocol/src/phone.ts";
+import type { NativeNotification } from "@alter/node-protocol";
 
 // Last submission result, not a permission query or a guarantee of banner visibility.
 export type NotificationStatus = "unknown" | "available" | "unavailable";

@@ -4,7 +4,11 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./pairing": "./src/pairing.ts"
+    "./pairing": "./src/pairing.ts",
+    "./config": "./src/config.ts",
+    "./brain": "./src/brain.ts",
+    "./spawn": "./src/spawn.ts",
+    "./executors": "./src/executors.ts"
   },
   "bin": {
     "alter-node": "./src/cli.ts"

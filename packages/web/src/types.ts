@@ -1,10 +1,9 @@
 // Mirrors docs/architecture/web-api.md (v1.30).
 
-import type { Hello, HarnessId, NodeAdapterToolSummary, NodePluginReport, NodeSettings, TaskEnd } from "../../node-protocol/src/index.ts";
+import type { BrowserDetection as NodeBrowserDetection, Hello, HarnessId, NodeAdapterToolSummary, NodePluginReport, NodeSettings, TaskEnd } from "@alter/node-protocol";
 
-export type { PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneOperation, PhoneReceipt, PhoneSendSms, PhoneCategory, PhonePage, PhoneQuery, SmsQuery } from "../../node-protocol/src/phone.ts";
-export type { HarnessId, NativeSession, NodeAdapterToolSummary, NodeSettings, SettingGroup, SettingItem, SettingAction, SettingsChange } from "../../node-protocol/src/index.ts";
-import type { BrowserDetection as NodeBrowserDetection } from "../../node-protocol/src/browser.ts";
+export type { PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneOperation, PhoneReceipt, PhoneSendSms, PhoneCategory, PhonePage, PhoneQuery, SmsQuery } from "@alter/node-protocol";
+export type { HarnessId, NativeSession, NodeAdapterToolSummary, NodeSettings, SettingGroup, SettingItem, SettingAction, SettingsChange } from "@alter/node-protocol";
 // `recommended` arrives with newer Brains.
 export type BrowserDetection = NodeBrowserDetection & { recommended?: "existing" | "ego" };
 export type BrowserPatch = { backend: "ego" | "off" } | { backend: "existing"; browser: string; extensionToken?: string | null } | { backend: "profile"; browser: string };
@@ -325,7 +324,7 @@ export type PluginView = PluginDescription & {
   enabled: boolean; values: Record<string, string | boolean | null | { set: boolean }>; status: PluginStatus;
 };
 export type PluginPatch = { enabled?: boolean; settings?: Record<string, string | boolean | null> };
-export type { CapabilityTool, CapabilityTools, CatalogItem } from "../../core/src/plugin-settings.ts";
+export type { CapabilityTool, CapabilityTools, CatalogItem } from "@alter/core";
 export type FeishuGuide = { permissionsJson: string; redirectUri: string; eventsMode: "long-connection"; steps: string[] };
 
 export type SourceItem = {
@@ -404,7 +403,7 @@ export type FeedbackStats = FeedbackCounts & {
 };
 
 export type { AdapterConfig, AdapterCreate, AdapterEffect, AdapterKind, AdapterPatch, AdapterPreset, AdapterPresetAuth, AdapterPresetCreate, AdapterPresetVariant, AdapterStatus, AdapterTool, AdapterToolView, AdapterView,
-  CliConfig, HttpConfig, McpConfig } from "../../server/src/adapters/types.ts";
+  CliConfig, HttpConfig, McpConfig } from "@alter/server/adapter-types";
 
 export type DebugTraceQuery = { conversation?: string; trigger?: string; before?: string; limit?: number };
 export type DebugTraceSummary = { skipped?: "cooldown";

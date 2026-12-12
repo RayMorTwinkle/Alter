@@ -5,8 +5,8 @@ import { fork, type ChildProcess } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { repoRoot } from "../../server/src/gateway-trust.ts";
-import { HttpError } from "../../server/src/static.ts";
+import { repoRoot } from "@alter/server/gateway-trust";
+import { HttpError } from "@alter/server/static";
 import type { User } from "./accounts.ts";
 import { instanceModelToken, modelProxyPath } from "./model-credentials.ts";
 
