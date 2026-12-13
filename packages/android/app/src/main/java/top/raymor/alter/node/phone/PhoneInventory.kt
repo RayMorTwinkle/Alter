@@ -6,6 +6,7 @@ import top.raymor.alter.node.core.json
 
 internal object PhoneInventory {
     const val ID = "phone"
+    const val AUDIO = "audio"
     const val SOURCE = "phone-messages"
     private fun string(description: String) = json("type" to "string", "description" to description)
     private fun tool(name: String, description: String, effect: String, properties: JSONObject, vararg required: String) = json(
@@ -22,6 +23,8 @@ internal object PhoneInventory {
         "id" to ID, "name" to "电话短信", "enabled" to enabled,
         // Keep reads available with partial permissions; each operation checks exactly what it needs.
         "state" to when { !enabled -> "off"; missing.isNotEmpty() -> "error"; else -> "ok" }, "detail" to detail(enabled, missing),
+        "streams" to JSONArray().put(json("id" to AUDIO, "codec" to PhonePcm.CODEC,
+            "direction" to "duplex", "frameBytes" to PhonePcm.SIZE)),
         "tools" to JSONArray(listOf(
             tool("phone_sms", "List/search this Android device's SMS, newest first. Categories: verification (with extracted code), marketing, other. Filters and nextCursor apply to the device SMS store.", "read",
                 filters().put("category", json("type" to "string", "enum" to JSONArray(listOf("verification", "marketing", "other"))))),

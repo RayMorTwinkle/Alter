@@ -16,9 +16,26 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONArray
+import org.json.JSONObject
 import top.raymor.alter.node.BuildConfig
 import top.raymor.alter.node.hit.HIT_SOURCE_LOG
 import java.util.concurrent.TimeUnit
+
+internal interface NodeStream {
+    companion object {
+        const val HEADER = 37
+        private val uuid = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+        fun valid(id: String) = uuid.matches(id)
+        fun frameId(bytes: ByteString): String? {
+            if (bytes.size <= HEADER || bytes[0].toInt() != 0x53) return null
+            return bytes.substring(1, HEADER).utf8().takeIf(::valid)
+        }
+    }
+    val activeId: String?
+    fun start(request: HubFrame.StreamStart, send: (JSONObject) -> Unit, sendFrame: (ByteString) -> Boolean)
+    fun receive(bytes: ByteString): Boolean
+    fun stop(reason: String, id: String? = null)
+}
 
 /** All session mutations and listener callbacks run on the controller's main dispatcher. */
 internal class NodeSocket(
@@ -32,7 +49,7 @@ internal class NodeSocket(
     private val onNodeId: (Pairing, String) -> Unit,
     private val hasValidatedInternet: () -> Boolean,
     private val notices: NativeNotices,
-    val audio: PhoneAudio,
+    private val streams: Map<Pair<String, String>, NodeStream>,
     private val runTool: suspend (HubFrame.Call, Pairing) -> ToolOutput,
 ) {
     private val http = nodeHttp.newBuilder().callTimeout(0, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
@@ -142,7 +159,7 @@ internal class NodeSocket(
         retry = null
         val prior = session
         session = null
-        audio.stop("disconnected")
+        streams.values.forEach { it.stop("disconnected") }
         prior?.let {
             it.watchdog?.cancel()
             it.calls.values.toList().forEach(Job::cancel)
@@ -181,15 +198,15 @@ internal class NodeSocket(
                 scope.launch { if (session === active) receive(active, text) }
             }
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                val frame = PhonePcm.decode(bytes)
                 scope.launch {
                     if (session !== active || !active.online) return@launch
-                    if (frame == null) {
+                    val id = NodeStream.frameId(bytes)
+                    // A delayed frame for a released stream must never reach its successor.
+                    if (id == null || streams.values.find { it.activeId == id }?.receive(bytes) == false) {
                         disconnect(active, NodeMessage("无效二进制消息", "無效二進制訊息"))
                         return@launch
                     }
                     active.lastFrame = SystemClock.elapsedRealtime()
-                    audio.receive(frame.first, frame.second)
                 }
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -295,11 +312,12 @@ internal class NodeSocket(
                 if (code == null) Log.i(HIT_SOURCE_LOG, "Brain ACK seq=${frame.seq}")
                 else Log.w(HIT_SOURCE_LOG, "Brain ACK seq=${frame.seq} [${code.take(48)}]")
             } else if (active.online) when (frame) {
-                is HubFrame.AudioStart -> audio.start(frame, database.phoneEnabled, { send(active, it) }) { bytes ->
-                    // OkHttp is thread-safe. Drop stale audio under backpressure.
+                is HubFrame.StreamStart -> streams[frame.pluginId to frame.stream]?.start(frame, { send(active, it) }) { bytes ->
+                    // OkHttp is thread-safe. Drop stale frames under backpressure.
                     active.wire.queueSize() > 16_384 || active.wire.send(bytes)
-                }
-                is HubFrame.AudioStop -> audio.stop("stopped", frame.id)
+                } ?: send(active, json("type" to "stream.started", "streamId" to frame.id,
+                    "ok" to false, "error" to "unknown_stream", "codec" to frame.codec))
+                is HubFrame.StreamStop -> streams.values.find { it.activeId == frame.id }?.stop("stopped", frame.id)
                 is HubFrame.Notices -> notices.sync(frame.items)
                 is HubFrame.Call -> startTool(active, frame)
                 is HubFrame.Cancel -> active.calls[frame.id]?.cancel()
@@ -326,7 +344,7 @@ internal class NodeSocket(
         reportSettings(active, force = true)
         if ((reconnect != null || active.sourceDeclaration != sources().toString()) && session === active) {
             // Wait for the peer's close so the result and state reach it before the new hello.
-            audio.stop("reconnecting")
+            streams.values.forEach { it.stop("reconnecting") }
             active.renaming = true
             active.online = false
             if (active.wire.close(1000, null)) {

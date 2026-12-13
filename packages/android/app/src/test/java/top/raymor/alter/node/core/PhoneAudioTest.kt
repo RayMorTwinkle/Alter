@@ -1,5 +1,8 @@
 package top.raymor.alter.node.core
 
+import top.raymor.alter.node.phone.PhoneInventory
+import top.raymor.alter.node.phone.AudioSlot
+import top.raymor.alter.node.phone.PhonePcm
 import okio.ByteString.Companion.toByteString
 import org.junit.Assert.*
 import org.junit.Test
@@ -7,7 +10,7 @@ import org.junit.Test
 class PhoneAudioTest {
     private val id = "87dad970-63b3-4712-b9c4-1759d86c015d"
     private val other = id.replaceFirst('8', '9')
-    private val start = HubFrame.AudioStart(id, PhonePcm.CODEC, true)
+    private val start = HubFrame.StreamStart(id, "phone", "audio", PhonePcm.CODEC)
 
     @Test fun wireFormat() {
         val pcm = ByteArray(PhonePcm.PCM)
@@ -45,19 +48,25 @@ class PhoneAudioTest {
         assertThrows(IllegalArgumentException::class.java) { PhonePcm.encode("short", ByteArray(PhonePcm.PCM)) }
     }
 
+    @Test fun inventoryDeclaresStream() {
+        val declaration = PhoneInventory.report(true, emptyList()).getJSONArray("streams").getJSONObject(0)
+        assertEquals(start.stream, declaration.getString("id"))
+        assertEquals(start.codec, declaration.getString("codec"))
+        assertEquals("duplex", declaration.getString("direction"))
+        assertEquals(PhonePcm.SIZE, declaration.getInt("frameBytes"))
+    }
+
     @Test fun controlFrames() {
-        for (answer in listOf(true, false)) {
-            val raw = """{"type":"phone.audio.start","streamId":"$id","codec":"pcmu/8000","answer":$answer}"""
-            assertEquals(start.copy(answer = answer), NodeProtocol.decode(raw))
-        }
-        assertEquals(HubFrame.AudioStop(id), NodeProtocol.decode("""{"type":"phone.audio.stop","streamId":"$id"}"""))
+        val raw = """{"type":"stream.start","streamId":"$id","codec":"pcmu/8000","pluginId":"phone","stream":"audio"}"""
+        assertEquals(start, NodeProtocol.decode(raw))
+        assertEquals(HubFrame.StreamStop(id), NodeProtocol.decode("""{"type":"stream.stop","streamId":"$id"}"""))
     }
 
     @Test fun rejectBeforeReserving() {
         val slot = AudioSlot()
         assertEquals("phone_disabled", slot.reserve(start, false))
         assertEquals("unsupported_codec", slot.reserve(start.copy(codec = "opus"), true))
-        assertEquals("invalid_request", slot.reserve(start.copy(answer = null), true))
+        assertEquals("invalid_request", slot.reserve(start.copy(stream = "unknown"), true))
         assertEquals("invalid_request", slot.reserve(start.copy(id = "bad"), true))
         assertNull(slot.id)
     }
@@ -77,7 +86,7 @@ class PhoneAudioTest {
         assertEquals("call_ended", slot.reason)
         assertEquals("busy", slot.reserve(start, true))
         slot.release()
-        assertNull(slot.reserve(start.copy(id = other, answer = false), true))
+        assertNull(slot.reserve(start.copy(id = other), true))
         slot.started()
         assertFalse(slot.accepts(id))
         assertTrue(slot.accepts(other))

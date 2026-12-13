@@ -1,4 +1,4 @@
-package top.raymor.alter.node.core
+package top.raymor.alter.node.phone
 
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
@@ -6,7 +6,9 @@ import kotlinx.coroutines.channels.Channel
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
-import top.raymor.alter.node.phone.CallAudio
+import top.raymor.alter.node.core.HubFrame
+import top.raymor.alter.node.core.NodeStream
+import top.raymor.alter.node.core.json
 
 // The wire carries G.711 μ-law at 8 kHz (160 bytes per 20 ms): a quarter of 16 kHz PCM16, which the hub's
 // Cloudflare link could not sustain. On the device the call audio stays PCM16 (PCM bytes per frame).
@@ -14,12 +16,10 @@ internal object PhonePcm {
     const val CODEC = "pcmu/8000"
     const val SIZE = 160
     const val PCM = 320
-    private const val HEADER = 37
-    private val uuid = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
-    fun valid(id: String) = uuid.matches(id)
+    private const val HEADER = NodeStream.HEADER
 
     fun encode(id: String, pcm: ByteArray): ByteString {
-        require(valid(id) && pcm.size == PCM)
+        require(NodeStream.valid(id) && pcm.size == PCM)
         val bytes = ByteArray(HEADER + SIZE)
         bytes[0] = 0x53
         id.toByteArray(Charsets.US_ASCII).copyInto(bytes, 1)
@@ -28,9 +28,8 @@ internal object PhonePcm {
     }
 
     fun decode(bytes: ByteString): Pair<String, ByteArray>? {
-        if (bytes.size != HEADER + SIZE || bytes[0].toInt() != 0x53) return null
-        val id = bytes.substring(1, HEADER).utf8()
-        if (!valid(id)) return null
+        if (bytes.size != HEADER + SIZE) return null
+        val id = NodeStream.frameId(bytes) ?: return null
         val pcm = ByteArray(PCM)
         for (i in 0 until SIZE) {
             val v = linear(bytes[HEADER + i])
@@ -62,10 +61,10 @@ internal class AudioSlot {
     var reason: String? = null
         private set
     private var ready = false
-    fun reserve(start: HubFrame.AudioStart, enabled: Boolean): String? {
+    fun reserve(start: HubFrame.StreamStart, enabled: Boolean): String? {
         if (id != null) return "busy"
         if (!enabled) return "phone_disabled"
-        if (!PhonePcm.valid(start.id) || start.answer == null) return "invalid_request"
+        if (!NodeStream.valid(start.id) || start.pluginId != PhoneInventory.ID || start.stream != PhoneInventory.AUDIO) return "invalid_request"
         if (start.codec != PhonePcm.CODEC) return "unsupported_codec"
         id = start.id
         return null
@@ -80,17 +79,19 @@ internal class AudioSlot {
     fun release() { id = null; ready = false; reason = null }
 }
 
-internal class PhoneAudio(private val scope: CoroutineScope, private val device: CallAudio) {
+internal class PhoneAudio(private val scope: CoroutineScope, private val device: CallAudio,
+    private val enabled: () -> Boolean) : NodeStream {
     private val slot = AudioSlot()
+    override val activeId get() = slot.id
     private var job: Job? = null
     private var queue: Channel<ByteArray>? = null
 
-    fun start(request: HubFrame.AudioStart, enabled: Boolean, send: (JSONObject) -> Unit, pcm: (ByteString) -> Boolean) {
+    override fun start(request: HubFrame.StreamStart, send: (JSONObject) -> Unit, sendFrame: (ByteString) -> Boolean) {
         val id = request.id
-        fun result(error: String?) = send(json("type" to "phone.audio.started", "streamId" to id,
+        fun result(error: String?) = send(json("type" to "stream.started", "streamId" to id,
             "codec" to PhonePcm.CODEC, "ok" to (error == null), "error" to error))
-        fun ended(reason: String) = send(json("type" to "phone.audio.ended", "streamId" to id, "reason" to reason))
-        slot.reserve(request, enabled)?.let {
+        fun ended(reason: String) = send(json("type" to "stream.ended", "streamId" to id, "reason" to reason))
+        slot.reserve(request, enabled())?.let {
             result(it)
             if (slot.id != id) ended(it)
             return
@@ -102,14 +103,14 @@ internal class PhoneAudio(private val scope: CoroutineScope, private val device:
             var failure = "stopped"
             try {
                 withContext(Dispatchers.IO) {
-                    device.run(request.answer!!, input, ready = {
+                    device.run(true, input, ready = {
                         withContext(Dispatchers.Main.immediate) {
                             slot.started()
                             started = true
                             result(null)
                         }
                     }) { frame ->
-                        if (!pcm(PhonePcm.encode(id, frame))) throw CallAudio.Failure("socket_failed")
+                        if (!sendFrame(PhonePcm.encode(id, frame))) throw CallAudio.Failure("socket_failed")
                     }
                 }
             } catch (e: CallAudio.Failure) {
@@ -133,11 +134,14 @@ internal class PhoneAudio(private val scope: CoroutineScope, private val device:
         job!!.start()
     }
 
-    fun receive(id: String, frame: ByteArray) {
+    override fun receive(bytes: ByteString): Boolean {
+        val (id, frame) = PhonePcm.decode(bytes) ?: return false
         if (slot.accepts(id)) queue?.trySend(frame)
+        return true
     }
 
-    fun stop(reason: String, id: String? = slot.id) {
-        if (id != null && slot.stop(id, reason)) job?.cancel()
+    override fun stop(reason: String, id: String?) {
+        val target = id ?: slot.id ?: return
+        if (slot.stop(target, reason)) job?.cancel()
     }
 }
