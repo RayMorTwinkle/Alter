@@ -19,7 +19,7 @@ Alter 在连续迭代中演化为覆盖 Hub、Brain、桌面与安卓节点的�
    - **主会话折中定位**：默认把多步、耗时、可并行或产出长的工作派给子代理任务；简单、急用或需要即时对话上下文的事情可直接通过工具或命令快速完成。
    - **主动性与跨设备中枢并重**：两者同为 Alter 核心能力，重构保持两者完整可用。
    - **万物皆插件**：Brain 侧与节点侧统一走通用插件注册、通用 RPC 调用与通用通知总线，垂直能力（如电话、浏览器、未来的微信/QQ）不再直接侵入核心调度器。
-   - **Brain 单主、Hub 多账号**：Brain 永远只服务唯一主人，彻底移除 Brain 侧角色隔离与受限宿主分支；多账号、配对与套餐策略留在 Hub（`packages/gateway`）。
+   - **Brain 单主**：只有项目主人一个用户，不再区分受限实例。
    - **历史兼容断舍离**：清除早期开发阶段的一次性数据与接口兼容补丁。
 
 2. **强制包边界与公共基础能力**：
@@ -28,12 +28,12 @@ Alter 在连续迭代中演化为覆盖 Hub、Brain、桌面与安卓节点的�
 
 3. **通用插件注册机制与通用节点通知/RPC 总线**：
    - **Brain 插件注册表**：在 `packages/server/src/plugin-registry.ts` 引入统一 `PluginProvider` 契约与 `createPluginRegistry`，内置插件、订阅源、适配器（MCP/CLI/HTTP）、外部自写插件与节点目录均作为等价提供者注册，不再依赖前缀分流。
-   - **节点插件通用 RPC**：`NodePlugins.invokeTool` 与 `NodeHub.invokePluginTool` 提供跨插件统一调用能力，`NodePluginToolReport.explicitApproval` 允许插件声明逐次审批；电话查询/操作抽离至独立适配模块 `packages/core/src/node-phone.ts`，服务端 `/api/nodes/*` 路由抽离至 `packages/server/src/node-routes.ts` 并提供通用端点 `POST /api/nodes/:id/plugins/:pluginId/tools/:toolName`。
+   - **节点插件通用 RPC**：`NodePlugins.invokeTool` 与 `NodeHub.invokePluginTool` 提供跨插件统一调用能力，`NodePluginToolReport.explicitApproval` 允许插件声明逐次审批，直调必须由工具在 `directCallers` 中声明来源（`user` 为网页点击，`adapter` 为有独立校验的服务端适配器），并提供 `inputSchema`。结果含 `output` 和已核验节点、插件归属的 `attachmentIds`；电话查询/操作抽离至独立适配模块 `packages/core/src/node-phone.ts`，服务端 `/api/nodes/*` 路由抽离至 `packages/server/src/node-routes.ts` 并提供通用端点 `POST /api/nodes/:id/plugins/:pluginId/tools/:toolName`。
    - **通用原生通知与声明式动作总线**：`NativeNotification` 支持 `source`、`nodeId` 与声明式 `actions`（每个动作指向节点插件工具 `{ nodeId, pluginId, tool, args }`）；`Notification` 支持 `nativePush`、`expiredTitle`、`nodeId`、`actions`，`selectNativeNotifications` / `expireOngoingNotifications` 通用处理任意插件发出的持续性/定时过期原生通知；`NodeSourceHandlerRegistry`（`packages/core/src/node-source-handlers.ts`）替代 `node-sources.ts` 中的硬编码插件判断；服务端 `/api/events?native=1` 发出 `event: native`（同时兼容 `?phone=1` 的 `event: phone`），桌面浮窗（`createNoticePopup` / `listenNativeNotifications`）和 Web 横幅/弹窗（`NoticeBanner` / `NoticePopup`）对任意带声明式动作的持续通知自动渲染按钮并经通用节点插件 RPC 执行。
-   - **核心能力命令行化（ADR-0040 第二阶段）**：在 `packages/core/src/commands.ts` 新增 `createPluginCommand` 工厂与 `exclusive` 开关，支持 `read` / `write` / `irreversible` 全效果链路及 Unicode 未加引号参数；将 `cal`（日历）、`mail`（邮件）、`feishu`（飞书）、`memory`（记忆）、`schedule`（定时）统一暴露为 `brain_bash` 可调用命令，同时保留直接工具与租用路径以兼顾效率和既有工作流。
+   - **核心能力命令行化（ADR-0040 第二阶段）**：在 `packages/core/src/commands.ts` 新增 `createPluginCommand` 工厂，支持 `read` / `write` / `irreversible` 全效果链路及 Unicode 未加引号参数；将 `cal`（日历）、`mail`（邮件）、`feishu`（飞书）、`memory`（记忆）、`schedule`（定时）统一暴露为 `brain_bash` 可调用命令，主会话只通过命令调用这些能力，取消对应租用和直接工具入口。任务仍用原生工具。
 
 4. **核心大模块与前端大文件拆解**：
-   - `broker.ts` 拆为持久化状态与决策层 `broker-state.ts` + 审批流编排层 `broker.ts`。
+   - `broker.ts` 拆为持久化状态与决策层 `broker-state.ts` + 审批流编排层 `broker.ts`。仅可信内置注册可豁免内部控制审批。重启保留有效用户卡片，终止过期或不可处理的请求并唤醒等待方。
    - `main.ts` 抽离 LIFO 生命周期容器 `lifecycle.ts` 与主会话提示装配 `main-prompt.ts`。
    - `server.ts` 抽离事件流与背压管理 `sse.ts` 和节点路由 `node-routes.ts`。
    - `nodes.ts` 拆离 `node-browser-hub.ts`（浏览器协调）、`node-sessions-hub.ts`（会话/设置 RPC）与 `node-selection.ts`（执行器选择与状态拼装），主协调器缩减至约 430 行。
