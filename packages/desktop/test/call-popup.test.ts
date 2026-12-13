@@ -28,7 +28,7 @@ function fixture() {
   vi.useFakeTimers();
   const preferences = { sandbox: true, preload: "/preload.cjs" };
   const popup = createNoticePopup(() => "https://example.org", preferences);
-  const call = { source: "node-phone-a", id: "a/b ?&", title: "call", at: Date.now(), ongoing: true };
+  const call = { source: "demo", actions: [{ type: "invoke" as const, id: "open", label: "打开", invoke: { nodeId: "n", pluginId: "demo", tool: "open" } }], id: "a/b ?&", title: "call", at: Date.now(), ongoing: true };
   return { popup, call, preferences };
 }
 
@@ -129,25 +129,23 @@ it("keeps a single panel and ignores late loads when switching cold calls", asyn
   expect(second.hide).toHaveBeenCalledOnce();
 });
 
-it("filters by source, supports existing Brain IDs and respects manual dismissal", async () => {
+it("requires actions and respects manual dismissal", async () => {
   const { popup, call } = fixture();
-  const legacy = { ...call, id: "node-phone-a-ring-123", source: undefined };
-  popup.sync([{ ...legacy, source: "other" }, { ...call, ongoing: false }, { ...call, expiresAt: call.at },
-    { ...legacy, id: "node-phone-a-otp" }]);
+  popup.sync([{ ...call, actions: [] }, { ...call, ongoing: false }, { ...call, expiresAt: call.at }]);
   windows[0]!.loaded.resolve();
   await vi.advanceTimersByTimeAsync(0);
   expect(windows[0]!.showInactive).not.toHaveBeenCalled();
-  popup.sync([legacy]);
+  popup.sync([call]);
   popup.close();
-  popup.sync([{ ...legacy, title: "已静音" }]);
+  popup.sync([{ ...call, title: "已静音" }]);
   expect(windows).toHaveLength(1);
   expect(windows[0]!.showInactive).toHaveBeenCalledOnce();
   expect(windows[0]!.hide).toHaveBeenCalled();
   popup.sync([]);
-  popup.sync([legacy]);
+  popup.sync([call]);
   expect(windows[0]!.showInactive).toHaveBeenCalledTimes(2);
   windows[0]!.hide.mockClear();
-  popup.sync([{ ...legacy, ongoing: false }]);
+  popup.sync([{ ...call, ongoing: false }]);
   expect(windows[0]!.hide).toHaveBeenCalledOnce();
 });
 
@@ -180,8 +178,8 @@ it("triggers the floating popup for any ongoing notification that declares actio
     id: "wx-voice-1", source: "node-wechat-1", nodeId: "node-1",
     title: "微信语音通话：张三", at: Date.now(), ongoing: true,
     actions: [
-      { id: "accept", label: "接听", style: "primary", invoke: { nodeId: "node-1", pluginId: "wechat", tool: "wechat_accept" } },
-      { id: "decline", label: "挂断", style: "danger", invoke: { nodeId: "node-1", pluginId: "wechat", tool: "wechat_decline" } },
+      { id: "accept", label: "接听", style: "primary", type: "invoke", invoke: { nodeId: "node-1", pluginId: "wechat", tool: "wechat_accept" } },
+      { id: "decline", label: "挂断", style: "danger", type: "invoke", invoke: { nodeId: "node-1", pluginId: "wechat", tool: "wechat_decline" } },
     ],
   }]);
   expect(windows[0]!.showInactive).toHaveBeenCalledOnce();
@@ -251,7 +249,7 @@ it("rechecks expiry on release and keeps a still-ringing panel", async () => {
   const win = windows[0]!;
   win.loaded.resolve();
   await vi.advanceTimersByTimeAsync(0);
-  popup.sync([call]);
+  popup.sync([{ ...call, expiresAt: call.at + 120_000 }]);
   popup.hold(true);
   popup.hold(false);
   popup.hold(true);
@@ -260,4 +258,13 @@ it("rechecks expiry on release and keeps a still-ringing panel", async () => {
   popup.hold(false);
   expect(win.hide).toHaveBeenCalledOnce();
   expect(win.loadURL).toHaveBeenCalledOnce();
+});
+
+it("keeps an undated live action until explicit withdrawal", async () => {
+  const { popup, call } = fixture();
+  popup.sync([call]);
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(windows[0]!.hide).not.toHaveBeenCalled();
+  popup.sync([]);
+  expect(windows[0]!.hide).toHaveBeenCalledOnce();
 });

@@ -73,7 +73,7 @@ export class NodeBrowserHub {
     this.retry.delete(id);
   }
 
-  selectBrowser<T extends BrowserNodeInfo>(nodes: T[], recentTasks: TaskRecord[], target?: string, tool?: string, egoOffersTool = true) {
+  async selectBrowser<T extends BrowserNodeInfo>(nodes: T[], recentTasks: () => Promise<TaskRecord[]>, target?: string, tool?: string, egoOffersTool = true) {
     const offers = (node: T) => !node.browser || !isPlaywrightBackend(node.browser.backend)
       ? egoOffersTool
       : tool === undefined || node.browser.tools.some(t => browserToolName(t.name) === tool);
@@ -85,7 +85,7 @@ export class NodeBrowserHub {
       if (!offers(node)) throw new Error(node.name + " 的浏览器后端没有提供 " + tool);
       return node;
     }
-    return mostUsedNode(nodes.filter(n => n.online && n.capabilities?.includes("browser") && offers(n)), recentTasks);
+    return mostUsedNode(nodes.filter(n => n.online && n.capabilities?.includes("browser") && offers(n)), await recentTasks());
   }
 
   callBrowser(id: string, peer: RpcPeer | undefined, advertised: string[] | undefined, operation: BrowserOperation, timeoutMs: number, signal?: AbortSignal) {

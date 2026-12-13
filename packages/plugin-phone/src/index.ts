@@ -1,0 +1,81 @@
+import type { NativeNotificationAction, SourceEvent } from "@alter/node-protocol";
+import type { NodeSourceHandler, PluginNotifications } from "@alter/core";
+import { phoneActions, emptyPhoneAction, validPhonePage, type PhoneOperation } from "./types.ts";
+
+function ring(nodeId: string, caller: string, muted: boolean) {
+  const pluginId = "phone";
+  const label = caller + (muted ? "（已静音）" : "");
+  const actions: NativeNotificationAction[] = [
+    { id: "answer", label: "接听", style: "primary", type: "stream", stream: { nodeId, pluginId, streamId: "audio", codec: "pcmu/8000" } },
+    { id: "speaker", label: "在手机上接（免提）", type: "invoke", invoke: { nodeId, pluginId, tool: phoneActions.answer } },
+    { id: "hangup", label: "挂断", style: "danger", type: "invoke", invoke: { nodeId, pluginId, tool: phoneActions.hangup } },
+    { id: "silence", label: muted ? "已静音" : "静音", keepOpen: true, disabled: muted, type: "invoke",
+      invoke: { nodeId, pluginId, tool: phoneActions.silence } },
+  ];
+  return { title: "来电：" + label, expiredTitle: "来电已结束 · " + label, actions, state: { muted, caller } };
+}
+
+async function phoneNotification(notices: PluginNotifications, node: string, event: SourceEvent, now: number) {
+  const { item, at } = event;
+  const ringId = "ring-" + item.ref;
+  if (item.type === "phone.ended") {
+    await notices.end(ringId);
+    return true;
+  }
+  if (item.type === "phone.silenced" || item.type === "phone.ringing") {
+    const notice = await notices.get(ringId);
+    if (notice?.dismissed) return true;
+    if (item.type === "phone.silenced") {
+      if (notice?.ongoing && typeof notice.state?.caller === "string")
+        await notices.publish({ id: ringId, ongoing: true, expiresAt: notice.expiresAt, ...ring(node, notice.state.caller, true) });
+      return true;
+    }
+    if (!item.ref || at < now - 90_000 || at > now + 30_000) return true;
+    const view = ring(node, item.title.replace(/^来电：/, ""), notice?.state?.muted === true);
+    await notices.publish({ id: ringId, ongoing: true, expiresAt: notice?.expiresAt ?? now + 120_000, ...view });
+    return true;
+  }
+  if (item.type === "phone.otp" || item.type === "phone.missed") {
+    if (at >= now - (item.type === "phone.otp" ? 300_000 : 86_400_000) && at <= now + 30_000) {
+      await notices.publish({ id: "message-" + item.id, level: "now",
+        title: item.type === "phone.otp" ? `验证码：${item.ref ?? "请查看短信"}` : item.title,
+        // OTP is deliberately not appended to the main conversation or the event/triage bus.
+        ...(item.type === "phone.otp" && { body: item.title }) });
+    }
+    return item.type === "phone.otp";
+  }
+  if (item.type === "sms") {
+    // Every non-marketing SMS also reaches each signed-in device; marketing never leaves the phone. It still goes to triage.
+    if (at >= now - 86_400_000 && at <= now + 30_000)
+      await notices.publish({ id: "message-" + item.id,
+        level: "now", title: item.title, ...(item.body && { body: item.body.slice(0, 280) }) });
+    return false;
+  }
+  // Reject unrecognized special event types instead of letting them enter the conversation.
+  return item.type?.startsWith("phone.") === true;
+}
+
+export const phoneSource: NodeSourceHandler = {
+  id: "phone",
+  match: source => source.adapterId === "phone" && source.id === "phone-messages",
+  bypassDisabled: true,
+  handle: phoneNotification,
+  toolAdapter(tool) {
+    for (const resource of ["sms", "calls", "contacts"] as const) {
+      if (tool === "phone_" + resource) return {
+        caller: "adapter", effect: "read", allowErroredPlugin: true,
+        validOutput(output) {
+          try { return validPhonePage(JSON.parse(output), resource); } catch { return false; }
+        },
+      };
+    }
+    const op = (Object.keys(phoneActions) as PhoneOperation[]).find(key => phoneActions[key] === tool);
+    if (!op) return;
+    return {
+      caller: emptyPhoneAction(op) ? "user" : "adapter",
+      effect: "irreversible", allowErroredPlugin: true,
+      validOutput: output => !!output.trim(),
+      errorSuffix: op === "sms" ? " 请先核对手机短信，勿自动重发。" : undefined,
+    };
+  },
+};

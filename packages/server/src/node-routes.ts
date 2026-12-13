@@ -1,16 +1,15 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  emptyPhoneAction, parseBrowserManagement, parseBrowserRequest, parseBrowserSelection,
-  validNodePluginId, validPhoneOperation, validPhoneQuery, validSettingsChange,
-  type PhoneOperation, type PhoneResource,
+  parseBrowserManagement, parseBrowserRequest, parseBrowserSelection,
+  validNodePluginId, validSettingsChange,
 } from "@alter/node-protocol";
 import { validHarness, type AlterApp } from "@alter/core";
 import { body, json, requestOrigin } from "./http.ts";
 import { HttpError } from "./static.ts";
 
-export function parseNodeAudioRoute(url: string | undefined) {
-  const match = /^\/api\/nodes\/([\w-]+)\/phone\/audio\?answer=([01])$/.exec(url ?? "");
-  return match && { nodeId: match[1]!, answer: match[2] === "1" };
+export function parseNodeStreamRoute(url: string | undefined) {
+  const match = /^\/api\/nodes\/([\w-]+)\/streams\/([a-z0-9-]{1,48})\/([a-z0-9-]{1,48})$/.exec(url ?? "");
+  return match && { nodeId: match[1]!, pluginId: match[2]!, stream: match[3]! };
 }
 
 export type NodeRouteContext = {
@@ -27,8 +26,7 @@ export function isBodylessNodeMutation(req: IncomingMessage, method: string | un
   const nodeBrowser = /^\/api\/nodes\/([^/]+)\/browser\/(install|open-extension)$/.exec(path);
   if (nodeBrowser) return true;
   if (/^\/api\/nodes\/([^/]+)\/plugins\/([^/]+)\/tools\/([^/]+)$/.test(path)) return true;
-  const phoneAction = /^\/api\/nodes\/([^/]+)\/phone\/(sms|call|hangup|answer|silence)$/.exec(path);
-  return !!(phoneAction && emptyPhoneAction(phoneAction[2]!));
+  return false;
 }
 
 export async function handleNodeRoute(app: AlterApp, { req, res, path, method, mutation }: NodeRouteContext): Promise<boolean> {
@@ -47,36 +45,8 @@ export async function handleNodeRoute(app: AlterApp, { req, res, path, method, m
       throw new HttpError(400, "Invalid node plugin tool");
     const input = await body(req, true);
     res.setHeader("Cache-Control", "no-store");
-    const result = await app.nodes.invokePluginTool(nodeId!, pluginId, toolName, input, { caller: "user" });
+    const result = await app.nodes.invokePluginTool(nodeId!, pluginId, toolName, input);
     await mutation(200, result);
-    return true;
-  }
-
-  // Phone UI adapter routes built on top of generic node plugin RPC.
-  if (method === "GET" && /^\/api\/nodes\/[^/]+\/phone\/(sms|calls|contacts)$/.test(path)) {
-    const parts = path.split("/");
-    const resource = parts[5] as PhoneResource;
-    const params = new URL(req.url!, "http://localhost").searchParams;
-    const query: Record<string, unknown> = Object.create(null);
-    for (const [key, value] of params) {
-      if (Object.hasOwn(query, key)) throw new HttpError(400, "重复的筛选参数");
-      query[key] = ["limit", "since", "before"].includes(key) ? (/^\d+$/.test(value) ? Number(value) : NaN) : value;
-    }
-    if (!validPhoneQuery(query, resource)) throw new HttpError(400, "无效的电话短信筛选参数");
-    res.setHeader("Cache-Control", "no-store");
-    json(res, 200, await app.nodes.phone(parts[3]!, resource, query));
-    return true;
-  }
-
-  const phoneAction = method === "POST" && /^\/api\/nodes\/([^/]+)\/phone\/(sms|call|hangup|answer|silence)$/.exec(path);
-  if (phoneAction) {
-    if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin)
-      throw new HttpError(403, "Cross-origin phone mutation");
-    const op = phoneAction[2] as PhoneOperation;
-    const input = await body(req, emptyPhoneAction(op));
-    if (!validPhoneOperation(op, input)) throw new HttpError(400, "无效的电话短信操作参数");
-    res.setHeader("Cache-Control", "no-store");
-    json(res, 200, await app.nodes.phoneAction(phoneAction[1]!, op, input));
     return true;
   }
 

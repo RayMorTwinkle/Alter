@@ -106,7 +106,7 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 
 ## 节点插件
 
-节点在 `hello.plugins` 发送原生插件摘要。Brain 在 `welcome` 返回 `pluginReports: true`，节点收到确认后发送当前快照，覆盖握手期间发生的状态变化。Brain 兼容旧安卓节点用原生条目上报的插件清单。
+节点在 `hello.plugins` 发送原生插件摘要。工具用 `explicitApproval` 声明逐次审批，用 `directCallers` 列出允许的直调来源（`user` 或 `adapter`）。未声明来源或缺少对象类型 `inputSchema` 时拒绝直调。Brain 在 `welcome` 返回 `pluginReports: true`，节点收到确认后发送当前快照，覆盖握手期间发生的状态变化。Brain 兼容旧安卓节点用原生条目上报的插件清单。
 
 | 方向 | 消息 | 语义 |
 |---|---|---|
@@ -118,6 +118,14 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 摘要含 `id`、`name`、`enabled`、`state`、`detail?`、`tools`。`state` 可取 `off`、`connecting`、`ok`、`error`。工具含 `name`、`description?`、`effect?`、`defaultEffect?`、`inputSchema?`。Brain 为每个插件派生 `capabilityId`，启用且就绪的插件可注册带有 `effect` 的工具。离线时保留最后的插件快照，并在调用时提供设备名和最近在线时间。
 
 调用只关联当前认证连接。Brain 等待最多 120 秒，连接断开、被替换或撤销时结束等待。
+
+## 插件实时流（ADR-0046）
+
+节点在 `hello.plugins` 与 `plugins.state` 中声明可选的 `streams`。每个插件最多声明 16 路，同一插件内的流名不能重复。每项包含 `id`、`codec`、`frameBytes`（1–4096 字节）和 `direction`。方向以节点为准，`send` 只发，`receive` 只收，`duplex` 双向。
+
+- Brain 发 `{type:"stream.start", pluginId, stream, streamId, codec}`。`stream` 是声明里的名字，`streamId` 是本次会话的 UUID。节点按插件和流名选择实现，返回 `{type:"stream.started", streamId, ok, codec, error?}`。
+- 建立后，节点连接上的每个二进制消息包含一个字节 0x53、36 字节 ASCII UUID 和一帧有效载荷。过期会话帧不转给新会话。
+- Brain 发 `{type:"stream.stop", streamId}` 停止，节点以 `{type:"stream.ended", streamId, reason}` 报告结束。任一端断开、插件停用或流声明变更时释放会话。详见[流协议](../../packages/node-protocol/src/streams.ts)。
 
 ## 节点设置（ADR-0042，协议 1 扩展）
 

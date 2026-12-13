@@ -20,45 +20,11 @@ export type PhoneSms = { id: string; number: string; body: string; at: number; d
 export type PhoneCall = { id: string; number: string; at: number; name?: string; duration: number;
   category: "incoming" | "outgoing" | "missed" | "voicemail" | "rejected" | "blocked" | "other" };
 export type PhonePage<T> = { status: "ok" | "empty"; message: string; items: T[]; nextCursor?: string };
-export type JsonArg = string | number | boolean | null | JsonArg[] | { [key: string]: JsonArg };
-export type NativeNotificationAction = {
-  id: string;
-  label: string;
-  style?: "primary" | "danger" | "default";
-  keepOpen?: boolean;
-  disabled?: boolean;
-  invoke: { nodeId: string; pluginId: string; tool: string; args?: Record<string, JsonArg> };
-};
-export type NativeNotification = {
-  id: string; title: string; body?: string; at: number; ongoing?: boolean; expiresAt?: number;
-  source?: string; nodeId?: string; actions?: NativeNotificationAction[];
-};
-export type NotificationsSync = { type: "notifications.sync"; items: NativeNotification[] };
 
 function validCursor(resource: PhoneResource, cursor: string) {
   return (resource === "contacts" ? /^0@\d+$/ : /^\d+@\d+$/).test(cursor);
 }
 
-export function validPhoneOperation(op: PhoneOperation, input: Record<string, unknown>) {
-  if (emptyPhoneAction(op)) return Object.keys(input).length === 0;
-  const { number, body, subscriptionId } = input;
-  if (typeof number !== "string" || !/^\+?[0-9][0-9 ()-]{1,30}$/.test(number) || number.replace(/\D/g, "").length < 2) return false;
-  if (op === "call") return Object.keys(input).length === 1;
-  return Object.keys(input).every(k => ["number", "body", "subscriptionId"].includes(k)) &&
-    typeof body === "string" && body.trim().length > 0 && body.length <= 4000 &&
-    (subscriptionId === undefined || typeof subscriptionId === "number" && Number.isInteger(subscriptionId) &&
-      subscriptionId >= 0 && subscriptionId < 2147483647);
-}
-
-export function validPhoneQuery(value: Record<string, unknown>, resource: PhoneResource): boolean {
-  return Object.entries(value).every(([key, v]) => {
-    if (key === "number" || key === "query" || key === "cursor") return typeof v === "string" && v.length > 0 && v.length <= 512 &&
-      (key !== "cursor" || validCursor(resource, v));
-    if (key === "since" || key === "before") return resource !== "contacts" && typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
-    if (key === "limit") return typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 100;
-    return resource === "sms" && key === "category" && ["verification", "marketing", "other"].includes(v as string);
-  });
-}
 export function validPhonePage(value: unknown, resource: PhoneResource): value is PhonePage<PhoneSms | PhoneCall | PhoneContact> {
   if (!value || typeof value !== "object") return false;
   const v = value as Record<string, unknown>;

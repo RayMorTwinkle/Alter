@@ -27,14 +27,14 @@ Alter 在连续迭代中演化为覆盖 Hub、Brain、桌面与安卓节点的�
    - 在 `@alter/core`、`@alter/server`、`@alter/node` 中声明显式 `package.json` `exports`，消除 `packages/*/src` 内全部跨包 `../../` 穿透导入。
 
 3. **通用插件注册机制与通用节点通知/RPC 总线**：
-   - **Brain 插件注册表**：在 `packages/server/src/plugin-registry.ts` 引入统一 `PluginProvider` 契约与 `createPluginRegistry`，内置插件、订阅源、适配器（MCP/CLI/HTTP）、外部自写插件与节点目录均作为等价提供者注册，不再依赖前缀分流。
-   - **节点插件通用 RPC**：`NodePlugins.invokeTool` 与 `NodeHub.invokePluginTool` 提供跨插件统一调用能力，`NodePluginToolReport.explicitApproval` 允许插件声明逐次审批，直调必须由工具在 `directCallers` 中声明来源（`user` 为网页点击，`adapter` 为有独立校验的服务端适配器），并提供 `inputSchema`。结果含 `output` 和已核验节点、插件归属的 `attachmentIds`；电话查询/操作抽离至独立适配模块 `packages/core/src/node-phone.ts`，服务端 `/api/nodes/*` 路由抽离至 `packages/server/src/node-routes.ts` 并提供通用端点 `POST /api/nodes/:id/plugins/:pluginId/tools/:toolName`。
-   - **通用原生通知与声明式动作总线**：`NativeNotification` 支持 `source`、`nodeId` 与声明式 `actions`（每个动作指向节点插件工具 `{ nodeId, pluginId, tool, args }`）；`Notification` 支持 `nativePush`、`expiredTitle`、`nodeId`、`actions`，`selectNativeNotifications` / `expireOngoingNotifications` 通用处理任意插件发出的持续性/定时过期原生通知；`NodeSourceHandlerRegistry`（`packages/core/src/node-source-handlers.ts`）替代 `node-sources.ts` 中的硬编码插件判断；服务端 `/api/events?native=1` 发出 `event: native`（同时兼容 `?phone=1` 的 `event: phone`），桌面浮窗（`createNoticePopup` / `listenNativeNotifications`）和 Web 横幅/弹窗（`NoticeBanner` / `NoticePopup`）对任意带声明式动作的持续通知自动渲染按钮并经通用节点插件 RPC 执行。
+   - **Brain 插件注册表**：在 `packages/server/src/plugin-registry.ts` 引入统一 `PluginProvider` 契约与 `createPluginRegistry`，内置插件、订阅源、适配器（MCP/CLI/HTTP）、外部自写插件与节点目录均作为等价提供者注册，目录只从注册表生成。提供者自行决定位置、工具、启停，不依赖注册顺序识别启动结果。
+   - **节点插件通用 RPC**：统一入口为 `POST /api/nodes/:id/plugins/:pluginId/tools/:toolName`。节点工具声明是 `explicitApproval`、`directCallers` 和 `inputSchema` 的唯一来源。网页调用身份为 `user`，仅 Brain 已注册并限定工具及预期效果的适配器使用 `adapter`，客户端不能指定身份。两者统一校验调用来源和参数，未声明则拒绝。插件可在同一来源处理器中补充结果校验和错误提示。返回 `output` 和已核验归属的 `attachmentIds`。
+   - **通用原生通知与声明式动作总线**：节点和 Brain 插件声明通知、结构化状态与动作，按 ADR-0046 执行。原生订阅统一使用 `/api/events?native=1` 和 `event: native`。
    - **核心能力命令行化（ADR-0040 第二阶段）**：在 `packages/core/src/commands.ts` 新增 `createPluginCommand` 工厂，支持 `read` / `write` / `irreversible` 全效果链路及 Unicode 未加引号参数；将 `cal`（日历）、`mail`（邮件）、`feishu`（飞书）、`memory`（记忆）、`schedule`（定时）统一暴露为 `brain_bash` 可调用命令，主会话只通过命令调用这些能力，取消对应租用和直接工具入口。任务仍用原生工具。
 
 4. **核心大模块与前端大文件拆解**：
    - `broker.ts` 拆为持久化状态与决策层 `broker-state.ts` + 审批流编排层 `broker.ts`。仅可信内置注册可豁免内部控制审批。重启保留有效用户卡片，终止过期或不可处理的请求并唤醒等待方。
-   - `main.ts` 抽离 LIFO 生命周期容器 `lifecycle.ts` 与主会话提示装配 `main-prompt.ts`。
+   - `main.ts` 抽离生命周期容器 `lifecycle.ts` 和主会话提示装配 `main-prompt.ts`。关闭时先停止配置监听并等待重绑定，再按依赖逆序逐个释放资源。
    - `server.ts` 抽离事件流与背压管理 `sse.ts` 和节点路由 `node-routes.ts`。
    - `nodes.ts` 拆离 `node-browser-hub.ts`（浏览器协调）、`node-sessions-hub.ts`（会话/设置 RPC）与 `node-selection.ts`（执行器选择与状态拼装），主协调器缩减至约 430 行。
    - `tasks.ts` 拆离后台任务执行与结案模块 `task-worker.ts`。

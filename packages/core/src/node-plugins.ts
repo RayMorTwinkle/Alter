@@ -97,19 +97,19 @@ export class NodePlugins {
   }
 
   async invokeTool(node: string, pluginId: string, toolName: string, args: unknown, options: {
-    caller: "user" | "adapter"; effect?: Effect; allowErroredPlugin?: boolean; timeoutMs?: number; unavailableMessage?: string;
+    caller: "user" | "adapter"; effect?: Effect; allowErroredPlugin?: boolean;
   }) {
     const current = this.reported.get(node);
     if (!current?.peer?.open()) throw new Error(await this.services.offline(node));
     const plugin = current.plugins.find(p => p.id === pluginId && p.enabled &&
       (p.state === "ok" || (options.allowErroredPlugin && p.state === "error")));
     const tool = plugin?.tools.find(t => t.name === toolName && (options.effect === undefined || t.effect === options.effect));
-    if (!plugin || !tool || !hasPolicy(tool)) throw new Error(options.unavailableMessage ?? `状态：插件 ${pluginId} 未启用或工具 ${toolName} 不可用。`);
+    if (!plugin || !tool || !hasPolicy(tool)) throw new Error(`状态：插件 ${pluginId} 未启用或工具 ${toolName} 不可用。`);
     if (!tool.directCallers?.includes(options.caller) || tool.inputSchema?.type !== "object")
       throw new NodeRpcError(403, "Tool does not permit this caller");
     const invalid = toolArgumentError(tool.inputSchema, args);
     if (invalid) throw new NodeRpcError(400, invalid);
-    const result = await this.call(current.peer, plugin.id, tool, args, AbortSignal.timeout(options.timeoutMs ?? 10_000));
+    const result = await this.call(current.peer, plugin.id, tool, args, AbortSignal.timeout(10_000));
     if (result.attachmentIds?.length) await this.services.attachments(node, plugin.id, result.attachmentIds);
     return result;
   }

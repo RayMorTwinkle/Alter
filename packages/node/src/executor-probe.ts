@@ -41,20 +41,21 @@ function compareVersions(a: string, b: string) {
   return aMajor - bMajor || aMinor - bMinor || aPatch - bPatch;
 }
 
-async function nodeVersion(file: string, env: NodeJS.ProcessEnv, signal: AbortSignal, exec: ProbeExec) {
+const pathBudget = 5000;
+async function nodeVersion(deadline: number, file: string, env: NodeJS.ProcessEnv, signal: AbortSignal, exec: ProbeExec) {
   try {
-    const { code, stdout } = await boundedProbe(3000, signal, signal => exec(file, ["--version"], { env, signal }));
+    const { code, stdout } = await boundedProbe(Math.max(1, Math.min(3000, deadline - Date.now())), signal, signal => exec(file, ["--version"], { env, signal }));
     if (code === 0) return stdout.trim().match(/^v?(\d+\.\d+\.\d+(?:-[\w.-]+)?)(?:\+[\w.-]+)?$/)?.[1];
   } catch { signal.throwIfAborted(); }
 }
 
-async function cliSystemNode(executable: string, name: string, home: string, { env, platform, exec }: DetectContext,
+async function cliSystemNode(deadline: number, executable: string, name: string, home: string, { env, platform, exec }: DetectContext,
   signal: AbortSignal): Promise<{ nodeBin?: string; nodeIssue?: string }> {
   const node = resolveCommand("node", env, platform);
   if (platform !== "darwin" && platform !== "linux") return node ? {} : { nodeIssue: "需要安装 Node.js" };
   const minimum = await packageNodeMinimum(executable);
   if (node && !minimum) return {};
-  const current = node && await nodeVersion(node, env, signal, exec);
+  const current = node && await nodeVersion(deadline, node, env, signal, exec);
   const satisfies = (version: string) => !version.includes("-") && (!minimum || compareVersions(version, minimum) >= 0);
   if (current && satisfies(current)) return {};
 
@@ -66,7 +67,7 @@ async function cliSystemNode(executable: string, name: string, home: string, { e
     ...nvmDirs.map(dir => path.join(nvmVersions, dir, "bin")), path.join(home, ".volta", "bin")];
   const candidates = await Promise.all(bins.map(async bin => {
     const file = resolveCommand("node", systemNodeEnv({ PATH: bin }, platform), platform);
-    return { bin, version: file && await nodeVersion(file, env, signal, exec) };
+    return { bin, version: file && await nodeVersion(deadline, file, env, signal, exec) };
   }));
   let best: { bin: string; version: string } | undefined;
   for (const { bin, version } of candidates) {
@@ -87,7 +88,9 @@ export function cliProbe(command: string, readiness: (context: ReadinessContext)
     let stage = "路径";
     const detected: Awaited<ReturnType<ExecutorPlugin["detect"]>> = { available: false };
     try {
-      const found = await boundedProbe(5000, signal, async signal => {
+      // Reserve time for collecting successful probes before the outer abort.
+      const versionDeadline = Date.now() + pathBudget - 300;
+      const found = await boundedProbe(pathBudget, signal, async signal => {
         let executable: string | undefined;
         if (configuredPath) {
           if (!await isFile(configuredPath)) return;
@@ -105,7 +108,7 @@ export function cliProbe(command: string, readiness: (context: ReadinessContext)
             break;
           }
         }
-        const runtime = executable && systemNodeName ? await cliSystemNode(executable, systemNodeName, home, context, signal) : {};
+        const runtime = executable && systemNodeName ? await cliSystemNode(versionDeadline, executable, systemNodeName, home, context, signal) : {};
         if (executable && !runtime.nodeIssue) return { executable, nodeBin: runtime.nodeBin };
         const candidates = desktop ? await desktop(id, env, platform, signal) : await options.desktop?.(env, platform, signal);
         const configured = configuredPath && await realpath(configuredPath);

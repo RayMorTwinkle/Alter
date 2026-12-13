@@ -127,9 +127,13 @@ function exampleValue(root: ArgumentSchema, schema: ArgumentSchema = root, hint?
   return typeof hint === "string" ? hint : "example";
 }
 
-function example(command: string, sub: CommandSubcommand) {
+export function commandExampleArguments(sub: CommandSubcommand) {
   const root = sub.parameters as ArgumentSchema;
-  const args = exampleValue(root, root, sub.example);
+  return exampleValue(root, root, sub.example);
+}
+
+function example(command: string, sub: CommandSubcommand) {
+  const args = commandExampleArguments(sub);
   const parts = [command, sub.name];
   if (isObject(args)) {
     const { node, ...values } = args;

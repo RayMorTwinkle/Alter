@@ -14,7 +14,7 @@ export { historicalTaskHeadlines } from "./task-lifecycle.ts";
 export { nativeSessionForTask, nativeSessionKey, taskSessionStatus, TaskMessageError, type NativeSessionTarget, type TaskMessageTarget } from "./task-messages.ts";
 export { nativeSessionManagement, SessionManagement, setNativeSessionManaged } from "./session-management.ts";
 export { taskWorkingDirectory } from "./task-workspace.ts";
-export { createPluginCommand, isCapabilityCommandCall, wantsFullCapabilityOutput, type CommandDeclaration, type CommandSubcommand, type PluginCommandOptions } from "./commands.ts";
+export { commandExampleArguments, createPluginCommand, isCapabilityCommandCall, wantsFullCapabilityOutput, type CommandDeclaration, type CommandSubcommand, type PluginCommandOptions } from "./commands.ts";
 export { toolArgumentError, withStrictToolArguments } from "./tool-validation.ts";
 
 // ---- Policy, capabilities & approvals ------------------------------------
@@ -29,7 +29,7 @@ export {
 export { classify } from "./triage.ts";
 export { prefilter } from "./events.ts";
 export { subscribeHeartbeat, type HeartbeatEvent, type HeartbeatRun } from "./heartbeat-runs.ts";
-export { Notifications, notificationContext, readNotification, updateNotification, expireOngoingNotifications, selectNativeNotifications, type Notification, type NotificationContext } from "./notifications.ts";
+export { type PluginNotice, type PluginNotifications, Notifications, notificationContext, readNotification, updateNotification, expireOngoingNotifications, selectNativeNotifications, type Notification, type NotificationContext } from "./notifications.ts";
 export { FeedbackError, pickQuestions, type FeedbackQuestion, type Issued as IssuedFeedback } from "./feedback.ts";
 export { interacted, Preferences, type FeedbackSettings } from "./feedback-settings.ts";
 export { funnel } from "./funnel.ts";

@@ -169,7 +169,7 @@ export function createCalendarPlugin({ dataDir, timeZone, now = Date.now }: {
   ];
   const command = createPluginCommand({
     name: "cal", description: "本地日历日程管理", capability, tools,
-    examples: { list: { from: "2026-04-01", to: "2026-04-08" }, create: { title: "周会", start: "2026-04-02T10:00" } },
+    examples: { update: { id: "evt_123", title: "项目周会" }, list: { from: "2026-04-01", to: "2026-04-08" }, create: { title: "周会", start: "2026-04-02T10:00" } },
   });
   return {
     timeZone,

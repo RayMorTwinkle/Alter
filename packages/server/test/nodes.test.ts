@@ -1566,7 +1566,8 @@ it("keeps OTP out of triage, updates a live ring across nodes, and reads only th
   const phone = await socket(web, pairing.token);
   const sourceId = "phone-messages";
   await phone.hello([], { ...android, plugins: [{ id: "phone", name: "电话短信", enabled: true, state: "ok", tools: [
-    { name: "phone_sms", effect: "read", directCallers: ["adapter"], inputSchema: { type: "object" } }, { name: "phone_calls", effect: "read", directCallers: ["adapter"], inputSchema: { type: "object" } },
+    ...["phone_sms", "phone_calls"].map(name => ({ name, effect: "read" as const, directCallers: ["adapter" as const],
+      inputSchema: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 100 } }, additionalProperties: false } })),
     { name: "phone_send_sms", effect: "irreversible", directCallers: ["adapter"], inputSchema: { type: "object" }, explicitApproval: true },
   ] }], sources: [{ id: sourceId, adapterId: "phone", name: "短信与未接来电" }] });
   const send = async (seq: number, type: string, title: string, ref: string) => {
@@ -1575,25 +1576,25 @@ it("keeps OTP out of triage, updates a live ring across nodes, and reads only th
   };
   await send(1, "phone.ringing", "来电：未知号码", "ring");
   expect((await other.take("notifications.sync")).items).toMatchObject([{ ongoing: true }]);
-  const desktop = await web.read("/api/events?phone=1");
+  const desktop = await web.read("/api/events?native=1");
   const reader = desktop.body!.getReader();
   try {
     expect(new TextDecoder().decode((await reader.read()).value)).toContain("来电：未知号码");
   } finally { await reader.cancel(); }
   const feed = await stream(web.read);
   await send(2, "phone.silenced", "静音", "ring");
-  expect((await other.take("notifications.sync")).items).toMatchObject([{ title: "来电：未知号码（已静音）", ongoing: true }]);
+  expect((await other.take("notifications.sync")).items).toMatchObject([{ title: "来电：未知号码（已静音）", state: { muted: true }, ongoing: true }]);
   await send(3, "phone.ringing", "来电：张三", "ring");
   expect((await other.take("notifications.sync")).items).toMatchObject([{ title: "来电：张三（已静音）", ongoing: true }]);
   await feed.seen(e => e.event === "notifications" && e.data.some(n => n.ongoing && n.title === "来电：张三（已静音）"));
-  const updated = await web.read("/api/events?phone=1");
+  const updated = await web.read("/api/events?native=1");
   const phoneStream = updated.body!.getReader();
   try {
     expect(new TextDecoder().decode((await phoneStream.read()).value)).toContain("来电：张三（已静音）");
   } finally { await phoneStream.cancel(); }
   await send(4, "phone.ended", "结束", "ring");
   expect((await other.take("notifications.sync")).items).toEqual([]);
-  await feed.seen(e => e.event === "notifications" && e.data.some(n => n.dismissed && !n.ongoing));
+  await feed.seen(e => e.event === "notifications" && e.data.some(n => n.dismissed && !n.ongoing && n.state?.muted && n.title === "来电已结束 · 张三（已静音）"));
   await send(5, "phone.otp", "短信：银行", "012345");
   expect((await other.take("notifications.sync")).items).toMatchObject([{ title: "验证码：012345" }]);
   expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries ?? []).toEqual([]);
@@ -1609,41 +1610,48 @@ it("keeps OTP out of triage, updates a live ring across nodes, and reads only th
   expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries).toHaveLength(2);
   const action = web.app.capabilities.toolActions.get(nodeCapability(pairing.id, "phone") + "_phone_send_sms");
   expect(action?.explicitApproval?.({})).toBeDefined();
-  const path = "/api/nodes/" + pairing.id + "/phone/";
-  expect((await web.read(path + "calls?category=other")).status).toBe(400);
-  expect((await web.read(path + "sms?limit=101")).status).toBe(400);
+  const path = "/api/nodes/" + pairing.id + "/plugins/phone/tools/phone_";
+  expect((await web.post(path + "calls", { category: "other" })).status).toBe(400);
+  expect((await web.post(path + "sms", { limit: 101 })).status).toBe(400);
   for (const resource of ["sms", "calls"]) {
-    const response = web.read(path + resource + "?limit=2");
+    const response = web.post(path + resource, { limit: 2 });
     const call = await phone.take("tool.call");
     expect(call).toMatchObject({ toolName: "phone_" + resource, expectedEffect: "read", args: { limit: 2 } });
     phone.send({ type: "tool.result", callId: call.callId, ok: true,
       content: JSON.stringify({ status: "empty", message: "状态：空结果", items: [] }) });
-    expect(await (await response).json()).toMatchObject({ status: "empty", items: [] });
+    expect(JSON.parse((await (await response).json()).output)).toMatchObject({ status: "empty", items: [] });
   }
   await phone.close();
-  await expect.poll(async () => (await web.read(path + "sms")).status).toBe(409);
+  await expect.poll(async () => (await web.post(path + "sms", {})).status).toBe(409);
 });
 
 it("keeps phone actions session-only, checks effects and separates direct requests from model approvals", async () => {
   const web = await fixture();
   const phone = await socket(web, web.created.token);
   const plugin: NodePluginReport = { id: "phone", name: "电话短信", enabled: true, state: "ok", tools: [
-    { name: "phone_contacts", effect: "read", directCallers: ["adapter"], inputSchema: { type: "object" } }, { name: "phone_dial", effect: "irreversible", directCallers: ["adapter"], inputSchema: { type: "object" }, explicitApproval: true },
-    { name: "phone_send_sms", effect: "irreversible", directCallers: ["adapter"], inputSchema: { type: "object" }, explicitApproval: true }, { name: "phone_hangup", effect: "irreversible", directCallers: ["adapter"], inputSchema: { type: "object" }, explicitApproval: true },
-    { name: "phone_answer", effect: "irreversible", directCallers: ["adapter"], inputSchema: { type: "object" }, explicitApproval: true }, { name: "phone_silence", effect: "irreversible", directCallers: ["adapter"], inputSchema: { type: "object" }, explicitApproval: true },
+    { name: "phone_contacts", effect: "read", directCallers: ["adapter"], inputSchema: { type: "object",
+      properties: { query: { type: "string" }, limit: { type: "integer" } }, additionalProperties: false } },
+    { name: "phone_dial", effect: "irreversible", directCallers: ["adapter"], explicitApproval: true,
+      inputSchema: { type: "object", properties: { number: { type: "string", pattern: "^[+]?[0-9]+$" } }, required: ["number"] } },
+    { name: "phone_send_sms", effect: "irreversible", directCallers: ["adapter"], explicitApproval: true,
+      inputSchema: { type: "object", properties: { number: { type: "string" }, text: { type: "string", pattern: "\\S" },
+        subscriptionId: { type: "integer" } }, required: ["number", "text"], additionalProperties: false } },
+    ...["phone_hangup", "phone_answer", "phone_silence"].map(name => ({ name, effect: "irreversible" as const,
+      directCallers: ["adapter" as const, "user" as const], inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      explicitApproval: true })),
   ] };
   await phone.hello([], { ...android, plugins: [plugin], sources: [] });
-  const path = "/api/nodes/" + web.created.id + "/phone/";
+  const path = "/api/nodes/" + web.created.id + "/plugins/phone/tools/phone_";
   const number = "+12345";
   for (const name of ["phone_dial", "phone_send_sms", "phone_hangup", "phone_answer", "phone_silence"]) {
     const action = web.app.capabilities.toolActions.get(nodeCapability(web.created.id, "phone") + "_" + name);
     expect(action?.explicitApproval?.({ number })).toBeDefined();
   }
-  expect((await fetch(web.base + path + "sms", { method: "POST", headers: { "Content-Type": "application/json",
-    Authorization: "Bearer " + web.created.token }, body: JSON.stringify({ number, body: "hello" }) })).status).toBe(401);
-  expect((await web.post(path + "sms", { number, body: " " })).status).toBe(400);
-  expect((await web.post(path + "sms", { number, body: "hi", subscriptionId: 0.1 })).status).toBe(400);
-  expect((await web.post(path + "call", { number: "*123#" })).status).toBe(400);
+  expect((await fetch(web.base + path + "send_sms", { method: "POST", headers: { "Content-Type": "application/json",
+    Authorization: "Bearer " + web.created.token }, body: JSON.stringify({ number, text: "hello" }) })).status).toBe(401);
+  expect((await web.post(path + "send_sms", { number, text: " " })).status).toBe(400);
+  expect((await web.post(path + "send_sms", { number, text: "hi", subscriptionId: 0.1 })).status).toBe(400);
+  expect((await web.post(path + "dial", { number: "*123#" })).status).toBe(400);
   for (const op of ["hangup", "answer", "silence"]) {
     expect((await fetch(web.base + path + op, { method: "POST", headers: {
       Authorization: "Bearer " + web.created.token } })).status).toBe(401);
@@ -1651,16 +1659,16 @@ it("keeps phone actions session-only, checks effects and separates direct reques
     expect((await fetch(web.base + path + op, { method: "POST", headers: {
       cookie: web.sessionCookie(), origin: "https://other.example" } })).status).toBe(403);
   }
-  expect((await web.read(path + "contacts?since=1")).status).toBe(400);
-  const contacts = web.read(path + "contacts?query=Ray&limit=1");
+  expect((await web.post(path + "contacts", { since: 1 })).status).toBe(400);
+  const contacts = web.post(path + "contacts", { query: "Ray", limit: 1 });
   const lookup = await phone.take("tool.call");
   expect(lookup).toMatchObject({ toolName: "phone_contacts", expectedEffect: "read", args: { query: "Ray", limit: 1 } });
   const page = { status: "ok", message: "成功", items: [{ id: "3", name: "Ray", number }], nextCursor: "0@3" };
   phone.send({ type: "tool.result", callId: lookup.callId, ok: true, content: JSON.stringify(page) });
-  expect(await (await contacts).json()).toEqual(page);
+  expect(JSON.parse((await (await contacts).json()).output)).toEqual(page);
   for (const [resource, toolName, input, args, message] of [
-    ["sms", "phone_send_sms", { number, body: "hi", subscriptionId: 2 }, { number, text: "hi", subscriptionId: 2 }, "已提交，不代表已送达"],
-    ["call", "phone_dial", { number }, { number }, "通话在手机上进行"],
+    ["send_sms", "phone_send_sms", { number, text: "hi", subscriptionId: 2 }, { number, text: "hi", subscriptionId: 2 }, "已提交，不代表已送达"],
+    ["dial", "phone_dial", { number }, { number }, "通话在手机上进行"],
     ["hangup", "phone_hangup", {}, {}, "已请求挂断"],
     ["answer", "phone_answer", {}, {}, "已在手机上接通并开启免提，声音在手机上"],
     ["silence", "phone_silence", {}, {}, "已请求停止当前来电铃声，未挂断"],
@@ -1670,8 +1678,12 @@ it("keeps phone actions session-only, checks effects and separates direct reques
     expect(call).toMatchObject({ toolName, expectedEffect: "irreversible" });
     expect(call.args).toEqual(args);
     phone.send({ type: "tool.result", callId: call.callId, ok: true, content: message });
-    expect(await (await response).json()).toEqual({ status: resource === "sms" || resource === "call" ? "submitted" : "ok", message });
+    expect(await (await response).json()).toEqual({ output: message, attachmentIds: [] });
   }
+  const invalid = web.post(path + "send_sms", { number, text: "hi" });
+  const sms = await phone.take("tool.call");
+  phone.send({ type: "tool.result", callId: sms.callId, ok: true, content: "" });
+  expect((await (await invalid).json()).error).toContain("请先核对手机短信");
   const denied = fetch(web.base + path + "answer", { method: "POST", headers: { cookie: web.sessionCookie() } });
   const request = await phone.take("tool.call");
   expect(request).toMatchObject({ toolName: "phone_answer", args: {} });
@@ -1680,10 +1692,14 @@ it("keeps phone actions session-only, checks effects and separates direct reques
   expect(failure.status).toBe(502);
   expect(await failure.json()).toEqual({ error: "已在手机上接通，但未确认免提" });
   phone.send({ type: "plugins.state", plugins: [{ ...plugin, state: "error", detail: "缺少权限", tools: [
+    { name: "phone_answer", effect: "irreversible", directCallers: ["adapter"], inputSchema: { type: "object" } },
+    { name: "phone_contacts", effect: "read", directCallers: ["user"], inputSchema: { type: "object" } },
     { name: "phone_dial", effect: "read", directCallers: ["adapter"], inputSchema: { type: "object" } },
   ] }] });
   await expect.poll(async () => (await web.app.nodes.all())[0]?.plugins?.[0]?.state).toBe("error");
-  expect((await web.post(path + "call", { number })).status).toBe(502);
+  expect((await web.post(path + "answer", { caller: "adapter" })).status).toBe(403);
+  expect((await web.post(path + "contacts", {})).status).toBe(403);
+  expect((await web.post(path + "dial", { number })).status).toBe(502);
   expect(phone.frames.some(f => f.type === "tool.call")).toBe(false);
 });
 
@@ -1691,36 +1707,36 @@ it("relays a single remote call, clears ringing, and releases both ends on disco
   const web = await fixture();
   const phone = await socket(web, web.created.token);
   await phone.hello([], { ...android, capabilities: ["notifications.sync"],
-    plugins: [{ id: "phone", name: "电话短信", enabled: true, state: "ok", tools: [] }],
+    plugins: [{ id: "phone", name: "电话短信", enabled: true, state: "ok", streams: [{ id: "audio", codec: "pcmu/8000", direction: "duplex", frameBytes: 160 }], tools: [] }],
     sources: [{ id: "phone-messages", adapterId: "phone", name: "来电" }] });
   await phone.take("notifications.sync");
   phone.send({ type: "source.event", sourceId: "phone-messages", seq: 1, at: web.app.now(),
     item: { id: "1", title: "来电：张三", type: "phone.ringing", ref: "ring" } });
   await phone.take("source.ack");
   expect((await phone.take("notifications.sync")).items).toMatchObject([{ ongoing: true }]);
-  const url = web.base.replace("http:", "ws:") + "/api/nodes/" + web.created.id + "/phone/audio?answer=";
+  const url = web.base.replace("http:", "ws:") + "/api/nodes/" + web.created.id + "/streams/phone/audio";
   const headers = { cookie: web.sessionCookie(), origin: web.base };
   for (const [status, auth] of [[401, {}], [403, { ...headers, origin: "https://other.example" }]] as const) {
-    const socket = new WebSocket(url + "1", { headers: auth });
+    const socket = new WebSocket(url, { headers: auth });
     const [, res] = await once(socket, "unexpected-response");
     expect(res.statusCode).toBe(status);
     res.resume();
   }
-  function connect(answer: number) {
-    const client = new WebSocket(url + answer, { headers });
+  function connect() {
+    const client = new WebSocket(url, { headers });
     cleanup.push(() => client.terminate());
     return client;
   }
-  const client = connect(1);
-  const start = await phone.take("phone.audio.start");
+  const client = connect();
+  const start = await phone.take("stream.start");
   const { streamId, codec } = start;
-  expect(start).toMatchObject({ codec: "pcmu/8000", answer: true });
-  const busy = connect(1);
+  expect(start).toMatchObject({ codec: "pcmu/8000", pluginId: "phone", stream: "audio" });
+  const busy = connect();
   const [code, reason] = await once(busy, "close");
-  expect([code, reason.toString()]).toEqual([4409, "已有设备在接听"]);
+  expect([code, reason.toString()]).toEqual([4409, "流已被占用"]);
   const ready = once(client, "message");
-  phone.send({ type: "phone.audio.started", ok: true, streamId, codec });
-  expect(JSON.parse((await ready)[0])).toEqual({ type: "ready", streamId, codec });
+  phone.send({ type: "stream.started", ok: true, streamId, codec });
+  expect(JSON.parse((await ready)[0])).toEqual({ type: "stream.ready", streamId, codec });
   expect((await phone.take("notifications.sync")).items).toEqual([]);
   const pcm = Buffer.alloc(160, 123);
   const framed = Buffer.concat([Buffer.from("S" + streamId), pcm]);
@@ -1732,20 +1748,20 @@ it("relays a single remote call, clears ringing, and releases both ends on disco
   phone.ws.send(framed);
   expect(await down).toEqual([pcm, true]);
   client.terminate();
-  expect(await phone.take("phone.audio.stop")).toEqual({ type: "phone.audio.stop", streamId });
-  const next = connect(0);
-  const takeover = await phone.take("phone.audio.start");
-  expect(takeover.answer).toBe(false);
+  expect(await phone.take("stream.stop")).toEqual({ type: "stream.stop", streamId });
+  const next = connect();
+  const takeover = await phone.take("stream.start");
+  expect(takeover.streamId).not.toBe(streamId);
   const closed = once(next, "close"), ended = once(next, "message");
-  phone.send({ type: "phone.audio.ended", streamId, reason: "stale" });
-  phone.send({ type: "phone.audio.ended", streamId: takeover.streamId, reason: "对方挂断" });
-  expect(JSON.parse((await ended)[0])).toEqual({ type: "ended", reason: "对方挂断" });
+  phone.send({ type: "stream.ended", streamId, reason: "stale" });
+  phone.send({ type: "stream.ended", streamId: takeover.streamId, reason: "对方挂断" });
+  expect(JSON.parse((await ended)[0])).toEqual({ type: "stream.ended", reason: "对方挂断" });
   expect((await closed)[0]).toBe(1000);
-  const last = connect(0);
-  await phone.take("phone.audio.start");
+  const last = connect();
+  await phone.take("stream.start");
   const lost = once(last, "message"), failed = once(last, "close");
   await phone.close();
-  expect(JSON.parse((await lost)[0])).toEqual({ type: "ended", reason: "节点断开" });
+  expect(JSON.parse((await lost)[0])).toEqual({ type: "stream.ended", reason: "节点断开" });
   expect((await failed)[0]).toBe(1011);
 });
 
@@ -1788,4 +1804,30 @@ it("applies approval and direct caller policy on hello and state updates", async
   }
   peer.ws.send(JSON.stringify({ type: "plugins.state", plugins: [{ ...native, tools: [{ ...tool, explicitApproval: 1 }] }] }));
   expect((await peer.closed)[0]).toBe(1002);
+});
+
+it("rejects undeclared streams and stops a live sensor when its plugin is disabled", async () => {
+  const web = await fixture();
+  const node = await socket(web, web.created.token);
+  const plugin: NodePluginReport = { id: "meter", name: "Meter", enabled: true, state: "ok", tools: [],
+    streams: [{ id: "temperature", codec: "i16", direction: "send", frameBytes: 2 }] };
+  await node.hello([], { plugins: [plugin] });
+  function connect(stream: string) {
+    const ws = new WebSocket(web.base.replace("http:", "ws:") + "/api/nodes/" + web.created.id + "/streams/meter/" + stream,
+      { headers: { cookie: web.sessionCookie(), origin: web.base } });
+    cleanup.push(() => ws.terminate());
+    return ws;
+  }
+  expect((await once(connect("missing"), "close"))[0]).toBe(1011);
+  expect(node.frames.some(f => f.type === "stream.start")).toBe(false);
+  const client = connect("temperature");
+  const start = await node.take("stream.start");
+  expect(start).toMatchObject({ pluginId: "meter", stream: "temperature", codec: "i16" });
+  const ready = once(client, "message");
+  node.send({ type: "stream.started", streamId: start.streamId, codec: start.codec, ok: true });
+  expect(JSON.parse((await ready)[0]).type).toBe("stream.ready");
+  const closed = once(client, "close");
+  node.send({ type: "plugins.state", plugins: [{ ...plugin, enabled: false, state: "off" }] });
+  expect((await node.take("stream.stop")).streamId).toBe(start.streamId);
+  expect((await closed)[0]).toBe(1008);
 });

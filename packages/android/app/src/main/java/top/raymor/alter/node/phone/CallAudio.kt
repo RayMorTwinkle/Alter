@@ -12,7 +12,7 @@ import android.util.Log
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.sync.Mutex
-import top.raymor.alter.node.core.PhonePcm.PCM as SIZE
+import top.raymor.alter.node.phone.PhonePcm.PCM as SIZE
 import java.io.File
 
 internal class CallAudio(private val app: Context, private val releaseSpeaker: () -> Unit = {}) {
@@ -167,13 +167,13 @@ internal class CallAudio(private val app: Context, private val releaseSpeaker: (
         }
     }
 
-    suspend fun run(answer: Boolean, input: ReceiveChannel<ByteArray>, ready: suspend () -> Unit,
+    suspend fun run(acceptRinging: Boolean, input: ReceiveChannel<ByteArray>, ready: suspend () -> Unit,
                     downlink: (ByteArray) -> Unit) = exclusive {
         for (name in required) {
             if (!PhonePermissions.has(app, "android.permission.$name")) throw Failure("missing_$name")
         }
         if (telephony(AudioManager.GET_DEVICES_OUTPUTS) == null) throw Failure("tx_missing")
-        if (answer) answerCall() else requireCall()
+        if (acceptRinging && call.state == CALL_STATE_RINGING) answerCall() else requireCall()
         remoteMode {
             val record = capture()
             try {

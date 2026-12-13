@@ -11,7 +11,7 @@ import { createFeishuConnector, createFeishuSurface, feishuDescription, feishuGu
 import { FeedbackOutcomes } from "../../core/src/feedback-settings.ts";
 import { beginInspection, Heartbeat } from "../../core/src/heartbeat-state.ts";
 import { addNotification } from "../../core/src/notifications.ts";
-import { createWebServer } from "../src/server.ts";
+import { createPluginRegistry, createWebServer } from "../src/server.ts";
 import { createPluginManager } from "../src/plugin-manager.ts";
 import { cleanup, setup, stream } from "./web-fixture.ts";
 
@@ -27,7 +27,7 @@ function requestWithHost(url: string, headers: Record<string, string>) {
 
 it("authenticates API requests, enforces JSON writes, and revokes the session including its open streams", async () => {
   const web = await setup();
-  await expect(createWebServer(web.app, { password: "", dataDir: web.dir })).rejects.toThrow("ALTER_WEB_PASSWORD");
+  await expect(createWebServer(web.app, { registry: createPluginRegistry([]), password: "", dataDir: web.dir })).rejects.toThrow("ALTER_WEB_PASSWORD");
   for (const path of ["/api/state", "/api/watches", "/api/events", "/api/usage", "/api/stats", "/api/heartbeat/stats", "/api/heartbeat", "/api/feishu", "/api/unknown"]) {
     const response = await web.read(path);
     expect(response.status).toBe(401);

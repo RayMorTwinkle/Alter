@@ -1,4 +1,4 @@
-import "./phone-notifications.ts";
+import { pluginNotifications } from "./notifications.ts";
 import { nodeSourceHandlers } from "./node-source-handlers.ts";
 import { createHash } from "node:crypto";
 import { defineDocFamily } from "@earendil-works/pi-durable";
@@ -70,7 +70,8 @@ export async function acceptSourceEvent(tx: Tx, main: Conversation, node: NodeSo
     return { ...ack, error: { code: "duplicate_item", message: "此来源的外部消息 ID 已接收" } };
   receipt.received = true;
   if (handler) {
-    if (await handler.handle(tx, node.id, { type: "source.event", seq, sourceId, at, item }, receivedAt)) return ack;
+    const notices = pluginNotifications(handler.id, () => receivedAt, work => work(tx), node.id);
+    if (await handler.handle(notices, node.id, { type: "source.event", seq, sourceId, at, item }, receivedAt)) return ack;
     if (!sourceEnabled(node, source)) return { ...ack, error: { code: "source_disabled", message: "消息来源已停用" } };
   }
   const title = externalEventTitle(source.name, item.title);

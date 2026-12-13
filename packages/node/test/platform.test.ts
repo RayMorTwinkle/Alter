@@ -187,6 +187,11 @@ test.skipIf(process.platform === "win32")("dsh uses the highest compatible Node.
       { state: "ready", version, nodeBin },
     ]);
   }
+  const stalled: DetectOptions = { ...options, exec(file, args, opts) {
+    if (file === pathNode || file.includes("aliases")) return new Promise(() => {});
+    return options.exec!(file, args, opts);
+  } };
+  expect(await registry.detect(env, undefined, {}, stalled)).toMatchObject([{ state: "ready", version: "25.0.0" }]);
   rmSync(pathNode);
   expect(await registry.detect(env, undefined, {}, options)).toMatchObject([
     { state: "ready", version: "25.0.0" },
