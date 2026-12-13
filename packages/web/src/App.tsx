@@ -15,7 +15,7 @@ import { MemoryPanel } from "./components/Memory.tsx";
 import { LedgerPanel, NodeNames, stageOf, TasksPanel } from "./components/Panels.tsx";
 import { TasksPage, type SessionFocus } from "./components/Sessions.tsx";
 import { NotificationsSheet, PageMode } from "./components/Sheets.tsx";
-import { NoticeBanner, NoticePopup } from "./components/NodePhone.tsx";
+import { NoticeBanner, NoticePopup } from "./components/LiveNotice.tsx";
 import { clock } from "./format.ts";
 import { SettingsPage, type SettingsSection } from "./components/Settings.tsx";
 import { CapabilitiesPage } from "./components/Capabilities.tsx";

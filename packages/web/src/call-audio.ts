@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { StreamTarget, StreamMessage } from "./types.ts";
+import type { NativeNotificationAction, StreamTarget, StreamMessage } from "./types.ts";
 import { nodeStreamUrl } from "./api.ts";
 
 // Two-way call audio for a phone node, relayed by our own server (ADR-0044, "remote answer").
@@ -10,8 +10,9 @@ export const RATE = 8000;
 const FRAME = 160; // samples (and bytes) per 20 ms
 
 export type CallPhase = "connecting" | "live" | "ended";
+// `actions` are the notice's own invoke actions still meaningful once the stream runs here (e.g. hang up).
 export type CallState = {
-  nodeId: string; title: string; phase: CallPhase; startedAt?: number; muted: boolean;
+  nodeId: string; title: string; phase: CallPhase; startedAt?: number; muted: boolean; actions: NativeNotificationAction[];
   error?: string; reason?: string; weak?: boolean;
 };
 
@@ -103,11 +104,11 @@ function teardown(reason?: string, error?: string) {
   if (state && state.phase !== "ended") patch({ phase: "ended", reason, error });
 }
 
-export function joinCall(target: StreamTarget, title: string) {
+export function joinCall(target: StreamTarget, title: string, actions: NativeNotificationAction[] = []) {
   const { nodeId, codec } = target;
   if (codec !== "pcmu/8000") throw new Error("不支持的音频编码");
   if (session) return;
-  set({ nodeId, title, phase: "connecting", muted: false });
+  set({ nodeId, title, phase: "connecting", muted: false, actions });
   const ws = new WebSocket(nodeStreamUrl(target));
   ws.binaryType = "arraybuffer";
   let last = Date.now();

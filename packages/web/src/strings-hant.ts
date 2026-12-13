@@ -419,11 +419,12 @@ export const hant = {
     account: "賬號", accountHint: "在 Mac App 裡登入這個賬號，這台電腦就會自動連上 Alter；也可以在 App 登入頁選「使用配對碼」，輸入下面生成的碼。",
     newCode: "生成配對碼", codeExpires: (time: string) => `${time} 前有效，只能用一次`, logout: "退出登入",
   },
+  liveNotice: {
+    working: "處理中…", dismiss: "關閉", over: "已結束", live: "正在這台設備收發聲音", left: "本機已停止收發聲音",
+    connecting: "正在接通…", weak: "網絡不穩，聲音可能斷續", busy: "已有設備在接", failed: "沒接通", unreachable: "連不上設備",
+    mute: "靜麥", unmute: "取消靜麥", leave: "不在這裡聽", leaveHint: "只停止這台設備的聲音，對方那邊不受影響",
+  },
   nodePhone: {
-    incoming: "來電", answer: "接聽", silence: "靜音", muted: "已靜音", ended: "通話已結束", dismiss: "關閉",
-    answerHint: "接聽後在這台設備上通話。",
-    onPhone: "在手機上接（免提）", inCall: "通話中", connecting: "正在接通…", weak: "網絡不穩，聲音可能斷續", busy: "已有設備在接聽", callFailed: "沒接通",
-    mute: "靜麥", unmute: "取消靜麥", toPhone: "轉回手機", toPhoneHint: "這台設備不再收發聲音，通話在手機上繼續",
     title: "電話短信", entry: "短信、通話記錄、聯繫人", entryHint: "在這台手機上看短信、回短信、撥號", open: "打開",
     sms: "短信", callLog: "通話記錄", contacts: "聯繫人", me: "我", back: "返回", older: "更早的短信",
     compose: "寫短信", dialPad: "撥號", dial: "在手機上撥出", text: "發短信", hangup: "掛斷", send: "發送", working: "處理中…",
