@@ -47,8 +47,8 @@ export async function handleNodeRoute(app: AlterApp, { req, res, path, method, m
       throw new HttpError(400, "Invalid node plugin tool");
     const input = await body(req, true);
     res.setHeader("Cache-Control", "no-store");
-    const output = await app.nodes.invokePluginTool(nodeId!, pluginId, toolName, input);
-    await mutation(200, { output });
+    const result = await app.nodes.invokePluginTool(nodeId!, pluginId, toolName, input, { caller: "user" });
+    await mutation(200, result);
     return true;
   }
 

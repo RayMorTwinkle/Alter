@@ -123,8 +123,8 @@ export class NodeHub {
   }
 
   async invokePluginTool(id: string, pluginId: string, toolName: string, args: unknown, options: {
-    effect?: Effect; allowErroredPlugin?: boolean; timeoutMs?: number; unavailableMessage?: string; errorSuffix?: string;
-  } = {}) {
+    caller: "adapter"; effect: Effect; allowErroredPlugin?: boolean; timeoutMs?: number; unavailableMessage?: string; errorSuffix?: string;
+  } | { caller: "user"; errorSuffix?: never }) {
     const node = (await this.all()).find(node => node.id === id);
     if (!node) throw new NodeRpcError(404, "找不到此节点");
     if (!node.online) throw new NodeRpcError(409, "状态：节点离线，请等设备上线后重试。");
@@ -135,8 +135,9 @@ export class NodeHub {
         try { message = JSON.parse(message).message ?? message; } catch { /* Plain text receipt. */ }
         throw new Error(message);
       }
-      return result.content ?? "";
+      return { output: result.content ?? "", attachmentIds: result.attachmentIds ?? [] };
     } catch (error) {
+      if (error instanceof NodeRpcError) throw error;
       const message = error instanceof Error && error.message || "节点请求失败";
       throw new NodeRpcError(502, message + (options.errorSuffix ?? ""));
     }

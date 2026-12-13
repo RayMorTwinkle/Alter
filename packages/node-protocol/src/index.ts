@@ -104,8 +104,25 @@ export type Usage = { inputTokens?: number; outputTokens?: number; cacheReadToke
 
 export type NodeAdapterToolSummary = { name: string; description: string; effect: Effect; defaultEffect: Effect; inputSchema?: Record<string, unknown> };
 export type NodePluginToolReport = {
+  directCallers?: ("user" | "adapter")[];
   name: string; description?: string; effect?: Effect; defaultEffect?: Effect; explicitApproval?: boolean; inputSchema?: Record<string, unknown>;
 };
+export function validNodePluginTool(value: unknown): value is NodePluginToolReport {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const tool = value as Record<string, unknown>;
+  const effect = (v: unknown) => v === "read" || v === "write" || v === "irreversible";
+  const fields: Record<keyof NodePluginToolReport, boolean> = {
+    name: typeof tool.name === "string" && /^[a-z0-9_]{1,63}$/.test(tool.name),
+    description: tool.description === undefined || typeof tool.description === "string",
+    effect: tool.effect === undefined || effect(tool.effect),
+    defaultEffect: tool.defaultEffect === undefined || effect(tool.defaultEffect),
+    explicitApproval: tool.explicitApproval === undefined || typeof tool.explicitApproval === "boolean",
+    inputSchema: tool.inputSchema === undefined || !!tool.inputSchema && typeof tool.inputSchema === "object" && !Array.isArray(tool.inputSchema),
+    directCallers: tool.directCallers === undefined || Array.isArray(tool.directCallers) &&
+      tool.directCallers.every(source => source === "user" || source === "adapter"),
+  };
+  return Object.values(fields).every(Boolean) && Object.keys(tool).every(key => Object.hasOwn(fields, key));
+}
 export type NodePluginReport = {
   id: string; name: string; enabled: boolean;
   state: "off" | "connecting" | "ok" | "error"; detail?: string; tools: NodePluginToolReport[];

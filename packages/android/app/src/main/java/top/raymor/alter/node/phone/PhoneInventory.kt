@@ -10,6 +10,9 @@ internal object PhoneInventory {
     private fun string(description: String) = json("type" to "string", "description" to description)
     private fun tool(name: String, description: String, effect: String, properties: JSONObject, vararg required: String) = json(
         "name" to name, "description" to description, "effect" to effect, "defaultEffect" to effect,
+        "explicitApproval" to (effect == "irreversible"),
+        "directCallers" to JSONArray(if (name in setOf("phone_answer", "phone_silence", "phone_hangup"))
+            listOf("adapter", "user") else listOf("adapter")),
         "inputSchema" to json("type" to "object", "properties" to properties, "additionalProperties" to false,
             "required" to JSONArray(required.toList())))
     private fun filters() = json(

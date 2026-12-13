@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { attachmentUploadPath, connectPath, protocolVersion, type Hello, type HubMessage, type NodePluginReport, type NodeMessage, type NodeSettings, type TaskEnd } from "@alter/node-protocol";
-import { approvalStats, context, Events, maxAttachmentBytes, nodeCapability, Notifications, Tasks } from "@alter/core";
+import { AllowedCapabilities, approvalStats, context, Events, maxAttachmentBytes, nodeCapability, Notifications, Tasks } from "@alter/core";
 import { defaultWorkspaceRoot } from "@alter/task-workspace";
 import { ScopeDoc } from "../../core/src/state.ts";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
@@ -18,7 +18,8 @@ const device: Hello = { type: "hello", protocol: protocolVersion, nodeId: random
     { id: "codex", available: true }, { id: "dsh", available: true, sessions: true, model: "test-model" },
   ], tasks: [] };
 const native: NodePluginReport = { id: "reader", name: "消息插件",
-  enabled: true, state: "ok", tools: [{ name: "download", description: "Download an image", effect: "read", defaultEffect: "read" }] };
+  enabled: true, state: "ok", tools: [{ name: "download", description: "Download an image", effect: "read", defaultEffect: "read",
+    directCallers: ["user"], inputSchema: { type: "object", properties: {}, additionalProperties: false } }] };
 const android: Partial<Hello> = { platform: "android", roots: [], harnesses: [], plugins: [native],
   sources: [{ id: "inbox", name: "校内消息", adapterId: native.id }] };
 const phoneSettings = (enabled = true): NodeSettings => ({ groups: [{ id: "reader", title: "消息插件", pluginId: "reader", scope: "device", items: [
@@ -654,6 +655,16 @@ it("authenticates and limits node uploads, resolves attachment IDs for the main 
   const otherNode = await socket(web, other.token);
   await otherNode.hello([], { ...android, nodeId: "other" });
   const foreign = await (await upload(image, other.token)).json();
+  const rpc = "/api/nodes/" + pairing.id + "/plugins/reader/tools/download";
+  expect((await web.post(rpc, { extra: true })).status).toBe(400);
+  for (const id of [file.id, foreign.id]) {
+    const pending = web.post(rpc, {});
+    const request = await phone.take("tool.call");
+    phone.send({ type: "tool.result", callId: request.callId, ok: true, attachmentIds: [id] });
+    const result = await pending;
+    if (id === foreign.id) expect(result.status).toBe(502);
+    else expect(await result.json()).toEqual({ output: "", attachmentIds: [id] });
+  }
   await web.post("/api/messages", { text: "download" });
   const wrong = await phone.take("tool.call");
   phone.send({ type: "tool.result", callId: wrong.callId, ok: true, attachmentIds: [foreign.id] });
@@ -1555,8 +1566,8 @@ it("keeps OTP out of triage, updates a live ring across nodes, and reads only th
   const phone = await socket(web, pairing.token);
   const sourceId = "phone-messages";
   await phone.hello([], { ...android, plugins: [{ id: "phone", name: "电话短信", enabled: true, state: "ok", tools: [
-    { name: "phone_sms", effect: "read" }, { name: "phone_calls", effect: "read" },
-    { name: "phone_send_sms", effect: "irreversible" },
+    { name: "phone_sms", effect: "read", directCallers: ["adapter"], inputSchema: { type: "object" } }, { name: "phone_calls", effect: "read", directCallers: ["adapter"], inputSchema: { type: "object" } },
+    { name: "phone_send_sms", effect: "irreversible", directCallers: ["adapter"], inputSchema: { type: "object" }, explicitApproval: true },
   ] }], sources: [{ id: sourceId, adapterId: "phone", name: "短信与未接来电" }] });
   const send = async (seq: number, type: string, title: string, ref: string) => {
     phone.send({ type: "source.event", sourceId, seq, at: web.app.now(), item: { id: String(seq), title, type, ref } });
@@ -1617,9 +1628,9 @@ it("keeps phone actions session-only, checks effects and separates direct reques
   const web = await fixture();
   const phone = await socket(web, web.created.token);
   const plugin: NodePluginReport = { id: "phone", name: "电话短信", enabled: true, state: "ok", tools: [
-    { name: "phone_contacts", effect: "read" }, { name: "phone_dial", effect: "irreversible" },
-    { name: "phone_send_sms", effect: "irreversible" }, { name: "phone_hangup", effect: "irreversible" },
-    { name: "phone_answer", effect: "irreversible" }, { name: "phone_silence", effect: "irreversible" },
+    { name: "phone_contacts", effect: "read", directCallers: ["adapter"], inputSchema: { type: "object" } }, { name: "phone_dial", effect: "irreversible", directCallers: ["adapter"], inputSchema: { type: "object" }, explicitApproval: true },
+    { name: "phone_send_sms", effect: "irreversible", directCallers: ["adapter"], inputSchema: { type: "object" }, explicitApproval: true }, { name: "phone_hangup", effect: "irreversible", directCallers: ["adapter"], inputSchema: { type: "object" }, explicitApproval: true },
+    { name: "phone_answer", effect: "irreversible", directCallers: ["adapter"], inputSchema: { type: "object" }, explicitApproval: true }, { name: "phone_silence", effect: "irreversible", directCallers: ["adapter"], inputSchema: { type: "object" }, explicitApproval: true },
   ] };
   await phone.hello([], { ...android, plugins: [plugin], sources: [] });
   const path = "/api/nodes/" + web.created.id + "/phone/";
@@ -1669,7 +1680,7 @@ it("keeps phone actions session-only, checks effects and separates direct reques
   expect(failure.status).toBe(502);
   expect(await failure.json()).toEqual({ error: "已在手机上接通，但未确认免提" });
   phone.send({ type: "plugins.state", plugins: [{ ...plugin, state: "error", detail: "缺少权限", tools: [
-    { name: "phone_dial", effect: "read" },
+    { name: "phone_dial", effect: "read", directCallers: ["adapter"], inputSchema: { type: "object" } },
   ] }] });
   await expect.poll(async () => (await web.app.nodes.all())[0]?.plugins?.[0]?.state).toBe("error");
   expect((await web.post(path + "call", { number })).status).toBe(502);
@@ -1736,4 +1747,45 @@ it("relays a single remote call, clears ringing, and releases both ends on disco
   await phone.close();
   expect(JSON.parse((await lost)[0])).toEqual({ type: "ended", reason: "节点断开" });
   expect((await failed)[0]).toBe(1011);
+});
+
+it("applies approval and direct caller policy on hello and state updates", async () => {
+  const web = await fixture();
+  const peer = await socket(web, web.created.token);
+  const tool = { name: "change", effect: "irreversible", explicitApproval: true } as const;
+  await peer.hello([], { ...android, plugins: [{ ...native, tools: [tool] }] });
+  const action = () => web.app.capabilities.toolActions.get(nodeCapability(web.created.id, native.id) + "_change");
+  expect(action()?.explicitApproval?.({})).toEqual({});
+  const path = "/api/nodes/" + web.created.id + "/plugins/reader/tools/change";
+  expect((await web.post(path, {})).status).toBe(403);
+  peer.send({ type: "plugins.state", plugins: [{ ...native, tools: [{ ...tool, explicitApproval: false, directCallers: ["user"] }] }] });
+  await expect.poll(() => action()?.explicitApproval).toBeUndefined();
+  expect((await web.post(path, {})).status).toBe(403);
+  peer.send({ type: "plugins.state", plugins: [{ ...native, tools: [{ ...tool, directCallers: ["user"],
+    inputSchema: { type: "object", required: ["id"], properties: { id: { type: "integer" } } } }] }] });
+  await expect.poll(() => action()?.explicitApproval?.({})).toEqual({});
+  expect((await web.post(path, { id: "1" })).status).toBe(400);
+  expect(peer.frames.some(frame => frame.type === "tool.call")).toBe(false);
+  const pending = web.post(path, { id: 1 });
+  const request = await peer.take("tool.call");
+  expect(request).toMatchObject({ expectedEffect: "irreversible", args: { id: 1 } });
+  peer.send({ type: "tool.result", callId: request.callId, ok: true, content: "done" });
+  expect(await (await pending).json()).toEqual({ output: "done", attachmentIds: [] });
+  const capability = nodeCapability(web.created.id, native.id);
+  await web.app.main.commit(async tx => {
+    (await tx.doc(AllowedCapabilities, web.app.main.id)).capabilities.push(capability);
+  }, context);
+  await web.call("enable_tool", { capability });
+  for (const id of [2, 3]) {
+    const call = web.call(capability + "_change", { id });
+    await expect.poll(async () => (await web.state()).pending).toMatchObject([{ onceOnly: true, arguments: { id } }]);
+    expect(peer.frames.some(frame => frame.type === "tool.call")).toBe(false);
+    const [req] = (await web.state()).pending;
+    await web.post("/api/permissions/" + req!.id, { decision: "once" });
+    const approved = await peer.take("tool.call");
+    peer.send({ type: "tool.result", callId: approved.callId, ok: true, content: "done" });
+    await call;
+  }
+  peer.ws.send(JSON.stringify({ type: "plugins.state", plugins: [{ ...native, tools: [{ ...tool, explicitApproval: 1 }] }] }));
+  expect((await peer.closed)[0]).toBe(1002);
 });

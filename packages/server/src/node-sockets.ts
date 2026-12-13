@@ -5,7 +5,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { parseNodeAudioRoute } from "./node-routes.ts";
 import { phoneAudio } from "./phone-audio.ts";
 import { decodeStreamFrame, validStreamId, browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeAuthenticatedHeader, nodeBearer, protocolMismatch,
-  validBrowserToolName, protocolVersion, validNodePluginId, validNodeAttachmentId, validNodeId, validSettingsResult, validSettingsState,
+  validBrowserToolName, protocolVersion, validNodePluginTool, validNodePluginId, validNodeAttachmentId, validNodeId, validSettingsResult, validSettingsState,
   type HubMessage, type NodeMessage, type NodePluginReport } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
 
@@ -22,18 +22,12 @@ function validSources(value: unknown) {
     new Set(value.map(source => source.id)).size === value.length;
 }
 const only = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).every(key => keys.includes(key));
-const effect = (v: unknown) => oneOf(v, "read", "write", "irreversible");
 function validPlugins(value: unknown): value is NodePluginReport[] {
   return Array.isArray(value) && value.every(plugin => record(plugin) &&
     only(plugin, ["id", "name", "enabled", "state", "detail", "tools"]) &&
     validNodePluginId(plugin.id) && id(plugin.name) && !!plugin.name.trim() && typeof plugin.enabled === "boolean" &&
     oneOf(plugin.state, "off", "connecting", "ok", "error") && (plugin.detail === undefined || string(plugin.detail)) &&
-    Array.isArray(plugin.tools) && plugin.tools.every(tool => record(tool) &&
-      only(tool, ["name", "description", "effect", "defaultEffect", "inputSchema"]) &&
-      string(tool.name) && /^[a-z0-9_]{1,63}$/.test(tool.name) &&
-      (tool.description === undefined || string(tool.description)) &&
-      (tool.effect === undefined || effect(tool.effect)) && (tool.defaultEffect === undefined || effect(tool.defaultEffect)) &&
-      (tool.inputSchema === undefined || record(tool.inputSchema))) && new Set(plugin.tools.map(tool => tool.name)).size === plugin.tools.length) &&
+    Array.isArray(plugin.tools) && plugin.tools.every(validNodePluginTool) && new Set(plugin.tools.map(tool => tool.name)).size === plugin.tools.length) &&
     new Set(value.map(plugin => plugin.id)).size === value.length;
 }
 

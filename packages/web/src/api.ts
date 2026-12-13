@@ -93,7 +93,7 @@ export const api = {
   phoneCalls: (id: string, query: PhoneQuery = {}) =>
     request<PhonePage<PhoneCall>>(phonePath(id, "calls", query), { method: "GET" }),
   invokeNodePluginTool: (id: string, pluginId: string, tool: string, args: Record<string, unknown> = {}) =>
-    request<{ output: string }>(`/api/nodes/${encodeURIComponent(id)}/plugins/${encodeURIComponent(pluginId)}/tools/${encodeURIComponent(tool)}`, { body: args }),
+    request<{ output: string; attachmentIds: string[] }>(`/api/nodes/${encodeURIComponent(id)}/plugins/${encodeURIComponent(pluginId)}/tools/${encodeURIComponent(tool)}`, { body: args }),
   nodes: () => request<Node[]>("/api/nodes"),
   nodeSettings: (id: string, body: SettingsChange) => request<{ ok: true }>(`/api/nodes/${encodeURIComponent(id)}/settings`, { body }),
   nodeBrowser: (id: string) => request<BrowserDetection>(`/api/nodes/${encodeURIComponent(id)}/browser`),
