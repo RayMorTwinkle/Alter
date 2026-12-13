@@ -6,7 +6,7 @@ import type { NativeNotification } from "@alter/node-protocol";
 export type NotificationStatus = "unknown" | "available" | "unavailable";
 
 // The macOS tray survives closing the window. Use the signed-in Electron session even without a renderer.
-export function listenPhone(origin: () => string, show: () => void, change: (status: NotificationStatus) => void,
+export function listenNativeNotifications(origin: () => string, show: () => void, change: (status: NotificationStatus) => void,
   popup: { sync(items: NativeNotification[]): void; reset(): void }) {
   const supported = Notification.isSupported();
   let status: NotificationStatus = supported ? "unknown" : "unavailable";
@@ -15,7 +15,7 @@ export function listenPhone(origin: () => string, show: () => void, change: (sta
     status = next;
     change(next);
   }
-  const shown = new Map<string, { title: string; notice: Notification; timer: NodeJS.Timeout }>();
+  const shown = new Map<string, { title: string; body?: string; ongoing?: boolean; notice: Notification; expiresAt?: number; timer?: NodeJS.Timeout }>();
   function close(id: string) {
     const entry = shown.get(id);
     if (!entry) return;
@@ -24,19 +24,29 @@ export function listenPhone(origin: () => string, show: () => void, change: (sta
     shown.delete(id);
   }
   function sync(items: NativeNotification[]) {
-    try { popup.sync(items); } catch (error) { console.error("同步来电弹窗失败", error); }
+    try { popup.sync(items); } catch (error) { console.error("同步通知弹窗失败", error); }
     if (!supported) return;
     const now = Date.now();
     for (const id of shown.keys()) if (!items.some(n => n.id === id)) close(id);
     for (const item of items) {
-      const ttl = (item.expiresAt ?? item.at + 120_000) - now;
-      if (ttl <= 0 || shown.get(item.id)?.title === item.title) continue;
+      const expiresAt = item.expiresAt;
+      if (expiresAt !== undefined && expiresAt <= now) { close(item.id); continue; }
+      const previous = shown.get(item.id);
+      if (previous?.title === item.title && previous.body === item.body && previous.ongoing === item.ongoing && previous.expiresAt === expiresAt) continue;
       const silent = shown.has(item.id);
       close(item.id);
       const notice = new Notification({ title: item.title, body: item.body ?? "Alter", silent,
         timeoutType: item.ongoing ? "never" : "default" });
       notice.on("click", show);
-      shown.set(item.id, { title: item.title, notice, timer: setTimeout(() => close(item.id), ttl) });
+      shown.set(item.id, { title: item.title, body: item.body, ongoing: item.ongoing, notice, expiresAt });
+      function schedule() {
+        const entry = shown.get(item.id);
+        if (entry?.notice !== notice || expiresAt === undefined) return;
+        const remaining = expiresAt - Date.now();
+        if (remaining <= 0) close(item.id);
+        else entry.timer = setTimeout(schedule, Math.min(2_147_483_647, remaining));
+      }
+      schedule();
       notice.once("show", () => {
         if (shown.get(item.id)?.notice === notice) update("available");
       });
@@ -77,7 +87,7 @@ export function listenPhone(origin: () => string, show: () => void, change: (sta
               const frames = pending.split(/\r?\n\r?\n/);
               pending = frames.pop()!;
               for (const frame of frames) {
-                const data = /^event: (?:native|phone)\r?\ndata: (.+)$/.exec(frame)?.[1];
+                const data = /^event: native\r?\ndata: (.+)$/.exec(frame)?.[1];
                 if (data) sync(JSON.parse(data));
               }
             }
@@ -97,5 +107,3 @@ export function listenPhone(origin: () => string, show: () => void, change: (sta
     stop: () => { cookies.off("changed", changed); controller?.abort(); resetSession(); },
   };
 }
-
-export const listenNativeNotifications = listenPhone;
