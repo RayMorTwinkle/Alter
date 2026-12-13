@@ -275,11 +275,14 @@ export function createScheduledTasks(main: () => Conversation, registry: ReturnT
   ];
   const tools = [
     withStrictToolArguments(defineTool({ name: "schedule_create", description: "Create a reminder (notify directly), task (dispatch a worker), or wake (ask main). Only task accepts continue_from. Event offsets are signed minutes.",
-      parameters, replay: "safe", execute: async (args, api) => reply(await create(args, `scheduled-${api.taskId}`)) }), continueFromMismatch),
+      parameters, replay: "safe", execute: async (args, api) => {
+        const id = await create(args, `scheduled-${api.taskId}`);
+        return { ...reply(id), details: { actionId: id } };
+      } }), continueFromMismatch),
     defineTool({ name: "schedule_list", description: "List all schedules with IDs, types and next times.", parameters: obj({}), replay: "safe",
       execute: async () => reply(JSON.stringify(await list())) }),
     withStrictToolArguments(defineTool({ name: "schedule_set", description: "Edit the trigger, brief or thinking, pause, resume or delete a schedule by ID. Supply at least one field to change.",
-      parameters: changes, replay: "safe", execute: async args => await set(args) ? reply(args.id) : reply("Unknown or finished schedule", true) }), schedulePatchError),
+      parameters: changes, replay: "safe", execute: async args => await set(args) ? { ...reply(args.id), details: { actionId: args.id } } : reply("Unknown or finished schedule", true) }), schedulePatchError),
   ];
   async function schedule() {
     return (await list()).map(({ id, brief, type, trigger, paused, nextAt, eventSource }) => {

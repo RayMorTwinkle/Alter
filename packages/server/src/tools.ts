@@ -12,7 +12,7 @@ export function pluginTools({ capability, tools, command }: Pick<AlterPlugin, "c
     const action = effects.get(tool.name);
     const value = detail(tool.name, tool.description, tool.parameters as Record<string, unknown>, action?.effect);
     if (action?.mainOnly) value.usedBy = ["main"];
-    else if (command && command.exclusive !== false) value.usedBy = ["task"];
+    else if (command) value.usedBy = ["task"];
     return value;
   });
 }

@@ -127,10 +127,10 @@ export function createBroker(
     let effect = actionEffect(descriptor, call.arguments);
 
     return main.commit(async tx => {
-      if (isMain && client && registry.exclusiveCommandCapabilities.has(capability) && !commandEffect)
+      if (isMain && client && !commandEffect)
         return { block: "Use the capability command in brain_bash" };
       const task = (await tx.doc(Tasks, main.id)).byId[taskId];
-      const leasedCall = isMain && !commandEffect && !descriptor?.mainOnly && registry.toolActions.has(call.name) && capability !== "memory" && capability !== "schedule";
+      const leasedCall = isMain && !commandEffect && !descriptor?.mainOnly && registry.toolActions.has(call.name);
       const leases = leasedCall ? await tx.doc(Leases, main.id) : undefined;
       const key = leases && activeLease(leases.lastUsed, capability, action);
       if (leases && !key) return { block: "No active lease" };

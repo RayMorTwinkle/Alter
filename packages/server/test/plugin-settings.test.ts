@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { context, type PluginView } from "@alter/core";
+import { AllowedCapabilities, context, type PluginView } from "@alter/core";
 import { browserDescription } from "@alter/plugin-browser";
 import { calendarDescription, calendarInstance } from "@alter/plugin-calendar";
 import { feishuDescription, feishuSetupWeb } from "@alter/plugin-feishu";
@@ -15,13 +15,13 @@ it("serves all installed plugins with partial credentials and changes the live c
   const start = new Date(Date.now() + 3_600_000).toISOString();
   const web = await setup(({ messages, model }, res) => {
     if (model === "offline/task") return say(res, '{"inScope":true,"reason":"符合说明"}');
-    if (messages.at(-1)?.content?.endsWith("\nbook")) return toolCall(res, "enable_tool", { capability: "calendar" });
-    if (messages.at(-1)?.content === "Enabled calendar") return toolCall(res, "calendar_create", { title: "热重载验证", start });
+    if (messages.at(-1)?.content?.endsWith("\nbook")) return toolCall(res, "brain_bash", { command: `cal create --json '${JSON.stringify({ title: "热重载验证", start })}'` });
     say(res, "done");
   }, false, undefined, Date.now, (app, dir) =>
     installedPlugins(app, dir, { ALTER_BROWSER: "off", ALTER_FEISHU_APP_ID: "cli_partial", ALTER_MAIL_ADDRESS: "me@example.com" }));
   expect((await web.read("/api/plugins")).status).toBe(401);
   expect((await web.read("/api/plugins/feishu/guide")).status).toBe(401);
+  await web.app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, web.app.main.id)).capabilities.push("brain"); }, context);
   await web.login();
   const views = await (await web.read("/api/plugins")).json();
   expect(views.map((view: PluginView) => [view.id, view.status.state])).toEqual([
@@ -41,17 +41,17 @@ it("serves all installed plugins with partial credentials and changes the live c
   expect(await (await toggle(true)).json()).toMatchObject({ enabled: true, status: { state: "ok" } });
   expect(await (await web.read("/api/calendar")).json()).toMatchObject({ events: [] });
   expect(web.app.capabilities.toolActions.has("calendar_create")).toBe(true);
+  expect(web.app.capabilities.commandCapabilities.get("calendar")).toBe("cal");
   await web.post("/api/messages", { text: "book" });
-  await expect.poll(async () => (await (await web.read("/api/calendar")).json()).events).toMatchObject([{ title: "热重载验证" }]);
   await web.app.main.waitForIdle(context);
+  expect((await (await web.read("/api/calendar")).json()).events).toMatchObject([{ title: "热重载验证" }]);
   await web.close();
   const reopened = await web.reopen();
   await reopened.login();
-  expect((await reopened.state()).leases.map(lease => lease.capability)).toContain("calendar");
+  expect((await reopened.state()).leases.map(lease => lease.capability)).not.toContain("calendar");
   expect(await (await reopened.read("/api/calendar")).json()).toMatchObject({ events: [{ title: "热重载验证" }] });
   const { leases } = await (await reopened.read("/api/stats?range=all")).json();
-  expect(leases).toMatchObject({ count: 1, byTool: { calendar_create: 1, calendar_list: 1 },
-    dispatchAfterLeaseRate: 0, items: [{ reason: "", approved: false, calls: 1, succeeded: 1 }] });
+  expect(leases.count).toBe(0);
 });
 
 it("serializes reloads, checks and masks saved and environment credentials on every transport", async () => {

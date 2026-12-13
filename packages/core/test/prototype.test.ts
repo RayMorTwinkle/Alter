@@ -1,3 +1,4 @@
+import { AllowedCapabilities } from "../src/settings.ts";
 import "../../task-workspace/test/fixtures/mock-home.ts";
 import { fork } from "node:child_process";
 import { once } from "node:events";
@@ -70,6 +71,14 @@ async function open(route: Route, storage: Storage = new MemoryStorage(), plugin
   cleanup.push(app.close);
   return app;
 }
+async function commandStorage() {
+  const dir = await mkdtemp(join(tmpdir(), "alter-commands-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  return openNodeSqliteStorage(join(dir, "main.sqlite"));
+}
+function commandArgs(name: string, args: unknown) {
+  return { command: `${name.replace("_", " ")} --json '${JSON.stringify(args)}'` };
+}
 async function input(app: Alter, content: string) {
   const submission = await app.main.submit({ type: "input", content }, context);
   expect((await submission.wait(context)).status).toBe("done");
@@ -88,8 +97,8 @@ async function incoming(app: Alter) {
 }
 
 const memoryTools = ["memory_delete", "memory_read", "memory_search", "memory_write"];
-const controls = ["digest_source", "dispatch_task", "enable_tool", "feedback_answer", ...memoryTools, "node_sessions", "node_status", "read_skill",
-  "schedule_create", "schedule_list", "schedule_set", "send_file", "stay_silent", "task_message", "task_status", "task_stop",
+const controls = ["digest_source", "dispatch_task", "enable_tool", "feedback_answer", "node_sessions", "node_status", "read_skill",
+  "send_file", "stay_silent", "task_message", "task_status", "task_stop",
   "view_image", "watch", "watch_cancel", "watch_list"];
 const taskTools = ["calendar_create", "calendar_list", "calendar_update", "finish", ...memoryTools, "notes_read", "outbox_send"];
 
@@ -245,11 +254,11 @@ it("offers only real plugins when demos are off, so no simulated send exists", a
     }
     if (text === "look") { taskSeen = tools; return finish("done"); }
     return say("ok");
-  }, new MemoryStorage(), [createCalendarPlugin({ dataDir: dir, timeZone: "Asia/Shanghai" })], undefined, {}, false);
-  expect(app.capabilities.manifests.map(cap => cap.id)).toEqual(["memory", "calendar", "schedule"]);
+  }, await commandStorage(), [createCalendarPlugin({ dataDir: dir, timeZone: "Asia/Shanghai" })], undefined, {}, false);
+  expect(app.capabilities.manifests.map(cap => cap.id)).toEqual(["memory", "calendar", "brain", "schedule"]);
   await input(app, "go");
   await expect.poll(async () => (await ledger(app)).length).toBe(1);
-  expect(system).toContain("calendar（日历");
+  expect(system).toContain("cal — 本地日历");
   expect(system).not.toMatch(/outbox|notes|示例/);
   expect(taskSeen).toEqual(["calendar_create", "calendar_delete", "calendar_list", "calendar_restore", "calendar_update", "finish", ...memoryTools]);
 });
@@ -731,7 +740,7 @@ it("parks the installed mail connector's auto send before SMTP and resumes it on
     return say("OK");
   }, new MemoryStorage(), [plugin]);
   await input(app, "try lease");
-  expect(leaseResult).toBe("Enabled mail/read");
+  expect(leaseResult).toContain("not leasable");
   await input(app, "delegate");
   const request = await parked(app);
   expect(request).toMatchObject({ audience: "user", capability: "mail", tool: "mail_send" });
@@ -1043,8 +1052,10 @@ it("rejects invalid arguments for controls, memory and dynamically installed too
     const index = /^invalid (\d+)$/.exec(text);
     if (!index) return say("done");
     const [name, args] = cases[Number(index[1])]!;
+    if (/^(schedule|memory)_/.test(name)) return call("brain_bash", commandArgs(name, args));
     return call(name, structuredClone(args) as Parameters<typeof fauxToolCall>[1]);
-  }, new MemoryStorage(), [], 2_000);
+  }, await commandStorage(), [], 2_000);
+  await app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, app.main.id)).capabilities.push("brain"); }, context);
   // Simulate an adapter or external plugin publishing a raw JSON Schema at runtime.
   await app.replacePlugin("remote", {
     capability: { id: "remote", actions: [{ name: "write", effect: "write" }] }, describe,
@@ -1054,12 +1065,14 @@ it("rejects invalid arguments for controls, memory and dynamically installed too
   await input(app, "lease remote");
   for (const index of cases.keys()) await input(app, "invalid " + index);
   const page = await app.main.entries({ order: "ascending" }, 200, undefined, context);
-  const errors = page.items.filter(ToolResultEntry.is).filter(entry => entry.data.diagnostics.some(diagnostic => diagnostic.code === "invalid_arguments"));
+  const errors = page.items.filter(ToolResultEntry.is).filter(entry => entry.data.diagnostics.some(diagnostic => diagnostic.code === "invalid_arguments") || entry.model?.[0]?.role === "toolResult" && entry.model[0].toolName === "brain_bash");
   expect(errors).toHaveLength(cases.length);
   for (const [index, entry] of errors.entries()) {
     const [name, , feedback] = cases[index]!;
-    const text = contentText(entry.model![0]!.content);
-    expect(text).toContain('Invalid arguments for tool "' + name + '"');
+    const raw = contentText(entry.model![0]!.content);
+    const text = /^(schedule|memory)_/.test(name) ? JSON.parse(raw).stdout : raw;
+    if (/^(schedule|memory)_/.test(name)) expect(text).toContain("状态：用法错误");
+    else expect(text).toContain('Invalid arguments for tool "' + name + '"');
     expect(text).toMatch(feedback);
     expect(text).not.toMatch(/\brequires?\b[^\n]*permission/i);
   }
@@ -1262,29 +1275,28 @@ it("leases read and write actions directly and gates the concrete write", async 
   ]));
 });
 
-it("leases only the installed calendar tools and creates a timed event in the same main turn", async () => {
+it("rejects leases for a command and keeps native tools out of the main session", async () => {
   const dir = await mkdtemp(join(tmpdir(), "alter-calendar-lease-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const plugin = createCalendarPlugin({ dataDir: dir, timeZone: "Asia/Shanghai" });
-  let created = "";
+  let result = "";
   let leased: string[] = [];
   const app = await open((text, last, _, offered) => {
     if (text === "schedule") return call("enable_tool", { capability: "calendar" });
     if (last.role === "toolResult" && last.toolName === "enable_tool") {
       leased = offered.filter(name => name.startsWith("calendar_"));
-      return call("calendar_create", { title: "站会", start: "2026-11-23T15:00", location: "A" });
+      result = text;
     }
-    if (last.role === "toolResult" && last.toolName === "calendar_create") created = text;
     return say("OK");
-  }, new MemoryStorage(), [plugin]);
+  }, await commandStorage(), [plugin]);
   await submitMessage(app.main, "schedule");
   await app.main.waitForIdle(context);
   expect(app.demo.tools.map(t => t.name)).toEqual(["notes_read", "outbox_send"]);
   expect(app.capabilities.manifests.filter(cap => cap.id === "calendar")).toEqual([plugin.capability]);
-  expect(leased).toEqual(plugin.tools.map(t => t.name).sort());
+  expect(leased).toEqual([]);
   const agent = await app.main.agent(context);
-  expect(agent.tools.map(t => t.name).sort()).toEqual([...controls, ...leased].sort());
-  expect(JSON.parse(created).event).toMatchObject({ title: "站会", start: "2026-11-23T15:00:00.000+08:00", location: "A" });
+  expect(agent.tools.map(t => t.name).sort()).toEqual(["brain_bash", ...controls].sort());
+  expect(result).toContain("not leasable");
   expect(app.demo.calendar.size).toBe(0);
 });
 
@@ -1370,11 +1382,12 @@ it("records a reply preference and a dated goal from one message and delivers bo
   const app = await open((text, last, messages) => {
     requests.push(messages);
     if (last.role === "user" && text.endsWith(message)) return say([
-      fauxToolCall("memory_write", { op: "add", type: "preference", title: "回复顺序", body: "回复时先说结论。" }),
-      fauxToolCall("memory_write", { op: "add", type: "goal", title: "考研", body: "正在准备 12 月 20 日的研究生入学考试。", dueAt: "2026-12-20" }),
+      fauxToolCall("brain_bash", commandArgs("memory_write", { op: "add", type: "preference", title: "回复顺序", body: "回复时先说结论。" })),
+      fauxToolCall("brain_bash", commandArgs("memory_write", { op: "add", type: "goal", title: "考研", body: "正在准备 12 月 20 日的研究生入学考试。", dueAt: "2026-12-20" })),
     ], { stopReason: "toolUse" });
     return say("OK");
-  }, new MemoryStorage(), [], undefined, { now: () => 0, timeZone: "Asia/Taipei" });
+  }, await commandStorage(), [], undefined, { now: () => 0, timeZone: "Asia/Taipei" });
+  await app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, app.main.id)).capabilities.push("brain"); }, context);
   await submitMessage(app.main, message, "web", "user-message-id");
   await app.main.waitForIdle(context);
   const { entries, index } = app.memory.store.view();
@@ -1394,11 +1407,12 @@ it("records a reply preference and a dated goal from one message and delivers bo
 it("validates model-written titles and reserves pending status for automatic goal expiry", async () => {
   const errors: boolean[] = [];
   const app = await open((text, last) => {
-    if (last.role === "user") return call("memory_write", { op: "add", type: "goal", body: "正在备考。",
-      title: text === "long" ? "考".repeat(21) : "考研", status: text === "expired" ? "pending" : "done" });
+    if (last.role === "user") return call("brain_bash", commandArgs("memory_write", { op: "add", type: "goal", body: "正在备考。",
+      title: text === "long" ? "考".repeat(21) : "考研", status: text === "expired" ? "pending" : "done" }));
     if (last.role === "toolResult") errors.push(last.isError);
     return say("OK");
-  });
+  }, await commandStorage());
+  await app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, app.main.id)).capabilities.push("brain"); }, context);
   await userInput(app, "long");
   await userInput(app, "expired");
   await userInput(app, "completed");
@@ -1412,11 +1426,12 @@ it("lets a main search and write memory without asking, even after reading exter
     if (last.role !== "user") return say("OK");
     if (text === "lease") return call("enable_tool", { capability: "remote", action: "read" });
     if (text === "read") return call("remote_read", {});
-    if (text === "search") return call("memory_search", { query: "考试" });
-    if (text.endsWith("write")) return call("memory_write", { op: "add", type: "goal", title: "考试", body: "考试" });
-    if (text.endsWith("update")) return call("memory_write", { op: "modify", id, body: "参加考试" });
-    return call("memory_delete", { id });
-  }, new MemoryStorage(), [externalPlugin().plugin], undefined, {}, false);
+    if (text === "search") return call("brain_bash", commandArgs("memory_search", { query: "考试" }));
+    if (text.endsWith("write")) return call("brain_bash", commandArgs("memory_write", { op: "add", type: "goal", title: "考试", body: "考试" }));
+    if (text.endsWith("update")) return call("brain_bash", commandArgs("memory_write", { op: "modify", id, body: "参加考试" }));
+    return call("brain_bash", commandArgs("memory_delete", { id }));
+  }, await commandStorage(), [externalPlugin().plugin], undefined, {}, false);
+  await app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, app.main.id)).capabilities.push("brain"); }, context);
   await input(app, "lease");
   await input(app, "read");
   await input(app, "search");
@@ -1436,10 +1451,11 @@ it("offers schedules without leases and lets the main session manage them withou
     if (last.role !== "user") return say("OK");
     if (text === "lease") return call("enable_tool", { capability: "remote", action: "read" });
     if (text === "read") return call("remote_read", {});
-    if (text === "list") return call("schedule_list", {});
-    if (text === "create") return call("schedule_create", { type: "reminder", brief: "回电话", trigger: { kind: "daily", time: "11:30" } });
-    return call("schedule_set", { id, status: "deleted" });
-  }, new MemoryStorage(), [externalPlugin().plugin], undefined, { now: () => at }, false);
+    if (text === "list") return call("brain_bash", commandArgs("schedule_list", {}));
+    if (text === "create") return call("brain_bash", commandArgs("schedule_create", { type: "reminder", brief: "回电话", trigger: { kind: "daily", time: "11:30" } }));
+    return call("brain_bash", commandArgs("schedule_set", { id, status: "deleted" }));
+  }, await commandStorage(), [externalPlugin().plugin], undefined, { now: () => at }, false);
+  await app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, app.main.id)).capabilities.push("brain"); }, context);
   await input(app, "lease");
   await input(app, "read");
   await userInput(app, "list");

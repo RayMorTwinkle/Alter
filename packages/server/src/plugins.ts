@@ -100,11 +100,13 @@ export async function builtinCatalogEntries(app: AlterApp, manager: Pick<PluginM
       });
       continue;
     }
+    const counts = enabled && manifest ? registers(tools, id === "sources" ? 0 : provides.sources.length, provides.channels.length, skills)
+      : registers(0, 0, 0, skills);
+    if (manifest && app.capabilities.commandCapabilities.has(id)) counts.mainTools = manifest.actions.filter(action => action.mainOnly).length;
     entries.push({
       item: {
         id, name, kind: "builtin", placement: brainPlacement, enabled, state: enabled ? stateFor(status.state) : "off",
-        registers: enabled && manifest ? registers(tools, id === "sources" ? 0 : provides.sources.length, provides.channels.length, skills)
-          : registers(0, 0, 0, skills),
+        registers: counts,
         ...(status.detail && { detail: status.detail }),
       },
       listTools,

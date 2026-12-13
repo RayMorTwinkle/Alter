@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { AllowedCapabilities, context } from "@alter/core";
 import { browserFilesCapability, protocolVersion, type BrowserToolReport, type HubMessage } from "@alter/node-protocol";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import { installedPlugins } from "../src/plugins.ts";
-import { cleanup, setup } from "./web-fixture.ts";
+import { setup } from "./web-fixture.ts";
 
 async function fixture(now = Date.now, withBrowser = false) {
   const inputs: string[] = [], offered: string[][] = [], judged: string[] = [];
@@ -41,9 +41,6 @@ async function fixture(now = Date.now, withBrowser = false) {
 }
 
 it("uses the window from click time, shows one hint, and keeps once, denial and revocation distinct", async () => {
-  vi.stubEnv("ALTER_ROLE", "user");
-  vi.stubEnv("ALTER_BRAIN_LOCAL", "1");
-  cleanup.push(() => { vi.unstubAllEnvs(); });
   let at = Date.now();
   const web = await fixture(() => at);
   const initial = at;
@@ -120,8 +117,6 @@ async function connectBrowser(web: Awaited<ReturnType<typeof fixture>>, tools: B
 }
 
 it("discovers online commands, runs help and pipelines, and checks every browser call in a script", async () => {
-  vi.stubEnv("ALTER_ROLE", "admin");
-  cleanup.push(() => { vi.unstubAllEnvs(); });
   const web = await fixture(Date.now, true);
   web.app.settings.set("on");
   await web.bash("browser --help");
@@ -205,8 +200,6 @@ console.log(JSON.stringify(await response.json()));
 }, 30_000);
 
 it("prints readable browser receipts and generates complete help from the tool schema", async () => {
-  vi.stubEnv("ALTER_ROLE", "admin");
-  cleanup.push(() => { vi.unstubAllEnvs(); });
   const web = await fixture(Date.now, true);
   await web.app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, web.app.main.id)).capabilities.push("brain"); }, context);
   const path = "/browser-output/sample.png";
@@ -279,8 +272,6 @@ it("prints readable browser receipts and generates complete help from the tool s
 }, 20_000);
 
 it("shortens long receipts by whole lines and keeps complete output for full and JSON modes", async () => {
-  vi.stubEnv("ALTER_ROLE", "admin");
-  cleanup.push(() => { vi.unstubAllEnvs(); });
   const web = await fixture(Date.now, true);
   await web.app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, web.app.main.id)).capabilities.push("brain"); }, context);
   const lines = Array.from({ length: 22 }, (_, i) => "Page line " + (i + 1) + "\n");
@@ -330,8 +321,6 @@ console.log(require("node:crypto").createHash("sha256").update(${value}).digest(
 }, 20_000);
 
 it("reports browser actions in one line and expands their saved snapshots only in full receipts", async () => {
-  vi.stubEnv("ALTER_ROLE", "admin");
-  cleanup.push(() => { vi.unstubAllEnvs(); });
   const web = await fixture(Date.now, true);
   await web.app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, web.app.main.id)).capabilities.push("brain", "browser"); }, context);
   const snapshot = "/browser-output/page-123.yml";
@@ -402,8 +391,6 @@ it("reports browser actions in one line and expands their saved snapshots only i
 }, 35_000);
 
 it("prints script results and read content without Playwright wrappers in short receipts", async () => {
-  vi.stubEnv("ALTER_ROLE", "admin");
-  cleanup.push(() => { vi.unstubAllEnvs(); });
   const web = await fixture(Date.now, true);
   await web.app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, web.app.main.id)).capabilities.push("brain", "browser"); }, context);
   const page = "### Page\n- Page URL: https://example.test/\n- Page Title: Example";
@@ -467,12 +454,13 @@ it("prints script results and read content without Playwright wrappers in short 
   expect(await stdout("browser snapshot")).toBe("状态：成功\n- Page URL: https://example.test/\n- Page Title: Example\n```yaml\n- heading Example\n```\n");
 }, 35_000);
 
-it("exposes core capabilities (cal, memory, schedule) as brain_bash commands alongside direct tools", async () => {
+it("exposes core capabilities (cal, memory, schedule) only through brain_bash", async () => {
   const web = await fixture(Date.now, true);
   await web.bash("cal --help");
   await expect.poll(web.pending).toHaveLength(1);
   await web.answer("window");
   await web.idle();
+  expect(web.offered.at(-1)!.some(name => /^(calendar|memory|schedule)_/.test(name))).toBe(false);
   const calHelp = web.inputs.at(-1)!;
   expect(calHelp).toContain("cal — 本地日历日程管理");
   expect(calHelp).toContain("list");
@@ -487,6 +475,18 @@ it("exposes core capabilities (cal, memory, schedule) as brain_bash commands alo
   const written = JSON.parse(JSON.parse(web.inputs.at(-1)!).stdout);
   expect(written.status).toBe("ok");
 
+  await web.bash("memory search --query 美式 --receipt json");
+  await web.idle();
+  const found = JSON.parse(JSON.parse(web.inputs.at(-1)!).stdout);
+  expect(found.status).toBe("ok");
+  expect(JSON.stringify(found.output)).toContain("喜欢无糖美式");
+
+  await web.bash("schedule list --receipt json");
+  await web.idle();
+  const schedList = JSON.parse(JSON.parse(web.inputs.at(-1)!).stdout);
+  expect(schedList.status).toBe("ok");
+  expect(await web.pending()).toEqual([]);
+}, 20_000);
 
 it("restores a deferred command grant without a lease and expires it ten minutes after approval", async () => {
   let now = Date.now();
@@ -521,16 +521,4 @@ it("restores a deferred command grant without a lease and expires it ten minutes
   await live.app.replacePlugin("calendar");
   await live.app.main.waitForIdle(context);
   expect((await live.state()).pending).toEqual([]);
-}, 20_000);
-  await web.bash("memory search --query 美式 --receipt json");
-  await web.idle();
-  const found = JSON.parse(JSON.parse(web.inputs.at(-1)!).stdout);
-  expect(found.status).toBe("ok");
-  expect(JSON.stringify(found.output)).toContain("喜欢无糖美式");
-
-  await web.bash("schedule list --receipt json");
-  await web.idle();
-  const schedList = JSON.parse(JSON.parse(web.inputs.at(-1)!).stdout);
-  expect(schedList.status).toBe("ok");
-  expect(await web.pending()).toEqual([]);
 }, 20_000);

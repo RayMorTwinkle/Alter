@@ -23,7 +23,7 @@ const fixedMinHours = 1, fixedMaxHours = 72;
 const goalHorizon = 48 * hour;
 const explorationTimeout = 10 * 60_000;
 const decision = "只告诉用户原本不知道的信息或已经做完的事。什么都不做也是正当结果。需要直接回复用户时，" + reportGuidance +
-  "「新目标候选」中值得记的用 memory_write 写为 goal，有期限就填 dueAt，body 注明证据来源。新发现的兴趣或画像也可记下。" +
+  "「新目标候选」中值得记的用 brain_bash 的 memory write 写为 goal，有期限就填 dueAt，body 注明证据来源。新发现的兴趣或画像也可记下。" +
   "「可以做的事」中符合以下原则且成本低的，用 dispatch_task 派任务，做完再告诉用户。" + proactivePrinciple;
 function clampInterval(ms = baseMs) {
   return Math.max(minMs, Math.min(maxMs, ms));

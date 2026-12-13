@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import {
-  context, Leases, Notifications, PublicOrigin, Tasks, type HeartbeatRun, type MemoryItem, type SurfaceState, type TaskRecord,
+  AllowedCapabilities, context, Leases, Notifications, PublicOrigin, Tasks, type HeartbeatRun, type MemoryItem, type SurfaceState, type TaskRecord,
 } from "@alter/core";
 import { delta, say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import { createFeishuConnector, createFeishuSurface, feishuDescription, feishuGuide, feishuWeb, type FeishuHandlers, type FeishuPairing, type FeishuTransport } from "@alter/plugin-feishu";
@@ -171,7 +171,7 @@ it("publishes the whole turn and counts silent turns once across reconnects", as
     if (last.content.endsWith("\n回答我")) {
       delta(res, { reasoning_content: "先检查日程" });
       delta(res, { content: "内部草稿" });
-      return toolCall(res, "schedule_list", {});
+      return toolCall(res, "watch_list", {});
     }
     if (last.role === "tool" && messages.some(m => m.content?.endsWith("\n回答我"))) {
       return say(res, text);
@@ -198,7 +198,7 @@ it("publishes the whole turn and counts silent turns once across reconnects", as
   const calls = state.timeline.filter(item => item.kind === "tool");
   expect(calls).toMatchObject([
     { tool: "stay_silent", args: JSON.stringify({ reason: "用户不用回" }), isError: false },
-    { tool: "schedule_list", args: "{}", isError: false },
+    { tool: "watch_list", args: "{}", isError: false },
   ]);
   const updates = feed.events.filter(e => e.event === "timeline" && e.data.id === calls[0]!.id);
   expect(updates).toMatchObject([{ data: { tool: "stay_silent" } }, { data: { tool: "stay_silent", isError: false } }]);
@@ -401,19 +401,19 @@ it("rebuilds the snapshot window, lease state and legacy task metadata from SQLi
   expect(restored.leases).toEqual([{ capability: "calendar", idleTurns: 2, window: 30 }]);
 });
 
-it("serves the calendar agenda and pushes it when a leased calendar call changes it", async () => {
+it("serves the calendar agenda and pushes it when a calendar command changes it", async () => {
   const start = new Date(Date.now() + 86_400_000).toISOString();
   const web = await setup(({ messages, model }, res) => {
     if (model === "offline/task") return say(res, '{"inScope":true,"reason":"符合说明"}');
-    const tools = messages.filter(m => m.role === "tool").length;
-    if (messages.at(-1)?.content?.endsWith("\nbook")) return toolCall(res, "enable_tool", { capability: "calendar" });
-    if (tools === 1) return toolCall(res, "calendar_create", { title: "周会", start, location: "A" });
+    if (messages.at(-1)?.content?.endsWith("\nbook")) return toolCall(res, "brain_bash", { command: `cal create --json '${JSON.stringify({ title: "周会", start, location: "A" })}'` });
     say(res, "booked");
   }, true);
+  await web.app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, web.app.main.id)).capabilities.push("brain"); }, context);
   await web.login();
   expect(await (await web.read("/api/calendar")).json()).toEqual({ timeZone: "Asia/Shanghai", events: [] });
   const feed = await stream(web.read);
   await web.post("/api/messages", { text: "book" });
+  await web.app.main.waitForIdle(context);
   await feed.seen(e => e.event === "calendar");
   const event = { id: expect.stringMatching(/^evt_/), title: "周会", start: Date.parse(start), end: Date.parse(start) + 3_600_000, allDay: false, location: "A" };
   expect(feed.events.find(e => e.event === "calendar")?.data).toEqual({ timeZone: "Asia/Shanghai", events: [event] });
@@ -546,9 +546,9 @@ it("authenticates memory routes and streams full lists for tool writes, expiry a
   let at = 100;
   const web = await setup(({ messages, model }, res) => {
     if (model === "offline/task") return say(res, '{"inScope":true,"reason":"符合说明"}');
-    if (messages.at(-1)?.content?.endsWith("\n记下")) return toolCall(res, "memory_write", {
+    if (messages.at(-1)?.content?.endsWith("\n记下")) return toolCall(res, "brain_bash", { command: `memory write --json '${JSON.stringify({
       op: "add", type: "goal", title: "考试", body: "参加考试", dueAt: "1970-01-01T00:00:00.101Z",
-    });
+    })}'` });
     say(res, "已记录");
   }, false, undefined, () => at);
   const edit = (method: string, id: string, value?: unknown) => fetch(web.base + "/api/memory/" + id, {
@@ -557,12 +557,14 @@ it("authenticates memory routes and streams full lists for tool writes, expiry a
   expect((await web.read("/api/memory")).status).toBe(401);
   expect((await edit("PATCH", "1", { text: "test" })).status).toBe(401);
   expect((await edit("DELETE", "1")).status).toBe(401);
+  await web.app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, web.app.main.id)).capabilities.push("brain"); }, context);
   await web.login();
   expect(await (await web.read("/api/memory")).json()).toEqual({ index: "", entries: [], needsConsolidation: false });
   const indexed = await stream<ReturnType<typeof web.app.memory.store.view>>(web.read);
   const profile = web.app.memory.save({ kind: "profile", text: "用中文回答" });
   await indexed.seen(e => e.event === "memory" && e.data.entries[0]?.id === profile && e.data.index.includes("用中文回答"));
   await web.post("/api/messages", { text: "记下" });
+  await web.app.main.waitForIdle(context);
   await indexed.seen(e => e.event === "memory" && e.data.entries.length === 2 && e.data.entries[0]?.status === "active");
   const { entries: [goal, other] } = await (await web.read("/api/memory")).json() as ReturnType<typeof web.app.memory.store.view>;
   expect(other?.id).toBe(profile);
@@ -776,7 +778,7 @@ it("creates a schedule from main, lists, pauses and deletes it over HTTP and rep
   const web = await setup(({ messages, model }, res) => {
     if (model === "offline/task") return say(res, '{"inScope":true,"reason":"符合说明"}');
     if (messages.at(-1)?.content?.endsWith("\n安排")) {
-      return toolCall(res, "schedule_create", { brief: "看进展", type: "wake", trigger: { kind: "every", minutes: 5 } });
+      return toolCall(res, "brain_bash", { command: `schedule create --json '${JSON.stringify({ brief: "看进展", type: "wake", trigger: { kind: "every", minutes: 5 } })}'` });
     }
     return say(res, "已安排");
   }, false, undefined, () => at);
@@ -786,10 +788,12 @@ it("creates a schedule from main, lists, pauses and deletes it over HTTP and rep
   });
   expect((await web.read(path)).status).toBe(401);
   expect((await edit("PATCH", "unknown", { paused: true })).status).toBe(401);
+  await web.app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, web.app.main.id)).capabilities.push("brain"); }, context);
   await web.login();
   const feed = await stream(web.read);
   expect(await (await web.read(path)).json()).toEqual([]);
   expect((await web.post("/api/messages", { text: "安排" })).status).toBe(202);
+  await web.app.main.waitForIdle(context);
   await feed.seen(e => e.event === "schedules" && e.data.length === 1);
   const [item] = await (await web.read(path)).json();
   expect(item).toMatchObject({ type: "wake", brief: "看进展", paused: false, nextAt: at + 300_000 });

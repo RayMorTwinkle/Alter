@@ -17,8 +17,6 @@ export type CommandSubcommand = {
 };
 export type CommandDeclaration = {
   name: string; description: string;
-  /** When false, main session may call this capability both via CLI command and direct/leased tool. Defaults to true. */
-  exclusive?: boolean;
   subcommands(tx: Tx, node?: string, name?: string): Promise<CommandSubcommand[]>;
 };
 
@@ -27,7 +25,6 @@ export type PluginCommandOptions = {
   description: string;
   capability: { id: string; actions: readonly { name: string; effect: string; effectFor?(args: unknown): string }[] };
   tools: readonly ToolRegistration[];
-  exclusive?: boolean;
   examples?: Record<string, JsonObject>;
   available?: (tx: Tx) => boolean | Promise<boolean>;
 };
@@ -57,7 +54,6 @@ export function createPluginCommand(options: PluginCommandOptions): CommandDecla
   return {
     name: options.name,
     description: options.description,
-    exclusive: options.exclusive ?? false,
     async subcommands(tx, _node, name) {
       if (options.available && !(await options.available(tx))) return [];
       return name === undefined ? subs : subs.filter(sub => sub.name === name);
@@ -269,7 +265,9 @@ const approvalPrefix = "Alter command receipt ";
 export const commandApprovalBlock = (status: "denied" | "awaiting_approval", message: string) =>
   approvalPrefix + JSON.stringify(commandReceipt(status, message));
 
-async function execute(command: CommandDeclaration, call: Prepared, full: boolean, api: ToolExecutionApi, ctx: Context) {
+export type CommandAction = { tool: string; id?: string };
+
+async function execute(command: CommandDeclaration, call: Prepared, full: boolean, api: ToolExecutionApi, ctx: Context, actions: CommandAction[]) {
   const node = typeof call.arguments.node === "string" ? call.arguments.node : undefined;
   const [sub] = await api.commit(tx => command.subcommands(tx, node, call.subcommand), ctx);
   if (!sub) return commandReceipt("tool_error", "子命令已不可用，请重新查看 --help。");
@@ -284,6 +282,7 @@ async function execute(command: CommandDeclaration, call: Prepared, full: boolea
   }
   const status = result.isError ? diagnostic?.code === "invalid_arguments" ? "usage_error" : "tool_error" : "ok";
   const details = isObject(result.details) ? result.details : undefined;
+  if (!result.isError) actions.push({ tool: sub.tool, ...(typeof details?.actionId === "string" && { id: details.actionId }) });
   const output = typeof details?.commandOutput === "string" ? details.commandOutput :
     Array.isArray(result.structuredOutput) ? result.structuredOutput.filter(item => isObject(item) && item.type === "text")
     : isObject(result.structuredOutput) && result.structuredOutput.type === "image" ? undefined : result.structuredOutput;
@@ -378,7 +377,7 @@ async function request(path, data) {
 }
 
 export async function withCommandEnvironment<T>(names: Iterable<string>, lookup: (name: string) => CommandDeclaration | undefined,
-  api: ToolExecutionApi, ctx: Context, run: (bin: string, env: Record<string, string>) => Promise<T>) {
+  api: ToolExecutionApi, ctx: Context, actions: CommandAction[], run: (bin: string, env: Record<string, string>) => Promise<T>) {
   const bin = await mkdtemp(join(tmpdir(), "alter-commands-"));
   const token = randomBytes(32).toString("hex");
   const authorization = Buffer.from("Bearer " + token);
@@ -424,7 +423,7 @@ export async function withCommandEnvironment<T>(names: Iterable<string>, lookup:
       } else if (req.url === "/call" && typeof payload.subcommand === "string" && isObject(payload.arguments) &&
           (payload.effect === "read" || payload.effect === "write" || payload.effect === "irreversible")) {
         send(await execute(command, { name: payload.name, subcommand: payload.subcommand, arguments: payload.arguments, effect: payload.effect },
-          payload.full === true, api, requests.context));
+          payload.full === true, api, requests.context, actions));
       } else send(commandReceipt("usage_error", "无效的命令请求。"), 400);
     } catch (error) {
       if (!res.destroyed) send(commandReceipt("tool_error", errorText(error)));

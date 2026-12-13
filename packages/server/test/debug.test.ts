@@ -8,7 +8,7 @@ it("requires login on all debug routes and reconstructs the actual gateway reque
   const requests: { messages: unknown[]; tools?: { function: unknown }[] }[] = [];
   const web = await setup((body, res) => {
     requests.push(body);
-    if (requests.length === 1) toolCall(res, "schedule_list", {});
+    if (requests.length === 1) toolCall(res, "watch_list", {});
     else say(res, "已检查");
   });
   for (const path of ["traces", "traces/1", "prompts/hash", "schedule"]) {
@@ -35,8 +35,8 @@ it("requires login on all debug routes and reconstructs the actual gateway reque
   }
   expect(first.promptHash).toEqual(second.promptHash);
   expect(await (await web.read("/api/debug/prompts/" + first.toolsHash)).json()).toEqual({ hash: first.toolsHash, kind: "tools", content: first.tools });
-  expect(first).toMatchObject({ entryId: expect.any(Number), entryKind: "alter.user-input", toolCallCount: 1, output: { content: [{ type: "toolCall", name: "schedule_list" }] },
-    toolResults: [{ name: "schedule_list", toolCallId: "call_schedule_list", text: "[]", truncated: false, isError: false }] });
+  expect(first).toMatchObject({ entryId: expect.any(Number), entryKind: "alter.user-input", toolCallCount: 1, output: { content: [{ type: "toolCall", name: "watch_list" }] },
+    toolResults: [{ name: "watch_list", toolCallId: "call_watch_list", text: "[]", truncated: false, isError: false }] });
   expect(second.output?.content).toEqual([{ type: "text", text: "已检查" }]);
   expect(await (await web.read("/api/debug/traces?trigger=heartbeat")).json()).toEqual({ items: [], nextCursor: null });
   expect((await web.read("/api/debug/traces?limit=0")).status).toBe(400);

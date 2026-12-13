@@ -232,10 +232,10 @@ export async function openAlter(
   async function updateOffered(tx: Tx, id: ConversationId, lastUsed: Record<string, number>) {
     const offered = tools().filter(tool => {
       const { capability, action } = capabilities.toolActions.get(tool.name)!;
-      return forMainOnly(tool) || capability === "memory" ||
-        (leasing && !capabilities.exclusiveCommandCapabilities.has(capability) && activeLease(lastUsed, capability, action));
+      return forMainOnly(tool) || (!capabilities.commandCapabilities.has(capability) &&
+        leasing && activeLease(lastUsed, capability, action));
     });
-    await configure(tx, id, { modelTools: [...controls, ...offered] });
+    await configure(tx, id, { modelTools: [...offeredControls(), ...offered] });
   }
 
   async function reconcilePermissions(tx: Tx, keepMissing: (id: string) => boolean) {
@@ -243,9 +243,10 @@ export async function openAlter(
     const history = await tx.doc(LeaseHistory, main.id);
     for (const key of Object.keys(leases.lastUsed)) {
       const [capability = "", action] = key.split("/");
-      if (capability === "brain" || capabilities.exclusiveCommandCapabilities.has(capability)) {
+      if (capability === "brain" || capabilities.commandCapabilities.has(capability)) {
         delete leases.lastUsed[key];
         delete leases.records?.[key];
+        delete leases.grants?.[capability];
         continue;
       }
       const target = leaseTarget(capabilities, capability, action);
@@ -255,11 +256,12 @@ export async function openAlter(
       delete leases.lastUsed[key];
       delete leases.records?.[key];
     }
-    await updateOffered(tx, main.id, leases.lastUsed);
     await recoverRequests(tx, main, now(), capabilities, keepMissing);
+    await updateOffered(tx, main.id, leases.lastUsed);
   }
 
   const watches = createWatches(() => main, () => harness, () => plugins, dispatch, cancellation, budget, time, now);
+  const offeredControls = () => controls.filter(tool => !capabilities.commandCapabilities.has(capabilities.toolActions.get(tool.name)?.capability ?? ""));
   const controls: ToolRegistration[] = [
     ...scheduler.tools, staySilentTool, digestSource, readSkillTool(skills),
     ...attachmentTools(attachments, () => plugins, () => main, nodes),
@@ -286,8 +288,7 @@ export async function openAlter(
       name: "enable_tool", description: "Lease an enabled capability or a single action for 30 idle turns. Use a capability ID or an unambiguous action or tool name.",
       parameters: obj({ capability: str(), action: opt(str()) }), replay: "safe",
       async execute({ capability, action }, api, ctx) {
-        if (capability === "schedule") return reply("Schedule is always available");
-        if (capability === "memory") return reply("Memory is always available");
+        if (capabilities.commandCapabilities.has(capability)) return reply("Capability is not leasable. Use its command in brain_bash", true);
         return api.commit(async tx => {
           const leasable = capabilities.manifests.filter(cap => leaseTarget(capabilities, cap.id));
           const matches = leasable.filter(cap => cap.actions.some(item => item.name === capability || `${cap.id}_${item.name}` === capability));
@@ -372,7 +373,7 @@ export async function openAlter(
       compaction: compactionSettings(currentModels(), [mainModel, taskModel], settings.compactAtTokens) }),
   }, context);
   const main: Conversation = await harness.root(context, { agent: {
-    extensions: [...mainExtensions, mainPluginTools], modelTools: [...controls, ...mainPluginTools.tools ?? []],
+    extensions: [...mainExtensions, mainPluginTools], modelTools: [...offeredControls(), ...mainPluginTools.tools ?? []],
   } });
   mainInterruptions.set(main, interruption.prepare);
   notificationClocks.set(main, now);
@@ -534,6 +535,7 @@ export async function openAlter(
         for (const { name, description, parameters } of snapshot.extension(extensionName)?.tools ?? []) {
           if ((extensionName === extension.name || extensionName === mainPluginTools.name) && !sharedCore.has(name)) continue;
           const existing = byName.get(name);
+          if (usedBy === "main" && capabilities.commandCapabilities.has(capabilities.toolActions.get(name)?.capability ?? "")) continue;
           if (existing) {
             if (!existing.usedBy.includes(usedBy)) existing.usedBy.push(usedBy);
             continue;
