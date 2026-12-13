@@ -14,7 +14,7 @@ export { historicalTaskHeadlines } from "./task-lifecycle.ts";
 export { nativeSessionForTask, nativeSessionKey, taskSessionStatus, TaskMessageError, type NativeSessionTarget, type TaskMessageTarget } from "./task-messages.ts";
 export { nativeSessionManagement, SessionManagement, setNativeSessionManaged } from "./session-management.ts";
 export { taskWorkingDirectory } from "./task-workspace.ts";
-export { createPluginCommand, isCapabilityCommandCall, wantsFullCapabilityOutput, type CommandDeclaration, type CommandSubcommand, type PluginCommandOptions } from "./commands.ts";
+export { commandExampleArguments, createPluginCommand, isCapabilityCommandCall, wantsFullCapabilityOutput, type CommandDeclaration, type CommandSubcommand, type PluginCommandOptions } from "./commands.ts";
 export { toolArgumentError, withStrictToolArguments } from "./tool-validation.ts";
 
 // ---- Policy, capabilities & approvals ------------------------------------

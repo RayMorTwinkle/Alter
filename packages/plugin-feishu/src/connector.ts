@@ -140,7 +140,7 @@ export function createFeishuConnector(options: { config: FeishuUserConfig; dataD
   };
   plugin.command = createPluginCommand({
     name: "feishu", description: "飞书消息、会话与联系人", capability: plugin.capability, tools: plugin.tools,
-    examples: { chats: { query: "产品" }, search: { query: "周报" } },
+    examples: { send: { chat_id: "oc_example", text: "周会改到十点" }, chats: { query: "产品" }, search: { query: "周报" } },
   });
   const { start, callback, status, disconnect } = account;
   return { plugin, account: { start, callback, status, disconnect } };
