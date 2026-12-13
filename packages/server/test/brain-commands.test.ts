@@ -487,6 +487,41 @@ it("exposes core capabilities (cal, memory, schedule) as brain_bash commands alo
   const written = JSON.parse(JSON.parse(web.inputs.at(-1)!).stdout);
   expect(written.status).toBe("ok");
 
+
+it("restores a deferred command grant without a lease and expires it ten minutes after approval", async () => {
+  let now = Date.now();
+  const web = await fixture(() => now, true);
+  web.app.settings.set("off");
+  await web.app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, web.app.main.id)).capabilities.push("brain"); }, context);
+  const args = { command: "cal create --title Meeting --start 2027-04-02T10:00 --receipt json" };
+  await web.call("brain_bash", args);
+  await expect.poll(web.pending).toMatchObject([{ source: "command", scope: "command-window" }]);
+  now += 2000;
+  web.app.harness.resume();
+  await web.idle();
+  await expect.poll(web.pending).toMatchObject([{ deferred: true }]);
+  await web.close();
+  const next = await web.reopen();
+  await next.login();
+  const [req] = (await next.state()).pending;
+  expect(req).toMatchObject({ source: "command", scope: "command-window" });
+  expect((await next.post("/api/permissions/" + req!.id, { decision: "capability" })).status).toBe(204);
+  await next.close();
+  const live = await web.reopen();
+  await live.login();
+  const retry = () => live.post("/api/messages", { text: "CALL " + JSON.stringify({ tool: "brain_bash", args }) });
+  now += 599_999;
+  await retry();
+  await live.app.main.waitForIdle(context);
+  expect((await live.state()).pending).toEqual([]);
+  expect(JSON.parse(JSON.parse(web.inputs.at(-1)!).stdout).status).toBe("ok");
+  now++;
+  await retry();
+  await expect.poll(async () => (await live.state()).pending).toMatchObject([{ title: "cal create" }]);
+  await live.app.replacePlugin("calendar");
+  await live.app.main.waitForIdle(context);
+  expect((await live.state()).pending).toEqual([]);
+}, 20_000);
   await web.bash("memory search --query 美式 --receipt json");
   await web.idle();
   const found = JSON.parse(JSON.parse(web.inputs.at(-1)!).stdout);

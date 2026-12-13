@@ -114,7 +114,7 @@ async function runTask(text: string) {
   await sleep(1500);
   transcripts[taskId].push({ kind: "tool_result", tool: "calendar_create", text: "event-76", isError: false, at: Date.now() });
   const request: PermissionRequest = {
-    id: `permission-${id()}`, taskId, audience: "user", capability: "outbox", tool: "outbox_send",
+    id: `permission-${id()}`, taskId, audience: "user", source: "tool", scope: "task", capability: "outbox", tool: "outbox_send",
     arguments: { message: "老闆您好，邀請您參加明天下午三點的週報會。" }, reason: task.brief,
     expiresAt: Date.now() + 24 * 3_600_000, defaultAt: Date.now() + 60_000,
     statement: [

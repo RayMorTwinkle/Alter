@@ -187,7 +187,7 @@ it("preserves every pending approval and its taskId beyond the snapshot history 
   await web.login();
   await seed(web, 45, 45, 25, 25, 65);
   const requests = Array.from({ length: 65 }, (_, i) => ({ id: `permission-${i}`, taskId: `active-${i}`, audience: "user" as const,
-    tool: "outbox_send", capability: "outbox", reason: "approval test", expiresAt: at + 5000 }));
+    source: "tool" as const, scope: "task" as const, tool: "outbox_send", capability: "outbox", reason: "approval test", expiresAt: at + 5000 }));
   await web.app.main.commit(async tx => {
     const { pending } = await tx.doc(Requests, web.app.main.id);
     for (const request of requests) pending[request.id] = { ...request, toolTask: 1 as TaskRecord["worker"], argumentsJson: "{}" };

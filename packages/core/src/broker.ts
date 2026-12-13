@@ -1,7 +1,7 @@
 import type { ApprovalAnswer, ApprovalRequest } from "@alter/node-protocol";
 import type { ApprovalCall, ApprovalContext, Judgment } from "./approval-model.ts";
 import {
-  Audit, builtinToolAction, Decision, deferredMessage, expiredConfig, expiredMessage, expireRequest,
+  Audit, builtinToolAction, CommandWindows, Decision, deferredMessage, expiredConfig, expiredMessage, expireRequest,
   isPlainCodexCommand, Requests, Reviewed, Reviews, shellChoices, shellPreview, shellReminder,
   shellUsageSuffix, shellUseTitle, ShellWindow, type AuditEntry,
 } from "./broker-state.ts";
@@ -21,7 +21,7 @@ import { activeWake } from "./wake.ts";
 
 export {
   answerUserPermission, approvalClocks, approvalCounts, approvalStats, Audit, builtinToolAction, choices,
-  isApprovalDecision, migrateRequests, parseApprovalDecision, Requests, Reviews, withdrawNodeRequests,
+  isApprovalDecision, recoverRequests, parseApprovalDecision, Requests, Reviews, withdrawNodeRequests,
   type ApprovalDecision, type AuditEntry, type MainUsage, type PermissionState, type Review,
 } from "./broker-state.ts";
 
@@ -34,7 +34,7 @@ type ToolCallInput = { id: string; parent?: { callId: string }; name: string; ar
 function resolveDescriptor(registry: CapabilityRegistry, call: ToolCallInput, isMain: boolean, remote?: RemoteCall): ToolAction | undefined {
   if (remote) return { capability: remote.capability, action: call.name, effect: remote.effect };
   const builtin = builtinToolAction(call.name);
-  const control = builtin?.capability === "task";
+  const control = builtin?.control;
   if (builtin && (control || isMain) && (call.name !== "send_file" ||
       (call.arguments && typeof call.arguments === "object" && "recipient" in call.arguments))) {
     return builtin;
@@ -95,7 +95,7 @@ export function createBroker(
 
   async function evaluate(
     call: ToolCallInput,
-    api: Pick<ToolExecutionApi, "now" | "conversationId" | "taskId" | "readSignal" | "snapshot">,
+    api: Pick<ToolExecutionApi, "now" | "conversationId" | "taskId" | "snapshot">,
     ctx: Context,
     remote?: RemoteCall,
     shellUsage = false,
@@ -103,7 +103,7 @@ export function createBroker(
     const main = getMain();
     const isMain = api.conversationId === main.id;
     const descriptor = resolveDescriptor(registry, call, isMain, remote);
-    const control = descriptor?.capability === "task" && !remote;
+    const control = !remote && builtinToolAction(call.name)?.control === true;
     const borrowed = call.parent && /^ext:([a-z0-9-]+):([^:]+):\d+$/.exec(call.id.slice(call.parent.callId.length + 1));
     const borrower = borrowed?.[1];
 
@@ -119,10 +119,10 @@ export function createBroker(
     const taskId = remote?.taskId ?? (isMain ? "main" : identity?.taskId ?? "");
     const approvalId = `permission-${api.taskId}`;
     const id = approvalId + (shellUsage ? shellUsageSuffix : "");
-    const signal = await api.readSignal(Decision, id, ctx);
     const { capability, action } = descriptor ?? { capability: "unknown", action: call.name };
     const client = !descriptor?.mainOnly && registry.commandCapabilities.get(capability);
     const commandEffect = isMain && client ? declaredCommandEffect(call) : undefined;
+    const source = remote ? "node" : commandEffect ? "command" : "tool";
     const commandName = client && commandEffect ? client + " " + action.replaceAll("_", "-") : undefined;
     let effect = actionEffect(descriptor, call.arguments);
 
@@ -205,8 +205,7 @@ export function createBroker(
       const configApproval = !remote && call.name === "brain_bash" && (req?.preview?.kind === "settings" || !!result?.approvalDigest);
       if (result?.ended) return result.ended === "expired" ? block(configApproval ? expiredConfig : expiredMessage)
         : block(deferredMessage(commandName || call.name, capability), "awaiting_approval");
-      const legacy = req && signal && "value" in signal ? signal.value : undefined;
-      const user = result?.user ?? (legacy && (legacy.allow ? "once" : "deny"));
+      const user = result?.user;
       const priorEffect = req?.callEffect ?? result?.callEffect;
       if (priorEffect && !permitsBorrow(priorEffect, effect) && user !== "always" && user !== "capability" && user !== "deny") {
         delete pending[id];
@@ -215,11 +214,7 @@ export function createBroker(
       if (user) {
         delete pending[id];
         if (user === "deny") {
-          if (legacy && !isMain) {
-            audit.refused ??= {};
-            audit.refused[`${taskId} ${call.name}`] = true;
-          }
-          const note = result?.note ?? legacy?.note;
+          const note = result?.note;
           if (configApproval) return block(JSON.stringify(configFailure("denied", "用户拒绝了这次配置修改，文件未改动", "不要换方式重试", note)));
           return block(`The user declined this ${commandName || call.name} call. ${note ?? ""} Do not retry it; finish and report that it was declined.`, "denied");
         }
@@ -228,7 +223,7 @@ export function createBroker(
       }
 
       // 3. Policy route & existing grants / windows
-      const internal = control || (isMain && !leasedCall && (call.name === "stay_silent" || capability === "memory" || capability === "schedule"));
+      const internal = control || (isMain && !remote && !leasedCall && mainControl(call.name) && call.name !== "send_file");
       const setting = mode();
       let approval: ReturnType<NonNullable<ToolAction["explicitApproval"]>>;
       try { approval = req?.onceOnly || shellUsage ? {} : descriptor?.explicitApproval?.(call.arguments); }
@@ -254,15 +249,16 @@ export function createBroker(
         return;
       }
 
-      const granted = (call.name !== "brain_bash" && always.capabilities.includes(capability)) || (leases
-        ? holdsLease(leases, capability, leases.grants?.[capability])
+      const granted = (call.name !== "brain_bash" && always.capabilities.includes(capability)) || (commandEffect
+        ? (await tx.doc(CommandWindows, main.id)).grants.some(g => g.capability === capability && g.expiresAt > at)
+        : leases ? holdsLease(leases, capability, leases.grants?.[capability])
         : scope.capabilities?.includes(capability));
       if (!granted && !isMain && audit.refused?.[`${taskId} ${call.name}`]) {
         delete pending[id];
         return block(`The user already declined ${call.name} in this task. Do not retry it; finish and report that the user declined.`);
       }
       if (!approval && (route === "allow" || granted || audit.last[id] === "allow" ||
-          !descriptor?.reviewScope && scope.late.some(item => item.tool === call.name && item.expiresAt > at &&
+          !descriptor?.reviewScope && scope.late.some(item => item.source === source && item.tool === call.name && item.expiresAt > at &&
             (item.effect ? permitsBorrow(item.effect, effect) : !descriptor?.effectFor)))) {
         delete pending[id];
         record("allow");
@@ -272,7 +268,7 @@ export function createBroker(
       // 4. Create pending approval card & optionally invoke judge model
       if (!req) {
         const argumentsJson = canonicalArguments(call.arguments);
-        if (!remote && Object.values(pending).some(r => r.taskId === taskId && r.deferred && r.tool === call.name &&
+        if (!remote && Object.values(pending).some(r => r.source === source && r.taskId === taskId && r.deferred && r.tool === call.name &&
           !!r.choices === shellUsage && r.argumentsJson === argumentsJson && r.expiresAt > at)) {
           return block(deferredMessage(commandName || call.name, capability), "awaiting_approval");
         }
@@ -284,6 +280,7 @@ export function createBroker(
         const reason = shellUsage ? shellUseTitle : remote?.summary || task?.brief || "Main session tool call";
         pending[id] = {
           id, toolTask: api.taskId, taskId, audience: "user", capability, tool: call.name, callEffect: effect,
+          source, scope: !isMain ? "task" : commandEffect ? "command-window" : key ? "lease" : "main",
           argumentsJson, ...(key && { leaseId: leaseId ?? key }), reason: (borrower ? "插件 " + borrower + " 借用：" : "") + reason, expiresAt: at + timeout,
           statement: items.map((item, index) => ({ ...item, isNew: scope.shown !== undefined && index >= scope.shown })),
           ...(!remote && { defaultAt: at + (approval ? timeout : Math.min(defaultMs, timeout)) }), ...(checking && { checking: true }),
@@ -296,8 +293,9 @@ export function createBroker(
             }),
         };
         req = pending[id]!;
+        byId[id] = { taskId, tool: call.name, source, scope: req.scope, ...(req.leaseId && { leaseId: req.leaseId }),
+          ...(checking && { itemCount: items.length }) };
         if (checking) {
-          byId[id] = { taskId, tool: call.name, itemCount: items.length };
           await tx.createTask(review, {
             id, taskId, ...(!remote && { conversationId: api.conversationId }), ...(task?.wakeId && { wakeId: task.wakeId }),
             toolTask: api.taskId, statement: items, tool: call.name, argumentsJson,

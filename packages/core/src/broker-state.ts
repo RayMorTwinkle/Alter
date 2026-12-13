@@ -1,9 +1,9 @@
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import type { Judgment } from "./approval-model.ts";
-import { permitsBorrow, type Effect, type ToolAction } from "./capabilities.ts";
+import { permitsBorrow, type CapabilityRegistry, type Effect, type ToolAction } from "./capabilities.ts";
 import { interacted } from "./feedback-settings.ts";
 import { readApprovalHistory } from "./history.ts";
-import { activeLease, holdsLease, Leases } from "./leases.ts";
+import { holdsLease, Leases } from "./leases.ts";
 import {
   context, conversationDoc, defineSignal, reply,
   type Conversation, type ConversationId, type TaskId, type Tx,
@@ -19,13 +19,12 @@ export const isApprovalDecision = (value: unknown): value is ApprovalDecision =>
   value === "window" || choices.some(choice => choice === value);
 
 export function parseApprovalDecision(value: unknown) {
-  if (value === "task-full") return "capability";
   return isApprovalDecision(value) ? value : undefined;
 }
 
-export function builtinToolAction(name: string): ToolAction | undefined {
+export function builtinToolAction(name: string): (ToolAction & { control?: true }) | undefined {
   switch (name) {
-    case "finish": case "sleep": return { capability: "task", action: name, effect: "write" };
+    case "finish": case "sleep": return { control: true, capability: "task", action: name, effect: "write" };
     case "send_file": return { capability: "attachments", action: name, effect: "write" };
     case "stay_silent": return { capability: "notifications", action: name, effect: "write" };
     case "digest_source": return { capability: "notifications", action: name, effect: "read" };
@@ -37,6 +36,8 @@ export type ApprovalRequestRecord = {
   id: string; taskId: string; toolTask: TaskId; audience: "main" | "user"; capability: string; tool: string;
   reason: string; argumentsJson: string; expiresAt: number; defaultAt?: number; callEffect?: Effect;
   statement?: (PermissionItem & { isNew: boolean })[];
+  source: "command" | "tool" | "node";
+  scope: "command-window" | "lease" | "task" | "main";
   leaseId?: string; wakeKey?: string; checking?: true; deferred?: true;
   onceOnly?: true; preview?: SettingsApproval; approvalDigest?: string;
   choices?: ApprovalDecision[]; title?: string; commandLine?: string;
@@ -56,7 +57,7 @@ export const Audit = conversationDoc<{
   mainUsage?: Record<string, MainUsage>; archived?: number;
 }>("audit", () => ({ entries: [], last: {}, refused: {} }));
 
-export type Review = {
+export type Review = Partial<Pick<ApprovalRequestRecord, "source" | "scope" | "leaseId">> & {
   taskId?: string; tool?: string; ended?: "deferred" | "expired"; itemCount?: number; judgment?: Judgment; user?: ApprovalDecision; note?: string;
   approvalDigest?: string; userAt?: number; judgedAt?: number; judgeAllowedAt?: number; timeoutAt?: number; expiredAt?: number; callEffect?: Effect;
 };
@@ -64,6 +65,8 @@ export const Reviews = conversationDoc<{ byId: Record<string, Review> }>("approv
 
 export const Decision = defineSignal({ name: "alter.permission", version: 1, schema: obj({ allow: bool(), note: opt(str()) }) });
 export const Reviewed = defineSignal({ name: "alter.reviewed", version: 1, schema: bool() });
+export const CommandWindows = conversationDoc<{ grants: { capability: string; expiresAt: number }[] }>(
+  "command-windows", () => ({ grants: [] }));
 export const ShellWindow = conversationDoc<{ expiresAt?: number; reminded?: true }>("shell-window", () => ({}));
 
 export type Answer = { requestId: string; decision: ApprovalDecision; note?: string };
@@ -109,12 +112,13 @@ export async function approvalStats(main: Conversation) {
   }, context);
 }
 
-export async function rememberOnce(tx: Tx, caller: ConversationId, tool: string, clickedAt: number, effect?: Effect) {
+export async function rememberOnce(tx: Tx, caller: ConversationId, req: ApprovalRequestRecord, clickedAt: number) {
+  const { tool, source, callEffect: effect } = req;
   const scope = await tx.doc(ScopeDoc, caller);
   const expiresAt = clickedAt + onceWindow;
-  if (scope.late.some(item => item.tool === tool && item.effect === effect && item.expiresAt >= expiresAt)) return;
-  scope.late = scope.late.filter(item => (item.tool !== tool || item.effect !== effect) && item.expiresAt > clickedAt);
-  scope.late.push({ tool, expiresAt, ...(effect && { effect }) });
+  if (scope.late.some(item => item.source === source && item.tool === tool && item.effect === effect && item.expiresAt >= expiresAt)) return;
+  scope.late = scope.late.filter(item => (item.source !== source || item.tool !== tool || item.effect !== effect) && item.expiresAt > clickedAt);
+  scope.late.push({ source, tool, expiresAt, ...(effect && { effect }) });
 }
 
 export async function currentCaller(tx: Tx, main: Conversation, taskId: string, task?: TaskRecord) {
@@ -171,14 +175,19 @@ export function answerUserPermission(main: Conversation, answer: Answer, onDeliv
     let granted = false;
     if (caller !== undefined && !req.onceOnly && !req.choices) {
       if (decision === "once") {
-        await rememberOnce(tx, caller, req.tool, now, req.callEffect);
+        await rememberOnce(tx, caller, req, now);
       } else if (decision === "capability") {
-        if (task) {
+        if (req.scope === "command-window") {
+          const windows = await tx.doc(CommandWindows, main.id);
+          windows.grants = windows.grants.filter(g => g.capability !== req.capability && g.expiresAt > now);
+          windows.grants.push({ capability: req.capability, expiresAt: now + onceWindow });
+          granted = true;
+        } else if (req.scope === "task" && task) {
           granted = true;
           const scope = await tx.doc(ScopeDoc, caller);
           scope.capabilities ??= [];
           if (!scope.capabilities.includes(req.capability)) scope.capabilities.push(req.capability);
-        } else if (req.leaseId) {
+        } else if (req.scope === "lease" && req.leaseId) {
           const leases = await tx.doc(Leases, main.id);
           granted = holdsLease(leases, req.capability, req.leaseId);
           if (granted) {
@@ -194,7 +203,8 @@ export function answerUserPermission(main: Conversation, answer: Answer, onDeliv
     }
     for (const other of Object.values(pending)) {
       if (req.onceOnly || other.onceOnly || req.choices || other.choices || other.id === req.id || now >= other.expiresAt || other.capability !== req.capability) continue;
-      if (decision !== "always" && (other.taskId !== req.taskId || caller === undefined)) continue;
+      if (decision !== "always" && (other.taskId !== req.taskId || caller === undefined ||
+        other.source !== req.source || other.scope !== req.scope || other.leaseId !== req.leaseId)) continue;
       if (decision === "deny" && (!task || other.tool !== req.tool)) continue;
       if (decision === "once" && (other.tool !== req.tool ||
         req.callEffect && other.callEffect && !permitsBorrow(req.callEffect, other.callEffect))) continue;
@@ -209,24 +219,31 @@ export function answerUserPermission(main: Conversation, answer: Answer, onDeliv
   }, context);
 }
 
-export async function migrateRequests(tx: Tx, main: Conversation, at: number, timeout: number) {
+// The durable runtime resumes live waits and deferred expiry tasks. Never reconstruct
+// an authorization from review history or from the currently installed plugins.
+export async function recoverRequests(tx: Tx, main: Conversation, at: number,
+  registry: CapabilityRegistry, keepMissing: (id: string) => boolean) {
   const { pending } = await tx.doc(Requests, main.id);
-  const tasks = (await tx.doc(Tasks, main.id)).byId;
-  for (const review of Object.values((await tx.doc(Reviews, main.id)).byId)) {
-    if (review.user === "once" && review.userAt !== undefined && review.userAt + onceWindow > at &&
-        review.tool && review.tool !== "brain_bash" && review.taskId) {
-      const caller = await currentCaller(tx, main, review.taskId, tasks[review.taskId]);
-      if (caller !== undefined) await rememberOnce(tx, caller, review.tool, review.userAt, review.callEffect);
+  const leases = await tx.doc(Leases, main.id);
+  function validScope(req: ApprovalRequestRecord) {
+    const isMain = req.taskId === "main";
+    switch (req.scope) {
+      case "command-window": {
+        if (!isMain || req.source !== "command" || req.leaseId) return false;
+        // Plugin managers register after the durable root opens. Recheck at the end of registration.
+        if (!registry.commandCapabilities.has(req.capability)) return keepMissing(req.capability) &&
+          !registry.manifests.some(cap => cap.id === req.capability);
+        return registry.toolActions.get(req.tool)?.capability === req.capability;
+      }
+      case "main": return isMain && req.source === "tool" && !req.leaseId;
+      case "lease": return isMain && req.source === "tool" && holdsLease(leases, req.capability, req.leaseId);
+      case "task": return !isMain && (req.source === "tool" || req.source === "node") && !req.leaseId;
+      default: return false;
     }
   }
   for (const req of Object.values(pending)) {
-    if (req.taskId === "main" && !req.leaseId) {
-      const leases = await tx.doc(Leases, main.id);
-      const key = activeLease(leases.lastUsed, req.capability, req.tool.slice(req.capability.length + 1));
-      const id = key && leases.records?.[key];
-      if (key && (!id || Number(id) < req.toolTask)) req.leaseId = id ?? key;
-    }
-    req.expiresAt ??= at + timeout;
-    req.statement ??= [];
+    if (req.audience === "user" && validScope(req) && Number.isSafeInteger(req.expiresAt) && req.expiresAt > at) continue;
+    await expireRequest(tx, main, req, at);
+    if (!req.deferred) await tx.signal(req.toolTask, Decision, req.wakeKey ?? req.id, { allow: false, note: expiredMessage });
   }
 }

@@ -12,7 +12,7 @@ import { feedbackPaused, Preferences } from "./feedback-settings.ts";
 import { borrowForSource, SourceBorrow } from "./source-borrow.ts";
 import { arr, obj, opt, str } from "@earendil-works/pi-schema";
 import { clampThinkingLevel } from "@earendil-works/pi-ai/models";
-import { approvalClocks, builtinToolAction, createBroker, migrateRequests } from "./broker.ts";
+import { approvalClocks, builtinToolAction, createBroker, recoverRequests } from "./broker.ts";
 import { activeLease, LeaseHistory, Leases, leaseTarget, leaseWindow } from "./leases.ts";
 import { judge } from "./approval-model.ts";
 import { createBrainShell } from "./brain-shell.ts";
@@ -183,7 +183,7 @@ export async function openAlter(
   const attachments = openAttachments({ root: () => settings.workspaceRoot, dataDir: settingsDir, boundary: workspaceBoundary, timeZone, now });
   const defaultMs = validateApprovalTimeout(options.approvalDefaultMs ?? Number(process.env.ALTER_APPROVAL_DEFAULT_MS ?? 60_000), "ALTER_APPROVAL_DEFAULT_MS");
   const { extension: broker, request } = createBroker(() => main, capabilities, timeout, defaultMs,
-    name => controls.some(tool => tool.name === name && !scheduler.tools.includes(tool)), () => settings.approvalModel,
+    name => controls.some(tool => tool.name === name) || memory.tools.some(tool => tool.name === name), () => settings.approvalModel,
     async (statement, call, owner, metadata) => {
       const preferences = await harness.snapshot(Preferences, main.id, context);
       return judge(auxiliaryModels(currentModels(), dir, now, "judge", owner), taskModel, statement, call, metadata, preferences?.permissionNotes[call.tool]);
@@ -238,7 +238,7 @@ export async function openAlter(
     await configure(tx, id, { modelTools: [...controls, ...offered] });
   }
 
-  async function restoreLeases(tx: Tx, keepMissing: (id: string) => boolean) {
+  async function reconcilePermissions(tx: Tx, keepMissing: (id: string) => boolean) {
     const leases = await tx.doc(Leases, main.id);
     const history = await tx.doc(LeaseHistory, main.id);
     for (const key of Object.keys(leases.lastUsed)) {
@@ -256,6 +256,7 @@ export async function openAlter(
       delete leases.records?.[key];
     }
     await updateOffered(tx, main.id, leases.lastUsed);
+    await recoverRequests(tx, main, now(), capabilities, keepMissing);
   }
 
   const watches = createWatches(() => main, () => harness, () => plugins, dispatch, cancellation, budget, time, now);
@@ -380,11 +381,10 @@ export async function openAlter(
   // preserving persisted leases and conversational history.
   await main.commit(async tx => {
     await configure(tx, main.id, { extensions: [...mainExtensions, mainPluginTools], model: mainModel, thinkingLevel: thinking.main, instructions: mainInstructions });
-    await restoreLeases(tx, id => options.deferredLeases === true || !!options.deferredLeases?.includes(id));
+    await reconcilePermissions(tx, id => options.deferredLeases === true || !!options.deferredLeases?.includes(id));
     await tx.doc(ProviderDoc, main.id);
     const lastWake = await restoreActivity(tx, now());
     if (lastWake !== undefined) await wakeNotifications(tx, lastWake);
-    await migrateRequests(tx, main, now(), timeout);
     const tasks = await tx.doc(Tasks, main.id);
     for (const [id, task] of Object.entries(tasks.byId)) {
       if (task.context === undefined || task.createdAt === undefined) {
@@ -482,7 +482,9 @@ export async function openAlter(
   }
   mainInputContext.set(main.id, clock);
   async function replace(id: string, plugin?: AlterPlugin, preserveLease = false) {
-    if (id === "brain" || plugin?.capability.id === "brain") throw new Error("Reserved capability: brain");
+    for (const reserved of [memory.capability.id, scheduler.capability.id, "brain"]) {
+      if (id === reserved || plugin?.capability.id === reserved) throw new Error("Reserved capability: " + reserved);
+    }
     const previous = plugins.find(p => p.capability.id === id);
     const next = plugins.filter(p => p.capability.id !== id);
     if (plugin) next.push(plugin);
@@ -494,7 +496,7 @@ export async function openAlter(
     Object.assign(capabilities, updated);
     installTools({ ...extension, tools: tools().filter(tool => !forMainOnly(tool)) });
     installTools({ ...mainPluginTools, tools: tools().filter(forMainOnly) });
-    await main.commit(tx => restoreLeases(tx, cap => cap !== id || preserveLease), context);
+    await main.commit(tx => reconcilePermissions(tx, cap => cap !== id || preserveLease), context);
     if (rebindEvents) lifecycle.set("schedules", await schedules.start());
   }
   // Registrations from different managers can overlap. Rebind schedule listeners once per replacement.
@@ -511,7 +513,7 @@ export async function openAlter(
     if (!tool) throw new Error("Source borrow requires an enabled capability");
     return borrowForSource(main, harness, [extension, broker], plugin, tool, args, signal, now());
   };
-  const finishPluginRegistration = () => main.commit(tx => restoreLeases(tx, () => false), context);
+  const finishPluginRegistration = () => main.commit(tx => reconcilePermissions(tx, () => false), context);
   async function debugSchedule() {
     await syncSettings();
     const [inspection, report, scheduledTasks, memory, watch, timers] = await Promise.all([

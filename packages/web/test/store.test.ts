@@ -50,7 +50,7 @@ describe("reduce", () => {
 
   it("counts only requests the user must answer", () => {
     const request = (id: string, audience: PermissionRequest["audience"]): PermissionRequest =>
-      ({ id, taskId: "t", audience, capability: "outbox", tool: "outbox_send", arguments: {}, reason: "", expiresAt: 0 });
+      ({ id, taskId: "t", audience, source: "tool", scope: "task", capability: "outbox", tool: "outbox_send", arguments: {}, reason: "", expiresAt: 0 });
     expect(userPending({ pending: [request("1", "user"), request("2", "main")] }).map(r => r.id)).toEqual(["1"]);
   });
 

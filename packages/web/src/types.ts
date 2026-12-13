@@ -72,9 +72,11 @@ export type ApprovalStats = { modelAllowed: number; askedUser: number; userAppro
 export type PermissionItem = { tool: string; target: string; purpose: string; isNew: boolean };
 
 export type PermissionRequest = {
+  source: "command" | "node" | "tool";
+  scope: "command-window" | "lease" | "task" | "main";
   id: string;
   taskId: string;
-  audience: "main" | "user"; // v1.10 emits user. Older snapshots also contain main.
+  audience: "main" | "user";
   capability: string;
   tool: string;
   arguments: unknown;
