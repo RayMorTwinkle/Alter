@@ -32,8 +32,7 @@ import { nodeModelRoute } from "./node-models.ts";
 import { createEventHub } from "./sse.ts";
 
 // Cookies ignore ports, so instances sharing a host (production and a smoke run) need their own name.
-const legacyCookie = "alter_session";
-const cookieFor = (req: IncomingMessage) => `${legacyCookie}_${req.socket.localPort}`;
+const cookieFor = (req: IncomingMessage) => `alter_session_${req.socket.localPort}`;
 const cookieOptions = "Path=/; HttpOnly; SameSite=Strict";
 const sessionMs = 365 * 24 * 3600_000;
 const defaultDist = fileURLToPath(new URL("../../web/dist/", import.meta.url));
@@ -136,15 +135,10 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       return route.handle(routeContext);
     }
     const cookieName = cookieFor(req);
-    const current = readCookie(req, cookieName);
-    const legacy = current ? undefined : readCookie(req, legacyCookie);
-    const token = current ?? legacy;
+    const token = readCookie(req, cookieName);
     const login = method === "POST" && path === "/api/login";
     const logout = method === "POST" && path === "/api/logout";
     if (!login && !logout && !trusted && !(token && sessions?.has(token))) throw new HttpError(401, "Login required");
-    // Move a still valid pre-port session to the per-port name without asking for the password again.
-    if (legacy && !logout && !trusted && sessions?.has(legacy)) res.setHeader("Set-Cookie", [
-      `${cookieName}=${legacy}; Max-Age=${sessionMs / 1000}; ${cookieOptions}`, `${legacyCookie}=; Max-Age=0; ${cookieOptions}`]);
     if (!login && !logout) {
       const origin = alterOriginFromRedirect(requestOrigin(req));
       if (origin) await rememberOrigin(origin);
@@ -480,7 +474,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     try {
       if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin) return 403;
       if (trustedGateway(req)) return "";
-      const token = readCookie(req, cookieFor(req)) ?? readCookie(req, legacyCookie);
+      const token = readCookie(req, cookieFor(req));
       return token && sessions?.has(token) ? token : 401;
     } catch { return 400; }
   }, options.streamAccess);

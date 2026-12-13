@@ -1716,7 +1716,8 @@ it("relays a single remote call, clears ringing, and releases both ends on disco
   expect((await phone.take("notifications.sync")).items).toMatchObject([{ ongoing: true }]);
   const url = web.base.replace("http:", "ws:") + "/api/nodes/" + web.created.id + "/streams/phone/audio";
   const headers = { cookie: web.sessionCookie(), origin: web.base };
-  for (const [status, auth] of [[401, {}], [403, { ...headers, origin: "https://other.example" }]] as const) {
+  const wrongPort = { ...headers, cookie: headers.cookie.replace(/^alter_session_\d+=/, "alter_session_1=") };
+  for (const [status, auth] of [[401, {}], [401, wrongPort], [403, { ...headers, origin: "https://other.example" }]] as const) {
     const socket = new WebSocket(url, { headers: auth });
     const [, res] = await once(socket, "unexpected-response");
     expect(res.statusCode).toBe(status);
