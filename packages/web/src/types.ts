@@ -2,7 +2,8 @@
 
 import type { BrowserDetection as NodeBrowserDetection, Hello, HarnessId, NodeAdapterToolSummary, NodePluginReport, NodeSettings, TaskEnd } from "@alter/node-protocol";
 
-export type { PhoneAudioMessage, PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneOperation, PhoneReceipt, PhoneSendSms, PhoneCategory, PhonePage, PhoneQuery, SmsQuery, NativeNotificationAction } from "@alter/node-protocol";
+export type { StreamMessage, StreamTarget, NativeNotificationAction } from "@alter/node-protocol";
+export type { PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneOperation, PhoneReceipt, PhoneSendSms, PhoneCategory, PhonePage, PhoneQuery, SmsQuery } from "@alter/plugin-phone/types";
 export type { HarnessId, NativeSession, NodeAdapterToolSummary, NodeSettings, SettingGroup, SettingItem, SettingAction, SettingsChange } from "@alter/node-protocol";
 // `recommended` arrives with newer Brains.
 export type BrowserDetection = NodeBrowserDetection & { recommended?: "existing" | "ego" };
@@ -133,6 +134,7 @@ export type ScheduledTask = {
 export type Notification = {
   category?: string; // v1.20 external event kind.
   ongoing?: boolean; dismissed?: boolean; expiresAt?: number;
+  state?: import("@alter/node-protocol").NativeNotification["state"]; expiredTitle?: string; nativePush?: true;
   nodeId?: string; actions?: import("@alter/node-protocol").NativeNotificationAction[];
   id: string; at: number; kind: "reminder" | "event" | "digest" | "goal" | "notify" | "message"; channel?: string; level: "now" | "digest" | "silent";
   title: string; body?: string; source: string; ref?: string; filtered?: "duplicate" | "mute" | "marketing";

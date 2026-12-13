@@ -1,3 +1,5 @@
+import { emptyPhoneAction, phoneActions, type PhoneOperation, type PhoneResource } from "@alter/plugin-phone/types";
+import type { StreamTarget } from "./types.ts";
 import type { PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneReceipt, PhoneSendSms, PhonePage, PhoneQuery, SmsQuery } from "./types.ts";
 import type { GatewayAdminUser, GatewayInfo, GatewayInvite, GatewayMode, GatewayPlan, GatewaySettings, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage, BrowserDetection, BrowserPatch } from "./types.ts";
 import type { Node, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery, SettingsChange } from "./types.ts";
@@ -33,17 +35,24 @@ async function request<T>(path: string, init?: { method?: string; body?: unknown
   return value;
 }
 
-export function phoneAudioUrl(nodeId: string, answer: boolean) {
-  const url = new URL(`/api/nodes/${encodeURIComponent(nodeId)}/phone/audio`, location.origin);
+export function nodeStreamUrl({ nodeId, pluginId, streamId }: StreamTarget) {
+  const url = new URL(`/api/nodes/${encodeURIComponent(nodeId)}/streams/${encodeURIComponent(pluginId)}/${encodeURIComponent(streamId)}`, location.origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  url.searchParams.set("answer", answer ? "1" : "0");
   return url.href;
 }
 
-function phonePath(id: string, resource: "sms" | "calls" | "contacts", query: SmsQuery) {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(query)) if (value !== undefined) params.set(key, String(value));
-  return '/api/nodes/' + encodeURIComponent(id) + '/phone/' + resource + '?' + params;
+function invokeNodePluginTool(id: string, pluginId: string, tool: string, args: Record<string, unknown> = {}) {
+  return request<{ output: string }>(`/api/nodes/${encodeURIComponent(id)}/plugins/${encodeURIComponent(pluginId)}/tools/${encodeURIComponent(tool)}`, { body: args });
+}
+
+async function phonePage<T>(id: string, resource: PhoneResource, query: SmsQuery): Promise<PhonePage<T>> {
+  const { output } = await invokeNodePluginTool(id, "phone", "phone_" + resource, query);
+  return JSON.parse(output);
+}
+
+async function phoneAction(id: string, op: PhoneOperation, args: Record<string, unknown> = {}): Promise<PhoneReceipt> {
+  const { output } = await invokeNodePluginTool(id, "phone", phoneActions[op], args);
+  return { status: emptyPhoneAction(op) ? "ok" : "submitted", message: output };
 }
 
 export const gatewayApi = {
@@ -76,24 +85,15 @@ export const gatewayApi = {
 };
 
 export const api = {
-  phoneSms: (id: string, query: SmsQuery = {}) =>
-    request<PhonePage<PhoneSms>>(phonePath(id, "sms", query), { method: "GET" }),
-  phoneContacts: (id: string, query: ContactQuery = {}) =>
-    request<PhonePage<PhoneContact>>(phonePath(id, "contacts", query), { method: "GET" }),
-  phoneSendSms: (id: string, input: PhoneSendSms) =>
-    request<PhoneReceipt>("/api/nodes/" + encodeURIComponent(id) + "/phone/sms", { body: input }),
-  phoneDial: (id: string, input: { number: string }) =>
-    request<PhoneReceipt>("/api/nodes/" + encodeURIComponent(id) + "/phone/call", { body: input }),
-  phoneAnswer: (id: string) =>
-    request<PhoneReceipt>("/api/nodes/" + encodeURIComponent(id) + "/phone/answer", { body: {} }),
-  phoneSilence: (id: string) =>
-    request<PhoneReceipt>("/api/nodes/" + encodeURIComponent(id) + "/phone/silence", { body: {} }),
-  phoneHangup: (id: string) =>
-    request<PhoneReceipt>("/api/nodes/" + encodeURIComponent(id) + "/phone/hangup", { body: {} }),
-  phoneCalls: (id: string, query: PhoneQuery = {}) =>
-    request<PhonePage<PhoneCall>>(phonePath(id, "calls", query), { method: "GET" }),
-  invokeNodePluginTool: (id: string, pluginId: string, tool: string, args: Record<string, unknown> = {}) =>
-    request<{ output: string }>(`/api/nodes/${encodeURIComponent(id)}/plugins/${encodeURIComponent(pluginId)}/tools/${encodeURIComponent(tool)}`, { body: args }),
+  phoneSms: (id: string, query: SmsQuery = {}) => phonePage<PhoneSms>(id, "sms", query),
+  phoneContacts: (id: string, query: ContactQuery = {}) => phonePage<PhoneContact>(id, "contacts", query),
+  phoneCalls: (id: string, query: PhoneQuery = {}) => phonePage<PhoneCall>(id, "calls", query),
+  phoneSendSms: (id: string, { body, ...rest }: PhoneSendSms) => phoneAction(id, "sms", { ...rest, text: body }),
+  phoneDial: (id: string, input: { number: string }) => phoneAction(id, "call", input),
+  phoneAnswer: (id: string) => phoneAction(id, "answer"),
+  phoneSilence: (id: string) => phoneAction(id, "silence"),
+  phoneHangup: (id: string) => phoneAction(id, "hangup"),
+  invokeNodePluginTool,
   nodes: () => request<Node[]>("/api/nodes"),
   nodeSettings: (id: string, body: SettingsChange) => request<{ ok: true }>(`/api/nodes/${encodeURIComponent(id)}/settings`, { body }),
   nodeBrowser: (id: string) => request<BrowserDetection>(`/api/nodes/${encodeURIComponent(id)}/browser`),
