@@ -53,11 +53,9 @@ export function createPluginRegistry(providers: readonly PluginProvider[]) {
       return () => { for (const stop of stops) stop(); };
     },
     async start() {
-      const results = [];
       for (const provider of providers) {
-        if (provider.start) results.push(await provider.start());
+        if (provider.start) await provider.start();
       }
-      return results;
     },
     async close() {
       for (const provider of [...providers].reverse()) {

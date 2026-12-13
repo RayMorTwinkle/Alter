@@ -3,6 +3,7 @@ import { isPrivatePluginField, pluginFieldValue, PluginConfigError, reply, start
 import { openSecrets } from "./secrets.ts";
 import { HttpError } from "./static.ts";
 import { pluginTools } from "./tools.ts";
+import type { ListedNode, PluginCatalogEntry } from "./plugin-registry.ts";
 
 type Instance = PluginWebExtensions & {
   plugin: AlterPlugin; surface?: AlterSurface;
@@ -10,6 +11,8 @@ type Instance = PluginWebExtensions & {
   status(probe: boolean): PluginStatus | Promise<PluginStatus>;
 };
 export type PluginDefinition = { description: NativePluginDescription; enabled?: boolean; disabled?: boolean; statusHint?: string;
+  catalog?(input: { app: AlterApp; nodes: ListedNode[]; manifest: AlterPlugin["capability"]; view: PluginView;
+    listTools(): CapabilityTool[]; skills: number }): PluginCatalogEntry[] | Promise<PluginCatalogEntry[]>;
   /** Settings and setup endpoints may be used before the connection is configured. */
   setupWeb?(view: () => PluginView): PluginWebExtensions;
   /** Construct tool declarations without starting the plugin or using account credentials. */

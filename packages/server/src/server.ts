@@ -1,4 +1,6 @@
 import { attachmentUploadPath, isNodeModelPath, nodeBearer } from "@alter/node-protocol";
+import type { PluginRegistry } from "./plugin-registry.ts";
+export { createPluginRegistry } from "./plugin-registry.ts";
 import { capabilityTools, catalog } from "./catalog.ts";
 import { attachNodeSockets } from "./node-sockets.ts";
 import { handleNodeRoute, isBodylessNodeMutation } from "./node-routes.ts";
@@ -41,10 +43,10 @@ const notificationPatch = schema.compile(schema.obj({
 }));
 
 type WebOptions = {
-  password: string; dataDir: string; dist?: string; plugins?: WebPluginManager;
+  password: string; dataDir: string; dist?: string;
   webExtensions?: PluginWebExtensions[];
   service?: ServiceOptions;
-};
+} & ({ plugins: WebPluginManager } | { plugins?: undefined; registry: PluginRegistry });
 
 export async function createWebServer(app: AlterApp, options: WebOptions) {
   const sessionsApi = createSessionsApi(app);
@@ -65,6 +67,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
   const sessions = gatewayMode ? undefined : openSessions(join(options.dataDir, "web-sessions.json"), passwordHash);
   const service = openService(options.dataDir, options.service);
   const { plugins } = options;
+  const registry = plugins ? plugins.registry : options.registry;
   type NodeSourceView = NonNullable<Awaited<ReturnType<AlterApp["nodes"]["all"]>>[number]["sources"]>[number];
   const sourceView = (source: NodeSourceView) => ({ ...source, sourceName: source.name, name: source.name + "（" + source.placement.nodeName + "）" });
   async function sourceList() {
@@ -400,9 +403,9 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     } else if (method === "GET" && path === "/api/plugins") {
       return json(res, 200, plugins?.list() ?? []);
     } else if (method === "GET" && path === "/api/catalog") {
-      return json(res, 200, await catalog(app, plugins));
+      return json(res, 200, await catalog(app, registry));
     } else if (method === "GET" && path === "/api/capabilities/tools") {
-      return json(res, 200, await capabilityTools(app, plugins));
+      return json(res, 200, await capabilityTools(app, registry));
     } else if (plugins && method === "PATCH" && /^\/api\/plugins\/[^/]+$/.test(path)) {
       return mutation(200, await plugins.get(path.split("/")[3]!).patch(await body(req)));
     } else if (plugins && method === "POST" && /^\/api\/plugins\/[^/]+\/check$/.test(path)) {

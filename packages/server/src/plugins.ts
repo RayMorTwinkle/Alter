@@ -16,7 +16,7 @@ import { openSecrets } from "./secrets.ts";
 import { browserNodeTools, declaredTools, pluginTools } from "./tools.ts";
 
 export type WebPluginManager = PluginManager & {
-  registry?: PluginRegistry;
+  registry: PluginRegistry;
   builtin?: PluginManager["list"];
   sources?: ReturnType<typeof openSources>;
   ext?: ReturnType<typeof externalPlugins>;
@@ -59,51 +59,24 @@ export function nodeCatalogEntries(nodes: ListedNode[]): PluginCatalogEntry[] {
   return entries;
 }
 
-export async function builtinCatalogEntries(app: AlterApp, manager: Pick<PluginManager, "list" | "tools">, nodes: ListedNode[]): Promise<PluginCatalogEntry[]> {
+export async function builtinCatalogEntries(app: AlterApp, manager: Pick<PluginManager, "list" | "tools">, nodes: ListedNode[], definitions: PluginDefinition[]): Promise<PluginCatalogEntry[]> {
   const entries: PluginCatalogEntry[] = [];
   const manifests = app.capabilities.manifests;
-  for (const { id, name, provides, enabled, status } of manager.list()) {
+  for (const view of manager.list()) {
+    const { id, name, provides, enabled, status } = view;
     const manifest = manifests.find(cap => cap.id === id);
     const tools = manifest?.actions.length ?? 0;
     const skills = enabled ? provides.skills.length : 0;
     const listTools = () => manager.tools(id);
-    if (id === "browser" && enabled && manifest) {
-      const locations = await app.capabilities.locations(manifest, nodes);
-      const egoTools = pluginTools(createBrowserPlugin());
-      const setup = listTools().filter(tool => tool.name === "browser_setup");
-      const browserNodes = manifest.runsOn === "server" ? [] : nodes.filter(node => node.online &&
-        (locations.nodes.includes(node.id) || isPlaywrightBackend(node.browser?.backend)));
-      for (const node of browserNodes) {
-        const playwright = node.browser && isPlaywrightBackend(node.browser.backend) ? node.browser : undefined;
-        const list = playwright ? browserNodeTools(playwright.tools) : egoTools;
-        const failed = playwright?.checks.find(check => !check.ok);
-        entries.push({
-          item: {
-            id: "browser-" + node.id, name, kind: "builtin", placement: placementFor(node),
-            enabled, state: failed ? "needs-config" : "ok", registers: { ...registers(list.length), mainTools: 0 },
-            ...(failed?.detail && { detail: failed.detail }),
-          },
-          listTools: () => list,
-        });
-      }
-      const state = locations.server || browserNodes.length ? "ok" : status.state === "ok" ? "error" : stateFor(status.state);
-      const detail = status.detail ?? (state === "error" ? "没有可用的浏览器位置" : undefined);
-      const list = [...(locations.server ? egoTools : []), ...setup];
-      const counts = registers(locations.server ? egoTools.length : 0, 0, 0, skills);
-      counts.mainTools = setup.length;
-      entries.push({
-        item: {
-          id, name, kind: "builtin", placement: brainPlacement, enabled, state, registers: counts,
-          ...(!locations.server && detail && { detail }),
-        },
-        listTools: () => list,
-      });
+    const custom = definitions.find(def => def.description.id === id)?.catalog;
+    if (custom && enabled && manifest) {
+      entries.push(...await custom({ app, nodes, manifest, view, listTools, skills }));
       continue;
     }
     entries.push({
       item: {
         id, name, kind: "builtin", placement: brainPlacement, enabled, state: enabled ? stateFor(status.state) : "off",
-        registers: enabled && manifest ? registers(tools, id === "sources" ? 0 : provides.sources.length, provides.channels.length, skills)
+        registers: enabled && manifest ? registers(tools, provides.sources.length, provides.channels.length, skills)
           : registers(0, 0, 0, skills),
         ...(status.detail && { detail: status.detail }),
       },
@@ -112,6 +85,47 @@ export async function builtinCatalogEntries(app: AlterApp, manager: Pick<PluginM
   }
   return entries;
 }
+
+const browserCatalog: NonNullable<PluginDefinition["catalog"]> = async ({ app, nodes, manifest, view, listTools, skills }) => {
+  const { id, name, enabled, status } = view;
+  const entries: PluginCatalogEntry[] = [];
+  const locations = await app.capabilities.locations(manifest, nodes);
+  const egoTools = pluginTools(createBrowserPlugin());
+  const setup = listTools().filter(tool => tool.name === "browser_setup");
+  const browserNodes = manifest.runsOn === "server" ? [] : nodes.filter(node => node.online &&
+    (locations.nodes.includes(node.id) || isPlaywrightBackend(node.browser?.backend)));
+  for (const node of browserNodes) {
+    const playwright = node.browser && isPlaywrightBackend(node.browser.backend) ? node.browser : undefined;
+    const list = playwright ? browserNodeTools(playwright.tools) : egoTools;
+    const failed = playwright?.checks.find(check => !check.ok);
+    entries.push({
+      item: {
+        id: id + "-" + node.id, name, kind: "builtin", placement: placementFor(node),
+        enabled, state: failed ? "needs-config" : "ok", registers: { ...registers(list.length), mainTools: 0 },
+        ...(failed?.detail && { detail: failed.detail }),
+      },
+      listTools: () => list,
+    });
+  }
+  const state = locations.server || browserNodes.length ? "ok" : status.state === "ok" ? "error" : stateFor(status.state);
+  const detail = status.detail ?? (state === "error" ? "没有可用的浏览器位置" : undefined);
+  const list = [...(locations.server ? egoTools : []), ...setup];
+  const counts = registers(locations.server ? egoTools.length : 0, 0, 0, skills);
+  counts.mainTools = setup.length;
+  entries.push({
+    item: {
+      id, name, kind: "builtin", placement: brainPlacement, enabled, state, registers: counts,
+      ...(!locations.server && detail && { detail }),
+    },
+    listTools: () => list,
+  });
+  return entries;
+};
+
+export const nodeProvider: PluginProvider = {
+  id: "nodes",
+  catalog: (_app, nodes) => nodeCatalogEntries(nodes),
+};
 
 export function installedPlugins(app: AlterApp, dataDir: string, env = process.env, options: Parameters<typeof openSources>[2] = {}): WebPluginManager {
   const mode = env.ALTER_BROWSER === "node" ? "node" : env.ALTER_BROWSER === "local" ? "local" : "auto";
@@ -126,15 +140,23 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
         config: { appId: "tool-metadata", appSecret: "tool-metadata", domain: "feishu", redirectUri: "" } }).plugin },
     { description: mailDescription, open: mailInstance,
       declareTools: () => createMailPlugin({ address: "", authCode: "", imap: { host: "", port: 993 }, smtp: { host: "", port: 465 } }) },
-    { description: browserDescription, disabled: env.ALTER_BROWSER === "off", declareTools: () => createBrowserPlugin(),
+    { description: browserDescription, catalog: browserCatalog, disabled: env.ALTER_BROWSER === "off", declareTools: () => createBrowserPlugin(),
       open: (_env, changed) => browserInstance(undefined, { mode, nodes: app.nodes }, changed) },
-    { description: sources.description, setupWeb: () => sourcesWeb(sources), open: () => ({ plugin: sources.plugin, status: () => ({ state: "ok" }) }) },
+    { description: sources.description,
+      catalog: ({ view, skills, listTools }) => [{
+        item: { id: view.id, name: view.name, kind: "builtin", placement: brainPlacement, enabled: view.enabled,
+          state: stateFor(view.status.state), registers: registers(0, 0, 0, skills),
+          ...(view.status.detail && { detail: view.status.detail }) },
+        listTools,
+      }],
+      setupWeb: () => sourcesWeb(sources), open: () => ({ plugin: sources.plugin, status: () => ({ state: "ok" }) }) },
   ];
   const manager = createPluginManager(app, dataDir, definitions, env, secrets);
   const ext = externalPlugins(app, dataDir, secrets);
   const adapters = openAdapters(app, dataDir, secrets);
 
   const builtinIds = new Set(definitions.map(def => def.description.id));
+  let started: Awaited<ReturnType<PluginManager["start"]>>;
   const builtinProvider: PluginProvider = {
     id: "builtin",
     list: () => manager.list(),
@@ -142,9 +164,9 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
     get: id => manager.get(id),
     tools: id => manager.tools(id),
     web: () => manager.web(),
-    catalog: (currentApp, nodes) => builtinCatalogEntries(currentApp, manager, nodes),
+    catalog: (currentApp, nodes) => builtinCatalogEntries(currentApp, manager, nodes, definitions),
     subscribe: fn => manager.subscribe(fn),
-    start: () => manager.start(),
+    async start() { started = await manager.start(); },
     close: () => manager.close(),
   };
 
@@ -152,7 +174,7 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
     id: "sources",
     subscribe: fn => sources.subscribe(namesChanged => { if (namesChanged) fn(); }),
     catalog: () => {
-      const sourceHost = manager.list().find(p => p.id === "sources");
+      const sourceHost = manager.list().find(p => p.id === sources.description.id);
       return sources.list().map(({ id, name, enabled, status }) => {
         const active = enabled && sourceHost?.enabled === true;
         const ready = active && sourceHost.status.state === "ok";
@@ -206,11 +228,6 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
     },
   };
 
-  const nodeProvider: PluginProvider = {
-    id: "nodes",
-    catalog: (_currentApp, nodes) => nodeCatalogEntries(nodes),
-  };
-
   const registry = createPluginRegistry([builtinProvider, sourcesProvider, adaptersProvider, extProvider, nodeProvider]);
 
   return {
@@ -226,9 +243,9 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
     list: registry.list,
     get: registry.get,
     async start() {
-      const [result] = await registry.start();
+      await registry.start();
       await app.finishPluginRegistration();
-      return result as Awaited<ReturnType<PluginManager["start"]>>;
+      return started;
     },
     async close() {
       await registry.close();

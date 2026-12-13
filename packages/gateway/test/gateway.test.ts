@@ -16,7 +16,7 @@ import { relayClient, relayMaxPayload } from "@alter/node-protocol/relay";
 import { WebSocket as RelayWebSocket, WebSocketServer } from "ws";
 import { afterEach, expect, test, vi } from "vitest";
 import { fakeGateway, say } from "../../core/test/fixtures/gateway.ts";
-import { createWebServer } from "../../server/src/server.ts";
+import { createPluginRegistry, createWebServer } from "@alter/server";
 import { type User, openAccounts } from "../src/accounts.ts";
 import { manageInstances } from "../src/instances.ts";
 import { openGateway } from "../src/main.ts";
@@ -601,7 +601,7 @@ test("token pairing and both device credential flows connect to the external Bra
   await mkdir(join(gatewayDist, "site"), { recursive: true });
   await writeFile(join(instanceDist, "index.html"), "instance SPA");
   await writeFile(join(gatewayDist, "site/index.html"), "website");
-  const brain = await createWebServer(app, { password: "password", dataDir: dir, dist: instanceDist });
+  const brain = await createWebServer(app, { registry: createPluginRegistry([]), password: "password", dataDir: dir, dist: instanceDist });
   cleanup.push(brain.close);
   const adminPort = await listen(brain.server);
   const database = join(dir, "accounts.sqlite");
@@ -1023,7 +1023,7 @@ test("routes cookie-authenticated call audio and node frames through the user's 
   const { models, mainModel, taskModel } = await createGatewayModels(config);
   const app = await openAlter(await openNodeSqliteStorage(join(dir, "main.sqlite")), models, mainModel, taskModel);
   cleanup.push(app.close);
-  const brain = await createWebServer(app, { password: "", dataDir: dir });
+  const brain = await createWebServer(app, { registry: createPluginRegistry([]), password: "", dataDir: dir });
   cleanup.push(brain.close);
   const port = await listen(brain.server);
   const wsBase = base.replace("http:", "ws:");
