@@ -25,7 +25,7 @@ async function skill(name: string, text: string) {
 it("loads YAML metadata for the catalog, skips malformed skills, and omits an empty catalog", async () => {
   dir = await mkdtemp(join(tmpdir(), "alter-skills-"));
   vi.stubEnv("ALTER_SKILLS_DIR", dir);
-  const skills = openSkills(dir, undefined, false, { disabledSkills: [], patch: vi.fn() });
+  const skills = openSkills(dir, undefined, { disabledSkills: [], patch: vi.fn() });
   expect(await skills.instructions()).toBe("");
   await skill("lookup", "---\r\nname: lookup\r\ndescription: >-\r\n  查找资料\r\n  供主会话使用\r\n---\r\n# 查找步骤\r\n");
   await skill("invalid", "---\nname: [\n---\n正文");
@@ -36,29 +36,26 @@ it("loads YAML metadata for the catalog, skips malformed skills, and omits an em
   expect(warn).toHaveBeenCalledTimes(2);
 });
 
-it("registers multiple plugin skill directories and copies only visible attachments", async () => {
+it("registers multiple plugin skill directories and copies skill attachments", async () => {
   dir = await mkdtemp(join(tmpdir(), "alter-plugin-skills-"));
   const instance = join(dir, "instance");
   await mkdir(instance);
-  await skill("lookup", "---\nname: lookup\ndescription: Lookup\nadmin_files: [secret.md]\n---\nSteps\n");
+  await skill("lookup", "---\nname: lookup\ndescription: Lookup\n---\nSteps\n");
   await skill("setup", "---\nname: setup\ndescription: Setup\n---\nSetup steps\n");
   await skill("undeclared", "---\nname: undeclared\ndescription: Undeclared\n---\nOther steps\n");
   const lookup = join(dir, "lookup");
   await writeFile(join(lookup, "guide.md"), "Guide");
-  await writeFile(join(lookup, "secret.md"), "Secret");
-  const skills = openSkills(join(dir, "builtin"), instance, false, { disabledSkills: [], patch: vi.fn() });
+  const skills = openSkills(join(dir, "builtin"), instance, { disabledSkills: [], patch: vi.fn() });
   await skills.setPluginSkills("example", [lookup, join(dir, "setup")]);
   expect((await skills.list()).skills).toMatchObject([
     { name: "lookup", source: "builtin", pluginId: "example", files: ["guide.md"] },
     { name: "setup", source: "builtin", pluginId: "example", files: [] },
   ]);
   expect(await skills.read("lookup", "guide.md")).toBe("Guide");
-  expect(await skills.read("lookup", "secret.md")).toBeUndefined();
   expect(await skills.copy("lookup")).toMatchObject({ source: "user", overrides: true, files: ["guide.md"] });
   await skills.setPluginSkills("example");
   expect((await skills.list()).skills).toMatchObject([{ name: "lookup", source: "user", overrides: false }]);
   expect(await skills.read("lookup", "guide.md")).toBe("Guide");
-  await expect(readFile(join(instance, "skills", "lookup", "secret.md"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("advertises only metadata and lets the main session read skill steps without approval", async () => {
@@ -96,11 +93,10 @@ it("advertises only metadata and lets the main session read skill steps without 
   } finally { await app.close(); }
 });
 
-it.each([false, true])("gates Markdown attachments by instance role (admin %s)", async admin => {
+it("reads Markdown attachments safely and blocks traversal or symlinks", async () => {
   dir = await mkdtemp(join(tmpdir(), "alter-skills-"));
   vi.stubEnv("ALTER_SKILLS_DIR", dir);
-  vi.stubEnv("ALTER_ROLE", admin ? "admin" : "user");
-  await skill("alter", "---\nname: alter\ndescription: 使用 Alter\nadmin_files: [self-dev.md]\n---\n说明\n");
+  await skill("alter", "---\nname: alter\ndescription: 使用 Alter\n---\n说明\n");
   await writeFile(join(dir, "alter", "guide.md"), "公开指引");
   await writeFile(join(dir, "alter", "self-dev.md"), "管理指引");
   await symlink("self-dev.md", join(dir, "alter", "link.md"));
@@ -118,7 +114,7 @@ it.each([false, true])("gates Markdown attachments by instance role (admin %s)",
   try {
     const message = await app.main.submit({ type: "input", content: "读取技能附件" }, context);
     expect((await message.wait(context)).status).toBe("done");
-    expect(outputs).toEqual(["公开指引", admin ? "管理指引" : "没有这个技能文件。", "没有这个技能文件。", "没有这个技能文件。"]);
+    expect(outputs).toEqual(["公开指引", "管理指引", "没有这个技能文件。", "没有这个技能文件。"]);
   } finally { await app.close(); }
 });
 
@@ -155,8 +151,7 @@ it("hot loads overrides, invalid skills and disabled settings into the main prom
     await mkdir(join(user, "broken"));
     await writeFile(join(user, "alter", "SKILL.md"), definition("alter", "Forged"));
     await writeFile(join(user, "broken", "SKILL.md"), definition("other", "Wrong name"));
-    await writeFile(join(user, "lookup", "SKILL.md"), definition("lookup", "Override", "admin_files: [secret.md]\n"));
-    await writeFile(join(user, "lookup", "secret.md"), "restricted");
+    await writeFile(join(user, "lookup", "SKILL.md"), definition("lookup", "Override"));
     await writeFile(join(user, "lookup", "scripts", "run.sh"), "echo hello");
     const updated = await catalog();
     expect(updated).toContain("lookup — Override");
@@ -169,7 +164,6 @@ it("hot loads overrides, invalid skills and disabled settings into the main prom
     ]);
     expect(await app.skills.read("lookup")).toBe("Override steps\n");
     expect(await readFile(join(current, "lookup", "scripts", "run.sh"), "utf8")).toBe("echo hello");
-    await expect(readFile(join(current, "lookup", "secret.md"))).rejects.toMatchObject({ code: "ENOENT" });
     const userYaml = join(data, "config", "user.yaml");
     await writeFile(userYaml, "skills:\n  disabled: [lookup]\n");
     expect(await catalog()).not.toContain("lookup");

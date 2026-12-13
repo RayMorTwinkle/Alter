@@ -1,11 +1,7 @@
-import { lookup } from "node:dns/promises";
-import http from "node:http";
-import https from "node:https";
-import { BlockList, isIP } from "node:net";
-import { Readable } from "node:stream";
-import { publicAddress } from "../../plugin-runtime/src/http.ts";
-import { HttpError } from "../../server/src/static.ts";
+import { createPublicHttpFetch, fakeIpRanges } from "@alter/core/net";
+import { HttpError } from "@alter/server/static";
 
+export { fakeIpRanges };
 export type ModelFetch = (url: URL, init: RequestInit) => Promise<Response>;
 
 export function modelEndpoint(baseUrl: string, path: string) {
@@ -14,60 +10,10 @@ export function modelEndpoint(baseUrl: string, path: string) {
   return url;
 }
 
-// A local fake-ip proxy (TUN mode) answers DNS with addresses from a reserved range and resolves the real host itself.
-// ALTER_FAKE_IP_RANGES lists those ranges (e.g. "198.18.0.0/15,fdfe:dcba:9876::/64") so hostnames still pass the check.
-export function fakeIpRanges(value = process.env.ALTER_FAKE_IP_RANGES) {
-  const list = new BlockList();
-  for (const range of (value ?? "").split(",").map(part => part.trim()).filter(Boolean)) {
-    const [ip, bits] = range.split("/");
-    const family = isIP(ip ?? "");
-    if (!family || !/^\d+$/.test(bits ?? "")) throw new Error(`ALTER_FAKE_IP_RANGES 格式不对：${range}`);
-    list.addSubnet(ip!, Number(bits), family === 4 ? "ipv4" : "ipv6");
-  }
-  return list;
-}
-
-export const fetchPublicModel: ModelFetch = async (url, init) => {
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  const privateAddress = () => new HttpError(400, "模型供应商地址必须指向公网");
-  if (isIP(host) && !publicAddress(host)) throw privateAddress();
-  const fake = fakeIpRanges();
-  const resolvedPublic = (address: string) => publicAddress(address) || fake.check(address, isIP(address) === 4 ? "ipv4" : "ipv6");
-  init.signal?.throwIfAborted();
-  const transport = url.protocol === "https:" ? https : http;
-  // Pin the checked address through connect while preserving the HTTP host and TLS name.
-  return new Promise((resolve, reject) => {
-    const req = transport.request(url, { method: init.method, headers: Object.fromEntries(new Headers(init.headers)),
-      signal: init.signal ?? undefined, agent: false,
-      lookup: (hostname, options, cb) => {
-        void lookup(hostname, { all: true }).then(addresses => {
-          const first = addresses[0];
-          if (!first || !addresses.every(({ address }) => resolvedPublic(address))) cb(privateAddress(), "", 0);
-          else if (options.all) cb(null, addresses);
-          else cb(null, first.address, first.family);
-        }, error => cb(error, "", 0));
-      },
-    }, res => {
-      const status = res.statusCode!;
-      if (status < 200 || status > 599) { res.destroy(); reject(new Error("Invalid upstream status")); return; }
-      const headers = new Headers();
-      for (const [key, value] of Object.entries(res.headers)) {
-        if (typeof value === "string") headers.set(key, value);
-      }
-      if ([204, 205, 304].includes(status)) {
-        res.resume();
-        resolve(new Response(null, { status, headers }));
-      } else {
-        const body = Readable.toWeb(res, { strategy: { highWaterMark: res.readableHighWaterMark,
-          size: (chunk: Uint8Array) => chunk.byteLength } }) as ReadableStream<Uint8Array>;
-        resolve(new Response(body, { status, headers }));
-      }
-    });
-    req.on("error", reject);
-    req.on("upgrade", (_, socket) => { socket.destroy(); reject(new Error("Unexpected upstream upgrade")); });
-    req.end(typeof init.body === "string" ? init.body : undefined);
-  });
-};
+export const fetchPublicModel: ModelFetch = createPublicHttpFetch({
+  privateError: () => new HttpError(400, "模型供应商地址必须指向公网"),
+  allowFakeIp: true,
+});
 
 async function validationJson(response: Response) {
   const reader = response.body?.getReader();

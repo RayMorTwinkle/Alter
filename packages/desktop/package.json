@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@alter/node": "workspace:*",
+    "@alter/node-protocol": "workspace:*",
     "@alter/task-workspace": "workspace:*",
     "npm": "11.21.3"
   },

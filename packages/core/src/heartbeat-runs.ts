@@ -65,7 +65,7 @@ export async function rateRun(tx: Tx, id: string, feedback: NonNullable<Heartbea
 }
 
 function actionId(tool: string, result: string) {
-  if (!["dispatch_task", "watch", "watch_create", "send_message", "schedule_create", "schedule_set", "task_stop"].includes(tool)) return;
+  if (!["dispatch_task", "watch", "watch_create", "send_message", "task_stop"].includes(tool)) return;
   if (/^[\w.-]+$/.test(result)) return result;
   if (tool === "dispatch_task") { const id = /^(task-\d+) /.exec(result)?.[1]; if (id) return id; }
   if (result.startsWith("{")) {
@@ -116,7 +116,13 @@ async function finish(tx: Tx, id: string, at: number, activeFirst?: EntryId) {
             run.tokens += msg.usage.totalTokens;
             run.finalReply = contentText(msg.content);
           }
-          if (msg.role !== "toolResult" || msg.isError) continue;
+          if (msg.role !== "toolResult") continue;
+          const details = msg.details as { commandActions?: HeartbeatRun["actions"] } | undefined;
+          if (msg.toolName === "brain_bash" && details?.commandActions?.length) {
+            run.actions.push(...details.commandActions);
+            continue;
+          }
+          if (msg.isError) continue;
           const tool = msg.toolName;
           const result = contentText(msg.content).trim();
           const action: HeartbeatRun["actions"][number] = { tool };

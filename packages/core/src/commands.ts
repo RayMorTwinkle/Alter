@@ -4,10 +4,10 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withCancel } from "@earendil-works/chord/context";
-import type { Context, JsonObject, ToolExecutionApi, Tx } from "./runtime.ts";
+import type { Context, JsonObject, ToolExecutionApi, ToolRegistration, Tx } from "./runtime.ts";
 import { schemaReference, toolArgumentError } from "./tool-validation.ts";
 
-type CommandEffect = "read" | "write";
+type CommandEffect = "read" | "write" | "irreversible";
 type ArgumentSchema = Record<string, unknown> & { type?: string; description?: string; enum?: unknown[]; default?: unknown; const?: unknown;
   properties?: Record<string, ArgumentSchema>; required?: string[]; items?: ArgumentSchema; minimum?: number;
   anyOf?: ArgumentSchema[]; oneOf?: ArgumentSchema[]; allOf?: ArgumentSchema[] };
@@ -19,6 +19,47 @@ export type CommandDeclaration = {
   name: string; description: string;
   subcommands(tx: Tx, node?: string, name?: string): Promise<CommandSubcommand[]>;
 };
+
+export type PluginCommandOptions = {
+  name: string;
+  description: string;
+  capability: { id: string; actions: readonly { name: string; effect: string; effectFor?(args: unknown): string }[] };
+  tools: readonly ToolRegistration[];
+  examples?: Record<string, JsonObject>;
+  available?: (tx: Tx) => boolean | Promise<boolean>;
+};
+
+export function createPluginCommand(options: PluginCommandOptions): CommandDeclaration {
+  const prefix = options.capability.id + "_";
+  const actionsByName = new Map(options.capability.actions.map(action => [action.name, action]));
+  const subs: CommandSubcommand[] = [];
+  for (const tool of options.tools) {
+    if (!tool.name.startsWith(prefix)) continue;
+    const actionName = tool.name.slice(prefix.length);
+    const policy = actionsByName.get(actionName);
+    if (!policy) continue;
+    const subName = actionName.replaceAll("_", "-");
+    subs.push({
+      name: subName,
+      tool: tool.name,
+      description: tool.description,
+      parameters: tool.parameters as object,
+      ...(options.examples?.[subName] && { example: options.examples[subName] }),
+      effect(args) {
+        const eff = policy.effectFor ? policy.effectFor(args) : policy.effect;
+        return eff === "read" || eff === "write" ? eff : "irreversible";
+      },
+    });
+  }
+  return {
+    name: options.name,
+    description: options.description,
+    async subcommands(tx, _node, name) {
+      if (options.available && !(await options.available(tx))) return [];
+      return name === undefined ? subs : subs.filter(sub => sub.name === name);
+    },
+  };
+}
 type Prepared = { name: string; subcommand: string; arguments: JsonObject; effect: CommandEffect };
 type Status = keyof typeof exitCodes;
 const exitCodes = { ok: 0, tool_error: 1, usage_error: 2, denied: 3, awaiting_approval: 4 } as const;
@@ -86,9 +127,13 @@ function exampleValue(root: ArgumentSchema, schema: ArgumentSchema = root, hint?
   return typeof hint === "string" ? hint : "example";
 }
 
-function example(command: string, sub: CommandSubcommand) {
+export function commandExampleArguments(sub: CommandSubcommand) {
   const root = sub.parameters as ArgumentSchema;
-  const args = exampleValue(root, root, sub.example);
+  return exampleValue(root, root, sub.example);
+}
+
+function example(command: string, sub: CommandSubcommand) {
+  const args = commandExampleArguments(sub);
   const parts = [command, sub.name];
   if (isObject(args)) {
     const { node, ...values } = args;
@@ -106,8 +151,12 @@ function example(command: string, sub: CommandSubcommand) {
 
 function help(command: CommandDeclaration, subs: CommandSubcommand[], detailed: boolean) {
   const header = detailed ? command.name + " " + subs[0]!.name : command.name;
+  const acceptsNode = subs.some(sub => {
+    const root = sub.parameters as ArgumentSchema;
+    return Object.hasOwn(exampleShape(root, root).properties ?? {}, "node");
+  });
   const lines = [header + " — " + (detailed ? subs[0]!.description : command.description),
-    "指定电脑用 --node <名称或 ID>。",
+    ...(acceptsNode ? ["指定电脑用 --node <名称或 ID>。"] : []),
     "每条命令默认给出简短回执，--full 或 ALTER_RECEIPT=full 始终显示完整纯文本（含动作生成的快照）。",
     "脚本编排用 --receipt json 或 ALTER_RECEIPT=json 获取完整 JSON 回执。",
     "参数可混用 --json '<object>' 和 --<param>，同名字段以旗标为准，顺序不限。",
@@ -201,7 +250,7 @@ async function prepare(command: CommandDeclaration, argv: string[], api: ToolExe
   } catch (error) { return commandReceipt("usage_error", errorText(error)); }
 }
 
-const commandKey = /^command:(read|write):[a-f0-9-]+(?::(full))?$/;
+const commandKey = /^command:(read|write|irreversible):[a-f0-9-]+(?::(full))?$/;
 export function isCapabilityCommandCall(id: string | undefined) {
   return id !== undefined && id.includes("/") && commandKey.test(id.slice(id.lastIndexOf("/") + 1));
 }
@@ -220,7 +269,9 @@ const approvalPrefix = "Alter command receipt ";
 export const commandApprovalBlock = (status: "denied" | "awaiting_approval", message: string) =>
   approvalPrefix + JSON.stringify(commandReceipt(status, message));
 
-async function execute(command: CommandDeclaration, call: Prepared, full: boolean, api: ToolExecutionApi, ctx: Context) {
+export type CommandAction = { tool: string; id?: string };
+
+async function execute(command: CommandDeclaration, call: Prepared, full: boolean, api: ToolExecutionApi, ctx: Context, actions: CommandAction[]) {
   const node = typeof call.arguments.node === "string" ? call.arguments.node : undefined;
   const [sub] = await api.commit(tx => command.subcommands(tx, node, call.subcommand), ctx);
   if (!sub) return commandReceipt("tool_error", "子命令已不可用，请重新查看 --help。");
@@ -235,6 +286,7 @@ async function execute(command: CommandDeclaration, call: Prepared, full: boolea
   }
   const status = result.isError ? diagnostic?.code === "invalid_arguments" ? "usage_error" : "tool_error" : "ok";
   const details = isObject(result.details) ? result.details : undefined;
+  if (!result.isError) actions.push({ tool: sub.tool, ...(typeof details?.actionId === "string" && { id: details.actionId }) });
   const output = typeof details?.commandOutput === "string" ? details.commandOutput :
     Array.isArray(result.structuredOutput) ? result.structuredOutput.filter(item => isObject(item) && item.type === "text")
     : isObject(result.structuredOutput) && result.structuredOutput.type === "image" ? undefined : result.structuredOutput;
@@ -329,7 +381,7 @@ async function request(path, data) {
 }
 
 export async function withCommandEnvironment<T>(names: Iterable<string>, lookup: (name: string) => CommandDeclaration | undefined,
-  api: ToolExecutionApi, ctx: Context, run: (bin: string, env: Record<string, string>) => Promise<T>) {
+  api: ToolExecutionApi, ctx: Context, actions: CommandAction[], run: (bin: string, env: Record<string, string>) => Promise<T>) {
   const bin = await mkdtemp(join(tmpdir(), "alter-commands-"));
   const token = randomBytes(32).toString("hex");
   const authorization = Buffer.from("Bearer " + token);
@@ -373,9 +425,9 @@ export async function withCommandEnvironment<T>(names: Iterable<string>, lookup:
       if (req.url === "/prepare" && Array.isArray(payload.argv) && payload.argv.every(arg => typeof arg === "string")) {
         send(await prepare(command, payload.argv as string[], api, requests.context));
       } else if (req.url === "/call" && typeof payload.subcommand === "string" && isObject(payload.arguments) &&
-          (payload.effect === "read" || payload.effect === "write")) {
+          (payload.effect === "read" || payload.effect === "write" || payload.effect === "irreversible")) {
         send(await execute(command, { name: payload.name, subcommand: payload.subcommand, arguments: payload.arguments, effect: payload.effect },
-          payload.full === true, api, requests.context));
+          payload.full === true, api, requests.context, actions));
       } else send(commandReceipt("usage_error", "无效的命令请求。"), 400);
     } catch (error) {
       if (!res.destroyed) send(commandReceipt("tool_error", errorText(error)));

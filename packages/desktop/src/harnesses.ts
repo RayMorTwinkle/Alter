@@ -4,9 +4,9 @@ import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:f
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { prependSearchPath } from "@alter/task-workspace/login-path";
-import { inside, type Config } from "../../node/src/config.ts";
-import { probeHarnessVersion, resolveCommand } from "../../node/src/spawn.ts";
-import { executors } from "../../node/src/executors.ts";
+import { inside, type Config } from "@alter/node/config";
+import { probeHarnessVersion, resolveCommand } from "@alter/node/spawn";
+import { executors } from "@alter/node/executors";
 
 type HarnessId = string;
 export type HarnessInfo = { id: HarnessId; name: string; installed: boolean; version: string | null; path: string | null;

@@ -1,13 +1,11 @@
 // Mirrors docs/architecture/web-api.md (v1.30).
 
-import type { Hello, HarnessId, NodeAdapterToolSummary, NodePluginReport, NodeSettings, TaskEnd } from "../../node-protocol/src/index.ts";
+import type { BrowserDetection as NodeBrowserDetection, Hello, HarnessId, NodeAdapterToolSummary, NodePluginReport, NodeSettings, TaskEnd } from "@alter/node-protocol";
 
-export type { PhoneAudioMessage } from "../../node-protocol/src/phone-audio.ts";
-export type { PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneOperation, PhoneReceipt, PhoneSendSms, PhoneCategory, PhonePage, PhoneQuery, SmsQuery } from "../../node-protocol/src/phone.ts";
-export type { HarnessId, NativeSession, NodeAdapterToolSummary, NodeSettings, SettingGroup, SettingItem, SettingAction, SettingsChange } from "../../node-protocol/src/index.ts";
-import type { BrowserDetection as NodeBrowserDetection } from "../../node-protocol/src/browser.ts";
-// `recommended` arrives with newer Brains.
-export type BrowserDetection = NodeBrowserDetection & { recommended?: "existing" | "ego" };
+export type { StreamMessage, StreamTarget, NativeNotificationAction } from "@alter/node-protocol";
+export type { PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneOperation, PhoneReceipt, PhoneSendSms, PhoneCategory, PhonePage, PhoneQuery, SmsQuery } from "@alter/plugin-phone/types";
+export type { HarnessId, NativeSession, NodeAdapterToolSummary, NodeSettings, SettingGroup, SettingItem, SettingAction, SettingsChange } from "@alter/node-protocol";
+export type BrowserDetection = NodeBrowserDetection;
 export type BrowserPatch = { backend: "ego" | "off" } | { backend: "existing"; browser: string; extensionToken?: string | null } | { backend: "profile"; browser: string };
 export type SettingsHistoryEntry = { id: string; at: number; source: "api" | "bash" | "manual" | "restore" | "migration"; path: string; diff: string; truncated?: boolean };
 export type NodeRunner = { node: string; harness: HarnessId; session?: string; reason?: string };
@@ -65,7 +63,7 @@ export type ModelProvider = { id: string; name: string; baseUrl: string; readonl
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type ChainEntry = { provider: string; model: string; thinking?: ThinkingLevel };
 export type ModelPool = { providers: ModelProvider[]; chains: { main: ChainEntry[]; task: ChainEntry[] } };
-export type ServiceState = { supported: boolean; autostart: boolean; keepAlive: boolean; preventSleep: boolean; managed: boolean; runtime?: "container"; restrictedCapabilities?: ("browser" | "adapters" | "ext-plugins" | "cli" | "feishu" | "service")[]; failedNode?: string };
+export type ServiceState = { supported: boolean; autostart: boolean; keepAlive: boolean; preventSleep: boolean; managed: boolean; runtime?: "container"; failedNode?: string };
 export type ServiceFlag = "autostart" | "keepAlive" | "preventSleep";
 export type Settings = { compactAtTokens: number; approvalModel: "on" | "off"; heartbeat: HeartbeatSettings & Partial<HeartbeatCadence>; workspaceRoot: string;
   config?: { systemPath: string; userPath: string }; configError?: string };
@@ -74,9 +72,11 @@ export type ApprovalStats = { modelAllowed: number; askedUser: number; userAppro
 export type PermissionItem = { tool: string; target: string; purpose: string; isNew: boolean };
 
 export type PermissionRequest = {
+  source: "command" | "node" | "tool";
+  scope: "command-window" | "lease" | "task" | "main";
   id: string;
   taskId: string;
-  audience: "main" | "user"; // v1.10 emits user. Older snapshots also contain main.
+  audience: "main" | "user";
   capability: string;
   tool: string;
   arguments: unknown;
@@ -135,6 +135,8 @@ export type ScheduledTask = {
 export type Notification = {
   category?: string; // v1.20 external event kind.
   ongoing?: boolean; dismissed?: boolean; expiresAt?: number;
+  state?: import("@alter/node-protocol").NativeNotification["state"]; expiredTitle?: string; nativePush?: true;
+  nodeId?: string; actions?: import("@alter/node-protocol").NativeNotificationAction[];
   id: string; at: number; kind: "reminder" | "event" | "digest" | "goal" | "notify" | "message"; channel?: string; level: "now" | "digest" | "silent";
   title: string; body?: string; source: string; ref?: string; filtered?: "duplicate" | "mute" | "marketing";
   status: "unread" | "read"; feedback?: "useful" | "useless"; pushedAt?: number; heartbeatAt?: number; heartbeatId?: string;
@@ -326,7 +328,7 @@ export type PluginView = PluginDescription & {
   enabled: boolean; values: Record<string, string | boolean | null | { set: boolean }>; status: PluginStatus;
 };
 export type PluginPatch = { enabled?: boolean; settings?: Record<string, string | boolean | null> };
-export type { CapabilityTool, CapabilityTools, CatalogItem } from "../../core/src/plugin-settings.ts";
+export type { CapabilityTool, CapabilityTools, CatalogItem } from "@alter/core";
 export type FeishuGuide = { permissionsJson: string; redirectUri: string; eventsMode: "long-connection"; steps: string[] };
 
 export type SourceItem = {
@@ -405,7 +407,7 @@ export type FeedbackStats = FeedbackCounts & {
 };
 
 export type { AdapterConfig, AdapterCreate, AdapterEffect, AdapterKind, AdapterPatch, AdapterPreset, AdapterPresetAuth, AdapterPresetCreate, AdapterPresetVariant, AdapterStatus, AdapterTool, AdapterToolView, AdapterView,
-  CliConfig, HttpConfig, McpConfig } from "../../server/src/adapters/types.ts";
+  CliConfig, HttpConfig, McpConfig } from "@alter/server/adapter-types";
 
 export type DebugTraceQuery = { conversation?: string; trigger?: string; before?: string; limit?: number };
 export type DebugTraceSummary = { skipped?: "cooldown";

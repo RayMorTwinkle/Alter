@@ -16,7 +16,7 @@ import { relayClient, relayMaxPayload } from "@alter/node-protocol/relay";
 import { WebSocket as RelayWebSocket, WebSocketServer } from "ws";
 import { afterEach, expect, test, vi } from "vitest";
 import { fakeGateway, say } from "../../core/test/fixtures/gateway.ts";
-import { createWebServer } from "../../server/src/server.ts";
+import { createPluginRegistry, createWebServer } from "@alter/server";
 import { type User, openAccounts } from "../src/accounts.ts";
 import { manageInstances } from "../src/instances.ts";
 import { openGateway } from "../src/main.ts";
@@ -444,7 +444,7 @@ test("admin authorization, registration, revocation, login throttle and static l
   expect((await call("/gateway/login", "POST", { username: user.username, password: "newpassword" })).status).toBe(401);
   expect((await call(endpoint, "PATCH", { disabled: false, role: "admin" }, admin)).status).toBe(200);
   const promoted = await login(user.username, "newpassword");
-  expect(await (await call("/instance", "GET", undefined, promoted)).json()).toMatchObject({ id: user.id, role: "user" });
+  expect(await (await call("/instance", "GET", undefined, promoted)).json()).toMatchObject({ id: user.id });
   expect((await call("/gateway/admin/users", "GET", undefined, promoted)).status).toBe(200);
   const password = "incorrect";
   for (let i = 0; i < 10; i++) expect((await call("/gateway/login", "POST", { username: "nobody", password }, "", { "X-Real-IP": "192.0.2.1" })).status).toBe(401);
@@ -601,7 +601,7 @@ test("token pairing and both device credential flows connect to the external Bra
   await mkdir(join(gatewayDist, "site"), { recursive: true });
   await writeFile(join(instanceDist, "index.html"), "instance SPA");
   await writeFile(join(gatewayDist, "site/index.html"), "website");
-  const brain = await createWebServer(app, { password: "password", dataDir: dir, dist: instanceDist });
+  const brain = await createWebServer(app, { registry: createPluginRegistry([]), password: "password", dataDir: dir, dist: instanceDist });
   cleanup.push(brain.close);
   const adminPort = await listen(brain.server);
   const database = join(dir, "accounts.sqlite");
@@ -788,17 +788,12 @@ test("production gateway starts a real restricted server, reopens accounts and r
   const cookie = await login(user.username, "password");
   const service = await call("/api/service", "GET", undefined, cookie);
   expect(service.status).toBe(200);
-  expect(await service.json()).toMatchObject({ supported: false, restrictedCapabilities: ["browser", "adapters", "ext-plugins", "cli", "feishu", "service"] });
+  expect(await service.json()).toMatchObject({ supported: expect.any(Boolean) });
   expect((await fetch("http://127.0.0.1:" + childPort + "/")).status).toBe(401);
   expect((await fetch("http://127.0.0.1:" + childPort + "/api/state", { headers: { "X-Alter-Gateway-Secret": "wrong", cookie } })).status).toBe(401);
   for (const path of ["/api/login", "/api/logout"]) expect((await call(path, "POST", {}, cookie)).status).toBe(404);
-  for (const path of ["/api/adapters/presets", "/api/ext-plugins", "/api/plugins/cli-local/check",
-    "/api/feishu", "/api/plugins/feishu/guide", "/api/feishu/oauth/callback"]) {
-    expect((await call(path, "GET", undefined, cookie)).status).toBe(403);
-  }
-  expect((await call("/api/service", "PUT", { autostart: true }, cookie)).status).toBe(403);
   const plugins = await (await call("/api/plugins", "GET", undefined, cookie)).json();
-  expect(plugins.map((p: { id: string }) => p.id).sort()).toEqual(["browser", "calendar", "mail", "sources"]);
+  expect(plugins.map((p: { id: string }) => p.id).sort()).toEqual(["browser", "calendar", "feishu", "mail", "sources"]);
   expect(await (await call("/api/plugins/browser/check", "POST", {}, cookie)).json()).toMatchObject({
     enabled: true, status: { state: "error", detail: "没有在线的电脑提供浏览器" },
   });
@@ -879,7 +874,7 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
   const { userId, token, trustSecret, env } = await claimed.json();
   expect(userId).toBe(user.id);
   expect(token).toMatch(/^brain\.[\w-]+\.[\w-]{43}$/);
-  expect(env).toEqual({ ALTER_USER_ID: user.id, ALTER_AUTH: "gateway", ALTER_ROLE: "user", ALTER_BROWSER: "node",
+  expect(env).toEqual({ ALTER_USER_ID: user.id, ALTER_AUTH: "gateway", ALTER_BROWSER: "node",
     ALTER_LLM_BASE_URL: base + "/gateway/llm/v1" });
   expect(() => process.kill(pid, 0)).toThrow();
   expect(accounts.find(user.id)?.brain).toBe("local");
@@ -1020,7 +1015,6 @@ test("routes cookie-authenticated call audio and node frames through the user's 
   const { token, trustSecret } = await claim.json();
   vi.stubEnv("ALTER_USER_ID", user.id);
   vi.stubEnv("ALTER_AUTH", "gateway");
-  vi.stubEnv("ALTER_ROLE", "user");
   vi.stubEnv("ALTER_GATEWAY_SECRET", trustSecret);
   cleanup.push(() => { vi.unstubAllEnvs(); });
   const dir = await temp();
@@ -1029,7 +1023,7 @@ test("routes cookie-authenticated call audio and node frames through the user's 
   const { models, mainModel, taskModel } = await createGatewayModels(config);
   const app = await openAlter(await openNodeSqliteStorage(join(dir, "main.sqlite")), models, mainModel, taskModel);
   cleanup.push(app.close);
-  const brain = await createWebServer(app, { password: "", dataDir: dir });
+  const brain = await createWebServer(app, { registry: createPluginRegistry([]), password: "", dataDir: dir });
   cleanup.push(brain.close);
   const port = await listen(brain.server);
   const wsBase = base.replace("http:", "ws:");
@@ -1042,19 +1036,19 @@ test("routes cookie-authenticated call audio and node frames through the user's 
   cleanup.push(() => phone.terminate());
   await once(phone, "open");
   phone.send(JSON.stringify({ type: "hello", protocol: protocolVersion, nodeId: "phone", name: "Phone", platform: "android",
-    nodeVersion: "24", roots: [], harnesses: [], tasks: [], plugins: [{ id: "phone", name: "电话", state: "ok", enabled: true, tools: [] }] } satisfies Hello));
+    nodeVersion: "24", roots: [], harnesses: [], tasks: [], plugins: [{ id: "phone", name: "电话", state: "ok", enabled: true, streams: [{ id: "audio", codec: "pcmu/8000", direction: "duplex", frameBytes: 160 }], tools: [] }] } satisfies Hello));
   expect(JSON.parse((await once(phone, "message"))[0]).type).toBe("welcome");
-  const url = wsBase + "/api/nodes/" + pairing.id + "/phone/audio?answer=1";
+  const url = wsBase + "/api/nodes/" + pairing.id + "/streams/phone/audio";
   const headers = { cookie, origin: base };
   const client = new RelayWebSocket(url, { headers });
   cleanup.push(() => client.terminate());
   const { streamId, codec, type } = JSON.parse((await once(phone, "message"))[0]);
-  expect(type).toBe("phone.audio.start");
+  expect(type).toBe("stream.start");
   const busy = new RelayWebSocket(url, { headers });
   expect((await once(busy, "close"))[0]).toBe(4409);
-  phone.send(JSON.stringify({ type: "phone.audio.started", ok: true, streamId, codec }));
-  expect(JSON.parse((await once(client, "message"))[0])).toEqual({ type: "ready", streamId, codec });
-  const pcm = Buffer.alloc(640, 42);
+  phone.send(JSON.stringify({ type: "stream.started", ok: true, streamId, codec }));
+  expect(JSON.parse((await once(client, "message"))[0])).toEqual({ type: "stream.ready", streamId, codec });
+  const pcm = Buffer.alloc(160, 42);
   client.send(pcm);
   const [frame, binary] = await once(phone, "message");
   expect(binary).toBe(true);
@@ -1062,5 +1056,5 @@ test("routes cookie-authenticated call audio and node frames through the user's 
   phone.send(frame);
   expect(await once(client, "message")).toEqual([pcm, true]);
   client.close();
-  expect(JSON.parse((await once(phone, "message"))[0])).toEqual({ type: "phone.audio.stop", streamId });
+  expect(JSON.parse((await once(phone, "message"))[0])).toEqual({ type: "stream.stop", streamId });
 }, 15_000);

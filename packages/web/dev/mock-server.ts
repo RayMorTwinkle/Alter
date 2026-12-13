@@ -114,7 +114,7 @@ async function runTask(text: string) {
   await sleep(1500);
   transcripts[taskId].push({ kind: "tool_result", tool: "calendar_create", text: "event-76", isError: false, at: Date.now() });
   const request: PermissionRequest = {
-    id: `permission-${id()}`, taskId, audience: "user", capability: "outbox", tool: "outbox_send",
+    id: `permission-${id()}`, taskId, audience: "user", source: "tool", scope: "task", capability: "outbox", tool: "outbox_send",
     arguments: { message: "老闆您好，邀請您參加明天下午三點的週報會。" }, reason: task.brief,
     expiresAt: Date.now() + 24 * 3_600_000, defaultAt: Date.now() + 60_000,
     statement: [
@@ -148,8 +148,10 @@ async function decide(requestId: string, allow: boolean, note?: string) {
   return true;
 }
 
+const cookieName = (req: IncomingMessage) => `alter_session_${req.socket.localPort}`;
 function cookie(req: IncomingMessage) {
-  return /alter_session=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
+  const prefix = cookieName(req) + "=";
+  return req.headers.cookie?.split(";").map(part => part.trim()).find(part => part.startsWith(prefix))?.slice(prefix.length);
 }
 const mockPlugins = [
   { id: "feishu", name: "飛書", enabled: true,
@@ -229,7 +231,7 @@ createServer(async (req, res) => {
     if (password !== "alter") return json(res, 401, { error: "bad password" });
     const token = crypto.randomUUID();
     sessions.add(token);
-    res.setHeader("Set-Cookie", `alter_session=${token}; HttpOnly; SameSite=Strict; Path=/`);
+    res.setHeader("Set-Cookie", `${cookieName(req)}=${token}; HttpOnly; SameSite=Strict; Path=/`);
     return json(res, 204);
   }
   if (path === "/gateway/me") return json(res, 404, { error: "no gateway" });
@@ -314,20 +316,15 @@ createServer(async (req, res) => {
     if (req.method === "PATCH") Object.assign(settings, await body(req));
     return json(res, 200, settings);
   }
-  if (path === "/api/service") return json(res, 200, { supported: false, autostart: false, keepAlive: false, preventSleep: false, managed: false, restrictedCapabilities: ["browser", "adapters", "ext-plugins", "cli", "feishu", "service"] });
+  if (path === "/api/service") return json(res, 200, { supported: false, autostart: false, keepAlive: false, preventSleep: false, managed: false });
   if (path === "/api/nodes") return json(res, 200, [
     { id: "node-mac", name: "MacBook Pro", platform: "darwin", online: true, createdAt: now - 86_400_000, lastSeen: now,
-      roots: ["/Users/Ray/Documents"], harnesses: [{ id: "codex", version: "0.166.0", available: true }],
-      adapters: [{ id: "github", name: "GitHub", kind: "mcp", capabilityId: "node-github-demo", enabled: true, state: "ok",
-        tools: [{ name: "list_issues", description: "列出倉庫 Issue", effect: "read", defaultEffect: "read" }], effects: {} }] },
+      roots: ["/Users/Ray/Documents"], harnesses: [{ id: "codex", version: "0.166.0", state: "ready", available: true }],
+      plugins: [{ id: "github", name: "GitHub", capabilityId: "node-github-demo", enabled: true, state: "ok",
+        tools: [{ name: "list_issues", description: "列出倉庫 Issue", effect: "read", defaultEffect: "read" }] }] },
     { id: "node-win", name: "宿舍台式", platform: "win32", online: false, createdAt: now - 172_800_000, lastSeen: now - 7_200_000,
       roots: [], harnesses: [] },
   ]);
-  if (path === "/api/nodes/adapter-presets") return json(res, 200, []);
-  if (path === "/api/nodes/node-mac/adapters") return json(res, 200, { online: true, adapters: [
-    { id: "github", name: "GitHub", kind: "mcp", capabilityId: "node-github-demo", enabled: true, state: "ok",
-      tools: [{ name: "list_issues", description: "列出倉庫 Issue", effect: "read", defaultEffect: "read" }], effects: {} },
-  ] });
   if (path === "/api/models") return json(res, 200, []);
   if (path === "/api/settings/always-allowed") return json(res, 200, { capabilities: [] });
   if (path === "/api/sources") return json(res, 200, []);

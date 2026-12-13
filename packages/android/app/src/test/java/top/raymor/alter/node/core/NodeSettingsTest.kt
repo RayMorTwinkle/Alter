@@ -194,16 +194,12 @@ class NodeSettingsTest {
         assertFalse(success.has("error"))
     }
 
-    @Test fun reportsPersistenceFailuresAndSupportsLegacyWelcome() = runTest {
+    @Test fun reportsPersistenceFailures() = runTest {
         val settings = hans.describe(state, checks, emptySet())
         val result = applyNodeSetting(HubFrame.SettingsApply(1, HIT_ENABLED, false, null), settings, hans,
             setToggle = { _, _ -> error("write failed") },
             rename = { throw AssertionError("unexpected rename") },
             clearMirror = { throw AssertionError("unexpected clear") })
         assertNotNull(result.error)
-        assertEquals(HubFrame.Welcome("user", 0), NodeProtocol.decode(
-            """{"type":"welcome","protocol":1,"userId":"user","ackSeq":{}}"""))
-        assertEquals(HubFrame.Welcome("user", 0, "brain-id"), NodeProtocol.decode(
-            """{"type":"welcome","protocol":1,"userId":"user","ackSeq":{},"nodeId":"brain-id"}"""))
     }
 }

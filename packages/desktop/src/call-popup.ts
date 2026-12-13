@@ -1,21 +1,17 @@
 import { BrowserWindow, screen, type WebContents, type WebPreferences } from "electron";
-import type { NativeNotification } from "../../node-protocol/src/phone.ts";
+import type { NativeNotification } from "@alter/node-protocol";
 
-type Notice = NativeNotification & { source?: string };
+type Notice = NativeNotification;
 
 const placeholder = "data:text/html;charset=utf-8," + encodeURIComponent(
-  "<body style='padding:24px;background:#f6f6f6;font:18px system-ui'>Alter · 来电<br>请在手机上接听</body>"
+  "<body style='padding:24px;background:#f6f6f6;font:18px system-ui'>Alter · 新通知<br>正在加载，请稍候…</body>"
 );
 
-function isCall(item: Notice) {
-  // NodeHub currently filters by source but omits it from the SSE projection.
-  // Only accept the ring ID format from phoneNotification on those older feeds.
-  return item.ongoing && (item.source === undefined
-    ? /^node-phone-.+-ring-.+$/.test(item.id)
-    : item.source.startsWith("node-phone-"));
+function isInteractiveNotice(item: Notice) {
+  return !!item.ongoing && !!item.actions?.length;
 }
 
-export function createCallPopup(origin: () => string, preferences: WebPreferences) {
+export function createNoticePopup(origin: () => string, preferences: WebPreferences) {
   const width = 380, height = 168, inset = 16;
   let current: { win: BrowserWindow; ready: boolean; held: boolean; callId?: string } | undefined;
   let snapshot: Notice[] = [];
@@ -127,13 +123,13 @@ export function createCallPopup(origin: () => string, preferences: WebPreference
   function sync(items: Notice[]) {
     clearTimeout(expiry);
     const now = Date.now();
-    const active = items.filter(item => isCall(item) && (item.expiresAt ?? item.at + 120_000) > now);
+    const active = items.filter(item => isInteractiveNotice(item) && (item.expiresAt ?? Infinity) > now);
     for (const id of dismissed) if (!active.some(item => item.id === id)) dismissed.delete(id);
     const latest = active.sort((a, b) => b.at - a.at)[0];
     log("sync", { items: items.map(item => ({
-      id: item.id, call: !!isCall(item), ttl: (item.expiresAt ?? item.at + 120_000) - now,
+      id: item.id, interactive: isInteractiveNotice(item), ttl: (item.expiresAt ?? Infinity) - now,
     })), selected: latest?.id });
-    if (latest) expiry = setTimeout(() => sync(active), (latest.expiresAt ?? latest.at + 120_000) - now);
+    if (latest?.expiresAt !== undefined) expiry = setTimeout(() => sync(active), Math.min(2_147_483_647, latest.expiresAt - now));
 
     // Keep the live document (including its microphone and socket) until hang-up.
     snapshot = active;
@@ -142,7 +138,7 @@ export function createCallPopup(origin: () => string, preferences: WebPreference
     ringing = latest?.id;
     if (!latest) {
       if (previous) hide("ended");
-      // The authenticated phone stream sends an initial snapshot even when idle.
+      // The authenticated notification stream sends an initial snapshot even when idle.
       if (!current) load();
       else if (current.callId) navigate(current.win);
       return;

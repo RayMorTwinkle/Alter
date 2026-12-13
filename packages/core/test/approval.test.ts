@@ -1,19 +1,18 @@
+import { AllowedCapabilities } from "../src/settings.ts";
 import "../../task-workspace/test/fixtures/mock-home.ts";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { contentText } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage as say, fauxProvider, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, expect, it } from "vitest";
-import { readApprovalHistory } from "../src/history.ts";
-import { answerUserPermission, approvalStats, Audit, isApprovalDecision, submitMessage, stats, judge, readUsage, observeSurface, openAlter, type ApprovalDecision } from "../src/index.ts";
+import { answerUserPermission, approvalStats, Audit, submitMessage, stats, judge, readUsage, observeSurface, openAlter, type ApprovalDecision } from "../src/index.ts";
 import { context, defineTool, MemoryStorage, openNodeSqliteStorage, reply, type Storage } from "../src/runtime.ts";
 import { obj } from "@earendil-works/pi-schema";
 
 import { recentUserText } from "../src/timeline.ts";
-import { ScopeDoc, Tasks } from "../src/state.ts";
-import { Reviews } from "../src/broker.ts";
+import { Requests, Reviews } from "../src/broker.ts";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
@@ -51,6 +50,10 @@ async function setup(steps: FauxResponseStep[], verdict: FauxResponseStep = posi
         capability: { id: "fixture", mainLeasable: false, actions: [{ name: "delete", effect: "irreversible" }, { name: "erase", effect: "irreversible" }] },
         tools: ["delete", "erase"].map(action => defineTool({ name: "fixture_" + action, description: action, parameters: obj({}),
           execute: async () => { deletes++; return reply("deleted"); } })),
+      }, {
+        capability: { id: "task", mainLeasable: false, actions: [{ name: "erase", effect: "irreversible" }] },
+        tools: [defineTool({ name: "task_erase", description: "erase", parameters: obj({}),
+          execute: async () => { deletes++; return reply("deleted"); } })],
       }],
     });
     const surface = await observeSurface(app, () => {});
@@ -230,31 +233,6 @@ it("leases without review and judges the write against ten recent original user 
   expect(await approvalStats(f.app.main)).toEqual({ modelAllowed: 1, askedUser: 0, userApproved: 0, userDenied: 0 });
 });
 
-it("migrates stored approval modes, audit effects and statement decisions on reopen", async () => {
-  const f = await setup([], positive, true);
-  const effects = ["write-local", "external-send", "unknown"];
-  await f.app.main.commit(async tx => {
-    const audit = await tx.doc(Audit, f.app.main.id);
-    for (const effect of effects) {
-      audit.entries.push(JSON.parse(JSON.stringify({ taskId: "legacy", tool: "legacy_tool", capability: "legacy", action: "tool",
-        effect, decision: "allow", at: 1, tainted: true })));
-    }
-    (await tx.doc(Reviews, f.app.main.id)).byId.legacy = JSON.parse('{"user":"statement"}');
-  }, context);
-  await f.close();
-  const path = join(f.dir!, "settings.json");
-  await writeFile(path, JSON.stringify({ approvalModel: "shadow" }));
-  const g = await f.reopen();
-  expect(g.app.settings.approvalModel).toBe("on");
-  await expect(readFile(path, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-  expect(await readFile(join(f.dir!, "config/user.yaml"), "utf8")).not.toMatch(/^approvalModel:/m);
-  const audit = await g.app.main.commit(tx => readApprovalHistory(tx, g.app.main.id), context);
-  expect(audit?.entries.map(e => e.effect)).toEqual(["write", "write", "irreversible"]);
-  for (const entry of audit!.entries) expect(entry).not.toHaveProperty("tainted");
-  expect((await approvalStats(g.app.main)).userApproved).toBe(1);
-  expect(isApprovalDecision("statement")).toBe(false);
-});
-
 it("requires a user decision for an unrecognized runtime effect even with an in-scope statement", async () => {
   const tool = "fixture_delete";
   const f = await setup([call(tool, {}), finish]);
@@ -271,12 +249,14 @@ it("requires a user decision for an unrecognized runtime effect even with an in-
 });
 
 it("lets the main session write memories without asking", async () => {
-  const f = await setup([]);
-  f.mainModel.setResponses([call("memory_write", { op: "add", type: "preference", title: "咖啡", body: "只喝美式不加糖。" }), say("记下了")]);
+  const f = await setup([], positive, true);
+  await f.app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, f.app.main.id)).capabilities.push("brain"); }, context);
+  f.mainModel.setResponses([call("brain_bash", { command: `memory write --json '${JSON.stringify({ op: "add", type: "preference", title: "咖啡", body: "只喝美式不加糖。" })}'` }), say("记下了")]);
   await submitMessage(f.app.main, "随口一提：我喝美式");
   await f.app.main.waitForIdle(context);
   expect(f.surface.snapshot().pending).toEqual([]);
   expect(f.judged).toEqual([]);
+  expect(f.app.memory.store.view().entries).toMatchObject([{ title: "咖啡" }]);
 });
 
 it("ends a main capability grant with the lease that prompted it", async () => {
@@ -320,31 +300,6 @@ it("uses the inclusive two-hour boundary and keeps up to 8000 characters of comp
   expect(await window()).toEqual(["新"]);
 });
 
-it("migrates a legacy task-wide decision to its capability and keeps existing statement items", async () => {
-  const f = await setup([send(), call("fixture_delete", {}), send("again"), call("fixture_erase", {}), finish], positive, true);
-  f.app.settings.set("off");
-  await f.start();
-  const firstRequest = await f.park();
-  await f.decide(firstRequest.id, "capability");
-  const held = await f.park("fixture_delete");
-  await f.app.main.commit(async tx => {
-    const task = (await tx.doc(Tasks, f.app.main.id)).byId[held.taskId]!;
-    const scope = await tx.doc(ScopeDoc, task.conversationId);
-    delete scope.capabilities;
-    Object.assign(scope, { full: true, items: [first], declarations: ["legacy"] });
-    Object.assign((await tx.doc(Reviews, f.app.main.id)).byId[firstRequest.id]!, { user: "task-full" });
-  }, context);
-  await f.close();
-  const g = await f.reopen();
-  g.app.harness.resume();
-  await g.decide(held.id, "once");
-  const other = await g.park("fixture_erase");
-  expect(other.statement).toEqual([{ ...first, isNew: false }]);
-  expect(g.app.demo.outbox).toEqual(["again"]);
-  expect((await g.app.harness.snapshot(Reviews, g.app.main.id, context))?.byId[firstRequest.id]?.user).toBe("capability");
-  await g.decide(other.id, "deny");
-});
-
 it.each(["once", "capability"] as const)("does not carry %s into a task continuing the same conversation", async decision => {
   const f = await setup([send(), finish, send("new"), finish]);
   f.app.settings.set("off");
@@ -362,17 +317,13 @@ it.each(["once", "capability"] as const)("does not carry %s into a task continui
   expect(f.app.demo.outbox).toEqual(["team"]);
 });
 
-it("recovers a recent pre-upgrade once decision from its click time", async () => {
+it("retains a persisted once decision from its click time", async () => {
   const f = await setup([send(), call("fixture_delete", {}), send("rewritten"), finish], positive, true);
   f.app.settings.set("off");
   await f.start();
   const req = await f.park();
   await f.decide(req.id, "once");
   const held = await f.park("fixture_delete");
-  await f.app.main.commit(async tx => {
-    const task = (await tx.doc(Tasks, f.app.main.id)).byId[req.taskId]!;
-    Object.assign(await tx.doc(ScopeDoc, task.conversationId), { late: [{ tool: req.tool, argumentsJson: '{"message":"team"}' }] });
-  }, context);
   await f.close();
   f.clock.now += 599_999;
   const g = await f.reopen();
@@ -405,4 +356,30 @@ it("delivers a child report as delimited data while retaining the original ledge
   expect(data).not.toContain("<");
   expect(f.surface.snapshot().ledger.map(row => row.summary)).toEqual([summary]);
   expect(f.surface.snapshot().tasks[0]).toMatchObject({ headline: "已完成工作", source: "user" });
+});
+
+it("does not grant built-in control privileges to a plugin named task", async () => {
+  const f = await setup([call("task_erase", {}), finish]);
+  await f.start();
+  await f.decide((await f.park("task_erase")).id, "deny");
+  await expect.poll(() => f.surface.snapshot().tasks[0]?.status).toBe("completed");
+  expect(f.deletes()).toBe(0);
+});
+
+it.each(["expired", "unanswerable"])("ends an %s pending request on restart and wakes its task", async kind => {
+  const f = await setup([call("fixture_delete", {}), finish], positive, true);
+  await f.start();
+  const req = await f.park("fixture_delete");
+  await f.app.main.commit(async tx => {
+    const pending = (await tx.doc(Requests, f.app.main.id)).pending[req.id]!;
+    if (kind === "unanswerable") pending.audience = "main";
+    else pending.expiresAt = f.clock.now;
+  }, context);
+  await f.close();
+  const g = await f.reopen();
+  g.app.harness.resume();
+  await expect.poll(() => g.surface.snapshot().tasks[0]?.status).toBe("completed");
+  expect((await g.app.harness.snapshot(Reviews, g.app.main.id, context))?.byId[req.id]?.ended).toBe("expired");
+  expect(g.surface.snapshot().pending).toEqual([]);
+  expect(f.deletes()).toBe(0);
 });

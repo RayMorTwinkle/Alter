@@ -3,9 +3,9 @@ import { createServer, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { app, BrowserWindow, ipcMain, Notification, session } from "electron";
-import { createCallPopup } from "../src/call-popup.ts";
+import { createNoticePopup } from "../src/call-popup.ts";
 import { configureMicrophone } from "../src/microphone.ts";
-import { listenPhone } from "../src/phone.ts";
+import { listenNativeNotifications } from "../src/phone.ts";
 
 async function until(check: () => boolean, message: string, timeout = 5000) {
   const end = Date.now() + timeout;
@@ -25,10 +25,10 @@ async function run() {
     res.end("<title>Alter 測試</title><body style='background:#eef;padding:20px'>Alter 測試 · 來電</body>");
   }
   const server = createServer((req, res) => {
-    if (req.url === "/api/events?phone=1") {
+    if (req.url === "/api/events?native=1") {
       stream = res;
       res.writeHead(200, { "Content-Type": "text/event-stream" });
-      res.write("event: phone\ndata: []\n\n");
+      res.write("event: native\ndata: []\n\n");
     } else if (req.url?.startsWith("/app?popup=call")) {
       if (slow) pending.push(res);
       else render(res);
@@ -38,7 +38,7 @@ async function run() {
   const addr = server.address();
   assert(addr && typeof addr !== "string");
   const origin = () => "http://127.0.0.1:" + addr.port;
-  const popup = createCallPopup(origin, { sandbox: true, contextIsolation: true, preload: join(__dirname, "preload.cjs") });
+  const popup = createNoticePopup(origin, { sandbox: true, contextIsolation: true, preload: join(__dirname, "preload.cjs") });
   // Keep the test out of the user’s Notification Center.
   Notification.isSupported = () => false;
   configureMicrophone(session.defaultSession, url => URL.parse(url)?.origin === origin());
@@ -48,7 +48,7 @@ async function run() {
     popup.hold(active);
     held = active;
   });
-  const feed = listenPhone(origin, () => {}, () => {}, {
+  const feed = listenNativeNotifications(origin, () => {}, () => {}, {
     reset: popup.reset,
     sync(items) {
       popup.sync(items);
@@ -57,8 +57,8 @@ async function run() {
   });
   const panel = () => BrowserWindow.getAllWindows().find(win => popup.owns(win.webContents));
   function send(id?: string) {
-    const items = id ? [{ id: "node-phone-test-ring-" + id, ongoing: true, title: "Alter 測試", at: Date.now() }] : [];
-    stream!.write("event: phone\ndata: " + JSON.stringify(items) + "\n\n");
+    const items = id ? [{ id: "notice-" + id, source: "demo", actions: [{ type: "invoke" as const, id: "open", label: "打开", invoke: { nodeId: "n", pluginId: "demo", tool: "open" } }], ongoing: true, title: "Alter 測試", at: Date.now() }] : [];
+    stream!.write("event: native\ndata: " + JSON.stringify(items) + "\n\n");
   }
   try {
     await until(() => pending.length > 0, "missing preload");
@@ -73,7 +73,7 @@ async function run() {
     assert.deepEqual([...pixel], [246, 246, 246, 255], "expected opaque placeholder");
     slow = false;
     for (const res of pending) if (!res.destroyed) render(res);
-    await until(() => win.webContents.getURL().includes("&id=node-phone-test-ring-cold") && !win.webContents.isLoading(), "page never loaded");
+    await until(() => win.webContents.getURL().includes("&id=notice-cold") && !win.webContents.isLoading(), "page never loaded");
     assert(win.isFocusable());
     const evaluate = (js: string) => win.webContents.executeJavaScript(js);
     assert.equal(await evaluate("navigator.permissions.query({name:'microphone'}).then(p => p.state)"), "granted");

@@ -21,10 +21,10 @@
 配置目录在 macOS 为 `~/Library/Application Support/alter-node/`，Windows 为 `%APPDATA%\alter-node\`，Linux 为 `~/.config/alter-node/`。`config.json` 保存节点令牌和稳定的本机 UUID，用作 `hello.nodeId`。网关返回的 `nodeId` 标识 Brain 的节点记录。网页会话令牌单独写入同目录的 `session`，POSIX 权限为 `0600`。
 
 1. `alter-node run` 打开 `wss://<域名>/api/node/connect`，请求头 `Authorization: Bearer <token>`。网关按 `userId` 转发（含 WebSocket upgrade），hub 校验 secret，失败回 `rejected` 并关闭。
-2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务以及可选的 `capabilities`、`browser`、`plugins`、`sources` 和 `ghVersion`），hub 回 `welcome`（含配对记录 `nodeId`、各任务已确认的 `ackSeq`，声明来源时另有 `sourceAckSeq`，声明插件时另有 `pluginReports: true`）。设置 `ALTER_NODE_CLOUD=1` 的节点上报 `cloud: true`，仅使用 `/work` 作为任务根目录，也不探测浏览器。
+2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务以及可选的 `capabilities`、`browser`、`plugins`、`sources` 和 `ghVersion`），hub 回 `welcome`（含配对记录 `nodeId`、各任务已确认的 `ackSeq`，声明来源时另有 `sourceAckSeq`）。设置 `ALTER_NODE_CLOUD=1` 的节点上报 `cloud: true`，仅使用 `/work` 作为任务根目录，也不探测浏览器。
 3. hub 每 20 秒发送 `ping`，节点回 `pong`。60 秒无消息视为离线。节点断线后指数退避重连（1 秒起，上限 60 秒）。
 
-`welcome.nodeId` 对应 `GET /api/nodes` 中的 `id`，用于补全已有配对的 Brain 节点 ID。旧 Brain 可以省略此字段。`hello.nodeId` 是节点本机设备 ID。两个字段都使用 1–256 个 UTF-16 代码单元的字符串。
+`welcome.nodeId` 对应 `GET /api/nodes` 中的 `id`，每次握手必须返回。执行器清单必须声明 `state`，仅就绪时 `available` 为真。`hello.nodeId` 是节点本机设备 ID。两个字段都使用 1–256 个 UTF-16 代码单元的字符串。
 
 首次握手绑定本机设备 ID，沿用创建配对时分配的节点名。已绑定的节点重连时，Brain 用新的 `hello.name` 更新配对记录，并通过 `nodes` SSE 事件推送最新节点列表。独立 Brain 和经 Gateway 访问的 Brain 均使用各自的配对记录。
 
@@ -61,7 +61,7 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 2. 代理一轮结束但没调用 `finish`：取本轮最后一条非空助手正文，`reportSource: "last_message"`。
 3. 失败、中断、代理进程退出、超时：`status` 为 `failed` / `interrupted`，报告写明原因并附最后的输出，`reportSource: "failure"`。
 4. 一个任务默认只跑一轮；`task.message` 触发的后续轮次结束后再发一次 `task.end` 不允许——节点只在任务真正结束时发一次 `task.end`。任务内多轮时，以最后一轮为准。
-5. `task.end.cwd` 可携带任务实际目录。`report.artifacts` 最多携带 50 条新增或修改的文件绝对路径，`report.artifactOmitted` 记录余下数量。较长的路径清单可在 `task.end` 前分批放在 `task.event{kind:"status", artifacts}` 中发送。盘点只比较文件元数据，跳过符号链接和常见依赖、构建及缓存目录，并用 Git 忽略规则过滤变更。任何一次快照超过 20,000 个文件或读取失败时，`report.artifactScanFailed` 表示盘点未完成。这些字段可以省略，hub 仍接受旧节点报告。
+5. `task.end.cwd` 可携带任务实际目录。`report.artifacts` 最多携带 50 条新增或修改的文件绝对路径，`report.artifactOmitted` 记录余下数量。较长的路径清单可在 `task.end` 前分批放在 `task.event{kind:"status", artifacts}` 中发送。盘点只比较文件元数据，跳过符号链接和常见依赖、构建及缓存目录，并用 Git 忽略规则过滤变更。任何一次快照超过 20,000 个文件或读取失败时，`report.artifactScanFailed` 表示盘点未完成。这些字段可以省略。
 6. 长报告全文保存在写入方（节点或 Brain）本机的 `~/AlterWorkspace/reports/`，写入失败时使用本机的私有临时目录。节点通过 `report.fullReportPath` 把绝对路径交给 hub，由 hub 在给主会话的报告节选中标注。
 
 ## 已有会话
@@ -106,7 +106,7 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 
 ## 节点插件
 
-节点在 `hello.plugins` 发送原生插件摘要。Brain 在 `welcome` 返回 `pluginReports: true`，节点收到确认后发送当前快照，覆盖握手期间发生的状态变化。Brain 兼容旧安卓节点用原生条目上报的插件清单。
+节点在 `hello.plugins` 发送原生插件摘要。工具用 `explicitApproval` 声明逐次审批，用 `directCallers` 列出允许的直调来源（`user` 或 `adapter`）。未声明来源或缺少对象类型 `inputSchema` 时拒绝直调。节点收到 `welcome` 后发送当前插件快照，覆盖握手期间发生的状态变化。
 
 | 方向 | 消息 | 语义 |
 |---|---|---|
@@ -118,6 +118,14 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 摘要含 `id`、`name`、`enabled`、`state`、`detail?`、`tools`。`state` 可取 `off`、`connecting`、`ok`、`error`。工具含 `name`、`description?`、`effect?`、`defaultEffect?`、`inputSchema?`。Brain 为每个插件派生 `capabilityId`，启用且就绪的插件可注册带有 `effect` 的工具。离线时保留最后的插件快照，并在调用时提供设备名和最近在线时间。
 
 调用只关联当前认证连接。Brain 等待最多 120 秒，连接断开、被替换或撤销时结束等待。
+
+## 插件实时流（ADR-0046）
+
+节点在 `hello.plugins` 与 `plugins.state` 中声明可选的 `streams`。每个插件最多声明 16 路，同一插件内的流名不能重复。每项包含 `id`、`codec`、`frameBytes`（1–4096 字节）和 `direction`。方向以节点为准，`send` 只发，`receive` 只收，`duplex` 双向。
+
+- Brain 发 `{type:"stream.start", pluginId, stream, streamId, codec}`。`stream` 是声明里的名字，`streamId` 是本次会话的 UUID。节点按插件和流名选择实现，返回 `{type:"stream.started", streamId, ok, codec, error?}`。
+- 建立后，节点连接上的每个二进制消息包含一个字节 0x53、36 字节 ASCII UUID 和一帧有效载荷。过期会话帧不转给新会话。
+- Brain 发 `{type:"stream.stop", streamId}` 停止，节点以 `{type:"stream.ended", streamId, reason}` 报告结束。任一端断开、插件停用或流声明变更时释放会话。详见[流协议](../../packages/node-protocol/src/streams.ts)。
 
 ## 节点设置（ADR-0042，协议 1 扩展）
 
@@ -135,7 +143,7 @@ Brain 在内存中保存最新快照及接收时间 `settingsAt`，断线期间�
 
 ## 节点消息来源（ADR-0041）
 
-在 `hello` 中声明 `sources?: { id: string; name: string; adapterId: string; defaultEnabled?: false }[]`。列表是完整快照，最多 128 项。来源 `id` 在同一配对节点内唯一且稳定，`name` 是显示名，`adapterId` 是所属插件的本地 ID（小写字母、数字或连字符，1–48 字符）。来源 ID 及显示名最多 256 个 UTF-16 代码单元。调整声明后重新连接并发送完整列表。Brain 在断线期间保留上次声明与用户开关。`defaultEnabled: false` 用于保留旧安卓端的分诊停用选择，用户改动以 Brain 的来源开关为准。
+在 `hello` 中声明 `sources?: { id: string; name: string; adapterId: string; defaultEnabled?: false }[]`。列表是完整快照，最多 128 项。来源 `id` 在同一配对节点内唯一且稳定，`name` 是显示名，`adapterId` 是所属插件的本地 ID（小写字母、数字或连字符，1–48 字符）。来源 ID 及显示名最多 256 个 UTF-16 代码单元。调整声明后重新连接并发送完整列表。Brain 在断线期间保留上次声明与用户开关。`defaultEnabled: false` 表示该来源初始停用，用户改动以 Brain 的来源开关为准。
 
 ```json
 {"type":"source.event","seq":1,"sourceId":"inbox","at":1796716800000,
@@ -174,9 +182,9 @@ Content-Type: image/png
 
 ## 节点浏览器（#214，协议 1 扩展）
 
-节点通过 `ego-browser nodejs` 验证能列出任务空间，成功时在 `hello.capabilities` 上报 `browser`。旧节点可省略能力字段，仍然能接代理任务。支持配置的节点还在 `hello.browser` 上报后端、检查结果和可调用的工具。Brain 通过 `welcome.browserRpc` 确认支持配置，节点随后可用 `browser.state` 更新清单。扩展令牌保存在节点。支持通过安全连接写入令牌的节点在 `hello.browserTokenWrite` 上报 `true`。写入使用 `browser.call` 的管理请求 `configure`，响应只包含令牌是否已设置。管理请求 `open_extension` 在本机检测到的目标浏览器中打开固定的扩展商店链接，返回检测结果和提示。Brain 按当前连接计算可用位置，断开后立即移除对应位置。
+节点通过 `ego-browser nodejs` 验证能列出任务空间，成功时在 `hello.capabilities` 上报 `browser`。支持配置的节点还在 `hello.browser` 上报后端、检查结果和可调用的工具。Brain 通过 `welcome.browserRpc` 确认支持配置，节点随后可用 `browser.state` 更新清单。扩展令牌保存在节点。支持通过安全连接写入令牌的节点在 `hello.browserTokenWrite` 上报 `true`。写入使用 `browser.call` 的管理请求 `configure`，响应只包含令牌是否已设置。管理请求 `open_extension` 在本机检测到的目标浏览器中打开固定的扩展商店链接，返回检测结果和提示。Brain 按当前连接计算可用位置，断开后立即移除对应位置。
 
-协议版本仍为 1。支持 `profile` 的节点设置 `hello.browserProfile: true`，Brain 通过 `welcome.browserProfile: true` 确认。握手确认前，已选择 `profile` 的节点对 Brain 报告 `off`；确认后用 `browser.state` 报告实际模式。旧版 Brain 继续看到 `off`，节点仍保留本地选择。新版 Brain 对旧节点的独立配置切换请求返回 409，等节点升级再应用相应的 YAML 覆盖。
+节点在 `hello.browser` 中直接上报实际后端，包括 `profile`，后续通过 `browser.state` 更新。
 
 | 方向 | 消息 | 语义 |
 |---|---|---|

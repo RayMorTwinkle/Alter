@@ -76,7 +76,7 @@ export function describeSettings(config: Config, installed: HarnessId[], secure:
 }
 
 export function applySetting(dir: string, peer: Config, change: SettingsChange,
-  browserIds: () => string[], secure: boolean, profile: boolean, registry = executors) {
+  browserIds: () => string[], secure: boolean, registry = executors) {
   const release = lock(dir, "config");
   try {
     const config = loadRunConfig(dir);
@@ -92,7 +92,6 @@ export function applySetting(dir: string, peer: Config, change: SettingsChange,
       const [backend, browser, extra] = value.split(":");
       const selection = extra === undefined ? parseBrowserSelection({ backend, browser }) : undefined;
       if (!selection) throw new Error("请选择 ego、off、existing:<浏览器 ID> 或 profile:<浏览器 ID>");
-      if (selection.backend === "profile" && !profile) throw new Error("网关不支持独立浏览器配置，请更新网关");
       if (selection.browser && !browserIds().includes(selection.browser)) throw new Error("所选浏览器在此节点不可用");
       const { extensionToken } = config.browser ?? {};
       config.browser = { ...selection, ...(extensionToken && { extensionToken }) };

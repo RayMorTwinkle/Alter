@@ -45,15 +45,12 @@ async function scanDirectory(root: string, previous: Map<string, Skill>, user = 
   return result;
 }
 
-const visible = (skill: Skill, path: string, admin: boolean) =>
-  path === mainSkillFile || !!skill.meta && (admin || !skill.meta.restricted.some(file => path === file || path.startsWith(file + "/")));
-
 function includesDirectory(parent: string, child: string) {
   const path = relative(parent, child);
   return !isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep);
 }
 
-export function openSkills(builtinRoot: string, dir: string | undefined, admin: boolean,
+export function openSkills(builtinRoot: string, dir: string | undefined,
     settings: Pick<ReturnType<typeof openSettings>, "disabledSkills" | "patch">, now = Date.now) {
   const root = dir && join(resolve(dir), "skills");
   const history = root && join(root, ".history");
@@ -126,7 +123,7 @@ export function openSkills(builtinRoot: string, dir: string | undefined, admin: 
       const key = JSON.stringify(enabled.map(([name, skill]) => [name, skill.folder, skill.tree.stamp]));
       await publish(key, async version => {
         for (const [name, skill] of enabled) {
-          await copySkillTree(skill.folder, join(version, name), skill.tree, path => visible(skill, path, admin));
+          await copySkillTree(skill.folder, join(version, name), skill.tree);
         }
       }).catch(error => console.warn("Could not export node skills", error));
     }
@@ -181,7 +178,7 @@ export function openSkills(builtinRoot: string, dir: string | undefined, admin: 
     return { name, description: skill.meta?.description ?? "", source, ...(skill.pluginId && { pluginId: skill.pluginId }),
       overrides: source === "user" && snapshot.bundled.has(name),
       enabled: !snapshot.disabled.has(name), locked: name === lockedSkill,
-      files: skill.tree.files.filter(path => path !== mainSkillFile && visible(skill, path, admin)),
+      files: skill.tree.files.filter(path => path !== mainSkillFile),
       updatedAt: skill.tree.updatedAt, updatedBy: await updatedBy(name, skill, source), ...(skill.error && { error: skill.error }) };
   }
   function userSkill(snapshot: Snapshot, name: string) {
@@ -290,7 +287,7 @@ export function openSkills(builtinRoot: string, dir: string | undefined, admin: 
       const skill = snapshot.skills.get(name);
       if (!skill?.meta || snapshot.disabled.has(name)) return;
       if (file === undefined) return skill.meta.body;
-      if (file === mainSkillFile || !file.endsWith(".md") || !skill.tree.files.includes(file) || !visible(skill, file, admin)) return;
+      if (file === mainSkillFile || !file.endsWith(".md") || !skill.tree.files.includes(file)) return;
       try {
         const path = await skillPath(skill.folder, file);
         if (path) return await readSkillText(path, skillFileLimit);
@@ -311,7 +308,7 @@ export function openSkills(builtinRoot: string, dir: string | undefined, admin: 
       if (!validSkillPath(path)) throw new SkillError(400, "Invalid skill file path");
       const skill = (await scan()).skills.get(name);
       if (!skill) throw missing();
-      if (!visible(skill, path, admin) || !skill.tree.files.includes(path)) throw new SkillError(404, "Skill file not found");
+      if (!skill.tree.files.includes(path)) throw new SkillError(404, "Skill file not found");
       const file = await skillPath(skill.folder, path);
       if (!file) throw new SkillError(404, "Skill file not found");
       return { path, content: await readSkillText(file, skillFileLimit) };
@@ -335,7 +332,6 @@ export function openSkills(builtinRoot: string, dir: string | undefined, admin: 
         if (path === mainSkillFile) inspectContent(name, content);
         if (Buffer.byteLength(content) > skillFileLimit) throw new SkillError(415, "Skill file exceeds 256 KB");
         if (binarySkillText(content)) throw new SkillError(415, "Skill file must be UTF-8 text");
-        if (!visible(skill, path, admin)) throw new SkillError(404, "Skill file not found");
         const file = (await skillPath(target, path, true))!;
         const stat = await fileStat(file);
         if (stat && (!stat.isFile() || stat.nlink !== 1n || !skill.tree.files.includes(path))) {
@@ -349,7 +345,7 @@ export function openSkills(builtinRoot: string, dir: string | undefined, admin: 
       if (!validSkillPath(path) || path === mainSkillFile) throw new SkillError(400, "Invalid skill file path for deletion");
       await edit(name, async (target, snapshot) => {
         const skill = userSkill(snapshot, name);
-        if (!visible(skill, path, admin) || !skill.tree.files.includes(path)) throw new SkillError(404, "Skill file not found");
+        if (!skill.tree.files.includes(path)) throw new SkillError(404, "Skill file not found");
         const file = await skillPath(target, path);
         if (!file) throw new SkillError(404, "Skill file not found");
         await rm(file);
@@ -368,7 +364,7 @@ export function openSkills(builtinRoot: string, dir: string | undefined, admin: 
         if (user.has(name)) throw new SkillError(409, "User skill already exists");
         if (!skill.meta) throw new SkillError(400, skill.error!);
         const copy = join(temp, "copy");
-        await copySkillTree(skill.folder, copy, skill.tree, path => visible(skill, path, admin));
+        await copySkillTree(skill.folder, copy, skill.tree);
         await rename(copy, target);
       });
       return summary(snapshot, name);
@@ -408,7 +404,7 @@ export function openSkills(builtinRoot: string, dir: string | undefined, admin: 
           catch { /* Invalid versions can be restored for repair. */ }
         }
         const restored = join(temp, "restored"), backup = join(temp, "replaced");
-        await copySkillTree(old.path, restored, tree, path => admin || visible(skill, path, false));
+        await copySkillTree(old.path, restored, tree);
         if (current.user.has(name)) await rename(target, backup);
         try { await rename(restored, target); }
         catch (error) {

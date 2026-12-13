@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import {
-  context, Leases, Notifications, PublicOrigin, Tasks, type HeartbeatRun, type MemoryItem, type SurfaceState, type TaskRecord,
+  AllowedCapabilities, context, Leases, Notifications, PublicOrigin, Tasks, type HeartbeatRun, type MemoryItem, type SurfaceState, type TaskRecord,
 } from "@alter/core";
 import { delta, say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import { createFeishuConnector, createFeishuSurface, feishuDescription, feishuGuide, feishuWeb, type FeishuHandlers, type FeishuPairing, type FeishuTransport } from "@alter/plugin-feishu";
 import { FeedbackOutcomes } from "../../core/src/feedback-settings.ts";
 import { beginInspection, Heartbeat } from "../../core/src/heartbeat-state.ts";
 import { addNotification } from "../../core/src/notifications.ts";
-import { createWebServer } from "../src/server.ts";
+import { createPluginRegistry, createWebServer } from "../src/server.ts";
 import { createPluginManager } from "../src/plugin-manager.ts";
 import { cleanup, setup, stream } from "./web-fixture.ts";
 
@@ -27,7 +27,7 @@ function requestWithHost(url: string, headers: Record<string, string>) {
 
 it("authenticates API requests, enforces JSON writes, and revokes the session including its open streams", async () => {
   const web = await setup();
-  await expect(createWebServer(web.app, { password: "", dataDir: web.dir })).rejects.toThrow("ALTER_WEB_PASSWORD");
+  await expect(createWebServer(web.app, { registry: createPluginRegistry([]), password: "", dataDir: web.dir })).rejects.toThrow("ALTER_WEB_PASSWORD");
   for (const path of ["/api/state", "/api/watches", "/api/events", "/api/usage", "/api/stats", "/api/heartbeat/stats", "/api/heartbeat", "/api/feishu", "/api/unknown"]) {
     const response = await web.read(path);
     expect(response.status).toBe(401);
@@ -171,7 +171,7 @@ it("publishes the whole turn and counts silent turns once across reconnects", as
     if (last.content.endsWith("\n回答我")) {
       delta(res, { reasoning_content: "先检查日程" });
       delta(res, { content: "内部草稿" });
-      return toolCall(res, "schedule_list", {});
+      return toolCall(res, "watch_list", {});
     }
     if (last.role === "tool" && messages.some(m => m.content?.endsWith("\n回答我"))) {
       return say(res, text);
@@ -198,7 +198,7 @@ it("publishes the whole turn and counts silent turns once across reconnects", as
   const calls = state.timeline.filter(item => item.kind === "tool");
   expect(calls).toMatchObject([
     { tool: "stay_silent", args: JSON.stringify({ reason: "用户不用回" }), isError: false },
-    { tool: "schedule_list", args: "{}", isError: false },
+    { tool: "watch_list", args: "{}", isError: false },
   ]);
   const updates = feed.events.filter(e => e.event === "timeline" && e.data.id === calls[0]!.id);
   expect(updates).toMatchObject([{ data: { tool: "stay_silent" } }, { data: { tool: "stay_silent", isError: false } }]);
@@ -254,7 +254,7 @@ it.each([
     startedAt: expect.any(Number), source: "user", cwd: expect.any(String), context: "fresh", brief: "send greeting", permission,
     thinking: "high", status: "running", stage: "needs-you", allow: [], pending: [request] });
   expect(task.createdAt).toBeGreaterThan(0);
-  expect(request).toEqual({ id: expect.any(String), taskId: task.taskId, audience,
+  expect(request).toEqual({ id: expect.any(String), taskId: task.taskId, audience, source: "tool", scope: "task",
     capability: call.capability, tool: call.tool, arguments: call.arguments, reason: call.reason,
     statement: [{ tool: "", target: "", purpose: "delegate", isNew: false }, { tool: "", target: "任务 brief", purpose: "send greeting", isNew: false }],
     defaultAt: expect.any(Number), expiresAt: expect.any(Number) });
@@ -389,11 +389,6 @@ it("rebuilds the snapshot window, lease state and legacy task metadata from SQLi
   expect(web.sessionCookie().startsWith(`alter_session_${new URL(web.base).port}=`)).toBe(true);
   expect((await fetch(reopened.base + "/api/state", { headers: { cookie: `alter_session_${port}=${token}` } })).status).toBe(200);
   expect((await fetch(reopened.base + "/api/state", { headers: { cookie: `alter_session_1=${token}` } })).status).toBe(401);
-  const upgraded = await fetch(reopened.base + "/api/state", { headers: { cookie: `alter_session=${token}` } });
-  expect(upgraded.status).toBe(200);
-  expect(upgraded.headers.getSetCookie()).toEqual([expect.stringMatching(new RegExp(`^alter_session_${port}=${token}; Max-Age=31536000`)),
-    expect.stringMatching(/^alter_session=; Max-Age=0/)]);
-  expect((await fetch(reopened.base + "/api/state", { headers: { cookie: `alter_session_${port}=other; alter_session=${token}` } })).status).toBe(401);
   await reopened.login();
   const restored = await reopened.state();
   expect(restored.timeline).toEqual(before.timeline);
@@ -401,19 +396,19 @@ it("rebuilds the snapshot window, lease state and legacy task metadata from SQLi
   expect(restored.leases).toEqual([{ capability: "calendar", idleTurns: 2, window: 30 }]);
 });
 
-it("serves the calendar agenda and pushes it when a leased calendar call changes it", async () => {
+it("serves the calendar agenda and pushes it when a calendar command changes it", async () => {
   const start = new Date(Date.now() + 86_400_000).toISOString();
   const web = await setup(({ messages, model }, res) => {
     if (model === "offline/task") return say(res, '{"inScope":true,"reason":"符合说明"}');
-    const tools = messages.filter(m => m.role === "tool").length;
-    if (messages.at(-1)?.content?.endsWith("\nbook")) return toolCall(res, "enable_tool", { capability: "calendar" });
-    if (tools === 1) return toolCall(res, "calendar_create", { title: "周会", start, location: "A" });
+    if (messages.at(-1)?.content?.endsWith("\nbook")) return toolCall(res, "brain_bash", { command: `cal create --json '${JSON.stringify({ title: "周会", start, location: "A" })}'` });
     say(res, "booked");
   }, true);
+  await web.app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, web.app.main.id)).capabilities.push("brain"); }, context);
   await web.login();
   expect(await (await web.read("/api/calendar")).json()).toEqual({ timeZone: "Asia/Shanghai", events: [] });
   const feed = await stream(web.read);
   await web.post("/api/messages", { text: "book" });
+  await web.app.main.waitForIdle(context);
   await feed.seen(e => e.event === "calendar");
   const event = { id: expect.stringMatching(/^evt_/), title: "周会", start: Date.parse(start), end: Date.parse(start) + 3_600_000, allDay: false, location: "A" };
   expect(feed.events.find(e => e.event === "calendar")?.data).toEqual({ timeZone: "Asia/Shanghai", events: [event] });
@@ -546,43 +541,41 @@ it("authenticates memory routes and streams full lists for tool writes, expiry a
   let at = 100;
   const web = await setup(({ messages, model }, res) => {
     if (model === "offline/task") return say(res, '{"inScope":true,"reason":"符合说明"}');
-    if (messages.at(-1)?.content?.endsWith("\n记下")) return toolCall(res, "memory_write", {
+    if (messages.at(-1)?.content?.endsWith("\n记下")) return toolCall(res, "brain_bash", { command: `memory write --json '${JSON.stringify({
       op: "add", type: "goal", title: "考试", body: "参加考试", dueAt: "1970-01-01T00:00:00.101Z",
-    });
+    })}'` });
     say(res, "已记录");
   }, false, undefined, () => at);
   const edit = (method: string, id: string, value?: unknown) => fetch(web.base + "/api/memory/" + id, {
     method, headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: JSON.stringify(value),
   });
-  expect((await web.read("/api/memory?memory=legacy")).status).toBe(401);
+  expect((await web.read("/api/memory")).status).toBe(401);
   expect((await edit("PATCH", "1", { text: "test" })).status).toBe(401);
   expect((await edit("DELETE", "1")).status).toBe(401);
+  await web.app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, web.app.main.id)).capabilities.push("brain"); }, context);
   await web.login();
-  expect(await (await web.read("/api/memory?memory=legacy")).json()).toEqual([]);
   expect(await (await web.read("/api/memory")).json()).toEqual({ index: "", entries: [], needsConsolidation: false });
-  const feed = await stream(web.read);
-  const indexed = await stream<ReturnType<typeof web.app.memory.store.view>>(path => web.read(path + "?memory=entries"));
+  const indexed = await stream<ReturnType<typeof web.app.memory.store.view>>(web.read);
   const profile = web.app.memory.save({ kind: "profile", text: "用中文回答" });
   await indexed.seen(e => e.event === "memory" && e.data.entries[0]?.id === profile && e.data.index.includes("用中文回答"));
-  const browser = await fetch(web.base + "/api/memory", { headers: { cookie: web.sessionCookie(), "Sec-Fetch-Dest": "empty", Accept: "*/*" } });
-  expect(await browser.json()).toMatchObject([{ id: profile, text: "用中文回答" }]);
   await web.post("/api/messages", { text: "记下" });
-  await feed.seen(e => e.event === "memory" && e.data.length === 2 && e.data[0]?.status === "active");
-  const [goal, other] = await (await web.read("/api/memory?memory=legacy")).json() as MemoryItem[];
+  await web.app.main.waitForIdle(context);
+  await indexed.seen(e => e.event === "memory" && e.data.entries.length === 2 && e.data.entries[0]?.status === "active");
+  const { entries: [goal, other] } = await (await web.read("/api/memory")).json() as ReturnType<typeof web.app.memory.store.view>;
   expect(other?.id).toBe(profile);
-  expect(goal).toMatchObject({ kind: "goal", text: "参加考试", due: 101 });
+  expect(goal).toMatchObject({ type: "goal", body: "参加考试", dueAt: 101 });
   at = 102;
-  const expired = await (await web.read("/api/memory?memory=legacy")).json();
-  expect(expired[0]).toMatchObject({ id: goal!.id, status: "pending", updatedAt: at });
-  await feed.seen(e => e.event === "memory" && e.data[0]?.status === "pending");
+  const expired = await (await web.read("/api/memory")).json() as ReturnType<typeof web.app.memory.store.view>;
+  expect(expired.entries[0]).toMatchObject({ id: goal!.id, status: "pending", updatedAt: at });
+  await indexed.seen(e => e.event === "memory" && e.data.entries[0]?.status === "pending");
   for (const invalid of [{}, { text: " " }, { status: "bad" }, { due: "123" }, { kind: "fact" }]) {
     expect((await edit("PATCH", goal!.id, invalid)).status).toBe(400);
   }
   expect((await edit("PATCH", profile, { due: 205 })).status).toBe(400);
   expect((await edit("PATCH", goal!.id, { text: "期末考试", status: "active", due: 200 })).status).toBe(204);
-  await feed.seen(e => e.event === "memory" && e.data.length === 2 && e.data[0]?.text === "期末考试" && e.data[0]?.due === 200);
+  await indexed.seen(e => e.event === "memory" && e.data.entries.length === 2 && e.data.entries[0]?.body === "期末考试" && e.data.entries[0]?.dueAt === 200);
   expect((await edit("DELETE", profile)).status).toBe(204);
-  await feed.seen(e => e.event === "memory" && e.data.length === 1 && e.data[0]?.id === goal!.id);
+  await indexed.seen(e => e.event === "memory" && e.data.entries.length === 1 && e.data.entries[0]?.id === goal!.id);
   expect((await edit("PATCH", profile, { text: "已删除" })).status).toBe(404);
   expect((await edit("DELETE", profile)).status).toBe(404);
   const history = await (await web.read("/api/memory/changes")).json();
@@ -598,7 +591,7 @@ it("authenticates memory routes and streams full lists for tool writes, expiry a
   await web.close();
   const reopened = await web.reopen();
   await reopened.login();
-  expect(await (await reopened.read("/api/memory?memory=legacy")).json()).toEqual([{ ...goal, text: "期末考试", status: "active", due: 200, updatedAt: at }]);
+  expect((await (await reopened.read("/api/memory")).json()).entries).toMatchObject([{ id: goal!.id, body: "期末考试", status: "active", dueAt: 200, updatedAt: at }]);
 });
 
 it("publishes the notification list and persists independent read and feedback updates", async () => {
@@ -780,7 +773,7 @@ it("creates a schedule from main, lists, pauses and deletes it over HTTP and rep
   const web = await setup(({ messages, model }, res) => {
     if (model === "offline/task") return say(res, '{"inScope":true,"reason":"符合说明"}');
     if (messages.at(-1)?.content?.endsWith("\n安排")) {
-      return toolCall(res, "schedule_create", { brief: "看进展", type: "wake", trigger: { kind: "every", minutes: 5 } });
+      return toolCall(res, "brain_bash", { command: `schedule create --json '${JSON.stringify({ brief: "看进展", type: "wake", trigger: { kind: "every", minutes: 5 } })}'` });
     }
     return say(res, "已安排");
   }, false, undefined, () => at);
@@ -790,10 +783,12 @@ it("creates a schedule from main, lists, pauses and deletes it over HTTP and rep
   });
   expect((await web.read(path)).status).toBe(401);
   expect((await edit("PATCH", "unknown", { paused: true })).status).toBe(401);
+  await web.app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, web.app.main.id)).capabilities.push("brain"); }, context);
   await web.login();
   const feed = await stream(web.read);
   expect(await (await web.read(path)).json()).toEqual([]);
   expect((await web.post("/api/messages", { text: "安排" })).status).toBe(202);
+  await web.app.main.waitForIdle(context);
   await feed.seen(e => e.event === "schedules" && e.data.length === 1);
   const [item] = await (await web.read(path)).json();
   expect(item).toMatchObject({ type: "wake", brief: "看进展", paused: false, nextAt: at + 300_000 });

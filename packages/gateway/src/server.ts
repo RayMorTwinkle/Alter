@@ -7,10 +7,10 @@ import { join } from "node:path";
 import { attachmentUploadPath, brainCloseReason, brainOfflineCloseCode, brainOfflinePayload, connectPath, isNodeModelPath, nodeBearer,
   protocolMismatch, protocolMismatchStatus, protocolVersion, protocolVersionHeader, type BrainConnection } from "@alter/node-protocol";
 import { WebSocketServer } from "ws";
-import serverPackage from "../../server/package.json" with { type: "json" };
-import { body, json, readCookie, requestOrigin } from "../../server/src/http.ts";
-import { gatewayDirectory, repoRoot, trustedGateway } from "../../server/src/gateway-trust.ts";
-import { HttpError, requestPath, serveStatic } from "../../server/src/static.ts";
+import serverPackage from "@alter/server/package.json" with { type: "json" };
+import { body, json, readCookie, requestOrigin } from "@alter/server/http";
+import { gatewayDirectory, repoRoot, trustedGateway } from "@alter/server/gateway-trust";
+import { HttpError, requestPath, serveStatic } from "@alter/server/static";
 import { identity, loginLimiter, sessionLifetime, setupRequired, type Accounts, type User } from "./accounts.ts";
 import { serveDesktop } from "./desktop.ts";
 import { BrainUnavailable, type Instances } from "./instances.ts";

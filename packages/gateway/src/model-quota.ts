@@ -1,4 +1,4 @@
-import { inputClock } from "../../core/src/clock.ts";
+import { inputClock } from "@alter/core/clock";
 import { day, type Accounts, type User } from "./accounts.ts";
 import { officialTrialId, stageLength, type Plan } from "./plans.ts";
 

@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type { AdapterView } from "@alter/adapters";
 import { nodeCapability, type CapabilityTools, type CatalogItem } from "@alter/core";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { installedPlugins } from "../src/plugins.ts";
 import { cleanup, setup } from "./web-fixture.ts";
 
@@ -18,8 +18,6 @@ const sharedTools = ["memory_delete", "memory_read", "memory_search", "memory_wr
 const taskTools = ["finish", "sleep"];
 
 it("lists only the core tools registered for the current instance", async () => {
-  vi.stubEnv("ALTER_ROLE", "user");
-  cleanup.push(() => { vi.unstubAllEnvs(); });
   const web = await setup(undefined, true, undefined, undefined, undefined, undefined, { leasing: false });
   await web.login();
   expect(web.app.capabilities.toolActions.has("calendar_list")).toBe(true);
@@ -30,13 +28,11 @@ it("lists only the core tools registered for the current instance", async () => 
   expect(entries.map(({ id }) => id)).toEqual(["core"]);
   const tools = entries[0]!.tools;
   expect(tools.map(({ name }) => name).sort()).toEqual([
-    ...mainTools.filter(name => name !== "enable_tool"), ...sharedTools, ...taskTools,
+    ...mainTools.filter(name => name !== "enable_tool" && !name.startsWith("schedule_")), ...sharedTools, ...taskTools, "brain_bash",
   ].sort());
 });
 
 it("aggregates builtins, sources, Brain adapters and node plugins, and community plugins without exposing config", async () => {
-  vi.stubEnv("ALTER_ROLE", "admin");
-  cleanup.push(() => { vi.unstubAllEnvs(); });
   const upstream = createServer((req, res) => {
     res.writeHead(req.headers.authorization === "Bearer source-secret-value" ? 200 : 401);
     res.end(JSON.stringify([{ id: "first", title: "Item", url: "/item" }]));
@@ -118,10 +114,10 @@ it("aggregates builtins, sources, Brain adapters and node plugins, and community
   const entries = await inventory();
   const calendar = entries.get("calendar")!;
   expect(calendar.map(tool => tool.name)).toEqual(["calendar_list", "calendar_create", "calendar_update", "calendar_delete", "calendar_restore"]);
-  expect(calendar[1]).toMatchObject({ effect: "write", usedBy, parameters: { required: ["title", "start"],
+  expect(calendar[1]).toMatchObject({ effect: "write", usedBy: ["task"], parameters: { required: ["title", "start"],
     properties: { title: { minLength: 1 }, start: { description: expect.any(String) } } } });
-  expect(entries.get("mail")).toContainEqual(expect.objectContaining({ name: "mail_folders", effect: "read", usedBy }));
-  expect(entries.get("feishu")).toContainEqual(expect.objectContaining({ name: "feishu_send", effect: "write", usedBy }));
+  expect(entries.get("mail")).toContainEqual(expect.objectContaining({ name: "mail_folders", effect: "read", usedBy: ["task"] }));
+  expect(entries.get("feishu")).toContainEqual(expect.objectContaining({ name: "feishu_send", effect: "write", usedBy: ["task"] }));
   const browserTools = entries.get("browser-" + node.id);
   expect(browserTools).toContainEqual(expect.objectContaining({ name: "browser_fill", effect: "write", usedBy: ["task"] }));
   expect(entries.get("browser")).toMatchObject([{ name: "browser_setup", usedBy: ["main"] }]);
@@ -138,14 +134,14 @@ it("aggregates builtins, sources, Brain adapters and node plugins, and community
   expect(entries.get("ext-example")).toEqual(pluginTools);
   const core = entries.get("core")!;
   const namesFor = (sessions: string[]) => core.filter(tool => tool.usedBy.join() === sessions.join()).map(tool => tool.name).sort();
-  expect(namesFor(["main"])).toEqual(["brain_bash", ...mainTools]);
-  expect(namesFor(["task"])).toEqual(taskTools);
-  expect(namesFor(usedBy)).toEqual(sharedTools);
-  expect(core).toHaveLength(mainTools.length + taskTools.length + sharedTools.length + 1);
+  const direct = mainTools.filter(name => !name.startsWith("schedule_"));
+  expect(namesFor(["main"])).toEqual(["brain_bash", ...direct]);
+  expect(namesFor(["task"])).toEqual([...taskTools, ...sharedTools].sort());
+  expect(namesFor(usedBy)).toEqual([]);
+  expect(core).toHaveLength(direct.length + taskTools.length + sharedTools.length + 1);
   expect(core).toEqual(expect.arrayContaining([
     expect.objectContaining({ name: "enable_tool", description: expect.any(String), parameters: { type: "object", required: ["capability"],
       additionalProperties: false, properties: { capability: { type: "string" }, action: { type: "string" } } } }),
-    expect.objectContaining({ name: "schedule_list", effect: "read" }),
     expect.objectContaining({ name: "memory_write", effect: "write" }),
     expect.objectContaining({ name: "brain_bash", effect: "write" }),
     expect.objectContaining({ name: "digest_source", effect: "read" }),

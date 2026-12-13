@@ -7,7 +7,7 @@ import { defineTool, reply, type ConversationId } from "./runtime.ts";
 import { withStrictToolArguments } from "./tool-validation.ts";
 import { configFailure, configPaths, configWriteFailure, type openSettings } from "./settings.ts";
 import { Reviews } from "./broker.ts";
-import { withCommandEnvironment, type CommandDeclaration } from "./commands.ts";
+import { withCommandEnvironment, type CommandAction, type CommandDeclaration } from "./commands.ts";
 import { lockedSkill, validSkillName, validSkillPath } from "./skills.ts";
 import type { openSkills } from "./skill-store.ts";
 
@@ -72,7 +72,7 @@ function readChain(command: string, names: ReadonlyMap<string, CommandDeclaratio
   function part(line: string) {
     const text = line.trimStart();
     // Validate only literal shell words here. The executable and Broker handle the operation and its effect.
-    const client = /^([a-z][a-z0-9-]*)(?:[ \t]+(?:[\w./:@%+=,-]+|'[^']*'|"[^"$`\\]*"))*[ \t]*$/.exec(text);
+    const client = /^([a-z][a-z0-9-]*)(?:[ \t]+(?:[\w\p{L}\p{N}./:@%+=,-]+|'[^']*'|"[^"$`\\]*"))*[ \t]*$/u.exec(text);
     if (client && names.has(client[1]!)) {
       usesCommand = true;
       return { paths: [] };
@@ -224,7 +224,8 @@ export function createBrainShell(dir: string, skillsDir: string, timeZone: strin
         const shell = (bin?: string, env?: Record<string, string>) =>
           runShell(command, dir, skillsDir, timeZone, Math.min(timeoutSec ?? defaultTimeout, maxTimeout), ctx.abortSignal, bin, env);
         const usesCommands = !scoped || scoped.effect === "read" && scoped.usesCommand;
-        const run = () => usesCommands ? withCommandEnvironment(commands().keys(), name => commands().get(name), api, ctx, shell) : shell();
+        const commandActions: CommandAction[] = [];
+        const run = () => usesCommands ? withCommandEnvironment(commands().keys(), name => commands().get(name), api, ctx, commandActions, shell) : shell();
         const execute = async () => {
           if (scoped?.effect === "write" && scoped.config) {
             const reviews = await api.snapshot(Reviews, approvalOwner(), ctx);
@@ -256,7 +257,7 @@ export function createBrainShell(dir: string, skillsDir: string, timeZone: strin
         }
         if (!stdout.trim() && result.exitCode === 0) stdout = "命令已完成。";
         return { ...reply(JSON.stringify({ ...result, stdout, changedSkills, skillErrors }),
-          result.exitCode !== 0 || skillErrorsFound), details: { untrusted: true } };
+          result.exitCode !== 0 || skillErrorsFound), details: { untrusted: true, ...(commandActions.length && { commandActions }) } };
       },
     }), args => {
       const command = args.command;

@@ -1,14 +1,14 @@
 import { configureMicrophone } from "./microphone.ts";
-import { createCallPopup } from "./call-popup.ts";
-import { listenPhone } from "./phone.ts";
+import { createNoticePopup } from "./call-popup.ts";
+import { listenNativeNotifications } from "./phone.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, session, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
-import { parseNodeToken } from "../../node-protocol/src/index.ts";
-import { atomicWrite, configDir, loadConfig, pair, saveConfig, unpair } from "../../node/src/config.ts";
-import { brainStatus, disableBrain, enableBrain, hasPendingBrain, loadBrain, pendingBrainServer } from "../../node/src/brain.ts";
+import { parseNodeToken } from "@alter/node-protocol";
+import { atomicWrite, configDir, loadConfig, pair, saveConfig, unpair } from "@alter/node/config";
+import { brainStatus, disableBrain, enableBrain, hasPendingBrain, loadBrain, pendingBrainServer } from "@alter/node/brain";
 import { initializeLoginPath, prependSearchPath } from "@alter/task-workspace/login-path";
 import { installHarness, installPiOnStartup, listHarnesses, writeNodeShim } from "./harnesses.ts";
 import { defaultLabel, loadOptions, loadPendingRoots, nodeState, savePendingRoots, setRoots, startNode, stopNode, trayStatus,
@@ -48,7 +48,7 @@ function paired() {
   return config?.token ? config : undefined;
 }
 let selectedHub = loadHub(dir);
-let phoneFeed: ReturnType<typeof listenPhone> | undefined;
+let phoneFeed: ReturnType<typeof listenNativeNotifications> | undefined;
 function server() {
   if (process.env.ALTER_DESKTOP_SERVER) return new URL(process.env.ALTER_DESKTOP_SERVER).origin;
   let brainServer: string | undefined;
@@ -211,7 +211,7 @@ async function activateBrain(code: string, userId?: string) {
   await startNode(helper(), loadOptions(dir), true);
 }
 
-function bridge(updates: ReturnType<typeof createUpdater>, popup: ReturnType<typeof createCallPopup>) {
+function bridge(updates: ReturnType<typeof createUpdater>, popup: ReturnType<typeof createNoticePopup>) {
   handle("desktop:call-hold", (event, active: unknown) => {
     if (typeof active === "boolean" && popup.owns(event.sender) && event.senderFrame === event.sender.mainFrame)
       popup.hold(active);
@@ -473,7 +473,7 @@ app.whenReady().then(async () => {
   catch (error) { console.error("写入 App 的 Node 启动脚本失败", error); }
   configureMicrophone(session.defaultSession, trustedUrl);
   const updates = startUpdater();
-  const popup = createCallPopup(server, webPreferences());
+  const popup = createNoticePopup(server, webPreferences());
   bridge(updates, popup);
   if (developmentLogin) await signInForDevelopment(developmentLogin);
   else {
@@ -487,7 +487,7 @@ app.whenReady().then(async () => {
     startTray();
   }
   open(developmentLogin?.username);
-  phoneFeed = listenPhone(server, () => showWindow(), status => broadcast("desktop:notification-state", status), popup);
+  phoneFeed = listenNativeNotifications(server, () => showWindow(), status => broadcast("desktop:notification-state", status), popup);
   app.once("will-quit", phoneFeed.stop);
   if (process.env.ALTER_DESKTOP_UPDATES !== "off") {
     setTimeout(() => {

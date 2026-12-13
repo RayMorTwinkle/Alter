@@ -60,6 +60,7 @@ export type WatchSource = {
   poll(where: WatchWhere, since: number, until: number): Promise<ExternalEvent[]>;
 };
 export type PluginHost = { attachments?: AttachmentStore;
+  notifications?: import("./notifications.ts").PluginNotifications;
   main?: Pick<Conversation, "id" | "commit">;
   snapshot?<T extends JsonObject>(doc: ConversationDocToken<T>, id: ConversationId): Promise<Readonly<T> | undefined>;
   receivedAttachments?(source: string, ref: string, files: Attachment[], rejected: number, summary: string): Promise<void>;
@@ -108,7 +109,7 @@ export function createCapabilityRegistry(plugins: readonly AlterPlugin[] = [], d
   const manifests = [...activeDemos, ...plugins.map(plugin => plugin.capability)];
   const toolActions = new Map<string, ToolAction>();
   const ids = new Set<string>();
-  const reserved = new Set(["send_file", "view_image", "dispatch_task", "node_sessions", "node_status", "task_status", "task_message", "task_stop", "enable_tool", "feedback_answer", "digest_source", "finish", "sleep", "watch", "watch_list", "watch_cancel", "read_skill"]);
+  const reserved = new Set(["stay_silent", "send_file", "view_image", "dispatch_task", "node_sessions", "node_status", "task_status", "task_message", "task_stop", "enable_tool", "feedback_answer", "digest_source", "finish", "sleep", "watch", "watch_list", "watch_cancel", "read_skill"]);
   for (const capability of manifests) {
     if (ids.has(capability.id)) throw new Error(`Duplicate capability: ${capability.id}`);
     ids.add(capability.id);

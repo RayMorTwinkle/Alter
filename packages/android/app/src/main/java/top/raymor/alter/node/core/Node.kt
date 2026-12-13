@@ -29,6 +29,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import top.raymor.alter.node.hit.HIT_SOURCE_ID
+import top.raymor.alter.node.phone.PhoneAudio
 import top.raymor.alter.node.phone.PhoneInventory
 import top.raymor.alter.node.phone.PhonePermissions
 import top.raymor.alter.node.phone.PhoneSource
@@ -101,13 +102,14 @@ internal class Controller(private val app: Context) : NodeController {
     private var keepAliveChecks: List<KeepAliveCheck>? = null
     private var connectionError: ConnectionFailure? = null
     private var recentOutages: List<RecordedOutage> = emptyList()
+    private val phoneAudio = PhoneAudio(scope, top.raymor.alter.node.phone.CallAudio(app, phoneTools::releaseSpeaker)) { storage.phoneEnabled }
     private val socket: NodeSocket = NodeSocket(scope, storage, {
         val link = HitConnection.state.value
         HitInventory.report(enabled, link, plugin(link = link).detail).put(
             PhoneInventory.report(storage.phoneEnabled, PhonePermissions.missing(app)))
     }, ::sources,
         ::connection, ::settings, ::applySettings, ::learnBrainId, ::hasValidatedInternet, notices,
-        PhoneAudio(scope, top.raymor.alter.node.phone.CallAudio(app, phoneTools::releaseSpeaker))) { call, pair ->
+        mapOf((PhoneInventory.ID to PhoneInventory.AUDIO) to phoneAudio)) { call, pair ->
         try {
             if (call.adapter == "phone") phoneTools.execute(call, phoneSource) { storage.phoneEnabled && pairing?.token == pair.token }
             else tools.execute(call, pair) { enabled }
@@ -212,8 +214,7 @@ internal class Controller(private val app: Context) : NodeController {
 
     private fun sources() = JSONArray().apply {
         if (storage.phoneEnabled) put(json("id" to PhoneInventory.SOURCE, "name" to "短信与未接来电", "adapterId" to PhoneInventory.ID))
-        if (enabled) put(json("id" to HIT_SOURCE_ID, "name" to "哈工大新消息", "adapterId" to HitInventory.ID,
-            "defaultEnabled" to false.takeIf { storage.hitSourceWasDisabled }))
+        if (enabled) put(json("id" to HIT_SOURCE_ID, "name" to "哈工大新消息", "adapterId" to HitInventory.ID))
     }
 
     private suspend fun pollHitSource() {
@@ -296,7 +297,7 @@ internal class Controller(private val app: Context) : NodeController {
         try {
             if (intent.action == android.telephony.TelephonyManager.ACTION_PHONE_STATE_CHANGED &&
                 intent.getStringExtra(android.telephony.TelephonyManager.EXTRA_STATE) == android.telephony.TelephonyManager.EXTRA_STATE_IDLE) {
-                socket.audio.stop("call_ended")
+                phoneAudio.stop("call_ended")
                 phoneTools.releaseSpeaker()
             }
             if (!storage.phoneEnabled || pairing == null) return@launch
@@ -517,7 +518,7 @@ internal class Controller(private val app: Context) : NodeController {
             withContext(NonCancellable + Dispatchers.Main.immediate) {
                 withContext(Dispatchers.IO) { storage.phoneEnabled = enabled }
                 if (!enabled) {
-                    socket.audio.stop("phone_disabled")
+                    phoneAudio.stop("phone_disabled")
                     socket.cancelTools()
                 }
                 phoneSource.configure(enabled, pairing?.token?.let(::hitHash))

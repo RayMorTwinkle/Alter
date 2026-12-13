@@ -31,7 +31,7 @@ Brain 在本机时，主动连到 hub 建立中转，网页和其他设备仍使
 
 ## 插件与设备
 
-插件按运行位置分为 Brain 插件和节点插件。Brain 插件包括飞书、邮箱、日历、RSS 等。节点插件提供浏览器、设备本机的外部工具、Android 上的哈工大插件等。插件可以注册多种能力，包括主会话工具、任务工具、消息来源和对话渠道。[ADR-0037](../adr/0037-open-source-shape.md) 也将执行器纳入节点插件的注册设计。分类和注册规则见 [ADR-0035](../adr/0035-plugins-by-placement-and-registration.md)，运行位置可在网页「能力」页的[统一插件目录](web-api.md#统一插件目录)查看。
+插件按运行位置分为 Brain 插件和节点插件，统一通过 `PluginProvider` 注册表（[plugin-registry.ts](../../packages/server/src/plugin-registry.ts)）和节点能力总线接入。Brain 插件包括飞书、邮箱、日历、RSS、外部自写插件与 MCP/CLI/HTTP 适配器。节点插件提供浏览器、设备本机的外部工具、Android 上的电话短信与哈工大插件等，并通过通用节点工具 RPC（`invokePluginTool`）、通用来源处理器注册表（`NodeSourceHandlerRegistry`）和通用原生通知总线（`nativePush` / `ongoing`）与 Brain 协作。Brain 始终只服务单一主人，多账号与套餐隔离完全留在 hub 层。详见 [ADR-0035](../adr/0035-plugins-by-placement-and-registration.md)、[ADR-0037](../adr/0037-open-source-shape.md) 和 [ADR-0045](../adr/0045-architecture-convergence.md)，运行位置可在网页「能力」页的[统一插件目录](web-api.md#统一插件目录)查看。
 
 Mac 和 Windows 节点可以接收编码任务。Android 节点通过前台服务提供设备插件，以 WebView 显示对话页。节点管理入口在网页「设置 → 节点」。参见 [ADR-0031](../adr/0031-nodes-as-capability-hosts.md)、[ADR-0041](../adr/0041-android-node.md)和 [ADR-0042](../adr/0042-node-settings.md)。
 

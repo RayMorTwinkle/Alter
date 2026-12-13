@@ -1,3 +1,6 @@
+import { copyJson } from "@earendil-works/chord/json";
+import { createHash } from "node:crypto";
+import type { NativeNotification, NativeNotificationAction } from "@alter/node-protocol";
 import { isUserChannel } from "./user-channels.ts";
 import { FeedbackOutcomes, interacted, triageScope } from "./feedback-settings.ts";
 import { defineDocFamily } from "@earendil-works/pi-durable";
@@ -15,10 +18,83 @@ export type Notification = {
   id: string; at: number; kind: "reminder" | "event" | "digest" | "goal" | "notify" | "message"; channel?: string; level: "now" | "digest" | "silent";
   title: string; body?: string; source: string; category?: string; ref?: string; filtered?: "duplicate" | "mute" | "marketing";
   status: "unread" | "read"; feedback?: "useful" | "useless"; feedbackAt?: number; actedAt?: number;
-  ongoing?: boolean; dismissed?: boolean; expiresAt?: number;
+  ongoing?: boolean; dismissed?: boolean; expiresAt?: number; nativePush?: true; expiredTitle?: string;
+  state?: NativeNotification["state"]; nodeId?: string; actions?: NativeNotificationAction[];
   pushedAt?: number; taskId?: string; heartbeatAt?: number; heartbeatId?: string; askFeedback?: true;
 };
 export const Notifications = conversationDoc<{ entries: Notification[] }>("notifications", () => ({ entries: [] }));
+
+export type PluginNotice = Pick<Notification, "id" | "title" | "body" | "ongoing" | "expiresAt" | "expiredTitle" | "state" | "actions"> &
+  { level?: Notification["level"] };
+
+export type PluginNotifications = {
+  get(id: string): Promise<Readonly<Notification> | undefined>;
+  publish(item: PluginNotice): Promise<void>;
+  end(id: string): Promise<void>;
+};
+
+// Use the source event's transaction on nodes and a fresh commit for Brain plugins.
+export function pluginNotifications(pluginId: string, now: () => number,
+  commit: <T>(work: (tx: Tx) => Promise<T>) => Promise<T>, nodeId?: string): PluginNotifications {
+  const source = nodeId ? `node-${pluginId}-${nodeId}` : `plugin-${pluginId}`;
+  const key = (id: string) => "notice-" + createHash("sha256").update(JSON.stringify([pluginId, nodeId, id])).digest("base64url");
+  return {
+    get: id => commit(async tx => {
+      const target = key(id);
+      const item = (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries.find(n => n.id === target);
+      if (item) return copyJson(item) as Notification;
+    }),
+    publish: item => commit(async tx => {
+      for (const action of item.actions ?? []) {
+        const target = action.type === "invoke" ? action.invoke : action.stream;
+        if (target.pluginId !== pluginId || (nodeId && target.nodeId !== nodeId)) throw Error("通知动作必须指向本插件");
+      }
+      const id = key(item.id);
+      const prior = (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries.find(n => n.id === id);
+      if (prior) {
+        if (prior.ongoing && !prior.dismissed) {
+          const { title, body, state, actions, expiresAt, expiredTitle } = item;
+          Object.assign(prior, { title, body, state, actions, expiresAt, expiredTitle });
+        }
+        return;
+      }
+      await addNotification(tx, { ...item, id, source, ...(nodeId && { nodeId }), channel: "alter", kind: "notify", at: now(),
+        level: item.level ?? "now", nativePush: true, status: "unread" });
+    }),
+    end(id) {
+      const target = key(id);
+      return commit(tx => finishOngoingNotifications(tx, n => n.id === target));
+    },
+  };
+}
+
+export function selectNativeNotifications(items: readonly Notification[], now: number): NativeNotification[] {
+  return items.filter(n => n.channel === "alter" && (n.nativePush || n.ongoing) &&
+    n.level === "now" && n.status === "unread" && !n.dismissed &&
+    (n.expiresAt === undefined || n.expiresAt > now) && (n.ongoing || n.at >= now - 120_000))
+    .filter((n, index) => n.ongoing || index < 50).map(({ id, title, body, at, ongoing, expiresAt, source, nodeId, actions, state }) => ({
+      id, title, body, at, ongoing, expiresAt, source,
+      ...(state && { state }),
+      ...(nodeId && { nodeId }),
+      ...(actions?.length && { actions }),
+    }));
+}
+
+export function expireOngoingNotifications(tx: Tx, now: number) {
+  return finishOngoingNotifications(tx, notice => notice.expiresAt !== undefined && notice.expiresAt <= now);
+}
+
+export async function finishOngoingNotifications(tx: Tx, matches: (notice: Notification) => boolean) {
+  for (const notice of (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries) {
+    if (notice.ongoing && matches(notice)) {
+      if (notice.expiredTitle) notice.title = notice.expiredTitle;
+      notice.ongoing = false;
+      notice.dismissed = true;
+      notice.status = "read";
+      notice.actions = undefined;
+    }
+  }
+}
 
 export async function notificationContext(main: Conversation, item: Pick<Notification, "taskId" | "heartbeatId" | "heartbeatAt">) {
   if (!item.taskId && !item.heartbeatId) return;
@@ -84,7 +160,7 @@ function append(buffer: Buffer, line: string, limit: number, maxItems = Infinity
 export const WakeNotifications = conversationDoc<{ pushed: Buffer; digest: Buffer; cursor: number; initialized?: true }>(
   "wake-notifications", () => ({ pushed: { count: 0, lines: [] }, digest: { count: 0, lines: [] }, cursor: 0 }));
 function pushed(buffer: Buffer, item: Notification) {
-  if (item.channel === "alter" && item.source.startsWith("node-phone-")) return;
+  if (item.channel === "alter" && item.nativePush) return;
   append(buffer, dataLine([item.id, item.source.slice(0, 48), item.title.slice(0, 140)]), 1420, 20);
 }
 function digest(buffer: Buffer, item: Notification) {
@@ -258,7 +334,10 @@ export async function addNotification(tx: Tx, item: Omit<Notification, "askFeedb
     if (item.source !== "report") (await reportDigestCount(tx)).count++;
   }
   entries.unshift(askFeedback ? { ...item, askFeedback } : item);
-  if (entries.length > 500) entries.pop();
+  if (entries.length > 500) {
+    const oldest = entries.findLastIndex(n => !n.ongoing);
+    if (oldest >= 0) entries.splice(oldest, 1);
+  }
 }
 
 export const notificationClocks = new WeakMap<Conversation, () => number>();

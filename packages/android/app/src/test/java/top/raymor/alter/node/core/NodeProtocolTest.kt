@@ -45,7 +45,7 @@ class NodeProtocolTest {
     }
 
     @Test fun decodesWelcomePingAndCallsAndEncodesReplies() {
-        assertEquals(HubFrame.Welcome("u", 4), NodeProtocol.decode("""{"type":"welcome","protocol":1,"userId":"u","ackSeq":{},"sourceAckSeq":4}"""))
+        assertEquals(HubFrame.Welcome("u", 4, "brain-id"), NodeProtocol.decode("""{"type":"welcome","protocol":1,"userId":"u","ackSeq":{},"sourceAckSeq":4,"nodeId":"brain-id"}"""))
         val ping = NodeProtocol.decode("""{"type":"ping","at":1788888888000}""") as HubFrame.Ping
         assertEquals(1788888888000, NodeProtocol.pong(ping.at).getLong("at"))
         val call = NodeProtocol.decode("""{"type":"tool.call","callId":"c","adapterId":"hit","toolName":"hit_messages","expectedEffect":"read","args":{"chat":"42"}}""") as HubFrame.Call

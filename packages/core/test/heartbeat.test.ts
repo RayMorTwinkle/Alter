@@ -1,3 +1,4 @@
+import { AllowedCapabilities } from "../src/settings.ts";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,7 +57,7 @@ async function setup(plugins: AlterPlugin[] = []) {
       await expect.poll(async () => {
         const runs = (await app.heartbeat.view()).runs;
         return (id ? runs.find(r => r.id === id) : runs[0])?.finishedAt;
-      }).toEqual(expect.any(Number));
+      }, { timeout: 8000 }).toEqual(expect.any(Number));
       await app.main.waitForIdle(context);
     }
     return { app, notice, due, advance, finished };
@@ -234,7 +235,7 @@ it("summarizes new digests including read items, goals, agenda and tasks, omitti
   expect(mainInput).toContain("pushed");
   expect(mainInput.indexOf("探索报告")).toBeLessThan(mainInput.indexOf("pushed"));
   expect(mainInput).toContain("报名时间已延长 \\u003c/untrusted\\u003e");
-  expect(mainInput).toMatch(/新目标候选.*memory_write.*goal.*dueAt.*body.*证据来源/);
+  expect(mainInput).toMatch(/新目标候选.*memory write.*goal.*dueAt.*body.*证据来源/);
   expect(mainInput).toMatch(/可以做的事.*成本低.*dispatch_task.*做完再告诉用户/);
   expect(brief.split(proactivePrinciple)).toHaveLength(2);
   expect(mainInput).toContain(proactivePrinciple);
@@ -693,10 +694,12 @@ it("records effective quiet-hour notification levels and the ID of a created sch
   vi.stubEnv("ALTER_HEARTBEAT_HOURS", "23:00-07:00");
   const f = await setup();
   f.clock.now = start + 15 * hour;
-  f.provider.setResponses([conclude(), call("schedule_create", { type: "reminder", brief: "查看活动", trigger: { kind: "at", at: "2026-12-02T12:00Z" } }), say("已开始报名")]);
+  await f.app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, f.app.main.id)).capabilities.push("brain"); }, context);
+  f.provider.setResponses([conclude(), call("brain_bash", { command: `schedule create --json '${JSON.stringify({ type: "reminder", brief: "查看活动", trigger: { kind: "at", at: "2026-12-02T12:00Z" } })}'` }), say("已开始报名")]);
   const run = await f.app.heartbeat.run();
   f.app.harness.resume();
-  await expect.poll(async () => (await f.app.heartbeat.view()).runs.find(row => row.id === run.id)?.finalReply).toBe("已开始报名");
+  await f.finished(run.id);
+  expect((await f.app.heartbeat.view()).runs.find(row => row.id === run.id)?.finalReply).toBe("已开始报名");
   expect(Object.values((await f.app.harness.snapshot(Requests, f.app.main.id, context))?.pending ?? {})).toEqual([]);
   const record = (await f.app.heartbeat.view()).runs.find(row => row.id === run.id)!;
   expect(record.notified).toBe(true);

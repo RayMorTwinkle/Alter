@@ -50,14 +50,14 @@ describe("reduce", () => {
 
   it("counts only requests the user must answer", () => {
     const request = (id: string, audience: PermissionRequest["audience"]): PermissionRequest =>
-      ({ id, taskId: "t", audience, capability: "outbox", tool: "outbox_send", arguments: {}, reason: "", expiresAt: 0 });
+      ({ id, taskId: "t", audience, source: "tool", scope: "task", capability: "outbox", tool: "outbox_send", arguments: {}, reason: "", expiresAt: 0 });
     expect(userPending({ pending: [request("1", "user"), request("2", "main")] }).map(r => r.id)).toEqual(["1"]);
   });
 
   it("stores pushed node lists including node plugins", () => {
     const state = reduce(initialState, { type: "nodes", nodes: [{
       id: "n1", name: "Mac", platform: "darwin", online: true, createdAt: 1, lastSeen: 2,
-      roots: ["/tmp"], harnesses: [{ id: "codex", available: true }],
+      roots: ["/tmp"], harnesses: [{ id: "codex", state: "ready", available: true }],
       plugins: [{ id: "hit", name: "HIT", enabled: true, state: "ok", tools: [], capabilityId: "hit-n1" }],
     }] });
     expect(state.nodes).toHaveLength(1);

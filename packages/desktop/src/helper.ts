@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { atomicWrite, directories, loadConfig, lock, readNodeStatus, saveConfig, type NodeConnectionStatus } from "../../node/src/config.ts";
+import { atomicWrite, directories, loadConfig, lock, readNodeStatus, saveConfig, type NodeConnectionStatus } from "@alter/node/config";
 
 const run = promisify(execFile);
 const xml = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");

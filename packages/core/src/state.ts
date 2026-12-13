@@ -68,5 +68,5 @@ export const Ledger = conversationDoc<{ entries: LedgerEntry[]; archived?: numbe
 
 export type PermissionItem = { tool: string; target: string; purpose: string };
 type Scope = { items: PermissionItem[]; shown?: number; capabilities?: string[];
-  late: { tool: string; expiresAt: number; effect?: Effect }[] };
+  late: { source: "command" | "tool" | "node"; tool: string; expiresAt: number; effect?: Effect }[] };
 export const ScopeDoc = conversationDoc<Scope>("permission-scope", () => ({ items: [], late: [] }));

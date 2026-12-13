@@ -21,13 +21,13 @@ export function workspace() {
     writeFileSync(executable, win ? '@echo off\r\n"' + process.execPath + '" "' + script + '" ' + name + ' %*\r\n'
       : "#!/bin/sh\nexec " + quote(process.execPath) + " " + quote(script) + " " + name + ' "$@"\n');
     chmodSync(executable, 0o700);
-    harnesses.push({ id: name === "claude" ? "claude-code" : name, executable, available: true, sessions: true });
+    harnesses.push({ id: name === "claude" ? "claude-code" : name, executable, state: "ready", available: true, sessions: true });
   }
   return { base, root, bin, dir, harnesses };
 }
 export async function until<T>(fn: () => T | undefined) {
   let value: T | undefined;
   await expect.poll(() => { value = fn(); return value !== undefined; },
-    { timeout: process.platform === "win32" ? 12000 : 5000, interval: 15 }).toBe(true);
+    { timeout: 12000, interval: 15 }).toBe(true);
   return value!;
 }

@@ -6,12 +6,11 @@ import { HeartbeatPanel } from "./Heartbeat.tsx";
 import { Models } from "./Models.tsx";
 import { androidBridge, LocalSettingsPanel } from "./NodeSettings.tsx";
 import { desktop } from "../desktop.ts";
-import { ModelAccount } from "./ModelAccount.tsx";
 import { AlwaysAllowed } from "./AlwaysAllowed.tsx";
 import { Service } from "./Service.tsx";
 import { StatsPanel } from "./Stats.tsx";
 import { clock, compactNumber } from "../format.ts";
-import type { ApprovalStats, GatewayUser, HeartbeatView, Node, ServiceState, Settings, SettingsHistoryEntry, SettingsPatch } from "../types.ts";
+import type { ApprovalStats, GatewayUser, HeartbeatView, Node, Settings, SettingsHistoryEntry, SettingsPatch } from "../types.ts";
 import { DiffBlock, Section, SettingRow, Switch } from "./Ui.tsx";
 
 export type SettingsSection = "models" | "safety" | "proactive" | "nodes" | "usage" | "advanced" | "general";
@@ -30,19 +29,15 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
   const [section, setSection] = useState<SettingsSection>(initial);
   const [settings, setSettings] = useState<Settings | null>(() => peek<Settings>("/api/settings") ?? null);
   const [stats, setStats] = useState<ApprovalStats | null>(() => peek<ApprovalStats>("/api/approvals/stats") ?? null);
-  const [restricted, setRestricted] = useState<string[]>(() => peek<ServiceState>("/api/service")?.restrictedCapabilities ?? []);
   const [error, setError] = useState("");
   useEffect(() => { setSection(initial); }, [initial]);
   useEffect(() => {
-    api.service().then(state => setRestricted(state.restrictedCapabilities ?? []), () => {});
     api.settings().then(setSettings, () => {});
     api.approvalStats().then(setStats, () => {});
   }, []);
   async function patch(next: Parameters<typeof api.updateSettings>[0]) {
     try { setSettings(await api.updateSettings(next)); } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
   }
-  // A cloud-managed instance is restricted: its owner neither runs host services nor chooses models, the gateway does.
-  const managed = restricted.includes("service");
   // "This device" exists only inside the Mac or Android app; a plain browser has no device of its own.
   const sections: SettingsSection[] = ["models", "safety", "proactive", ...(desktop || androidBridge() ? ["nodes" as const] : []), "usage", "advanced", "general"];
 
@@ -58,7 +53,7 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
         </nav>
         <div className="settings-pane">
           {error && <p className="form-error">{error}</p>}
-          {section === "models" && (managed && user ? <ModelAccount /> : settings && <Models settings={settings} onPatch={patch} />)}
+          {section === "models" && settings && <Models settings={settings} onPatch={patch} />}
           {section === "safety" && <>
             {settings && (
               <Section title={t.approvalGroup}>
@@ -98,7 +93,7 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
           {section === "nodes" && <LocalSettingsPanel nodes={nodes} />}
           {section === "usage" && <StatsPanel />}
           {section === "advanced" && <>
-            {!managed && <Service />}
+            <Service />
             <Section><ul className="list"><CompactNow /></ul></Section>
             <Section title={t.observability} hint={t.observabilityHint}><DebugPanel /></Section>
           </>}

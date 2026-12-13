@@ -1,7 +1,10 @@
-import { attachmentUploadPath, isNodeModelPath, nodeBearer, parseBrowserManagement, parseBrowserRequest, parseBrowserSelection, validSettingsChange, validPhoneQuery, validPhoneOperation, emptyPhoneAction, type PhoneOperation, type PhoneResource } from "@alter/node-protocol";
+import { attachmentUploadPath, isNodeModelPath, nodeBearer } from "@alter/node-protocol";
+import type { PluginRegistry } from "./plugin-registry.ts";
+export { createPluginRegistry } from "./plugin-registry.ts";
 import { capabilityTools, catalog } from "./catalog.ts";
-import { RESTRICTED_HOST_CAPABILITIES, hostPolicy } from "./role-policy.ts";
+import type { StreamAccess } from "./streams.ts";
 import { attachNodeSockets } from "./node-sockets.ts";
+import { handleNodeRoute, isBodylessNodeMutation } from "./node-routes.ts";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -9,10 +12,9 @@ import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
-  AllowedCapabilities, answerUserPermission, approvalStats, compactMain, parseApprovalDecision, context, funnel, interacted, observeSurface, readNotification, readTranscript, stopMainTurn, submitMessage, updateNotification,
-  validModelOverrides, validHarness, alterOriginFromRedirect, PublicOrigin, FeedbackError, MainCompactionError, MemoryConflict, MemoryInputError, ModelPoolError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, subscribeHeartbeat, findTask, readSurfaceHistory, usageSummary, type AlterApp, type Notification, PluginHttpError, type PluginSseFeed,
+  AllowedCapabilities, answerUserPermission, approvalStats, compactMain, parseApprovalDecision, context, funnel, interacted, readNotification, readTranscript, stopMainTurn, submitMessage, updateNotification,
+  validModelOverrides, alterOriginFromRedirect, PublicOrigin, FeedbackError, MainCompactionError, MemoryConflict, MemoryInputError, ModelPoolError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, findTask, readSurfaceHistory, usageSummary, type AlterApp, PluginHttpError, type PluginWebExtensions,
 } from "@alter/core";
-import { legacyPluginWeb, type LegacyPluginOptions } from "./legacy-plugin-options.ts";
 import { PluginError } from "@alter/plugin-runtime";
 import { AdapterError, adapterPresets, presetConfig } from "@alter/adapters";
 import type { WebPluginManager } from "./plugins.ts";
@@ -27,10 +29,10 @@ import { historyPage, historyWindow, webSnapshot } from "./history.ts";
 import { createSessionsApi } from "./sessions.ts";
 import { modelPoolRoute } from "./model-pool.ts";
 import { nodeModelRoute } from "./node-models.ts";
+import { createEventHub } from "./sse.ts";
 
 // Cookies ignore ports, so instances sharing a host (production and a smoke run) need their own name.
-const legacyCookie = "alter_session";
-const cookieFor = (req: IncomingMessage) => `${legacyCookie}_${req.socket.localPort}`;
+const cookieFor = (req: IncomingMessage) => `alter_session_${req.socket.localPort}`;
 const cookieOptions = "Path=/; HttpOnly; SameSite=Strict";
 const sessionMs = 365 * 24 * 3600_000;
 const defaultDist = fileURLToPath(new URL("../../web/dist/", import.meta.url));
@@ -40,18 +42,12 @@ const notificationPatch = schema.compile(schema.obj({
   status: schema.opt(schema.lit("read")), feedback: schema.opt(schema.oneOf(["useful", "useless"])),
 }));
 
-function legacyMemory(req: IncomingMessage) {
-  const format = new URL(req.url!, "http://localhost").searchParams.get("memory");
-  if (format) return format === "legacy";
-  return req.headers["sec-fetch-dest"] === "empty" && req.headers.accept === "*/*";
-}
-
-export type { Agenda } from "./legacy-plugin-options.ts";
-
-type WebOptions = LegacyPluginOptions & {
-  password: string; dataDir: string; dist?: string; plugins?: WebPluginManager;
+type WebOptions = {
+  password: string; dataDir: string; dist?: string;
+  webExtensions?: PluginWebExtensions[];
   service?: ServiceOptions;
-};
+  streamAccess?: StreamAccess;
+} & ({ plugins: WebPluginManager } | { plugins?: undefined; registry: PluginRegistry });
 
 export async function createWebServer(app: AlterApp, options: WebOptions) {
   const sessionsApi = createSessionsApi(app);
@@ -67,115 +63,26 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     return update;
   }
   const gatewayMode = process.env.ALTER_AUTH === "gateway";
-  const { restricted, allowsRoute } = hostPolicy();
   if (!gatewayMode && !options.password) throw new Error("Missing ALTER_WEB_PASSWORD");
   const passwordHash = digest(options.password);
   const sessions = gatewayMode ? undefined : openSessions(join(options.dataDir, "web-sessions.json"), passwordHash);
-  const service = restricted ? undefined : openService(options.dataDir, options.service);
-  let ringExpiry: NodeJS.Timeout | undefined;
-  const nativeClients = new Map<ServerResponse, string>();
-  let notices: import("@alter/node-protocol").NativeNotification[] = [];
-  const clients = new Map<ServerResponse, string>();
-  // Bytes still queued from a client's initial burst; the stall limit counts only what piles up after it.
-  const backlog = new WeakMap<ServerResponse, number>();
-  function write(res: ServerResponse, frame: string) {
-    // A disconnected or stalled client can rebuild from a snapshot on reconnect.
-    if (res.destroyed || res.writableLength > (backlog.get(res) ?? 0) + 1024 * 1024) { clients.delete(res); res.destroy(); return; }
-    res.write(frame);
-  }
-  const frame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  let displayed = new Set<string>();
-  let deliveries = Promise.resolve();
-  function webDelivery(items: Notification[]) {
-    const unread = items.filter(item => item.kind !== "event" && item.level === "now" && item.status === "unread" && item.pushedAt === undefined);
-    const fresh = unread.filter(item => !displayed.has(item.id));
-    displayed = new Set(unread.map(item => item.id));
-    if (fresh.length) deliveries = app.notifications.delivered(fresh.reverse()).catch(error => {
-      for (const item of fresh) displayed.delete(item.id);
-      console.warn("Web notification receipt failed", error);
-    });
-  }
-  let latestFeedback: Awaited<ReturnType<AlterApp["feedback"]["view"]>>;
-  const surface = await observeSurface(app, ({ event, data }) => {
-    if (event === "feedback") latestFeedback = data;
-    if (event === "notifications") {
-      notices = app.nodes.publishNotifications(data);
-      clearTimeout(ringExpiry);
-      const next = Math.min(...data.flatMap(n => n.ongoing && n.expiresAt !== undefined ? [n.expiresAt] : []));
-      if (Number.isFinite(next)) ringExpiry = setTimeout(() => {
-        void app.nodes.expirePhoneRings().catch(() => console.warn("Could not expire incoming call"));
-      }, Math.max(1, next - app.now())).unref();
-      for (const client of nativeClients.keys()) write(client, frame("phone", notices));
-    }
-    if (!clients.size) return;
-    const payload = event === "tasks" || event === "ledger" || event === "notifications" ? historyWindow(event, data) : data;
-    const message = frame(event, payload);
-    for (const res of clients.keys()) write(res, message);
-    if (event === "notifications" && clients.size) webDelivery(data);
-  }, { timelineHistory: true });
+  const service = openService(options.dataDir, options.service);
   const { plugins } = options;
+  const registry = plugins ? plugins.registry : options.registry;
   type NodeSourceView = NonNullable<Awaited<ReturnType<AlterApp["nodes"]["all"]>>[number]["sources"]>[number];
   const sourceView = (source: NodeSourceView) => ({ ...source, sourceName: source.name, name: source.name + "（" + source.placement.nodeName + "）" });
   async function sourceList() {
     const nodes = await app.nodes.all();
     return [...plugins?.sources?.list() ?? [], ...nodes.flatMap(node => (node.sources ?? []).map(sourceView))];
   }
-  const fallback = legacyPluginWeb(options, !plugins, !restricted);
-  const extensions = () => [...plugins?.web() ?? [], ...fallback];
+  const extraWeb = options.webExtensions ?? [];
+  const extensions = () => [...plugins?.web() ?? [], ...extraWeb];
   const hasExternalChannel = () => extensions().some(web => web.externalDelivery);
-  function broadcast(event: string, data: unknown) {
-    const message = frame(event, data);
-    for (const res of clients.keys()) write(res, message);
-  }
-  const publishSources = () => {
-    if (clients.size) void sourceList().then(sources => broadcast("sources", sources)).catch(() => {});
-  };
-  const stopNodeSources = app.nodes.subscribeSources(publishSources);
-  const stopBrainSources = plugins?.sources?.subscribe(publishSources);
-  const feeds = new Map<string, { feed: PluginSseFeed; stop(): void }>();
-  function bindFeeds() {
-    const next = new Map<string, PluginSseFeed>();
-    for (const web of extensions()) for (const feed of web.sse ?? []) {
-      if (feed.event !== "sources" && !next.has(feed.event)) next.set(feed.event, feed);
-    }
-    for (const [event, binding] of feeds) {
-      if (next.get(event) === binding.feed) continue;
-      binding.stop();
-      feeds.delete(event);
-      if (!next.has(event) && clients.size) broadcast(event, binding.feed.cleared ?? null);
-    }
-    for (const [event, feed] of next) {
-      if (feeds.has(event)) continue;
-      const publish = () => { if (clients.size && feeds.get(event)?.feed === feed) broadcast(event, feed.snapshot()); };
-      feeds.set(event, { feed, stop: feed.subscribe(publish) });
-      publish();
-    }
-  }
-  bindFeeds();
-  const publishNodes = () => {
-    if (clients.size) void app.nodes.all().then(nodes => broadcast("nodes", nodes)).catch(() => {});
-  };
-  const stopNodeUpdates = app.nodes.plugins.subscribe(publishNodes);
-  const stopNodeBrowser = app.nodes.subscribeBrowser(publishNodes);
-  const stopNodeSettings = app.nodes.subscribeSettings(publishNodes);
-  const stopPlugins = plugins?.subscribe(() => {
-    bindFeeds();
-    if (clients.size) broadcast("plugins", plugins.list());
-  });
+  const events = await createEventHub(app, { plugins, extensions, sourceList });
+  const { surface } = events;
   const adapters = plugins?.adapters;
   const ext = plugins?.ext;
-  const stopExt = ext?.subscribe(() => {
-    if (clients.size) { broadcast("ext-plugins", ext.list()); broadcast("plugins", plugins!.list()); }
-  });
   const saveSettings = settingsWriter(app);
-  const stopHeartbeat = await subscribeHeartbeat(app.harness, event => {
-    const message = frame("heartbeat", event);
-    for (const res of clients.keys()) write(res, message);
-  });
-  const ping = setInterval(() => {
-    for (const res of nativeClients.keys()) write(res, ": ping\n\n");
-    for (const res of clients.keys()) write(res, ": ping\n\n");
-  }, 20_000).unref();
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -224,20 +131,14 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     }
     const routeContext = { req, res, path, origin: () => requestOrigin(req), body: () => body(req),
       json: (status: number, data: unknown) => json(res, status, data), mutation };
-    if (!restricted && route?.publicCallback && method === "GET" && typeof route.path === "string") {
+    if (route?.publicCallback && method === "GET" && typeof route.path === "string") {
       return route.handle(routeContext);
     }
     const cookieName = cookieFor(req);
-    const current = readCookie(req, cookieName);
-    const legacy = current ? undefined : readCookie(req, legacyCookie);
-    const token = current ?? legacy;
+    const token = readCookie(req, cookieName);
     const login = method === "POST" && path === "/api/login";
     const logout = method === "POST" && path === "/api/logout";
     if (!login && !logout && !trusted && !(token && sessions?.has(token))) throw new HttpError(401, "Login required");
-    // Move a still valid pre-port session to the per-port name without asking for the password again.
-    if (legacy && !logout && !trusted && sessions?.has(legacy)) res.setHeader("Set-Cookie", [
-      `${cookieName}=${legacy}; Max-Age=${sessionMs / 1000}; ${cookieOptions}`, `${legacyCookie}=; Max-Age=0; ${cookieOptions}`]);
-    if (!allowsRoute(path, method)) throw new HttpError(403, "Administrator instance required");
     if (!login && !logout) {
       const origin = alterOriginFromRedirect(requestOrigin(req));
       if (origin) await rememberOrigin(origin);
@@ -254,25 +155,20 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     if (nodeSource && method === "DELETE") throw new HttpError(405, "节点来源由节点声明，可通过 enabled 停用");
     const skillEndpoint = path === "/api/skills" || path.startsWith("/api/skills/");
     const modelPoolEndpoint = path === "/api/model-pool" || path.startsWith("/api/model-pool/");
-    const nodeBrowser = /^\/api\/nodes\/([^/]+)\/browser(?:\/(install|open-extension))?$/.exec(path);
-    const phoneAction = method === "POST" && /^\/api\/nodes\/([^/]+)\/phone\/(sms|call|hangup|answer|silence)$/.exec(path);
-    const nodeSettings = method === "POST" && /^\/api\/nodes\/([^/]+)\/settings$/.exec(path);
-    const browserPost = method === "POST" && nodeBrowser?.[2];
     const settingsRestore = method === "POST" && /^\/api\/settings\/history\/([^/]+)\/restore$/.exec(path);
     const noBody = !req.headers["transfer-encoding"] && !Number(req.headers["content-length"]);
-    const bodylessPhoneAction = phoneAction && emptyPhoneAction(phoneAction[2]!) && noBody;
-    const bodylessBrowser = browserPost && noBody;
+    const bodylessNodeMutation = isBodylessNodeMutation(req, method, path);
     const bodylessRestore = settingsRestore && noBody;
     const bodylessSkillMutation = skillEndpoint && (method === "DELETE" || method === "POST" && /^\/api\/skills\/[^/]+\/copy$/.test(path));
     const bodylessModelMutation = modelPoolEndpoint && (method === "DELETE" || method === "POST" &&
-      /^\/api\/model-pool\/providers\/[^/]+\/(?:refresh|test)$/.test(path) && !req.headers["transfer-encoding"] && !Number(req.headers["content-length"]));
+      /^\/api\/model-pool\/providers\/[^/]+\/(?:refresh|test)$/.test(path) && noBody);
     if (bodylessSkillMutation && req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin) {
       throw new HttpError(403, "Cross-origin skill mutation");
     }
     if (bodylessModelMutation && req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin) {
       throw new HttpError(403, "Cross-origin model pool mutation");
     }
-    if (method !== "GET" && method !== "HEAD" && !bodylessSkillMutation && !bodylessModelMutation && !bodylessPhoneAction && !bodylessBrowser && !bodylessRestore && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+    if (method !== "GET" && method !== "HEAD" && !bodylessSkillMutation && !bodylessModelMutation && !bodylessNodeMutation && !bodylessRestore && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       throw new HttpError(415, "Content-Type must be application/json");
     }
     if (nodeSource && method === "PATCH") {
@@ -294,94 +190,17 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       sessions!.add(session);
       res.setHeader("Set-Cookie", `${cookieName}=${session}; Max-Age=${sessionMs / 1000}; ${cookieOptions}`);
     } else if (logout) {
-      if (token) { sessions?.delete(token); sockets.logout(token); }
-      for (const [client, owner] of nativeClients) if (owner === token) client.end();
-      for (const [client, owner] of clients) if (owner === token) { clients.delete(client); client.end(); }
+      if (token) {
+        sessions?.delete(token);
+        events.disconnectSession(token);
+        sockets.logout(token);
+      }
       res.setHeader("Set-Cookie", `${cookieName}=; Max-Age=0; ${cookieOptions}`);
-    } else if (method === "GET" && path === "/api/nodes") {
-      return json(res, 200, await app.nodes.all());
-    } else if (method === "GET" && /^\/api\/nodes\/[^/]+\/phone\/(sms|calls|contacts)$/.test(path)) {
-      const parts = path.split("/");
-      const resource = parts[5] as PhoneResource;
-      const params = new URL(req.url!, "http://localhost").searchParams;
-      const query: Record<string, unknown> = Object.create(null);
-      for (const [key, value] of params) {
-        if (Object.hasOwn(query, key)) throw new HttpError(400, "重复的筛选参数");
-        query[key] = ["limit", "since", "before"].includes(key) ? (/^\d+$/.test(value) ? Number(value) : NaN) : value;
-      }
-      if (!validPhoneQuery(query, resource)) throw new HttpError(400, "无效的电话短信筛选参数");
-      res.setHeader("Cache-Control", "no-store");
-      return json(res, 200, await app.nodes.phone(parts[3]!, resource, query));
-    } else if (phoneAction) {
-      if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin)
-        throw new HttpError(403, "Cross-origin phone mutation");
-      const op = phoneAction[2] as PhoneOperation;
-      const input = await body(req, emptyPhoneAction(op));
-      if (!validPhoneOperation(op, input)) throw new HttpError(400, "无效的电话短信操作参数");
-      res.setHeader("Cache-Control", "no-store");
-      return json(res, 200, await app.nodes.phoneAction(phoneAction[1]!, op, input));
-    } else if (nodeSettings) {
-      const input = await body(req);
-      if (!validSettingsChange(input) || Object.keys(input).length !== 2)
-        throw new HttpError(400, "请提供 item 和 value 或 action 其中之一");
-      await app.nodes.applySettings(nodeSettings[1]!, input);
-      return mutation(200, { ok: true });
-    } else if (nodeBrowser && (browserPost || !nodeBrowser[2] && (method === "GET" || method === "PUT"))) {
-      const browser = app.capabilities.manifests.find(cap => cap.id === "browser");
-      if (!browser || browser.runsOn === "server") throw new HttpError(403, "节点浏览器配置已停用");
-      const node = nodeBrowser[1]!;
-      if (method === "GET") return json(res, 200, await app.nodes.manageBrowser(node, { action: "detect" }));
-      if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin)
-        throw new HttpError(403, "Cross-origin browser mutation");
-      if (browserPost === "install") return mutation(200, await app.nodes.manageBrowser(node, { action: "install" }));
-      if (browserPost === "open-extension") {
-        const input = bodylessBrowser ? {} : await body(req, true);
-        const request = parseBrowserManagement({ action: "open_extension", browser: input.browser });
-        if (!request || Object.keys(input).some(key => key !== "browser"))
-          throw new HttpError(400, "请提供 detect 返回的浏览器 ID，或使用节点当前选择的浏览器。");
-        return mutation(200, await app.nodes.manageBrowser(node, request));
-      }
-      const input = await body(req);
-      if (Object.keys(input).some(key => key !== "backend" && key !== "browser" && key !== "extensionToken"))
-        throw new HttpError(400, "无效的浏览器设置");
-      const { backend, browser: channel } = input;
-      const selection = parseBrowserSelection({ backend, browser: channel });
-      if (!selection) throw new HttpError(400, "请选择 ego、off，或为 existing、profile 提供 detect 返回的浏览器 ID");
-      if (Object.hasOwn(input, "extensionToken")) {
-        const request = parseBrowserRequest({ ...input, action: "configure" });
-        if (!request) throw new HttpError(400, "扩展令牌必须是非空字符串或 null。");
-        const origin = new URL(requestOrigin(req));
-        if (origin.protocol !== "https:" && !["127.0.0.1", "[::1]", "localhost"].includes(origin.hostname))
-          throw new HttpError(403, "扩展令牌只能通过 HTTPS 或本机回环连接提交。");
-        return mutation(200, await app.nodes.manageBrowser(node, request));
-      }
-      const request = selection.backend === "existing" ? { action: "use_existing" as const, browser: selection.browser }
-        : selection.backend === "profile" ? { action: "use_profile" as const, browser: selection.browser }
-        : { action: selection.backend === "off" ? "use_off" as const : "use_ego" as const };
-      return mutation(200, await app.nodes.manageBrowser(node, request));
-    } else if (method === "GET" && /^\/api\/nodes\/[^/]+\/sessions$/.test(path)) {
-      const query = new URL(req.url!, "http://localhost").searchParams;
-      const harness = query.get("harness");
-      if (!validHarness.check(harness)) throw new HttpError(400, "Invalid harness");
-      return json(res, 200, await app.nodes.sessions(path.split("/")[3]!, harness, query.get("cwd") ?? undefined));
-    } else if (method === "POST" && path === "/api/nodes") {
-      const { name } = await body(req);
-      if (typeof name !== "string" || !name.trim() || name.length > 128 || /[\x00-\x1f\x7f]/.test(name)) throw new HttpError(400, "Invalid node name");
-      const origin = URL.parse(req.headers.origin ?? `http://${req.headers.host}`);
-      if (!origin || !["https:", "http:"].includes(origin.protocol)) throw new HttpError(400, "Invalid server origin");
-      const created = await app.nodes.create(name.trim());
-      if (!created) throw new HttpError(409, "Node name already exists");
-      const sh = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
-      const ps = (s: string) => "'" + s.replace(/['‘’‚‛]/g, c => "'" + c) + "'";
-      const env = { ALTER_SERVER: origin.origin, ALTER_TOKEN: created.token, ALTER_NAME: name.trim() };
-      return mutation(201, { ...created,
-        installCommandPowerShell: Object.entries(env).map(([k, v]) => `$env:${k}=${ps(v)}; `).join("") + `irm ${ps(origin.origin + "/node/install.ps1")} | iex`,
-        installCommandUnix: `curl -fsSL ${sh(origin.origin + "/node/install.sh")} | ` + Object.entries(env).map(([k, v]) => `${k}=${sh(v)} `).join("") + "sh" });
-    } else if (method === "DELETE" && /^\/api\/nodes\/[^/]+$/.test(path)) {
-      if (!await app.nodes.revoke(path.split("/")[3]!)) throw new HttpError(404, "Unknown node");
+    } else if (path === "/api/nodes" || path.startsWith("/api/nodes/")) {
+      if (await handleNodeRoute(app, { req, res, path, method, mutation })) return;
+      throw new HttpError(404, "Unknown endpoint");
     } else if (method === "GET" && path === "/api/service") {
-      return json(res, 200, service?.state() ?? { supported: false, managed: false, autostart: false, keepAlive: false,
-        preventSleep: false, restrictedCapabilities: RESTRICTED_HOST_CAPABILITIES });
+      return json(res, 200, service.state());
     } else if (method === "POST" && path === "/api/service/restart") {
       if (!service?.restart) throw new HttpError(409, "Container runtime required");
       const restart = service.restart();
@@ -424,32 +243,12 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       const kind = path.split("/")[3]!;
       return json(res, 200, historyPage(kind, query, await readSurfaceHistory(app, surface.snapshot(), kind), surface.fullTimeline()));
     } else if (method === "GET" && path === "/api/events") {
-      if (new URL(req.url!, "http://localhost").searchParams.get("phone") === "1") {
-        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });
-        nativeClients.set(res, token ?? "");
-        res.on("close", () => nativeClients.delete(res));
-        write(res, frame("phone", notices));
+      const params = new URL(req.url!, "http://localhost").searchParams;
+      if (params.get("native") === "1") {
+        events.attachNative(res, token ?? "");
         return;
       }
-      const sources = await sourceList();
-      const snapshot = await readSurfaceHistory(app, surface.snapshot());
-      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
-      clients.set(res, token ?? "");
-      const entryStream = new URL(req.url!, "http://localhost").searchParams.get("memory") === "entries";
-      const stopMemory = app.memory.subscribe(items => {
-        if (clients.has(res)) write(res, frame("memory", entryStream ? app.memory.store.view() : items));
-      });
-      res.on("close", () => { clients.delete(res); stopMemory(); });
-      backlog.set(res, Infinity);
-      write(res, frame("snapshot", webSnapshot(snapshot, surface.fullTimeline())));
-      if (clients.has(res)) webDelivery(snapshot.notifications);
-      if (surface.partial) write(res, frame("delta", surface.partial));
-      if (plugins) write(res, frame("plugins", plugins.list()));
-      if (ext) write(res, frame("ext-plugins", ext.list()));
-      for (const { feed } of feeds.values()) if (feed.onConnect !== false) write(res, frame(feed.event, feed.snapshot()));
-      write(res, frame("sources", sources));
-      write(res, frame("feedback", latestFeedback));
-      backlog.set(res, res.writableLength);
+      await events.attachWeb(res, token ?? "");
       return;
     } else if (method === "POST" && path === "/api/messages") {
       const { text, notificationId } = await body(req);
@@ -521,7 +320,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     } else if (method === "POST" && /^\/api\/feedback\/changes\/[^/]+\/undo$/.test(path)) {
       await app.feedback.undo(path.split("/")[4]!);
     } else if (method === "GET" && path === "/api/memory") {
-      return json(res, 200, legacyMemory(req) ? app.memory.list() : app.memory.store.view());
+      return json(res, 200, app.memory.store.view());
     } else if (method === "GET" && path === "/api/memory/changes") {
       return json(res, 200, app.memory.store.changes());
     } else if (method === "POST" && /^\/api\/memory\/changes\/[^/]+\/undo$/.test(path)) {
@@ -600,9 +399,9 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     } else if (method === "GET" && path === "/api/plugins") {
       return json(res, 200, plugins?.list() ?? []);
     } else if (method === "GET" && path === "/api/catalog") {
-      return json(res, 200, await catalog(app, plugins));
+      return json(res, 200, await catalog(app, registry));
     } else if (method === "GET" && path === "/api/capabilities/tools") {
-      return json(res, 200, await capabilityTools(app, plugins));
+      return json(res, 200, await capabilityTools(app, registry));
     } else if (plugins && method === "PATCH" && /^\/api\/plugins\/[^/]+$/.test(path)) {
       return mutation(200, await plugins.get(path.split("/")[3]!).patch(await body(req)));
     } else if (plugins && method === "POST" && /^\/api\/plugins\/[^/]+\/check$/.test(path)) {
@@ -674,37 +473,20 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
   const sockets = attachNodeSockets(server, app.nodes, req => {
     try {
       if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin) return 403;
-      if (!allowsRoute(req.url!.split("?")[0]!, "GET")) return 403;
       if (trustedGateway(req)) return "";
-      const token = readCookie(req, cookieFor(req)) ?? readCookie(req, legacyCookie);
+      const token = readCookie(req, cookieFor(req));
       return token && sessions?.has(token) ? token : 401;
     } catch { return 400; }
-  });
+  }, options.streamAccess);
   function dispose() {
     service?.close();
-    clearInterval(ping);
-    stopHeartbeat();
-    stopPlugins?.();
-    stopNodeUpdates();
-    stopNodeBrowser();
-    stopNodeSettings();
-    stopNodeSources();
-    stopBrainSources?.();
-    stopExt?.();
-    for (const binding of feeds.values()) binding.stop();
-    feeds.clear();
-    surface.detach();
-    for (const res of clients.keys()) res.end();
-    clients.clear();
-    for (const res of nativeClients.keys()) res.end();
-    nativeClients.clear();
-    clearTimeout(ringExpiry);
+    events.dispose();
   }
   server.once("close", () => { dispose(); void sockets.close(); });
   return { server, async close() {
     dispose();
     await sockets.close();
-    await deliveries;
+    await events.flushDeliveries();
     if (server.listening) await new Promise<void>((resolve, reject) => {
       server.close(error => error ? reject(error) : resolve());
       server.closeAllConnections();

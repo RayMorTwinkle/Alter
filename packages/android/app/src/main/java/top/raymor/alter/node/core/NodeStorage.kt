@@ -188,8 +188,6 @@ internal class NodeStorage(context: Context) {
             check(edit.commit())
         }
 
-    // Carry forward the old opt-out as a default. The Brain owns subsequent source changes.
-    val hitSourceWasDisabled: Boolean get() = !prefs.getBoolean("hit_source_enabled", true)
     val hitSourceGeneration: Long get() = prefs.getLong("hit_source_generation", 0)
 
     fun updateOutages(online: Boolean, reason: NodeMessage?, now: Long = System.currentTimeMillis(), issue: ConnectionIssue? = null): Pair<List<RecordedOutage>, Double?> {

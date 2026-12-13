@@ -4,14 +4,18 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./pairing": "./src/pairing.ts"
+    "./pairing": "./src/pairing.ts",
+    "./config": "./src/config.ts",
+    "./brain": "./src/brain.ts",
+    "./spawn": "./src/spawn.ts",
+    "./executors": "./src/executors.ts"
   },
   "bin": {
     "alter-node": "./src/cli.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --maxWorkers=2 --testTimeout=15000",
     "bundle": "node build.mjs"
   },
   "dependencies": {

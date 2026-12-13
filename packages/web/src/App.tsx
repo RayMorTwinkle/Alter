@@ -15,7 +15,7 @@ import { MemoryPanel } from "./components/Memory.tsx";
 import { LedgerPanel, NodeNames, stageOf, TasksPanel } from "./components/Panels.tsx";
 import { TasksPage, type SessionFocus } from "./components/Sessions.tsx";
 import { NotificationsSheet, PageMode } from "./components/Sheets.tsx";
-import { CallBanner, CallPopup } from "./components/NodePhone.tsx";
+import { NoticeBanner, NoticePopup } from "./components/LiveNotice.tsx";
 import { clock } from "./format.ts";
 import { SettingsPage, type SettingsSection } from "./components/Settings.tsx";
 import { CapabilitiesPage } from "./components/Capabilities.tsx";
@@ -253,11 +253,11 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
   }, [state.tasks]);
   const nodeNames = useMemo(() => Object.fromEntries((state.nodes ?? []).map(node => [node.id, node.name])), [state.nodes]);
   // The desktop opens this page in a small always-on-top window for an incoming call.
-  if (callPopup !== null) return <CallPopup id={callPopup} notices={notices} nodes={state.nodes ?? []} />;
+  if (callPopup !== null) return <NoticePopup id={callPopup} notices={notices} nodes={state.nodes ?? []} />;
   return (
     <NodeNames.Provider value={nodeNames}>
     <div className={`app tab-${tab} view-${view}${sideOpen ? "" : " side-closed"}${navOpen ? " nav-open" : ""}`}>
-      <CallBanner notices={notices} nodes={state.nodes ?? []} />
+      <NoticeBanner notices={notices} nodes={state.nodes ?? []} />
       <nav className="nav" aria-label="Alter">
         <div className="nav-head">
           <span className="wordmark">Alter</span>

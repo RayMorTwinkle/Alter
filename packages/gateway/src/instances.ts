@@ -5,8 +5,8 @@ import { fork, type ChildProcess } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { repoRoot } from "../../server/src/gateway-trust.ts";
-import { HttpError } from "../../server/src/static.ts";
+import { repoRoot } from "@alter/server/gateway-trust";
+import { HttpError } from "@alter/server/static";
 import type { User } from "./accounts.ts";
 import { instanceModelToken, modelProxyPath } from "./model-credentials.ts";
 
@@ -18,14 +18,14 @@ export class BrainUnavailable extends HttpError {
 type BrainHost = Pick<BrainConnection, "name" | "platform" | "lastSeenAt">;
 
 function instanceSettings(env: NodeJS.ProcessEnv, user: User, browser: string, modelUrl: string) {
-  return { ...env, ALTER_USER_ID: user.id, ALTER_AUTH: "gateway", ALTER_ROLE: "user", ALTER_BROWSER: browser, ALTER_LLM_BASE_URL: modelUrl };
+  return { ...env, ALTER_USER_ID: user.id, ALTER_AUTH: "gateway", ALTER_BROWSER: browser, ALTER_LLM_BASE_URL: modelUrl };
 }
 
 export function brainEnv(env: NodeJS.ProcessEnv, user: User, origin: string) {
   const settings = instanceSettings(env, user, "node", origin + modelProxyPath);
   return Object.fromEntries(Object.entries(settings).filter(([key, value]) =>
     value !== undefined && /^ALTER_/.test(key) && !/KEY|SECRET|PASSWORD|TOKEN|FEISHU|MAIL|ADMIN/.test(key) &&
-    key !== "ALTER_BRAIN_LOCAL" && !/^ALTER_(?:DATA_DIR|GATEWAY_|INSTANCE_|WEB_|DESKTOP_|DEPLOY_|BRAIN_RUNTIME|RUNTIME)/.test(key)));
+    !/^ALTER_(?:DATA_DIR|GATEWAY_|INSTANCE_|WEB_|DESKTOP_|DEPLOY_|BRAIN_RUNTIME|RUNTIME)/.test(key)));
 }
 export type InstanceOptions = {
   adminPort: number; gatewayPort: number; secret: string; usersDir: string; env: NodeJS.ProcessEnv;
@@ -75,14 +75,13 @@ export function manageInstances(options: InstanceOptions) {
     const browser = options.env.ALTER_BROWSER === "off" || options.env.ALTER_BROWSER === "local" ? "off" : "node";
     const instance = target(user);
     const env: NodeJS.ProcessEnv = instanceSettings(options.env, user, browser, `http://127.0.0.1:${options.gatewayPort}${modelProxyPath}`);
-    delete env.ALTER_BRAIN_LOCAL;
     for (const key of Object.keys(env)) {
       if (/^ALTER_(FEISHU_|MAIL_|ADMIN_|WEB_PASSWORD$)/.test(key)) env[key] = "";
     }
     Object.assign(env, { ALTER_DATA_DIR: join(options.usersDir, user.id),
       ALTER_WEB_HOST: "127.0.0.1", ALTER_WEB_PORT: String(instance.port), ALTER_GATEWAY_SECRET: instance.secret,
       ALTER_LLM_API_KEY: instanceModelToken(options.secret, user.id) });
-    if (user.port === null) Object.assign(env, { ALTER_ROLE: "admin", ALTER_LLM_BASE_URL: options.env.ALTER_LLM_BASE_URL,
+    if (user.port === null) Object.assign(env, { ALTER_LLM_BASE_URL: options.env.ALTER_LLM_BASE_URL,
       ALTER_LLM_API_KEY: options.env.ALTER_LLM_API_KEY });
     const child = fork(options.entry ?? join(repoRoot, "packages/server/src/main.ts"), [], {
       execArgv: [], cwd: repoRoot, env, stdio: ["ignore", "inherit", "inherit", "ipc"],

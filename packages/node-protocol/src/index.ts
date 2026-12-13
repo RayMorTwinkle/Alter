@@ -9,10 +9,10 @@ export { cliEffectFor, validCliEffects, type CliEffectRules, type CliEffects } f
 import type { SettingsApply, SettingsResult, SettingsState } from "./settings.ts";
 export * from "./settings.ts";
 export * from "./connection.ts";
-export * from "./phone.ts";
-export * from "./phone-audio.ts";
-import type { PhoneAudioCommand, PhoneAudioEvent } from "./phone-audio.ts";
-import type { NotificationsSync } from "./phone.ts";
+export * from "./notifications.ts";
+export * from "./streams.ts";
+import type { StreamDeclaration, StreamCommand, StreamEvent } from "./streams.ts";
+import type { NotificationsSync } from "./notifications.ts";
 
 export const protocolVersion = 1;
 export const protocolVersionHeader = "x-alter-protocol-version";
@@ -64,8 +64,7 @@ export type ApprovalDecision = "once" | "capability" | "always" | "deny";
 
 export type Harness = {
   id: HarnessId; version?: string; available: boolean; detail?: string;
-  /** Omitted by older nodes. New nodes set available to true only when ready. */
-  state?: HarnessState;
+  state: HarnessState;
   reason?: string;
   models?: string[];
   /** The node can list and continue this harness's existing conversations (the user's own, from its TUI or web UI). */
@@ -73,10 +72,6 @@ export type Harness = {
   /** Model used for new sessions when the node owner pinned one (`alter-node harness model`). */
   model?: string;
 };
-
-export function harnessState(harness: Harness): HarnessState {
-  return harness.state ?? (harness.available ? "ready" : "missing");
-}
 
 /** One of the user's existing conversations inside a harness. */
 export type NativeSession = { sessionId: string; cwd: string; title?: string; updatedAt?: number; inRoots?: boolean };
@@ -103,15 +98,28 @@ export type Usage = { inputTokens?: number; outputTokens?: number; cacheReadToke
 // ---- node → hub ----------------------------------------------------------
 
 export type NodeAdapterToolSummary = { name: string; description: string; effect: Effect; defaultEffect: Effect; inputSchema?: Record<string, unknown> };
-/** Legacy Web UI type. Node adapter management and inventory have been removed. */
-export type NodeAdapterSummary = {
-  id: string; name: string; kind: "mcp" | "cli" | "http"; capabilityId: string; enabled: boolean;
-  state: "off" | "connecting" | "ok" | "error"; detail?: string; tools: NodeAdapterToolSummary[]; effects: Record<string, Effect>;
-};
 export type NodePluginToolReport = {
-  name: string; description?: string; effect?: Effect; defaultEffect?: Effect; inputSchema?: Record<string, unknown>;
+  directCallers?: ("user" | "adapter")[];
+  name: string; description?: string; effect?: Effect; defaultEffect?: Effect; explicitApproval?: boolean; inputSchema?: Record<string, unknown>;
 };
+export function validNodePluginTool(value: unknown): value is NodePluginToolReport {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const tool = value as Record<string, unknown>;
+  const effect = (v: unknown) => v === "read" || v === "write" || v === "irreversible";
+  const fields: Record<keyof NodePluginToolReport, boolean> = {
+    name: typeof tool.name === "string" && /^[a-z0-9_]{1,63}$/.test(tool.name),
+    description: tool.description === undefined || typeof tool.description === "string",
+    effect: tool.effect === undefined || effect(tool.effect),
+    defaultEffect: tool.defaultEffect === undefined || effect(tool.defaultEffect),
+    explicitApproval: tool.explicitApproval === undefined || typeof tool.explicitApproval === "boolean",
+    inputSchema: tool.inputSchema === undefined || !!tool.inputSchema && typeof tool.inputSchema === "object" && !Array.isArray(tool.inputSchema),
+    directCallers: tool.directCallers === undefined || Array.isArray(tool.directCallers) &&
+      tool.directCallers.every(source => source === "user" || source === "adapter"),
+  };
+  return Object.values(fields).every(Boolean) && Object.keys(tool).every(key => Object.hasOwn(fields, key));
+}
 export type NodePluginReport = {
+  streams?: StreamDeclaration[];
   id: string; name: string; enabled: boolean;
   state: "off" | "connecting" | "ok" | "error"; detail?: string; tools: NodePluginToolReport[];
 };
@@ -143,7 +151,6 @@ export type BrowserResult = { type: "browser.result"; callId: string } &
 
 export type Hello = {
   browser?: BrowserState;
-  browserProfile?: true;
   browserTokenWrite?: true;
   plugins?: NodePluginReport[];
   sources?: NodeSource[];
@@ -189,13 +196,13 @@ export type SessionsResult = { type: "sessions.result"; requestId: string; harne
 export type SessionsReadResult = { type: "sessions.read.result"; requestId: string; harness: HarnessId; items: TranscriptItem[];
   cwd?: string; inRoots?: boolean; error?: string };
 export type SessionsReadChunk = { type: "sessions.read.chunk"; requestId: string; harness: HarnessId; data: string };
-export type NodeMessage = PhoneAudioEvent | { type: "browser.state"; browser: BrowserState } | { type: "plugins.state"; plugins: NodePluginReport[] } | ToolResult | BrowserResult | Hello | SourceEvent | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk | SettingsState | SettingsResult;
+export type NodeMessage = StreamEvent | { type: "browser.state"; browser: BrowserState } | { type: "plugins.state"; plugins: NodePluginReport[] } | ToolResult | BrowserResult | Hello | SourceEvent | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk | SettingsState | SettingsResult;
 
 // ---- hub → node ----------------------------------------------------------
 
-export type Welcome = { type: "welcome"; pluginReports?: true; browserRpc?: boolean; browserProfile?: true; protocol: number; userId: string;
+export type Welcome = { type: "welcome"; browserRpc?: boolean; protocol: number; userId: string;
   /** Brain pairing record ID, also used by /api/nodes. */
-  nodeId?: string;
+  nodeId: string;
   ackSeq: Record<string, number>; sourceAckSeq?: number };
 
 export type TaskStart = {
@@ -220,7 +227,7 @@ export type SessionsList = { type: "sessions.list"; requestId: string; harness: 
 /** Oldest first. since is an exclusive Unix-millisecond cursor; limit selects the newest matches. */
 export type SessionsRead = { type: "sessions.read"; requestId: string; harness: HarnessId; sessionId: string; since?: number; limit?: number };
 export type ToolCall = { type: "tool.call"; callId: string; adapterId: string; toolName: string; args: unknown; expectedEffect?: Effect };
-export type HubMessage = PhoneAudioCommand | NotificationsSync | ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | SourceAck | SourceSequenceError | Ping | Rejected | SessionsList | SessionsRead | SettingsApply;
+export type HubMessage = StreamCommand | NotificationsSync | ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | SourceAck | SourceSequenceError | Ping | Rejected | SessionsList | SessionsRead | SettingsApply;
 
 /** Node tokens are `<userId>.<secret>`; the gateway routes by userId, the instance verifies the secret. */
 export function parseNodeToken(token: string): { userId: string; secret: string } | undefined {

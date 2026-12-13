@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { phoneAudioUrl } from "./api.ts";
+import type { NativeNotificationAction, StreamTarget, StreamMessage } from "./types.ts";
+import { nodeStreamUrl } from "./api.ts";
 
 // Two-way call audio for a phone node, relayed by our own server (ADR-0044, "remote answer").
 // Wire format: G.711 μ-law, 8 kHz mono, 20 ms (160-byte) binary WebSocket frames; text frames carry ready/ended.
@@ -9,8 +10,9 @@ export const RATE = 8000;
 const FRAME = 160; // samples (and bytes) per 20 ms
 
 export type CallPhase = "connecting" | "live" | "ended";
+// `actions` are the notice's own invoke actions still meaningful once the stream runs here (e.g. hang up).
 export type CallState = {
-  nodeId: string; title: string; phase: CallPhase; startedAt?: number; muted: boolean;
+  nodeId: string; title: string; phase: CallPhase; startedAt?: number; muted: boolean; actions: NativeNotificationAction[];
   error?: string; reason?: string; weak?: boolean;
 };
 
@@ -102,24 +104,27 @@ function teardown(reason?: string, error?: string) {
   if (state && state.phase !== "ended") patch({ phase: "ended", reason, error });
 }
 
-// Answer a ringing call here (answer=true) or take over one already going on the phone.
-export function joinCall(nodeId: string, title: string, answer = true) {
+export function joinCall(target: StreamTarget, title: string, actions: NativeNotificationAction[] = []) {
+  const { nodeId, codec } = target;
+  if (codec !== "pcmu/8000") throw new Error("不支持的音频编码");
   if (session) return;
-  set({ nodeId, title, phase: "connecting", muted: false });
-  const ws = new WebSocket(phoneAudioUrl(nodeId, answer));
+  set({ nodeId, title, phase: "connecting", muted: false, actions });
+  const ws = new WebSocket(nodeStreamUrl(target));
   ws.binaryType = "arraybuffer";
   let last = Date.now();
   session = { ws };
   ws.addEventListener("message", e => {
+    if (session?.ws !== ws) return;
     last = Date.now();
     if (typeof e.data !== "string") return;
-    let msg: { type?: string; reason?: string; error?: string };
+    let msg: StreamMessage;
     try { msg = JSON.parse(e.data); } catch { return; }
-    if (msg.type === "ready") {
+    if (msg.type === "stream.ready") {
+      if (msg.codec !== codec) return teardown(undefined, "音频编码不匹配");
       patch({ phase: "live", startedAt: Date.now() });
-      startAudio(ws).catch(err => teardown(undefined, (err as Error).message));
+      startAudio(ws).catch(err => { if (session?.ws === ws) teardown(undefined, (err as Error).message); });
     // Ending before audio started means it never connected; the reason is then the error to show.
-    } else if (msg.type === "ended") teardown(msg.reason, msg.error ?? (state?.phase === "connecting" ? msg.reason : undefined));
+    } else if (msg.type === "stream.ended") teardown(msg.reason, state?.phase === "connecting" ? msg.reason : undefined);
   });
   ws.addEventListener("close", e => {
     if (session?.ws !== ws) return;

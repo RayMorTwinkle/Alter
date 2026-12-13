@@ -1514,6 +1514,8 @@ input[type=search].phone-search { width: 100%; }
 .call-who small { font-size: 12px; color: var(--muted); }
 .call-who b { font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .call-actions { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; }
+.call-actions.declared { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; }
+.call-more { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
 .call-actions .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .btn.call-answer { background: var(--ink); color: var(--on-ink); }
 .btn.call-hangup { background: var(--accent); color: #fff; }

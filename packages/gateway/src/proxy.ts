@@ -2,8 +2,8 @@ import { request, type IncomingHttpHeaders, type IncomingMessage, type RequestOp
 import type { Duplex } from "node:stream";
 import type { Accounts, User } from "./accounts.ts";
 import type { Target } from "./instances.ts";
-import { json, requestOrigin } from "../../server/src/http.ts";
-import { HttpError } from "../../server/src/static.ts";
+import { json, requestOrigin } from "@alter/server/http";
+import { HttpError } from "@alter/server/static";
 import { nodeAuthenticatedHeader, parseNodeToken } from "@alter/node-protocol";
 
 export function gatewayHeaders(user: User, target: Target) {

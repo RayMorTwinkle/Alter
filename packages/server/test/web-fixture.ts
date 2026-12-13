@@ -5,10 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect } from "vitest";
 import { createGatewayModels, gatewayConfig, openAlter, openNodeSqliteStorage,
-  type HeartbeatEvent, type MemoryItem, type SurfaceEvent } from "@alter/core";
-import { createCalendarPlugin } from "@alter/plugin-calendar";
-import type { createFeishuConnector, FeishuPairing } from "@alter/plugin-feishu";
+  type HeartbeatEvent, type MemoryItem, type PluginWebExtensions, type SurfaceEvent } from "@alter/core";
+import { calendarWeb, createCalendarPlugin } from "@alter/plugin-calendar";
+import { feishuSetupWeb, feishuWeb, type createFeishuConnector, type FeishuPairing } from "@alter/plugin-feishu";
+import { sourcesWeb } from "@alter/plugin-sources";
 import { fakeGateway, say } from "../../core/test/fixtures/gateway.ts";
+import { builtinCatalogEntries, nodeProvider, type WebPluginManager } from "../src/plugins.ts";
+import { createPluginRegistry } from "../src/plugin-registry.ts";
 import type { PluginManager } from "../src/plugin-manager.ts";
 import type { ServiceOptions } from "../src/service.ts";
 import type { WebSnapshot } from "../src/history.ts";
@@ -18,7 +21,7 @@ export const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
 export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) => say(res, "ok"), withCalendar = false, feishu?: { pairing(): FeishuPairing; connector?: ReturnType<typeof createFeishuConnector> }, now = Date.now,
-  makePlugins?: (app: Awaited<ReturnType<typeof openAlter>>, dir: string) => PluginManager, service?: ServiceOptions,
+  makePlugins?: (app: Awaited<ReturnType<typeof openAlter>>, dir: string) => PluginManager | WebPluginManager, service?: ServiceOptions,
   alterOptions: { leasing?: boolean; approvalDefaultMs?: number; approvalTimeoutMs?: number } = {}) {
   const gateway = await fakeGateway(route);
   cleanup.push(gateway.close);
@@ -38,9 +41,16 @@ export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) 
     const app = await openAlter(await openNodeSqliteStorage(join(dir, "main.sqlite")), models, mainModel, taskModel, {},
       { demos: !makePlugins, deferredLeases: makePlugins ? ["calendar"] : [], plugins: connector ? [...plugins, connector.plugin] : plugins, now, ...alterOptions });
     cleanup.push(app.close);
-    const manager = makePlugins?.(app, dir);
+    const builtins = makePlugins?.(app, dir);
+    const manager = builtins && ("registry" in builtins ? builtins : { ...builtins, registry: createPluginRegistry([
+      { id: "fixture", catalog: (app, nodes) => builtinCatalogEntries(app, builtins, nodes, []) }, nodeProvider,
+    ]) });
     if (manager) { cleanup.push(manager.close); await manager.start(); }
-    const web = await createWebServer(app, { password: "offline secret", dist, dataDir: dir, plugins: manager, calendar, feishu, feishuAccount: connector?.account, service });
+    const webExtensions: PluginWebExtensions[] = [];
+    if (calendar) webExtensions.push(calendarWeb(calendar));
+    if (feishu || connector?.account) webExtensions.push(feishuWeb(feishu, connector?.account));
+    if (!manager) webExtensions.push(feishuSetupWeb(), sourcesWeb());
+    const web = await createWebServer(app, { password: "offline secret", dist, dataDir: dir, ...(manager ? { plugins: manager } : { registry: createPluginRegistry([nodeProvider]) }), webExtensions, service });
     cleanup.push(web.close);
     web.server.listen(0, "127.0.0.1");
     await once(web.server, "listening");

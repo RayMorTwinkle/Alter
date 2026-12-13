@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { harnessState, type ApprovalAnswer, type ApprovalRequest, type Effect, type Report, type TaskEnd, type TaskStart } from "@alter/node-protocol";
+import type { ApprovalAnswer, ApprovalRequest, Effect, Report, TaskEnd, TaskStart } from "@alter/node-protocol";
 import { createWorkspace, snapshotWorkspace, workspaceChanges, type WorkspaceSnapshot } from "@alter/task-workspace";
 import { formatTaskReport, maxTaskReportLength, saveTaskReport, unescapeNewlines } from "@alter/task-workspace/report";
 import { inside, loadConfig, taskDirectory } from "./config.ts";
@@ -185,7 +185,7 @@ export class Tasks {
       if (!["restricted", "auto", "full"].includes(task.permission) || typeof task.brief !== "string") throw new Error("任务参数无效");
       const config = loadConfig(this.dir);
       const harness = this.harnesses.find(h => h.id === task.harness);
-      if (!plugin || !harness?.executable || harnessState(harness) !== "ready") throw new Error(harness?.reason ?? "代理不可用");
+      if (!plugin || !harness?.executable || harness.state !== "ready") throw new Error(harness?.reason ?? "代理不可用");
       const { executable } = harness;
       // A native session from outside Alter already has its own project directory.
       const requested = task.cwd ?? (task.resume ? await this.sessionDirectory(task) : undefined);

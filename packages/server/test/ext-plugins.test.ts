@@ -25,7 +25,7 @@ it("approves the proposed bytes only via authenticated plugin management and pre
   expect(codeUrl).toMatch(/^file:/);
   expect(dependencies).toEqual({});
   await events.seen(e => e.event === "ext-plugins" && e.data.some(p => p.pending?.sha === sha));
-  expect((await web.post("/api/permissions/" + sha, { decision: "task-full" })).status).toBe(409);
+  expect((await web.post("/api/permissions/" + sha, { decision: "task-full" })).status).toBe(400);
   expect((await web.post(endpoint + "/enable", {})).status).toBe(400);
   const user = join(web.dir, "config/user.yaml");
   const original = readFileSync(user, "utf8");

@@ -73,23 +73,11 @@ export function openMemoryStore(path: string, now: () => number, timeZone: strin
           INSERT INTO entries_fts(rowid,title,body) VALUES(new.id,new.title,new.body); END;
         CREATE TABLE IF NOT EXISTS changes (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL,
           operations TEXT NOT NULL, snapshots TEXT NOT NULL, undoneBy INTEGER, batch TEXT UNIQUE);`);
-      // Old schemas require a placeholder on insert. Existing rows keep their original value.
-      const legacy = db.prepare("SELECT 1 FROM pragma_table_info('entries') WHERE name='guess'").get();
-      insertEntry = db.prepare(`INSERT INTO entries(id,title,type,body,source,dueAt,status,createdAt,updatedAt,supersededBy${legacy ? ",guess" : ""})
-        VALUES(?,?,?,?,?,?,?,?,?,?${legacy ? ",0" : ""})`);
+      insertEntry = db.prepare(`INSERT INTO entries(${entryColumns}) VALUES(?,?,?,?,?,?,?,?,?,?)`);
       if (initial) {
         for (const entry of initial.entries) restore(entry);
         db.prepare("DELETE FROM sqlite_sequence WHERE name='entries'").run();
         db.prepare("INSERT INTO sqlite_sequence(name,seq) VALUES('entries',?)").run(initial.sequence);
-      }
-      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory'").get()) {
-        for (const row of db.prepare("SELECT * FROM memory ORDER BY id").iterate()) {
-          insertEntry.run(row.id!, sentence(String(row.text), 30), migratedType[row.kind as keyof typeof migratedType], row.text!,
-            dated(Number(row.createdAt)), row.due!, row.status!, row.createdAt!, row.updatedAt!, null);
-        }
-        db.exec(`DELETE FROM sqlite_sequence WHERE name='entries';
-          INSERT INTO sqlite_sequence(name,seq) SELECT 'entries',seq FROM sqlite_sequence WHERE name='memory';
-          DROP TABLE memory; DROP TABLE IF EXISTS memory_fts;`);
       }
       db.exec(`CREATE TABLE IF NOT EXISTS entries_archive AS SELECT ${entryColumns} FROM entries WHERE 0;
         CREATE UNIQUE INDEX IF NOT EXISTS memory_entry_archive_id ON entries_archive(id);
@@ -186,7 +174,7 @@ export function openMemoryStore(path: string, now: () => number, timeZone: strin
   function changes(where = "1", ...args: SQLInputValue[]): MemoryChange[] {
     return db.prepare("SELECT * FROM all_memory_changes WHERE " + where + " ORDER BY id DESC").all(...args).map(row => ({
       id: String(row.id), at: Number(row.at), kind: row.kind as MemoryChange["kind"], operations: JSON.parse(String(row.operations)),
-      snapshots: JSON.parse(String(row.snapshots), (key, value) => key === "guess" ? undefined : value), ...(row.undoneBy != null && { undoneBy: String(row.undoneBy) }),
+      snapshots: JSON.parse(String(row.snapshots)), ...(row.undoneBy != null && { undoneBy: String(row.undoneBy) }),
     }));
   }
   function undo(id: string) {

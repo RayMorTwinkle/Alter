@@ -1,8 +1,7 @@
-import { AddressBook, ArrowLeft, ChatText, Microphone, MicrophoneSlash, NotePencil, Phone, PhoneIncoming, PhoneOutgoing, PhoneX } from "@phosphor-icons/react";
+import { AddressBook, ArrowLeft, ChatText, NotePencil, Phone, PhoneIncoming, PhoneOutgoing, PhoneX } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api.ts";
 import { readCache, writeCache } from "../cache.ts";
-import { dismissCall, joinCall, leaveCall, setMuted, useCall, type CallState } from "../call-audio.ts";
 import { clock } from "../format.ts";
 import { useT } from "../i18n.tsx";
 import type { Node, PhoneCall, PhoneCategory, PhoneContact, PhoneSms } from "../types.ts";
@@ -305,119 +304,4 @@ export function NodePhone({ node }: { node: Node }) {
       {open && <Sheet title={`${node.name} · ${t.title}`} onClose={() => setOpen(false)} wide><PhoneCenter node={node} /></Sheet>}
     </Section>
   );
-}
-
-type Ring = { id: string; title: string; nodeId: string; muted: boolean };
-
-// An incoming call: an ongoing notice from a phone node ("node-phone-<nodeId>") that has not ended.
-export function ringingCall(notices: { id: string; title: string; source: string; ongoing?: boolean; dismissed?: boolean; expiresAt?: number }[], id?: string): Ring | undefined {
-  const now = Date.now();
-  const ring = notices.find(n => n.ongoing && !n.dismissed && n.source.startsWith("node-phone-") && (n.expiresAt ?? Infinity) > now && (!id || n.id === id));
-  if (!ring) return;
-  const muted = /已静音|已靜音/.test(ring.title);
-  return { id: ring.id, nodeId: ring.source.slice("node-phone-".length), muted,
-    title: ring.title.replace(/^(来电|來電)[:：]\s*/, "").replace(/\s*[·（(]?\s*(已静音|已靜音)\s*[)）]?/, "") };
-}
-
-function useClock(on: boolean) {
-  const [, tick] = useState(0);
-  useEffect(() => { if (!on) return; const id = setInterval(() => tick(n => n + 1), 1000); return () => clearInterval(id); }, [on]);
-}
-
-// Ringing: answer here (audio relayed to this device), hang up, silence; answering on the phone's speaker stays as a fallback.
-function RingActions({ ring }: { ring: Ring }) {
-  const t = useT().nodePhone;
-  const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
-  async function run(kind: "speaker" | "hangup" | "silence") {
-    setBusy(kind); setError("");
-    try { await (kind === "speaker" ? api.phoneAnswer(ring.nodeId) : kind === "hangup" ? api.phoneHangup(ring.nodeId) : api.phoneSilence(ring.nodeId)); }
-    catch (err) { setError((err as Error).message); }
-    setBusy("");
-  }
-  return <>
-    <div className="call-actions">
-      <button className="btn call-answer" disabled={!!busy} onClick={() => joinCall(ring.nodeId, ring.title)}><Phone weight="fill" /> {t.answer}</button>
-      <button className="btn call-hangup" disabled={!!busy} onClick={() => void run("hangup")}><PhoneX weight="fill" /> {busy === "hangup" ? t.working : t.hangup}</button>
-      <button className="btn" disabled={!!busy || ring.muted} onClick={() => void run("silence")}>{ring.muted ? t.muted : t.silence}</button>
-    </div>
-    <span className="call-hint">
-      {error ? <span className="phone-note error" role="alert">{error}</span> : t.answerHint}
-      {" "}<button className="link" disabled={!!busy} onClick={() => void run("speaker")}>{busy === "speaker" ? t.working : t.onPhone}</button>
-    </span>
-  </>;
-}
-
-// In a call on this device: who, how long, mute the mic, hang up.
-function InCall({ call }: { call: CallState }) {
-  const t = useT().nodePhone;
-  useClock(call.phase === "live");
-  const [error, setError] = useState("");
-  const secs = call.startedAt ? Math.floor((Date.now() - call.startedAt) / 1000) : 0;
-  const status = call.phase === "connecting" ? t.connecting : call.phase === "ended"
-    ? (call.error === "busy" ? t.busy : call.error === "unreachable" ? t.callFailed : call.error ? `${t.callFailed}：${call.error}` : t.ended)
-    : call.weak ? t.weak : duration(secs);
-  async function hangup() {
-    setError("");
-    try { await api.phoneHangup(call.nodeId); } catch (err) { setError((err as Error).message); }
-    leaveCall();
-  }
-  return <>
-    <div className="call-actions">
-      {call.phase === "ended" ? <button className="btn" onClick={dismissCall}>{t.dismiss}</button> : <>
-        <button className={`btn${call.muted ? " active" : ""}`} disabled={call.phase !== "live"} onClick={() => setMuted(!call.muted)}>
-          {call.muted ? <MicrophoneSlash weight="fill" /> : <Microphone />} {call.muted ? t.unmute : t.mute}
-        </button>
-        <button className="btn call-hangup" onClick={() => void hangup()}><PhoneX weight="fill" /> {t.hangup}</button>
-        <button className="btn" onClick={leaveCall} title={t.toPhoneHint}>{t.toPhone}</button>
-      </>}
-    </div>
-    <span className="call-hint">{error ? <span className="phone-note error" role="alert">{error}</span> : <span className={call.phase === "ended" || call.weak ? "call-warn" : ""}>{status}</span>}</span>
-  </>;
-}
-
-// The ringing or in-call card; the same body serves the in-app banner and the desktop popup.
-function CallCard({ ring, call, nodes, onClose }: { ring?: Ring; call: CallState | null; nodes: Node[]; onClose?: () => void }) {
-  const t = useT().nodePhone;
-  const nodeId = call?.nodeId ?? ring!.nodeId;
-  const device = nodes.find(n => n.id === nodeId)?.name;
-  const label = call ? (call.phase === "ended" ? t.ended : t.inCall) : t.incoming;
-  return <>
-    <div className="call-popup-head">
-      <span className={`call-pulse${call ? " live" : ""}`}>{call ? <Phone weight="fill" /> : <PhoneIncoming weight="fill" />}</span>
-      <span className="call-who"><small>{label}{device && ` · ${device}`}</small><b>{call?.title ?? ring!.title}</b></span>
-      {onClose && <button className="icon-btn ghost" onClick={onClose} aria-label={t.dismiss}>×</button>}
-    </div>
-    {call ? <InCall call={call} /> : <RingActions ring={ring!} />}
-  </>;
-}
-
-export function CallBanner({ notices, nodes }: { notices: Parameters<typeof ringingCall>[0]; nodes: Node[] }) {
-  const t = useT().nodePhone;
-  const call = useCall();
-  const ring = ringingCall(notices);
-  if (!call && !ring) return null;
-  return <div className="call-banner" role="alertdialog" aria-label={t.incoming}><CallCard ring={ring} call={call} nodes={nodes} /></div>;
-}
-
-type PopupBridge = { callPopup?: { close(): void; focusMain(): void; hold?(active: boolean): void } };
-const popupBridge = () => (globalThis as { alterDesktop?: PopupBridge }).alterDesktop?.callPopup;
-
-// The desktop's always-on-top window: the same card, alone. The window is loaded ahead of time and hidden,
-// so a call shows at once; without an id it follows whichever call is ringing, and hides itself when that ends.
-// While a call runs here it asks the window to stay, since the ring notice is withdrawn once answered.
-export function CallPopup({ id, notices, nodes }: { id?: string; notices: Parameters<typeof ringingCall>[0]; nodes: Node[] }) {
-  const t = useT().nodePhone;
-  const call = useCall();
-  const ring = ringingCall(notices, id || undefined);
-  const shown = useRef<string | undefined>(undefined);
-  const active = !!call && call.phase !== "ended";
-  useEffect(() => { popupBridge()?.hold?.(active); }, [active]);
-  useEffect(() => {
-    if (ring || call) shown.current = ring?.id ?? "call";
-    else if (shown.current) { shown.current = undefined; popupBridge()?.close(); }
-  }, [ring?.id, !!call]);
-  if (!ring && !call) return <div className="call-popup"><p className="group-hint">{t.ended}</p></div>;
-  const close = () => { if (call?.phase === "ended") dismissCall(); popupBridge()?.close(); };
-  return <div className="call-popup" role="alertdialog" aria-label={t.incoming}><CallCard ring={ring} call={call} nodes={nodes} onClose={active ? undefined : close} /></div>;
 }
