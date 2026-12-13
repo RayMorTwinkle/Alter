@@ -106,7 +106,8 @@ internal class Controller(private val app: Context) : NodeController {
         HitInventory.report(enabled, link, plugin(link = link).detail).put(
             PhoneInventory.report(storage.phoneEnabled, PhonePermissions.missing(app)))
     }, ::sources,
-        ::connection, ::settings, ::applySettings, ::learnBrainId, ::hasValidatedInternet, notices) { call, pair ->
+        ::connection, ::settings, ::applySettings, ::learnBrainId, ::hasValidatedInternet, notices,
+        PhoneAudio(scope, top.raymor.alter.node.phone.CallAudio(app, phoneTools::releaseSpeaker))) { call, pair ->
         try {
             if (call.adapter == "phone") phoneTools.execute(call, phoneSource) { storage.phoneEnabled && pairing?.token == pair.token }
             else tools.execute(call, pair) { enabled }
@@ -294,8 +295,10 @@ internal class Controller(private val app: Context) : NodeController {
     fun phoneBroadcast(intent: Intent, done: () -> Unit) { scope.launch {
         try {
             if (intent.action == android.telephony.TelephonyManager.ACTION_PHONE_STATE_CHANGED &&
-                intent.getStringExtra(android.telephony.TelephonyManager.EXTRA_STATE) == android.telephony.TelephonyManager.EXTRA_STATE_IDLE)
+                intent.getStringExtra(android.telephony.TelephonyManager.EXTRA_STATE) == android.telephony.TelephonyManager.EXTRA_STATE_IDLE) {
+                socket.audio.stop("call_ended")
                 phoneTools.releaseSpeaker()
+            }
             if (!storage.phoneEnabled || pairing == null) return@launch
             if (lifecycle == null) Node.start(app)
             phoneSource.configure(storage.phoneEnabled, pairing?.token?.let(::hitHash))
@@ -513,7 +516,10 @@ internal class Controller(private val app: Context) : NodeController {
         if (id == "phone") {
             withContext(NonCancellable + Dispatchers.Main.immediate) {
                 withContext(Dispatchers.IO) { storage.phoneEnabled = enabled }
-                if (!enabled) socket.cancelTools()
+                if (!enabled) {
+                    socket.audio.stop("phone_disabled")
+                    socket.cancelTools()
+                }
                 phoneSource.configure(enabled, pairing?.token?.let(::hitHash))
                 refreshPlugin(); socket.report()
             }

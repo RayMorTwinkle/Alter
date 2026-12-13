@@ -51,7 +51,11 @@ class NodeService : Service() {
         val title = s.text("Alter 节点", "Alter 節點")
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, title, NotificationManager.IMPORTANCE_LOW))
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(title, s.text("等待解锁或连接网关", "等待解鎖或連接網關")),
-            if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
+            when {
+                Build.VERSION.SDK_INT >= 34 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                Build.VERSION.SDK_INT >= 30 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                else -> 0
+            })
         running = true
         if (!Node.unlocked(this)) {
             ContextCompat.registerReceiver(this, unlock, IntentFilter(Intent.ACTION_USER_UNLOCKED), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -62,6 +66,8 @@ class NodeService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startWhenUnlocked()
+        if (BuildConfig.DEBUG && Node.unlocked(this))
+            top.raymor.alter.node.phone.debugCallAudio(applicationContext, scope, intent)
         if (BuildConfig.DEBUG && intent?.action == "$packageName.DEBUG_HIT_DOWNLOAD") {
             intent.getStringExtra("ref")?.let { ref ->
                 scope.launch(Dispatchers.IO) { debugHitDownload(ref) }

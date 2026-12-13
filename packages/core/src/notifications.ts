@@ -33,9 +33,13 @@ export function selectNativeNotifications(items: readonly Notification[], now: n
     }));
 }
 
-export async function expireOngoingNotifications(tx: Tx, now: number) {
+export function expireOngoingNotifications(tx: Tx, now: number) {
+  return finishOngoingNotifications(tx, notice => notice.expiresAt !== undefined && notice.expiresAt <= now);
+}
+
+export async function finishOngoingNotifications(tx: Tx, matches: (notice: Notification) => boolean) {
   for (const notice of (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries) {
-    if (notice.ongoing && notice.expiresAt !== undefined && notice.expiresAt <= now) {
+    if (notice.ongoing && matches(notice)) {
       if (notice.expiredTitle) notice.title = notice.expiredTitle;
       else if (notice.source.startsWith("node-phone-")) notice.title = "来电已结束 · " + notice.title.replace(/^来电：/, "");
       notice.ongoing = false;

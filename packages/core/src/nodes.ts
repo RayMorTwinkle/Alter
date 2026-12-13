@@ -6,7 +6,7 @@ import {
   harnessState, parseNodeToken, protocolVersion,
   type ApprovalRequest, type BrowserOperation, type BrowserRequest, type Effect, type HarnessId, type Hello,
   type HubMessage, type NativeNotification, type NodeAttachment, type NodeMessage, type NodePluginReport,
-  type NodePluginToolReport, type PhoneOperation, type PhoneReceipt, type PhoneResource, type SessionsRead, type SettingsChange,
+  type NodePluginToolReport, type PhoneAudioEvent, type PhoneOperation, type PhoneReceipt, type PhoneResource, type SessionsRead, type SettingsChange,
 } from "@alter/node-protocol";
 import type { Attachment, AttachmentStore } from "./attachments.ts";
 import type { ExternalEvent } from "./capabilities.ts";
@@ -18,7 +18,7 @@ import { buildNodesPrompt, buildNodesStatus, findNode, selectNodeRunner, unavail
 import { NodeRpcError, NodeSessionsRpc, NodeSettingsHub } from "./node-sessions-hub.ts";
 import { acceptSourceEvent, nodeSources, offlineMessage, type NodeSourceState } from "./node-sources.ts";
 import { harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
-import { expireOngoingNotifications, selectNativeNotifications, type Notification } from "./notifications.ts";
+import { expireOngoingNotifications, finishOngoingNotifications, selectNativeNotifications, type Notification } from "./notifications.ts";
 import { context, conversationDoc, defineTask, defineTool, reply, type Conversation, type JsonObject, type Tx } from "./runtime.ts";
 import type { openSettings } from "./settings.ts";
 import { Tasks, type TaskRecord } from "./state.ts";
@@ -100,6 +100,12 @@ export class NodeHub {
     return next;
   }
 
+  dismissActionNotifications(nodeId: string, pluginId: string, tool: string) {
+    return this.main().commit(tx => finishOngoingNotifications(tx, notice =>
+      notice.actions?.some(({ invoke }) => invoke.nodeId === nodeId && invoke.pluginId === pluginId && invoke.tool === tool) === true
+    ), context);
+  }
+
   expireOngoingNotifications() { return this.main().commit(tx => expireOngoingNotifications(tx, this.now()), context); }
   expirePhoneRings() { return this.expireOngoingNotifications(); }
   publishNotifications(items: Notification[]) {
@@ -108,6 +114,12 @@ export class NodeHub {
       if (this.nativePeers.has(peer) && peer.open()) peer.send({ type: "notifications.sync", items: this.nativeNotices });
     }
     return this.nativeNotices;
+  }
+
+  pluginPeer(id: string, pluginId: string) {
+    const peer = this.peers.get(id);
+    if (peer?.open() && this.plugins.inventory(id).some(p => p.id === pluginId && p.enabled &&
+        (p.state === "ok" || p.state === "error"))) return peer;
   }
 
   async invokePluginTool(id: string, pluginId: string, toolName: string, args: unknown, options: {
@@ -475,7 +487,7 @@ export class NodeHub {
     }, context);
   }
 
-  receive(id: string, peer: NodePeer, msg: Exclude<NodeMessage, Hello>) {
+  receive(id: string, peer: NodePeer, msg: Exclude<NodeMessage, Hello | PhoneAudioEvent>) {
     return this.serial(async () => {
       if (this.peers.get(id) !== peer) throw new Error("Stale connection");
       if (msg.type === "settings.state") return this.settingsHub.onState(id, msg.settings, this.now());

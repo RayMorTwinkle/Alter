@@ -1,5 +1,6 @@
-import { createCallPopup } from "./call-popup.ts";
-import { listenPhone } from "./phone.ts";
+import { configureMicrophone } from "./microphone.ts";
+import { createNoticePopup } from "./call-popup.ts";
+import { listenNativeNotifications } from "./phone.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
@@ -47,7 +48,7 @@ function paired() {
   return config?.token ? config : undefined;
 }
 let selectedHub = loadHub(dir);
-let phoneFeed: ReturnType<typeof listenPhone> | undefined;
+let phoneFeed: ReturnType<typeof listenNativeNotifications> | undefined;
 function server() {
   if (process.env.ALTER_DESKTOP_SERVER) return new URL(process.env.ALTER_DESKTOP_SERVER).origin;
   let brainServer: string | undefined;
@@ -210,7 +211,11 @@ async function activateBrain(code: string, userId?: string) {
   await startNode(helper(), loadOptions(dir), true);
 }
 
-function bridge(updates: ReturnType<typeof createUpdater>, popup: ReturnType<typeof createCallPopup>) {
+function bridge(updates: ReturnType<typeof createUpdater>, popup: ReturnType<typeof createNoticePopup>) {
+  handle("desktop:call-hold", (event, active: unknown) => {
+    if (typeof active === "boolean" && popup.owns(event.sender) && event.senderFrame === event.sender.mainFrame)
+      popup.hold(active);
+  });
   handle("desktop:call-close", event => {
     if (popup.owns(event.sender) && event.senderFrame === event.sender.mainFrame) popup.close();
   });
@@ -466,9 +471,9 @@ app.whenReady().then(async () => {
   await initializeLoginPath();
   try { writeNodeShim(tools, process.execPath); }
   catch (error) { console.error("写入 App 的 Node 启动脚本失败", error); }
-  session.defaultSession.setPermissionRequestHandler((_wc, _permission, done) => done(false));
+  configureMicrophone(session.defaultSession, trustedUrl);
   const updates = startUpdater();
-  const popup = createCallPopup(server, webPreferences());
+  const popup = createNoticePopup(server, webPreferences());
   bridge(updates, popup);
   if (developmentLogin) await signInForDevelopment(developmentLogin);
   else {
@@ -482,7 +487,7 @@ app.whenReady().then(async () => {
     startTray();
   }
   open(developmentLogin?.username);
-  phoneFeed = listenPhone(server, () => showWindow(), status => broadcast("desktop:notification-state", status), popup);
+  phoneFeed = listenNativeNotifications(server, () => showWindow(), status => broadcast("desktop:notification-state", status), popup);
   app.once("will-quit", phoneFeed.stop);
   if (process.env.ALTER_DESKTOP_UPDATES !== "off") {
     setTimeout(() => {

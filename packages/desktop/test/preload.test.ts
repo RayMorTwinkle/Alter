@@ -84,6 +84,9 @@ it("exposes fire-and-forget call popup controls", async () => {
   await import("../src/preload.ts");
   const { callPopup } = expose.mock.calls[0]![1];
   expect(callPopup.focusMain()).toBeUndefined();
+  expect(callPopup.hold(true)).toBeUndefined();
+  expect(callPopup.hold(false)).toBeUndefined();
   expect(callPopup.close()).toBeUndefined();
-  expect(invoke.mock.calls).toEqual([["desktop:call-focus-main"], ["desktop:call-close"]]);
+  expect(invoke.mock.calls).toEqual([["desktop:call-focus-main"], ["desktop:call-hold", true],
+    ["desktop:call-hold", false], ["desktop:call-close"]]);
 });

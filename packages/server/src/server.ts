@@ -194,6 +194,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       if (token) {
         sessions?.delete(token);
         events.disconnectSession(token);
+        sockets.logout(token);
       }
       res.setHeader("Set-Cookie", `${cookieName}=; Max-Age=0; ${cookieOptions}`);
     } else if (path === "/api/nodes" || path.startsWith("/api/nodes/")) {
@@ -470,15 +471,22 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       else json(res, 500, { error: "Internal server error" });
     });
   });
-  const closeNodes = attachNodeSockets(server, app.nodes);
+  const sockets = attachNodeSockets(server, app.nodes, req => {
+    try {
+      if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin) return 403;
+      if (trustedGateway(req)) return "";
+      const token = readCookie(req, cookieFor(req)) ?? readCookie(req, legacyCookie);
+      return token && sessions?.has(token) ? token : 401;
+    } catch { return 400; }
+  });
   function dispose() {
     service?.close();
     events.dispose();
   }
-  server.once("close", () => { dispose(); void closeNodes(); });
+  server.once("close", () => { dispose(); void sockets.close(); });
   return { server, async close() {
     dispose();
-    await closeNodes();
+    await sockets.close();
     await events.flushDeliveries();
     if (server.listening) await new Promise<void>((resolve, reject) => {
       server.close(error => error ? reject(error) : resolve());

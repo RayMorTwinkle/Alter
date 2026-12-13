@@ -33,6 +33,13 @@ async function request<T>(path: string, init?: { method?: string; body?: unknown
   return value;
 }
 
+export function phoneAudioUrl(nodeId: string, answer: boolean) {
+  const url = new URL(`/api/nodes/${encodeURIComponent(nodeId)}/phone/audio`, location.origin);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.searchParams.set("answer", answer ? "1" : "0");
+  return url.href;
+}
+
 function phonePath(id: string, resource: "sms" | "calls" | "contacts", query: SmsQuery) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) if (value !== undefined) params.set(key, String(value));

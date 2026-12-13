@@ -2,7 +2,7 @@
 
 import type { BrowserDetection as NodeBrowserDetection, Hello, HarnessId, NodeAdapterToolSummary, NodePluginReport, NodeSettings, TaskEnd } from "@alter/node-protocol";
 
-export type { PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneOperation, PhoneReceipt, PhoneSendSms, PhoneCategory, PhonePage, PhoneQuery, SmsQuery, NativeNotificationAction } from "@alter/node-protocol";
+export type { PhoneAudioMessage, PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneOperation, PhoneReceipt, PhoneSendSms, PhoneCategory, PhonePage, PhoneQuery, SmsQuery, NativeNotificationAction } from "@alter/node-protocol";
 export type { HarnessId, NativeSession, NodeAdapterToolSummary, NodeSettings, SettingGroup, SettingItem, SettingAction, SettingsChange } from "@alter/node-protocol";
 // `recommended` arrives with newer Brains.
 export type BrowserDetection = NodeBrowserDetection & { recommended?: "existing" | "ego" };

@@ -8,6 +8,11 @@ import { validHarness, type AlterApp } from "@alter/core";
 import { body, json, requestOrigin } from "./http.ts";
 import { HttpError } from "./static.ts";
 
+export function parseNodeAudioRoute(url: string | undefined) {
+  const match = /^\/api\/nodes\/([\w-]+)\/phone\/audio\?answer=([01])$/.exec(url ?? "");
+  return match && { nodeId: match[1]!, answer: match[2] === "1" };
+}
+
 export type NodeRouteContext = {
   req: IncomingMessage;
   res: ServerResponse;

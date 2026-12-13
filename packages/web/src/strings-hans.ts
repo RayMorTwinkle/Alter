@@ -412,7 +412,9 @@ export const hans: Strings = {
   },
   nodePhone: {
     incoming: "来电", answer: "接听", silence: "静音", muted: "已静音", ended: "通话已结束", dismiss: "关闭",
-    answerHint: "接听会在手机上接通并打开免提；在电脑上直接通话还没做。",
+    answerHint: "接听后在这台设备上通话。",
+    onPhone: "在手机上接（免提）", inCall: "通话中", connecting: "正在接通…", weak: "网络不稳，声音可能断续", busy: "已有设备在接听", callFailed: "没接通",
+    mute: "静麦", unmute: "取消静麦", toPhone: "转回手机", toPhoneHint: "这台设备不再收发声音，通话在手机上继续",
     title: "电话短信", entry: "短信、通话记录、联系人", entryHint: "在这台手机上看短信、回短信、拨号", open: "打开",
     sms: "短信", callLog: "通话记录", contacts: "联系人", me: "我", back: "返回", older: "更早的短信",
     compose: "写短信", dialPad: "拨号", dial: "在手机上拨出", text: "发短信", hangup: "挂断", send: "发送", working: "处理中…",

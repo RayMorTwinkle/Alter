@@ -13,6 +13,8 @@ internal fun JSONObject.string(key: String): String? = (opt(key) as? String)?.ta
 internal fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
 
 internal sealed interface HubFrame {
+    data class AudioStart(val id: String, val codec: String?, val answer: Boolean?) : HubFrame
+    data class AudioStop(val id: String) : HubFrame
     data class Welcome(val userId: String, val sourceAck: Long, val nodeId: String? = null, val pluginReports: Boolean = false) : HubFrame
     data class Notices(val items: JSONArray) : HubFrame
     data class Ping(val at: Number) : HubFrame
@@ -82,6 +84,8 @@ internal object NodeProtocol {
                 require(number("protocol").toDouble() == VERSION.toDouble() && m.optJSONObject("ackSeq") != null)
                 HubFrame.Welcome(required("userId"), m.optLong("sourceAckSeq", 0), m.string("nodeId"), m.optBoolean("pluginReports"))
             }
+            "phone.audio.start" -> HubFrame.AudioStart(required("streamId"), m.string("codec"), m.opt("answer") as? Boolean)
+            "phone.audio.stop" -> HubFrame.AudioStop(required("streamId"))
             "notifications.sync" -> HubFrame.Notices(m.getJSONArray("items"))
             "ping" -> HubFrame.Ping(number("at"))
             "tool.call" -> HubFrame.Call(required("callId"), required("adapterId"), required("toolName"), m.opt("args"), m.string("expectedEffect"))

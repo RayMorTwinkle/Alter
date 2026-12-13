@@ -38,7 +38,7 @@ async function fixture(onTestFinished: TestContext["onTestFinished"], isPackaged
     dialog: {}, ipcMain: { handle: (name: string, handler: () => void) => handlers.set(name, handler) },
     Menu: { setApplicationMenu() {}, buildFromTemplate() {} },
     Notification: { isSupported: () => false },
-    net: { fetch }, session: { defaultSession: { cookies: new EventEmitter(), setPermissionRequestHandler() {} } }, shell: {},
+    net: { fetch }, session: { defaultSession: { cookies: new EventEmitter(), setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } }, shell: {},
     Tray: class { on() {} isDestroyed() { return false; } setToolTip() {} destroy() {} },
   }));
   vi.doMock("@alter/task-workspace/login-path", () => ({ initializeLoginPath: async () => {}, prependSearchPath: (path: string) => path }));
