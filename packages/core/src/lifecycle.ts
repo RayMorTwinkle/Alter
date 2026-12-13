@@ -1,39 +1,37 @@
 export type StopFn = () => void | Promise<void>;
 
-/**
- * Tracks started subsystems and stops them in reverse startup (LIFO) order.
- * Named slots allow hot-reloading a single subsystem (e.g. schedule bindings)
- * without losing its shutdown hook.
- */
+// Stop producers first, then drain the live stack, including resources
+// registered while a previous cleanup was awaiting a rebind.
 export function createLifecycle() {
-  const ordered: StopFn[] = [];
-  const named = new Map<string, StopFn>();
-
+  const stops = new Map<string | symbol, StopFn>();
+  const producers: StopFn[] = [];
   return {
-    add(stop: StopFn) {
-      ordered.push(stop);
-    },
+    beforeShutdown(stop: StopFn) { producers.push(stop); },
+    add(stop: StopFn) { stops.set(Symbol(), stop); },
     set(key: string, stop?: StopFn) {
-      if (stop) named.set(key, stop);
-      else named.delete(key);
+      if (stop) stops.set(key, stop);
+      else stops.delete(key);
     },
     async stopNamed(key: string) {
-      const fn = named.get(key);
-      named.delete(key);
-      if (fn) await fn();
+      const fn = stops.get(key);
+      stops.delete(key);
+      await fn?.();
     },
-    async shutdown(finalize?: () => Promise<void>) {
+    async shutdown(finalize?: StopFn) {
       const errors: unknown[] = [];
-      for (const fn of [...named.values()].reverse()) {
-        try { await fn(); } catch (error) { errors.push(error); }
+      async function run(stop: StopFn) {
+        try { await stop(); } catch (error) { errors.push(error); }
       }
-      named.clear();
-      const settled = await Promise.allSettled([...ordered].reverse().map(async fn => fn()));
-      ordered.length = 0;
-      for (const result of settled) {
-        if (result.status === "rejected") errors.push(result.reason);
+      while (producers.length || stops.size) {
+        if (producers.length) await run(producers.pop()!);
+        else {
+          const key = [...stops.keys()].at(-1)!;
+          const stop = stops.get(key)!;
+          stops.delete(key);
+          await run(stop);
+        }
       }
-      if (finalize) await finalize();
+      if (finalize) await run(finalize);
       if (errors.length) throw new AggregateError(errors, "Plugin shutdown failed");
     },
   };

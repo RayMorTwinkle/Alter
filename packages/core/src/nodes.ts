@@ -152,7 +152,7 @@ export class NodeHub {
   browserState(id: string) { return this.browserHub.state(id); }
   subscribeBrowser(fn: () => void | Promise<void>) { return this.browserHub.subscribe(fn); }
   async selectBrowser(tx: Tx, target?: string, tool?: string, egoOffersTool = true) {
-    return this.browserHub.selectBrowser(await this.list(tx), await this.recentTasks(tx), target, tool, egoOffersTool);
+    return this.browserHub.selectBrowser(await this.list(tx), () => this.recentTasks(tx), target, tool, egoOffersTool);
   }
   callBrowser(id: string, operation: BrowserOperation, timeoutMs: number, signal?: AbortSignal) {
     return this.browserHub.callBrowser(id, this.peers.get(id), this.advertised.get(id), operation, timeoutMs, signal);

@@ -416,7 +416,9 @@ export async function openAlter(
   const host: PluginHost = { main, snapshot: (doc, id) => harness.snapshot(doc, id, context),
     attachments, receivedAttachments, watching: watches.watching,
     emit: (event, accept) => emitEvent(main, event, watches.receive, accept) };
+  let replacing = Promise.resolve();
   const lifecycle = createLifecycle();
+  lifecycle.beforeShutdown(async () => { await syncingSettings; await replacing; });
   let consolidation: Awaited<ReturnType<typeof startConsolidation>>;
   let closing: Promise<void> | undefined;
   let traceObserver: ReturnType<DebugTraces["observe"]> | undefined;
@@ -467,10 +469,10 @@ export async function openAlter(
         refreshingSkills = true;
         void skills.refresh().catch(error => console.warn("Could not reload skills", error)).finally(() => { refreshingSkills = false; });
       }, 1000).unref();
-      lifecycle.set("config", async () => {
+      lifecycle.beforeShutdown(async () => {
         clearInterval(timer);
         state?.detach(); prefs?.detach(); notices?.detach(); unwatchMemory();
-        await Promise.all([syncingSettings, exporting]);
+        await exporting;
       });
     }
     lifecycle.add(await observeHeartbeatRuns(harness, main, now));
@@ -498,7 +500,6 @@ export async function openAlter(
     if (rebindEvents) lifecycle.set("schedules", await schedules.start());
   }
   // Registrations from different managers can overlap. Rebind schedule listeners once per replacement.
-  let replacing = Promise.resolve();
   function replacePlugin(id: string, plugin?: AlterPlugin, preserveLease = false) {
     const work = replacing.then(() => replace(id, plugin, preserveLease));
     replacing = work.catch(() => {});
