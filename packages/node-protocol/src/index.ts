@@ -64,8 +64,7 @@ export type ApprovalDecision = "once" | "capability" | "always" | "deny";
 
 export type Harness = {
   id: HarnessId; version?: string; available: boolean; detail?: string;
-  /** Omitted by older nodes. New nodes set available to true only when ready. */
-  state?: HarnessState;
+  state: HarnessState;
   reason?: string;
   models?: string[];
   /** The node can list and continue this harness's existing conversations (the user's own, from its TUI or web UI). */
@@ -73,10 +72,6 @@ export type Harness = {
   /** Model used for new sessions when the node owner pinned one (`alter-node harness model`). */
   model?: string;
 };
-
-export function harnessState(harness: Harness): HarnessState {
-  return harness.state ?? (harness.available ? "ready" : "missing");
-}
 
 /** One of the user's existing conversations inside a harness. */
 export type NativeSession = { sessionId: string; cwd: string; title?: string; updatedAt?: number; inRoots?: boolean };
@@ -156,7 +151,6 @@ export type BrowserResult = { type: "browser.result"; callId: string } &
 
 export type Hello = {
   browser?: BrowserState;
-  browserProfile?: true;
   browserTokenWrite?: true;
   plugins?: NodePluginReport[];
   sources?: NodeSource[];
@@ -206,9 +200,9 @@ export type NodeMessage = StreamEvent | { type: "browser.state"; browser: Browse
 
 // ---- hub → node ----------------------------------------------------------
 
-export type Welcome = { type: "welcome"; pluginReports?: true; browserRpc?: boolean; browserProfile?: true; protocol: number; userId: string;
+export type Welcome = { type: "welcome"; browserRpc?: boolean; protocol: number; userId: string;
   /** Brain pairing record ID, also used by /api/nodes. */
-  nodeId?: string;
+  nodeId: string;
   ackSeq: Record<string, number>; sourceAckSeq?: number };
 
 export type TaskStart = {

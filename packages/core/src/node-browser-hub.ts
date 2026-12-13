@@ -18,7 +18,6 @@ type BrowserNodeInfo = {
 export class NodeBrowserHub {
   private readonly rpc = new NodeBrowser();
   private readonly tokenWriters = new WeakSet<RpcPeer>();
-  private readonly profilePeers = new WeakSet<RpcPeer>();
   private readonly states = new Map<string, BrowserState>();
   private readonly updates = new Map<string, Promise<unknown>>();
   private readonly retry = new Map<string, { key: string; after: number }>();
@@ -49,7 +48,6 @@ export class NodeBrowserHub {
     if (hello.browser && !cloud) {
       this.setState(id, hello.browser, advertised);
       if (hello.browserTokenWrite) this.tokenWriters.add(peer);
-      if (hello.browserProfile) this.profilePeers.add(peer);
     }
   }
 
@@ -140,8 +138,6 @@ export class NodeBrowserHub {
         if (!node.online || state?.override === undefined || this.updates.has(node.id)) continue;
         const key = this.overrideKey(settings, node);
         const selection = key ? settings.nodeOverrides[key]?.browser ?? null : null;
-        const peer = peerFor(node.id);
-        if (selection?.backend === "profile" && (!peer || !this.profilePeers.has(peer))) continue;
         if (selection ? state.override && state.backend === selection.backend && state.browser === selection.browser : !state.override)
           continue;
         const desired = JSON.stringify(selection);
@@ -199,8 +195,6 @@ export class NodeBrowserHub {
     if ("extensionToken" in request && request.extensionToken !== undefined && !this.tokenWriters.has(peer))
       throw new NodeRpcError(409, "节点不支持写入扩展令牌，请更新节点并使用 HTTPS 或本机回环连接。");
     const selection = request.action === "set_override" ? request.selection : browserSelection(request);
-    if (selection?.backend === "profile" && !this.profilePeers.has(peer))
-      throw new NodeRpcError(409, "节点需要更新才能使用独立配置。");
     const mayInstall = request.action === "install" || isPlaywrightBackend(selection?.backend);
     try {
       const raw = await this.rpc.call(peer, { command: "manage", request }, mayInstall ? 300_000 : 60_000, signal);

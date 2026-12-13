@@ -36,13 +36,6 @@ function validPlugins(value: unknown): value is NodePluginReport[] {
     new Set(value.map(plugin => plugin.id)).size === value.length;
 }
 
-// Protocol 1 Android builds used the adapter envelope for their compiled-in plugins.
-function legacyPlugins(value: unknown) {
-  if (!Array.isArray(value)) return value;
-  return value.filter(entry => record(entry) && entry.kind === "native")
-    .map(({ id, name, enabled, state, detail, tools }) => ({ id, name, enabled, state, ...(detail !== undefined && { detail }), tools }));
-}
-
 function validBrowser(value: unknown) {
   if (!record(value) || !oneOf(value.backend, "ego", "existing", "profile", "off") || !id(value.revision) || typeof value.available !== "boolean" ||
       (isPlaywrightBackend(value.backend) ? !isExistingBrowser(value.browser) : value.browser !== undefined && (value.backend === "off" || !isExistingBrowser(value.browser))) ||
@@ -69,7 +62,6 @@ function valid(m: unknown): m is NodeMessage {
   if (m.type === "stream.ended") return validStreamId(m.streamId) && string(m.reason) && m.reason.length <= 1024;
   if (m.type === "hello") return m.protocol === protocolVersion && validNodeId(m.nodeId) && id(m.name) && (m.plugins === undefined || validPlugins(m.plugins)) &&
     (m.browser === undefined || validBrowser(m.browser)) &&
-    (m.browserProfile === undefined || m.browserProfile === true && m.browser !== undefined) &&
     (m.browserTokenWrite === undefined || m.browserTokenWrite === true && m.browser !== undefined) && (m.ghVersion === undefined || id(m.ghVersion)) &&
     (m.cloud === undefined || typeof m.cloud === "boolean") &&
     (m.capabilities === undefined || Array.isArray(m.capabilities) && m.capabilities.length <= 128 && m.capabilities.every(id)) &&
@@ -77,7 +69,7 @@ function valid(m: unknown): m is NodeMessage {
     oneOf(m.platform, "darwin", "linux", "win32", "android") && string(m.nodeVersion) &&
     Array.isArray(m.roots) && m.roots.every(string) && Array.isArray(m.harnesses) && m.harnesses.every(h =>
       record(h) && validHarness.check(h.id) && typeof h.available === "boolean" &&
-      (h.state === undefined || oneOf(h.state, "ready", "needs_setup", "missing")) &&
+      oneOf(h.state, "ready", "needs_setup", "missing") && h.available === (h.state === "ready") &&
       (h.reason === undefined || string(h.reason)) && (h.models === undefined || Array.isArray(h.models) && h.models.every(string)) &&
       (h.version === undefined || string(h.version)) && (h.detail === undefined || string(h.detail)) &&
       (h.sessions === undefined || typeof h.sessions === "boolean") && (h.model === undefined || string(h.model))) &&
@@ -152,7 +144,6 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"],
       if (peer.open()) { peer.send({ type: "rejected", reason }); peer.close(); }
     }
     let ready = false;
-    let legacyAndroid = false;
     if (!node) reject("Invalid node token");
     let pending = Promise.resolve();
     let queued = 0;
@@ -167,19 +158,10 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"],
       if (++queued === 32) ws.pause();
       pending = pending.then(async () => {
         if (!node) return;
-        let msg: unknown = JSON.parse(raw.toString());
+        const msg: unknown = JSON.parse(raw.toString());
         // A settings change can require a new hello. Keep its reply and snapshot
         // even if the close frame arrives before the message queue has drained.
         if (!peer.open() && !(ready && record(msg) && (msg.type === "settings.result" || msg.type === "settings.state"))) return;
-        if (record(msg) && !ready && msg.type === "hello" && msg.platform === "android" &&
-            msg.plugins === undefined && msg.adapters !== undefined) {
-          legacyAndroid = true;
-          msg = { ...msg, plugins: legacyPlugins(msg.adapters) };
-        } else if (ready && record(msg) && msg.type === "adapters.state") {
-          // Desktop adapter snapshots from older nodes have no runtime meaning now.
-          if (!legacyAndroid) return;
-          msg = { type: "plugins.state", plugins: legacyPlugins(msg.adapters) };
-        }
         if (!valid(msg)) {
           if (record(msg) && msg.type === "hello" && msg.protocol !== protocolVersion) {
             const mismatch = protocolMismatch(protocolVersion, msg.protocol);

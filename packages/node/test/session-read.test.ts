@@ -32,7 +32,7 @@ test.each(["claude-code", "codex", "dsh", "pi"] as const)("%s reads, filters and
     dsh: dshLog({ sessionId, cwd }, path.join(dsh, "sessions")),
     pi: path.join(f.dir, "pi-agent", "sessions", "native-" + sessionId + ".jsonl"),
   };
-  const agent = { id: "pi", available: true, sessions: true, executable: process.execPath } as const;
+  const agent = { id: "pi", state: "ready", available: true, sessions: true, executable: process.execPath } as const;
   const request = { type: "sessions.read", requestId: "read", harness, sessionId } as const;
   const signal = AbortSignal.timeout(5000);
   function save(workdir: string) {

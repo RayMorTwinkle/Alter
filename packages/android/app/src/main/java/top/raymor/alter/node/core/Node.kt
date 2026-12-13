@@ -214,8 +214,7 @@ internal class Controller(private val app: Context) : NodeController {
 
     private fun sources() = JSONArray().apply {
         if (storage.phoneEnabled) put(json("id" to PhoneInventory.SOURCE, "name" to "短信与未接来电", "adapterId" to PhoneInventory.ID))
-        if (enabled) put(json("id" to HIT_SOURCE_ID, "name" to "哈工大新消息", "adapterId" to HitInventory.ID,
-            "defaultEnabled" to false.takeIf { storage.hitSourceWasDisabled }))
+        if (enabled) put(json("id" to HIT_SOURCE_ID, "name" to "哈工大新消息", "adapterId" to HitInventory.ID))
     }
 
     private suspend fun pollHitSource() {

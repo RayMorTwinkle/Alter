@@ -21,7 +21,7 @@ export function workspace() {
     writeFileSync(executable, win ? '@echo off\r\n"' + process.execPath + '" "' + script + '" ' + name + ' %*\r\n'
       : "#!/bin/sh\nexec " + quote(process.execPath) + " " + quote(script) + " " + name + ' "$@"\n');
     chmodSync(executable, 0o700);
-    harnesses.push({ id: name === "claude" ? "claude-code" : name, executable, available: true, sessions: true });
+    harnesses.push({ id: name === "claude" ? "claude-code" : name, executable, state: "ready", available: true, sessions: true });
   }
   return { base, root, bin, dir, harnesses };
 }

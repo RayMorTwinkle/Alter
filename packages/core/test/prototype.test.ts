@@ -1098,12 +1098,12 @@ it("dispatches to explicit pi, reuses recent pi history, and falls back to pi on
       name, harnesses, platform: "darwin", roots: ["/work"], tasks: [] });
     return { id: node.id, peer, frames };
   };
-  const pi = { id: "pi", available: true, sessions: true } as const;
-  const mixed = await attach("mixed", [pi, { id: "codex", available: true }]);
-  const only = await attach("pi-only", [pi, { id: "codex", available: false }]);
+  const pi = { id: "pi", state: "ready", available: true, sessions: true } as const;
+  const mixed = await attach("mixed", [pi, { id: "codex", state: "ready", available: true }]);
+  const only = await attach("pi-only", [pi, { id: "codex", state: "missing", available: false }]);
   const blocked = await attach("pi-blocked", [
     { id: "pi", available: false, state: "needs_setup", reason: "没有可用模型" },
-    { id: "claude-code", available: false }, { id: "codex", available: true },
+    { id: "claude-code", state: "missing", available: false }, { id: "codex", state: "ready", available: true },
   ]);
   const select = (node: string) => app.main.commit(tx => app.nodes.selectRunner(tx, { node }), context);
   expect(await select(mixed.id)).toMatchObject({ runner: { harness: "pi" } });
@@ -1144,8 +1144,8 @@ it("ranks only explicit harness history and records an inherited harness as expl
   const peer = { open: () => true, send: (frame: HubMessage) => { frames.push(frame); }, close() {} };
   await app.nodes.hello(node.id, peer, { type: "hello", protocol: protocolVersion, nodeId: node.id, nodeVersion: "24",
     name: "test computer", platform: "darwin", roots: ["/work"], tasks: [], harnesses: [
-      { id: "claude-code", available: true }, { id: "codex", available: true },
-      { id: "pi", available: true }, { id: "dsh", available: true },
+      { id: "claude-code", state: "ready", available: true }, { id: "codex", state: "ready", available: true },
+      { id: "pi", state: "ready", available: true }, { id: "dsh", state: "ready", available: true },
     ] });
   const runs = async () => Object.values((await app.harness.snapshot(Tasks, app.main.id, context))!.byId);
   for (const n of [1, 2, 3]) await input(app, "legacy " + n);

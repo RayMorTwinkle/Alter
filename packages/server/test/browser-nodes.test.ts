@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverMcp } from "@alter/adapters";
 import { AllowedCapabilities, context, type CapabilityTools, type CatalogItem, type PluginView } from "@alter/core";
-import { protocolVersion, sessionsReadCapability, validNodeSettings, type HubMessage, type SettingsChange } from "@alter/node-protocol";
+import { sessionsReadCapability, validNodeSettings, type SettingsChange } from "@alter/node-protocol";
 import { expect, it, vi } from "vitest";
 import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import type { BrowserRuntime } from "../../node/src/browser.ts";
@@ -74,7 +74,7 @@ async function fixture(mode: string, localAvailable: boolean) {
     const dir = join(web.dir, "node-" + name), egoRunner = install?.(fake) ?? fake.runner;
     pair(dir, web.base, token, name, [web.dir]);
     const browserRuntime = await browser?.(dir);
-    const node = runNode(dir, [{ id: "codex", executable: "codex", available: true }], { egoRunner, browserRuntime });
+    const node = runNode(dir, [{ id: "codex", executable: "codex", state: "ready", available: true }], { egoRunner, browserRuntime });
     cleanup.push(node.stop);
     await expect.poll(() => web.app.nodes.all()).toEqual(expect.arrayContaining([
       expect.objectContaining({ id, online: true, capabilities: expect.arrayContaining([sessionsReadCapability, "browser"]) }),
@@ -590,23 +590,6 @@ it("configures a profile through PUT and browser_setup, and routes its MCP tools
   expect(web.inputs.at(-1)).toContain("profile-navigation:https://example.test/");
 }, 20_000);
 
-it("rejects profile switches for older nodes without sending an unsupported request", async () => {
-  const web = await fixture("node", false);
-  const { id } = (await web.app.nodes.create("Legacy"))!;
-  const messages: HubMessage[] = [];
-  const peer = { open: () => true, send(message: HubMessage) { messages.push(message); }, close() {} };
-  await web.app.nodes.hello(id, peer, { type: "hello", protocol: protocolVersion, nodeId: "legacy-device", name: "Legacy",
-    platform: "darwin", nodeVersion: "v24.21.0", roots: [], harnesses: [], tasks: [],
-    browser: { backend: "ego", revision: "legacy-ego", available: true, tools: [], checks: [], override: false } });
-  const response = await fetch(web.base + "/api/nodes/" + id + "/browser", { method: "PUT",
-    headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" },
-    body: JSON.stringify({ backend: "profile", browser: "msedge" }) });
-  expect(response.status).toBe(409);
-  expect(await response.text()).toContain("节点需要更新才能使用独立配置");
-  expect(messages).toMatchObject([{ type: "welcome", browserRpc: true }]);
-  expect(web.app.nodes.browserState(id)?.backend).toBe("ego");
-});
-
 it("turns browsing off through PUT and browser_setup, retains detect, and reconciles YAML after a reconnect", async () => {
   const web = await fixture("node", false);
   const runtime = { detect: () => [macBrowser("chrome", "Google Chrome"), macBrowser("msedge", "Microsoft Edge")],
@@ -646,7 +629,7 @@ it("turns browsing off through PUT and browser_setup, retains detect, and reconc
   await expect.poll(state).toBeUndefined();
   await writeFile(user, original + "\nnodes:\n  Office: { browser: { backend: ego } }\n  " + mac.id + ": { browser: { backend: off } }\n");
   await web.app.syncSettings();
-  const restarted = runNode(mac.dir, [{ id: "codex", executable: "codex", available: true }], { egoRunner: mac.fake.runner, browserRuntime: runtime });
+  const restarted = runNode(mac.dir, [{ id: "codex", executable: "codex", state: "ready", available: true }], { egoRunner: mac.fake.runner, browserRuntime: runtime });
   cleanup.push(restarted.stop);
   await expect.poll(state, { timeout: 5000 }).toMatchObject({ backend: "off", override: true, available: false, tools: [] });
   expect(loadConfig(mac.dir)?.browser).toEqual({ backend: "ego" });

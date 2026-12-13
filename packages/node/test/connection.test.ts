@@ -41,7 +41,7 @@ async function setup(timeoutMs?: number, retryMs = 30, listTimeoutMs?: number, p
     connections.push({ path: req.url, auth: req.headers.authorization });
     socket.on("message", raw => {
       const m: NodeMessage = JSON.parse(raw.toString()); messages.push(m);
-      if (m.type === "hello") send({ type: "welcome", protocol: 1, userId: "user", ackSeq, browserRpc: true });
+      if (m.type === "hello") send({ type: "welcome", protocol: 1, userId: "user", nodeId: "brain-id", ackSeq, browserRpc: true });
     });
   });
   prepare?.(f.dir);
@@ -70,7 +70,9 @@ test("hello, ping, roots and unavailable harness", async () => {
   f.send({ type: "ping", at: 123 }); await until(() => f.messages.find(m => m.type === "pong" && m.at === 123));
   f.start("escape", "run", "codex", { cwd: f.base });
   expect(await f.end("escape")).toMatchObject({ status: "failed", reportSource: "failure", report: { summary: expect.stringContaining("roots") } });
-  f.harnesses.find(h => h.id === "opencode")!.available = false;
+  const missing = f.harnesses.find(h => h.id === "opencode")!;
+  missing.state = "missing";
+  missing.available = false;
   f.start("missing", "run", "opencode");
   expect((await f.end("missing")).report.summary).toContain("不可用");
   expect(existsSync(path.join(f.root, "trace.jsonl"))).toBe(false);
@@ -157,17 +159,16 @@ test("a registered executor supplies hello, settings, native history and task ex
     .toMatchObject({ items: [{ at: 1, kind: "assistant", text: "Example" }] });
 });
 
-test("keeps a saved profile hidden from a hub that only negotiates legacy browser RPC", async () => {
+test("reports a saved profile in the handshake and detection", async () => {
   const selection = { backend: "profile", browser: "msedge" } as const;
   const f = await setup(undefined, 30, undefined, dir => saveConfig(dir, { ...loadConfig(dir), browser: selection }));
-  expect(f.hello).toMatchObject({ browserProfile: true, browser: { backend: "off", available: false, checks: [], tools: [] } });
-  f.send({ type: "browser.call", callId: "legacy-detect", timeoutMs: 5000, operation: { command: "manage", request: { action: "detect" } } });
-  const result = await until(() => f.messages.find(m => m.type === "browser.result" && m.callId === "legacy-detect"));
+  expect(f.hello).toMatchObject({ browser: selection });
+  f.send({ type: "browser.call", callId: "profile-detect", timeoutMs: 5000, operation: { command: "manage", request: { action: "detect" } } });
+  const result = await until(() => f.messages.find(m => m.type === "browser.result" && m.callId === "profile-detect"));
   expect(result).toMatchObject({ output: expect.any(String) });
   if (!result || !("output" in result)) throw new Error("Missing detection result");
   const report = JSON.parse(result.output);
-  expect(report).toMatchObject({ backend: "off", checks: [] });
-  expect(report).not.toHaveProperty("browser");
+  expect(report).toMatchObject(selection);
   expect(loadConfig(f.dir).browser).toEqual(selection);
   expect(f.connections).toHaveLength(1);
 });
@@ -378,7 +379,7 @@ test("reports Brain offline with metadata and clears it when the same node recon
   let brainOnline = false;
   hub.on("connection", socket => {
     if (!brainOnline) return socket.close(brainOfflineCloseCode, brainCloseReason(brain));
-    socket.once("message", () => socket.send(JSON.stringify({ type: "welcome", protocol: protocolVersion, userId: "user", ackSeq: {} })));
+    socket.once("message", () => socket.send(JSON.stringify({ type: "welcome", protocol: protocolVersion, userId: "user", nodeId: "brain-id", ackSeq: {} })));
   });
   const node = runNode(f.dir, f.harnesses, { retryMs: 40, egoRunner: noEgo });
   cleanup.push(async () => {
@@ -514,7 +515,7 @@ test("CLI run advertises detected shims, reports live status and drains on shutd
   hub.on("connection", socket => socket.on("message", raw => {
     const m: NodeMessage = JSON.parse(raw.toString()); wire.push(m);
     if (m.type === "hello") {
-      socket.send(JSON.stringify({ type: "welcome", protocol: 1, userId: "user", ackSeq: {} }));
+      socket.send(JSON.stringify({ type: "welcome", protocol: 1, userId: "user", nodeId: "brain-id", ackSeq: {} }));
       socket.send(JSON.stringify({ type: "task.start", taskId: "cli", harness: "codex", brief: "hold", permission: "auto" }));
     }
   }));

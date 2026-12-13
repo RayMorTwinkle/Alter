@@ -3,7 +3,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDocFamily } from "@earendil-works/pi-durable";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import {
-  harnessState, parseNodeToken, protocolVersion,
+  parseNodeToken, protocolVersion,
   type ApprovalRequest, type BrowserOperation, type BrowserRequest, type HarnessId, type Hello,
   type HubMessage, type NativeNotification, type NodeAttachment, type NodeMessage, type NodePluginReport,
   type NodePluginToolReport, type StreamEvent, type SessionsRead, type SettingsChange,
@@ -195,10 +195,7 @@ export class NodeHub {
       const online = this.online(node.id);
       const inventory = this.plugins.inventory(node.id);
       const capabilities = online ? this.advertised.get(node.id) : undefined;
-      const harnesses = node.harnesses.map(h => {
-        const state = harnessState(h);
-        return { ...h, state, available: state === "ready", ...(h.models && { models: [...h.models] }) };
-      });
+      const harnesses = node.harnesses.map(h => ({ ...h, ...(h.models && { models: [...h.models] }) }));
       return {
         ...node, online, roots: [...node.roots], harnesses,
         ...this.settingsHub.get(node.id),
@@ -417,8 +414,8 @@ export class NodeHub {
         return {
           label: node.name, cloud: node.cloud,
           replies: [{
-            type: "welcome", ...(hello.plugins && { pluginReports: true }),
-            ...(!node.cloud && hello.browser && { browserRpc: true, ...(hello.browserProfile && { browserProfile: true }) }),
+            type: "welcome",
+            ...(!node.cloud && hello.browser && { browserRpc: true }),
             userId: this.userId, nodeId: node.id, protocol: protocolVersion, ackSeq,
             ...(hello.sources && { sourceAckSeq: node.sourceAckSeq ?? 0 }),
           }, ...answers] satisfies HubMessage[],
@@ -428,7 +425,7 @@ export class NodeHub {
       const previous = this.peers.get(id);
       if (previous) { this.disconnectPeer(previous); previous.close(); }
       this.peers.set(id, peer);
-      this.advertised.set(id, [...new Set(hello.capabilities)].filter(cap => cap !== "roots.add" && (!cloud || cap !== "browser")));
+      this.advertised.set(id, [...new Set(hello.capabilities)].filter(cap => !cloud || cap !== "browser"));
       this.browserHub.onHello(id, peer, hello, cloud, this.advertised);
       this.labels.set(id, label);
       this.sentStops.set(peer, new Set());

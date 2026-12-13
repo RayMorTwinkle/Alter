@@ -15,7 +15,7 @@ internal fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObj
 internal sealed interface HubFrame {
     data class StreamStart(val id: String, val pluginId: String, val stream: String, val codec: String) : HubFrame
     data class StreamStop(val id: String) : HubFrame
-    data class Welcome(val userId: String, val sourceAck: Long, val nodeId: String? = null, val pluginReports: Boolean = false) : HubFrame
+    data class Welcome(val userId: String, val sourceAck: Long, val nodeId: String) : HubFrame
     data class Notices(val items: JSONArray) : HubFrame
     data class Ping(val at: Number) : HubFrame
     data class Call(val id: String, val adapter: String, val tool: String, val args: Any?, val effect: String?) : HubFrame
@@ -82,7 +82,7 @@ internal object NodeProtocol {
         return when (required("type")) {
             "welcome" -> {
                 require(number("protocol").toDouble() == VERSION.toDouble() && m.optJSONObject("ackSeq") != null)
-                HubFrame.Welcome(required("userId"), m.optLong("sourceAckSeq", 0), m.string("nodeId"), m.optBoolean("pluginReports"))
+                HubFrame.Welcome(required("userId"), m.getLong("sourceAckSeq"), required("nodeId"))
             }
             "stream.start" -> HubFrame.StreamStart(required("streamId"), required("pluginId"), required("stream"), required("codec"))
             "stream.stop" -> HubFrame.StreamStop(required("streamId"))

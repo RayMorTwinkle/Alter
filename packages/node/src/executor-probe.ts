@@ -86,7 +86,7 @@ export function cliProbe(command: string, readiness: (context: ReadinessContext)
     const { id, env, platform, signal, configuredPath, desktop, exec, lookupEnv = env, systemNodeName } = context;
     const home = (platform === "win32" ? env.USERPROFILE || env.HOME : env.HOME) || homedir();
     let stage = "路径";
-    const detected: Awaited<ReturnType<ExecutorPlugin["detect"]>> = { available: false };
+    const detected: Awaited<ReturnType<ExecutorPlugin["detect"]>> = { available: false, state: "missing" };
     try {
       // Reserve time for collecting successful probes before the outer abort.
       const versionDeadline = Date.now() + pathBudget - 300;

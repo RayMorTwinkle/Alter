@@ -15,7 +15,7 @@ import { cleanup, setup, stream } from "./web-fixture.ts";
 type Web = Awaited<ReturnType<typeof setup>>;
 const device: Hello = { type: "hello", protocol: protocolVersion, nodeId: randomUUID(), name: "laptop",
   platform: "linux", nodeVersion: "24", roots: ["/work"], harnesses: [
-    { id: "codex", available: true }, { id: "dsh", available: true, sessions: true, model: "test-model" },
+    { id: "codex", state: "ready", available: true }, { id: "dsh", state: "ready", available: true, sessions: true, model: "test-model" },
   ], tasks: [] };
 const native: NodePluginReport = { id: "reader", name: "消息插件",
   enabled: true, state: "ok", tools: [{ name: "download", description: "Download an image", effect: "read", defaultEffect: "read",
@@ -88,11 +88,11 @@ it("automatically places computer tasks by eligible node and recent use while ke
   expect((await web.state()).tasks.find(t => t.brief === "Alter 任务")?.runner).toBeUndefined();
   const before = web.modelTools[0];
   const laptop = await socket(web, web.created.token);
-  await laptop.hello([], { harnesses: [...device.harnesses, { id: "pi", available: true }] });
+  await laptop.hello([], { harnesses: [...device.harnesses, { id: "pi", state: "ready", available: true }] });
   const desktop = (await web.app.nodes.create("Desktop"))!;
   const mac = await socket(web, desktop.token);
   await mac.hello([], { nodeId: randomUUID(), harnesses: [
-    { id: "pi", available: true }, { id: "opencode", available: true }, { id: "claude-code", available: true },
+    { id: "pi", state: "ready", available: true }, { id: "opencode", state: "ready", available: true }, { id: "claude-code", state: "ready", available: true },
   ] });
 
   await dispatch("名称平手", {});
@@ -176,14 +176,14 @@ it("returns a clear alternative when runner requests a computer and none are pai
   expect(web.modelInputs.some(input => input.includes("还没有连接任何电脑，无法派到电脑上；可以不带 runner 在 Alter 里做"))).toBe(true);
 });
 
-it("normalizes legacy readiness, skips engines needing setup and exposes node_status", async () => {
+it("skips engines needing setup and exposes node_status", async () => {
   const web = await fixture();
   const laptop = await socket(web, web.created.token);
   const offline = (await web.app.nodes.create("离线云端", true))!;
   await laptop.hello([], { harnesses: [
     { id: "pi", state: "needs_setup", available: false, reason: "没有可用模型", version: "1.8.0" },
-    { id: "claude-code", available: false },
-    { id: "codex", available: true, model: "test-model", models: ["test-model"] },
+    { id: "claude-code", state: "missing", available: false },
+    { id: "codex", state: "ready", available: true, model: "test-model", models: ["test-model"] },
   ] });
 
   const select = (requested: Parameters<typeof web.app.nodes.selectRunner>[1]) =>
@@ -276,7 +276,7 @@ it("uses an online cloud node only after every personal computer goes offline", 
   const web = await fixture();
   const cloud = (await web.app.nodes.create("云端节点"))!;
   const remote = await socket(web, cloud.token);
-  await remote.hello([], { nodeId: randomUUID(), cloud: true, capabilities: ["browser"], harnesses: [{ id: "pi", available: true }] });
+  await remote.hello([], { nodeId: randomUUID(), cloud: true, capabilities: ["browser"], harnesses: [{ id: "pi", state: "ready", available: true }] });
   expect(await web.app.nodes.all()).toContainEqual(expect.objectContaining({ id: cloud.id, online: true, cloud: true }));
   expect((await web.app.nodes.all()).find(node => node.id === cloud.id)?.capabilities).toBeUndefined();
   await expect(web.app.main.commit(tx => web.app.nodes.selectBrowser(tx, cloud.id), context)).rejects.toThrow("没有提供浏览器");
@@ -314,29 +314,14 @@ it("uses an online cloud node only after every personal computer goes offline", 
   expect(androidSocket.frames.some(m => m.type === "task.start")).toBe(false);
 }, 20_000);
 
-it("keeps native inventory from legacy Android nodes and discards desktop adapters", async () => {
+it("rejects absent or inconsistent executor state before accepting a node", async () => {
   const web = await setup();
-  await web.login();
-  const phonePairing = (await web.app.nodes.create("Android"))!;
-  const phone = await socket(web, phonePairing.token);
-  const legacyPhone = { ...android, plugins: undefined,
-    adapters: [{ ...native, kind: "native", capabilityId: "reader", effects: {} }] };
-  await phone.hello([], legacyPhone);
-
-  const laptopPairing = (await web.app.nodes.create("Laptop"))!;
-  const laptop = await socket(web, laptopPairing.token);
-  const legacyLaptop = { capabilities: ["sessions.read", "roots.add"],
-    adapters: [{ ...native, kind: "cli", capabilityId: "reader", effects: {} }] };
-  await laptop.hello([], legacyLaptop);
-  const legacyState = { type: "adapters.state" as const, adapters: legacyLaptop.adapters };
-  laptop.send(legacyState as unknown as NodeMessage);
-  laptop.send({ type: "pong", at: Date.now() });
-
-  const nodes = await web.app.nodes.all();
-  expect(nodes.find(node => node.id === phonePairing.id)?.plugins).toMatchObject([{ id: native.id }]);
-  expect(nodes.find(node => node.id === laptopPairing.id)).toMatchObject({ online: true, capabilities: ["sessions.read"] });
-  expect(nodes.find(node => node.id === laptopPairing.id)).not.toHaveProperty("plugins");
-  expect(web.app.capabilities.toolActions.has(nodeCapability(laptopPairing.id, native.id) + "_download")).toBe(false);
+  for (const harness of [{ id: "codex", available: true }, { id: "codex", state: "missing", available: true }]) {
+    const pairing = (await web.app.nodes.create(randomUUID()))!;
+    const peer = await socket(web, pairing.token);
+    peer.ws.send(JSON.stringify({ ...device, harnesses: [harness] }));
+    expect((await peer.closed)[0]).toBe(1002);
+  }
 });
 
 it("rejects Android task inventories and ambiguous source declarations at the socket boundary", async () => {
@@ -509,7 +494,7 @@ it("acknowledges Android sources durably, reports duplicates and gaps, and sends
   const feed = await stream(web.read);
   const pairing = (await web.app.nodes.create("Android"))!;
   const phone = await socket(web, pairing.token);
-  expect(await phone.hello([], android)).toMatchObject({ sourceAckSeq: 0, pluginReports: true });
+  expect(await phone.hello([], android)).toMatchObject({ sourceAckSeq: 0 });
   const [source] = await (await web.read("/api/sources")).json();
   expect(source).toMatchObject({ sourceId: "inbox", sourceName: "校内消息", name: "校内消息（Android）", adapterId: "reader", online: true });
   await feed.seen(e => e.event === "sources" && e.data.some(item => item.id === source.id));
@@ -1054,7 +1039,7 @@ it("accepts reported executor plugin IDs for dispatch and session queries", asyn
   const web = await fixture();
   const node = await socket(web, web.created.token);
   const harness = "custom-executor";
-  await node.hello([], { harnesses: [{ id: harness, available: true, sessions: true }] });
+  await node.hello([], { harnesses: [{ id: harness, state: "ready", available: true, sessions: true }] });
   await web.call("dispatch_task", { brief: "Use the registered plugin", runner: { node: web.created.id }, cwd: "/work" });
   expect(await node.take("task.start")).toMatchObject({ harness });
   const query = web.read(`/api/nodes/${web.created.id}/sessions?harness=${harness}`);
@@ -1179,7 +1164,7 @@ it("lists native sessions alongside live Alter tasks and caches each harness ind
   const web = await fixture();
   const node = await socket(web, web.created.token);
   await node.hello([], { capabilities: ["sessions.read"], harnesses: [
-    { id: "codex", available: true, sessions: true }, { id: "dsh", available: true, sessions: true }, { id: "pi", available: false },
+    { id: "codex", state: "ready", available: true, sessions: true }, { id: "dsh", state: "ready", available: true, sessions: true }, { id: "pi", state: "missing", available: false },
   ] });
   await web.dispatch("Alter 原生工作");
   const { taskId } = await node.take("task.start");

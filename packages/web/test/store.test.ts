@@ -57,7 +57,7 @@ describe("reduce", () => {
   it("stores pushed node lists including node plugins", () => {
     const state = reduce(initialState, { type: "nodes", nodes: [{
       id: "n1", name: "Mac", platform: "darwin", online: true, createdAt: 1, lastSeen: 2,
-      roots: ["/tmp"], harnesses: [{ id: "codex", available: true }],
+      roots: ["/tmp"], harnesses: [{ id: "codex", state: "ready", available: true }],
       plugins: [{ id: "hit", name: "HIT", enabled: true, state: "ok", tools: [], capabilityId: "hit-n1" }],
     }] });
     expect(state.nodes).toHaveLength(1);

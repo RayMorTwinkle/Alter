@@ -93,15 +93,11 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     const disconnected = new AbortController();
     const browserCalls = new Map<string, AbortController>();
     const socketSignal = AbortSignal.any([shutdown.signal, disconnected.signal]);
-    let browserState: BrowserState | undefined, browserRpc = false, browserProfile = false;
+    let browserState: BrowserState | undefined, browserRpc = false;
     let browserPoll: NodeJS.Timeout | undefined;
     let refreshing = false;
-    // Only publish a profile backend after the hub has opted in to its wire format.
-    const reportableBrowserState = () => browserState?.backend === "profile" && !browserProfile
-      ? { backend: "off" as const, revision: browserState.revision, override: browserState.override, available: false, checks: [], tools: [] }
-      : browserState;
     const reportBrowser = () => {
-      const state = reportableBrowserState();
+      const state = browserState;
       if (!closing && socket === ws && online && browserRpc && state) send({ type: "browser.state", browser: state });
     };
     const browser = cloud ? undefined : new NodeBrowserRuntime(dir, egoRunner, socketSignal, state => {
@@ -155,7 +151,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
         send({ type: "hello", protocol: protocolVersion, nodeId: config.nodeId, name: config.name, platform: process.platform as Platform,
           ...(cloud && { cloud: true }), capabilities: [sessionsReadCapability,
             ...(!cloud ? [browserFilesCapability] : []), ...(browser?.egoAvailable ? ["browser"] : [])],
-          ...(browserState && { browser: reportableBrowserState(), browserProfile: true, ...(secureManagement && { browserTokenWrite: true }) }),
+          ...(browserState && { browser: browserState, ...(secureManagement && { browserTokenWrite: true }) }),
           ...(options.ghVersion && { ghVersion: options.ghVersion }),
           nodeVersion: process.version, roots: config.roots, tasks: tasks.box.tasks(),
           harnesses: harnesses.map(({ executable: _, nodeBin: _nodeBin, ...h }) => ({ ...h, model: overrideValue(config.models, h.id) })) });
@@ -176,14 +172,12 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
         const mismatch = incompatibleProtocol(m.protocol);
         if (mismatch) { void stop(mismatch).catch(() => {}); return; }
         if (m.protocol !== protocolVersion || m.userId !== parseNodeToken(config.token)?.userId ||
-          (m.nodeId !== undefined && !validNodeId(m.nodeId)) ||
+          !validNodeId(m.nodeId) ||
           !m.ackSeq || typeof m.ackSeq !== "object" || Array.isArray(m.ackSeq)) {
           void stop(new Error("welcome 的协议、用户、节点 ID 或确认序号无效")).catch(() => {}); return;
         }
         online = true; delay = initial; lastFailure = undefined; status("在线"); tasks.replay(m.ackSeq);
         browserRpc = m.browserRpc === true;
-        browserProfile = browserRpc && m.browserProfile === true;
-        if (browserProfile && browserState?.backend === "profile") reportBrowser();
         if (browserRpc && browser) browserPoll = setInterval(() => void refreshBrowser().catch(() => {}), 10_000).unref();
         if (browser) {
           observeSettings = queueSettings;
@@ -199,7 +193,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
           let current: Config;
           try {
             if (!browser) throw new Error("此节点不提供桌面设置");
-            current = applySetting(dir, config, m, browserIds, secureManagement, browserProfile, registry);
+            current = applySetting(dir, config, m, browserIds, secureManagement, registry);
           } catch (error) {
             send({ ...reply, ok: false, error: error instanceof Error ? error.message.slice(0, 500) : "无法应用设置" });
             if (browser) reportCurrentSettings();
@@ -235,10 +229,6 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
                   request?.action === "set_override" && Object.hasOwn(request, "extensionToken")))
                 throw new Error("扩展令牌只能通过 HTTPS 或本机回环连接写入。");
               const detection = await browser.manage(operation.request, signal);
-              if (!browserProfile && detection.backend === "profile") {
-                const { browser: _, ...rest } = detection;
-                return JSON.stringify({ ...rest, backend: "off", checks: [], nextSteps: [] });
-              }
               return JSON.stringify(detection);
             }
             if (operation.command === "mcp" && browserRpc) return browser.call(operation, signal);

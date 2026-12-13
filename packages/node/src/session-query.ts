@@ -1,4 +1,4 @@
-import { harnessState, type HarnessId } from "@alter/node-protocol";
+import type { HarnessId } from "@alter/node-protocol";
 import { executorEnv, type Detected, type ExecutorPlugin, type ExecutorRegistry, type SessionContext } from "./executor-plugin.ts";
 
 export function sessionQuery<T>(dir: string, registry: ExecutorRegistry, harnesses: Detected[], id: HarnessId, signal: AbortSignal,
@@ -9,7 +9,7 @@ export function sessionQuery<T>(dir: string, registry: ExecutorRegistry, harness
   signal.addEventListener("abort", abort, { once: true });
   async function run() {
     signal.throwIfAborted();
-    const agent = harnesses.find(h => h.id === id && harnessState(h) !== "missing" && h.sessions);
+    const agent = harnesses.find(h => h.id === id && h.state !== "missing" && h.sessions);
     const plugin = registry.get(id);
     if (!agent?.executable || !plugin?.sessions) throw new Error(unsupported);
     return query(plugin.sessions, {

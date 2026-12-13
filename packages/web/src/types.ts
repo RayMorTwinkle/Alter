@@ -5,8 +5,7 @@ import type { BrowserDetection as NodeBrowserDetection, Hello, HarnessId, NodeAd
 export type { StreamMessage, StreamTarget, NativeNotificationAction } from "@alter/node-protocol";
 export type { PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneOperation, PhoneReceipt, PhoneSendSms, PhoneCategory, PhonePage, PhoneQuery, SmsQuery } from "@alter/plugin-phone/types";
 export type { HarnessId, NativeSession, NodeAdapterToolSummary, NodeSettings, SettingGroup, SettingItem, SettingAction, SettingsChange } from "@alter/node-protocol";
-// `recommended` arrives with newer Brains.
-export type BrowserDetection = NodeBrowserDetection & { recommended?: "existing" | "ego" };
+export type BrowserDetection = NodeBrowserDetection;
 export type BrowserPatch = { backend: "ego" | "off" } | { backend: "existing"; browser: string; extensionToken?: string | null } | { backend: "profile"; browser: string };
 export type SettingsHistoryEntry = { id: string; at: number; source: "api" | "bash" | "manual" | "restore" | "migration"; path: string; diff: string; truncated?: boolean };
 export type NodeRunner = { node: string; harness: HarnessId; session?: string; reason?: string };
