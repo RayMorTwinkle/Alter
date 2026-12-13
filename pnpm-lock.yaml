@@ -234,6 +234,15 @@ importers:
         specifier: 2.16.2
         version: 2.16.2
 
+  packages/plugin-phone:
+    dependencies:
+      '@alter/core':
+        specifier: workspace:*
+        version: link:../core
+      '@alter/node-protocol':
+        specifier: workspace:*
+        version: link:../node-protocol
+
   packages/plugin-runtime:
     dependencies:
       '@alter/core':
@@ -277,6 +286,9 @@ importers:
       '@alter/plugin-mail':
         specifier: workspace:*
         version: link:../plugin-mail
+      '@alter/plugin-phone':
+        specifier: workspace:*
+        version: link:../plugin-phone
       '@alter/plugin-runtime':
         specifier: workspace:*
         version: link:../plugin-runtime
@@ -317,6 +329,9 @@ importers:
       '@alter/node-protocol':
         specifier: workspace:*
         version: link:../node-protocol
+      '@alter/plugin-phone':
+        specifier: workspace:*
+        version: link:../plugin-phone
       '@alter/server':
         specifier: workspace:*
         version: link:../server

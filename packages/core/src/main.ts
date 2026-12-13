@@ -40,7 +40,7 @@ import { digestSummary } from "./digest-summary.ts";
 import { registerReports } from "./reports.ts";
 import { registerHeartbeat } from "./heartbeat.ts";
 import { Heartbeat, restoreActivity } from "./heartbeat-state.ts";
-import { addNotification, claim, isClaimed, digestSource, staySilentTool, deliverReply, notificationClocks, recordDeliveries, WakeNotifications, wakeNotifications, type Notification } from "./notifications.ts";
+import { pluginNotifications, addNotification, claim, isClaimed, digestSource, staySilentTool, deliverReply, notificationClocks, recordDeliveries, WakeNotifications, wakeNotifications, type Notification } from "./notifications.ts";
 import { createProactiveBudget, maintainUsage } from "./usage.ts";
 import { startRetention } from "./history.ts";
 import { openDebugTraces, type DebugTraces } from "./debug-traces.ts";
@@ -416,6 +416,9 @@ export async function openAlter(
   const host: PluginHost = { main, snapshot: (doc, id) => harness.snapshot(doc, id, context),
     attachments, receivedAttachments, watching: watches.watching,
     emit: (event, accept) => emitEvent(main, event, watches.receive, accept) };
+  const pluginHost = (id: string): PluginHost => ({
+    ...host, notifications: pluginNotifications(id, now, work => main.commit(work, context)),
+  });
   let replacing = Promise.resolve();
   const lifecycle = createLifecycle();
   lifecycle.beforeShutdown(async () => { await syncingSettings; await replacing; });
@@ -437,7 +440,7 @@ export async function openAlter(
     traceObserver = traces.observe(harness);
     lifecycle.set("feedback", await feedback.start());
     lifecycle.add(await observeWakes(harness, main, now));
-    for (const plugin of plugins) if (plugin !== memory && plugin.start) lifecycle.add(await plugin.start(host));
+    for (const plugin of plugins) if (plugin !== memory && plugin.start) lifecycle.add(await plugin.start(pluginHost(plugin.capability.id)));
     consolidation = await startConsolidation(main, harness, memory, meteredModels, taskModel, async (since, until) =>
       (await Promise.all(plugins.flatMap(p => p.ownMessages ? [p.ownMessages(since, until)] : []))).flat(), memoryTurns, timeZone, now, options.setTimer);
     lifecycle.set("consolidation", () => consolidation.stop());
@@ -548,7 +551,7 @@ export async function openAlter(
   const app = { attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, skills, syncSettings, subscribeSettings, traces, debugSchedule, nodes, coreTools,
     get modelCapabilities() { return gatewayCapabilities.get(currentModels()); },
     get modelPool() { return gatewayPools.get(currentModels()); },
-    feedback, replacePlugin, finishPluginRegistration, borrowSource, demo, memory, scheduler, schedules, watches, capabilities, now, timeZone, events: host, reports,
+    feedback, replacePlugin, finishPluginRegistration, borrowSource, demo, memory, scheduler, schedules, watches, capabilities, now, timeZone, events: host, pluginHost, reports,
     heartbeat: { ...heartbeat,
       async run() { await syncSettings(); return heartbeat.run(); },
       async view() { await syncSettings(); return heartbeat.view(); },

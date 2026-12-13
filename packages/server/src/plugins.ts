@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { nodePluginActionName, type AlterApp, type CatalogItem } from "@alter/core";
+import { phoneSource } from "@alter/plugin-phone";
+import { nodeSourceHandlers, nodePluginActionName, type AlterApp, type CatalogItem } from "@alter/core";
 import { isPlaywrightBackend } from "@alter/node-protocol";
 import { browserDescription, browserInstance, createBrowserPlugin } from "@alter/plugin-browser";
 import { calendarDescription, calendarInstance, createCalendarPlugin } from "@alter/plugin-calendar";
@@ -14,6 +15,8 @@ import { createPluginManager, type PluginDefinition, type PluginManager } from "
 import { createPluginRegistry, type ListedNode, type PluginCatalogEntry, type PluginProvider, type PluginRegistry } from "./plugin-registry.ts";
 import { openSecrets } from "./secrets.ts";
 import { browserNodeTools, declaredTools, pluginTools } from "./tools.ts";
+
+nodeSourceHandlers.register(phoneSource);
 
 export type WebPluginManager = PluginManager & {
   registry: PluginRegistry;

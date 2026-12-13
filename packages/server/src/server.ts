@@ -2,6 +2,7 @@ import { attachmentUploadPath, isNodeModelPath, nodeBearer } from "@alter/node-p
 import type { PluginRegistry } from "./plugin-registry.ts";
 export { createPluginRegistry } from "./plugin-registry.ts";
 import { capabilityTools, catalog } from "./catalog.ts";
+import type { StreamAccess } from "./streams.ts";
 import { attachNodeSockets } from "./node-sockets.ts";
 import { handleNodeRoute, isBodylessNodeMutation } from "./node-routes.ts";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -46,6 +47,7 @@ type WebOptions = {
   password: string; dataDir: string; dist?: string;
   webExtensions?: PluginWebExtensions[];
   service?: ServiceOptions;
+  streamAccess?: StreamAccess;
 } & ({ plugins: WebPluginManager } | { plugins?: undefined; registry: PluginRegistry });
 
 export async function createWebServer(app: AlterApp, options: WebOptions) {
@@ -248,8 +250,8 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       return json(res, 200, historyPage(kind, query, await readSurfaceHistory(app, surface.snapshot(), kind), surface.fullTimeline()));
     } else if (method === "GET" && path === "/api/events") {
       const params = new URL(req.url!, "http://localhost").searchParams;
-      if (params.get("native") === "1" || params.get("phone") === "1") {
-        events.attachNative(res, token ?? "", params.get("native") === "1" ? "native" : "phone");
+      if (params.get("native") === "1") {
+        events.attachNative(res, token ?? "");
         return;
       }
       await events.attachWeb(res, token ?? "");
@@ -481,7 +483,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       const token = readCookie(req, cookieFor(req)) ?? readCookie(req, legacyCookie);
       return token && sessions?.has(token) ? token : 401;
     } catch { return 400; }
-  });
+  }, options.streamAccess);
   function dispose() {
     service?.close();
     events.dispose();

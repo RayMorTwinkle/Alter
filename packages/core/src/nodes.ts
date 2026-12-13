@@ -6,13 +6,12 @@ import {
   harnessState, parseNodeToken, protocolVersion,
   type ApprovalRequest, type BrowserOperation, type BrowserRequest, type Effect, type HarnessId, type Hello,
   type HubMessage, type NativeNotification, type NodeAttachment, type NodeMessage, type NodePluginReport,
-  type NodePluginToolReport, type PhoneAudioEvent, type PhoneOperation, type PhoneReceipt, type PhoneResource, type SessionsRead, type SettingsChange,
+  type NodePluginToolReport, type StreamEvent, type SessionsRead, type SettingsChange,
 } from "@alter/node-protocol";
 import type { Attachment, AttachmentStore } from "./attachments.ts";
 import type { ExternalEvent } from "./capabilities.ts";
 import { findTask } from "./history.ts";
 import { NodeBrowserHub } from "./node-browser-hub.ts";
-import { queryNodePhone, runNodePhoneAction } from "./node-phone.ts";
 import { NodePlugins } from "./node-plugins.ts";
 import { buildNodesPrompt, buildNodesStatus, findNode, selectNodeRunner, unavailableRunnerMessage, usageWindow } from "./node-selection.ts";
 import { NodeRpcError, NodeSessionsRpc, NodeSettingsHub } from "./node-sessions-hub.ts";
@@ -100,14 +99,14 @@ export class NodeHub {
     return next;
   }
 
-  dismissActionNotifications(nodeId: string, pluginId: string, tool: string) {
+  dismissStreamNotifications(nodeId: string, pluginId: string, streamId: string) {
     return this.main().commit(tx => finishOngoingNotifications(tx, notice =>
-      notice.actions?.some(({ invoke }) => invoke.nodeId === nodeId && invoke.pluginId === pluginId && invoke.tool === tool) === true
+      notice.actions?.some(action => action.type === "stream" && !action.keepOpen && !action.disabled &&
+        action.stream.nodeId === nodeId && action.stream.pluginId === pluginId && action.stream.streamId === streamId) === true
     ), context);
   }
 
   expireOngoingNotifications() { return this.main().commit(tx => expireOngoingNotifications(tx, this.now()), context); }
-  expirePhoneRings() { return this.expireOngoingNotifications(); }
   publishNotifications(items: Notification[]) {
     this.nativeNotices = selectNativeNotifications(items, this.now());
     for (const peer of this.peers.values()) {
@@ -116,10 +115,12 @@ export class NodeHub {
     return this.nativeNotices;
   }
 
-  pluginPeer(id: string, pluginId: string) {
+  streamPeer(id: string, pluginId: string, stream: string) {
     const peer = this.peers.get(id);
-    if (peer?.open() && this.plugins.inventory(id).some(p => p.id === pluginId && p.enabled &&
-        (p.state === "ok" || p.state === "error"))) return peer;
+    const plugin = this.plugins.inventory(id).find(p => p.id === pluginId && p.enabled &&
+      (p.state === "ok" || p.state === "error"));
+    const declaration = plugin?.streams?.find(s => s.id === stream);
+    if (peer?.open() && declaration) return { peer, declaration };
   }
 
   async invokePluginTool(id: string, pluginId: string, toolName: string, args: unknown, options: {
@@ -140,13 +141,6 @@ export class NodeHub {
       const message = error instanceof Error && error.message || "节点请求失败";
       throw new NodeRpcError(502, message + (options.errorSuffix ?? ""));
     }
-  }
-
-  phone(id: string, resource: PhoneResource, query: Record<string, unknown>) {
-    return queryNodePhone((...a) => this.invokePluginTool(...a), (s, m) => new NodeRpcError(s, m), id, resource, query);
-  }
-  phoneAction(id: string, op: PhoneOperation, input: Record<string, unknown>): Promise<PhoneReceipt> {
-    return runNodePhoneAction((...a) => this.invokePluginTool(...a), (s, m) => new NodeRpcError(s, m), id, op, input);
   }
 
   browserState(id: string) { return this.browserHub.state(id); }
@@ -487,7 +481,7 @@ export class NodeHub {
     }, context);
   }
 
-  receive(id: string, peer: NodePeer, msg: Exclude<NodeMessage, Hello | PhoneAudioEvent>) {
+  receive(id: string, peer: NodePeer, msg: Exclude<NodeMessage, Hello | StreamEvent>) {
     return this.serial(async () => {
       if (this.peers.get(id) !== peer) throw new Error("Stale connection");
       if (msg.type === "settings.state") return this.settingsHub.onState(id, msg.settings, this.now());

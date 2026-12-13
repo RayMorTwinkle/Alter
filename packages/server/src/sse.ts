@@ -20,8 +20,8 @@ export async function createEventHub(
   },
 ) {
   const { plugins, extensions, sourceList } = options;
-  let ringExpiry: NodeJS.Timeout | undefined;
-  const nativeClients = new Map<ServerResponse, { token: string; event: "native" | "phone" }>();
+  let noticeExpiry: NodeJS.Timeout | undefined;
+  const nativeClients = new Map<ServerResponse, string>();
   let notices: NativeNotification[] = [];
   const clients = new Map<ServerResponse, string>();
   // Bytes still queued from a client's initial burst; the stall limit counts only what piles up after it.
@@ -60,14 +60,18 @@ export async function createEventHub(
     if (event === "feedback") latestFeedback = data;
     if (event === "notifications") {
       notices = app.nodes.publishNotifications(data);
-      clearTimeout(ringExpiry);
+      clearTimeout(noticeExpiry);
       const next = Math.min(...data.flatMap(n => n.ongoing && n.expiresAt !== undefined ? [n.expiresAt] : []));
-      if (Number.isFinite(next)) ringExpiry = setTimeout(() => {
-        void app.nodes.expireOngoingNotifications().catch(() => console.warn("Could not expire ongoing notifications"));
-      }, Math.max(1, next - app.now())).unref();
+      if (Number.isFinite(next)) {
+        const schedule = () => {
+          const remaining = next - app.now();
+          if (remaining > 0) noticeExpiry = setTimeout(schedule, Math.min(2_147_483_647, remaining)).unref();
+          else void app.nodes.expireOngoingNotifications().catch(() => console.warn("Could not expire ongoing notifications"));
+        };
+        schedule();
+      }
       const nativeFrame = formatSseFrame("native", notices);
-      const phoneFrame = formatSseFrame("phone", notices);
-      for (const [client, meta] of nativeClients) write(client, meta.event === "native" ? nativeFrame : phoneFrame);
+      for (const client of nativeClients.keys()) write(client, nativeFrame);
     }
     if (!clients.size) return;
     const payload = event === "tasks" || event === "ledger" || event === "notifications" ? historyWindow(event, data) : data;
@@ -125,14 +129,14 @@ export async function createEventHub(
   return {
     surface,
     disconnectSession(token: string) {
-      for (const [client, meta] of nativeClients) if (meta.token === token) client.end();
+      for (const [client, meta] of nativeClients) if (meta === token) client.end();
       for (const [client, owner] of clients) if (owner === token) { clients.delete(client); client.end(); }
     },
-    attachNative(res: ServerResponse, token: string, event: "native" | "phone" = "native") {
+    attachNative(res: ServerResponse, token: string) {
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });
-      nativeClients.set(res, { token, event });
+      nativeClients.set(res, token);
       res.on("close", () => nativeClients.delete(res));
-      write(res, formatSseFrame(event, notices));
+      write(res, formatSseFrame("native", notices));
     },
     async attachWeb(res: ServerResponse, token: string) {
       const sources = await sourceList();
@@ -171,7 +175,7 @@ export async function createEventHub(
       clients.clear();
       for (const res of nativeClients.keys()) res.end();
       nativeClients.clear();
-      clearTimeout(ringExpiry);
+      clearTimeout(noticeExpiry);
     },
     flushDeliveries: () => deliveries,
   };

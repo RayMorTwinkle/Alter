@@ -1,17 +1,16 @@
-// G.711 μ-law, 8 kHz mono, 20 ms per frame (160 bytes). 16 kHz PCM16 was four times this and choked the hub link.
-export const phoneAudioCodec = "pcmu/8000";
-export const phoneAudioFrameBytes = 160;
-type Codec = typeof phoneAudioCodec;
+export type StreamDeclaration = {
+  id: string; codec: string; direction: "send" | "receive" | "duplex"; frameBytes: number;
+};
 
-export type PhoneAudioCommand =
-  | { type: "phone.audio.start"; streamId: string; codec: Codec; answer: boolean }
-  | { type: "phone.audio.stop"; streamId: string };
-export type PhoneAudioEvent =
-  | { type: "phone.audio.started"; streamId: string; ok: boolean; error?: string; codec: string }
-  | { type: "phone.audio.ended"; streamId: string; reason: string };
-export type PhoneAudioMessage =
-  | { type: "ready"; streamId: string; codec: Codec }
-  | { type: "ended"; reason: string };
+export type StreamCommand =
+  | { type: "stream.start"; streamId: string; pluginId: string; stream: string; codec: string }
+  | { type: "stream.stop"; streamId: string };
+export type StreamEvent =
+  | { type: "stream.started"; streamId: string; ok: boolean; error?: string; codec: string }
+  | { type: "stream.ended"; streamId: string; reason: string };
+export type StreamMessage =
+  | { type: "stream.ready"; streamId: string; codec: string }
+  | { type: "stream.ended"; reason: string };
 
 export const validStreamId = (id: unknown): id is string =>
   typeof id === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id);

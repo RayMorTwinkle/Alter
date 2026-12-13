@@ -157,7 +157,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
           while (stops.length) { await stops.at(-1)!(); stops.pop(); }
         };
         stage = "启动连接";
-        if (plugin.start) stops.push(await plugin.start(app.events));
+        if (plugin.start) stops.push(await plugin.start(app.pluginHost(plugin.capability.id)));
         if (instance.surface) stops.push(await startSurface(app, instance.surface));
         current = instance;
         registered = true;

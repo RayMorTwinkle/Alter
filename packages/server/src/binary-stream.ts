@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
-import { encodeStreamFrame } from "@alter/node-protocol";
+import { encodeStreamFrame, type StreamDeclaration } from "@alter/node-protocol";
 
 // bufferedAmount only sees the first hop. Ping markers also bound bytes already
 // handed to the gateway tunnel, without requiring application-level receipts.
@@ -45,7 +45,7 @@ function writer(ws: WebSocket, id: string) {
   };
 }
 
-export function binaryStream(node: WebSocket, client: WebSocket, frameBytes: number,
+export function binaryStream(node: WebSocket, client: WebSocket, { frameBytes, direction }: StreamDeclaration,
   finish: (reason: string, code: number, stop: boolean) => void) {
   const id = randomUUID();
   const up = writer(node, id), down = writer(client, id);
@@ -66,7 +66,7 @@ export function binaryStream(node: WebSocket, client: WebSocket, frameBytes: num
   client.once("close", () => end("客户端断开"));
   client.on("message", (data, binary) => {
     if (closed) return;
-    if (!ready || !binary || !Buffer.isBuffer(data) || data.length !== frameBytes) return end("无效数据帧", 1003);
+    if (direction === "send" || !ready || !binary || !Buffer.isBuffer(data) || data.length !== frameBytes) return end("无效数据帧", 1003);
     up.push(encodeStreamFrame(id, data));
   });
   return {
@@ -79,7 +79,7 @@ export function binaryStream(node: WebSocket, client: WebSocket, frameBytes: num
     },
     receive(payload: Uint8Array) {
       if (!ready || closed) return;
-      if (payload.length !== frameBytes) return end("节点数据帧错误", 1011);
+      if (direction === "receive" || payload.length !== frameBytes) return end("节点数据帧错误", 1011);
       down.push(payload);
     },
   };

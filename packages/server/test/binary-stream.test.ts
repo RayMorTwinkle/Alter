@@ -16,7 +16,7 @@ it("bounds tunnel traffic, drops oldest frames, and expires stalled audio in bot
   vi.useFakeTimers();
   try {
     const node = new Peer(), client = new Peer(), finish = vi.fn();
-    const stream = binaryStream(node.socket(), client.socket(), 1, finish);
+    const stream = binaryStream(node.socket(), client.socket(), { id: "data", codec: "raw", direction: "duplex", frameBytes: 1 }, finish);
     expect(stream.start()).toBe(true);
     for (let i = 0; i < 200; i++) {
       stream.receive(Buffer.of(i));
@@ -43,9 +43,19 @@ it("stops a pending stream once if the node never acknowledges start", () => {
   vi.useFakeTimers();
   try {
     const finish = vi.fn();
-    const stream = binaryStream(new Peer().socket(), new Peer().socket(), 160, finish);
+    const stream = binaryStream(new Peer().socket(), new Peer().socket(), { id: "data", codec: "raw", direction: "send", frameBytes: 160 }, finish);
     vi.advanceTimersByTime(15_000);
     expect(finish).toHaveBeenCalledWith("启动超时", 1011, true);
     expect(stream.start()).toBe(false);
   } finally { vi.useRealTimers(); }
+});
+
+it.each(["send", "receive"] as const)("enforces node direction %s", direction => {
+  const node = new Peer(), client = new Peer(), finish = vi.fn();
+  const stream = binaryStream(node.socket(), client.socket(), { id: "data", codec: "raw", direction, frameBytes: 1 }, finish);
+  stream.start();
+  if (direction === "send") client.emit("message", Buffer.of(1), true);
+  else stream.receive(Buffer.of(1));
+  expect(finish).toHaveBeenCalledOnce();
+  expect([...node.frames, ...client.frames]).toEqual([]);
 });

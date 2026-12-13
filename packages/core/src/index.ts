@@ -29,7 +29,7 @@ export {
 export { classify } from "./triage.ts";
 export { prefilter } from "./events.ts";
 export { subscribeHeartbeat, type HeartbeatEvent, type HeartbeatRun } from "./heartbeat-runs.ts";
-export { Notifications, notificationContext, readNotification, updateNotification, expireOngoingNotifications, selectNativeNotifications, type Notification, type NotificationContext } from "./notifications.ts";
+export { type PluginNotice, type PluginNotifications, Notifications, notificationContext, readNotification, updateNotification, expireOngoingNotifications, selectNativeNotifications, type Notification, type NotificationContext } from "./notifications.ts";
 export { FeedbackError, pickQuestions, type FeedbackQuestion, type Issued as IssuedFeedback } from "./feedback.ts";
 export { interacted, Preferences, type FeedbackSettings } from "./feedback-settings.ts";
 export { funnel } from "./funnel.ts";

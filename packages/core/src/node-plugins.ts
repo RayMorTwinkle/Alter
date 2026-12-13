@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { phoneActions } from "@alter/node-protocol";
+import { nodeSourceHandlers } from "./node-source-handlers.ts";
 import type { Effect, NodePluginReport, NodePluginToolReport, ToolResult } from "@alter/node-protocol";
 import { attachmentPrompt, type Attachment } from "./attachments.ts";
 import { defineTool, reply, type Tx } from "./runtime.ts";
@@ -61,7 +61,7 @@ export class NodePlugins {
       // A name-only inventory entry provides metadata but no execution policy.
       const callable = plugin.tools.filter(hasPolicy);
       const actions = callable.map(({ name, effect, explicitApproval }) => ({ name: nodePluginActionName(id, name), effect,
-        ...((explicitApproval || (plugin.id === "phone" && Object.values<string>(phoneActions).includes(name))) && { explicitApproval: () => ({}) }),
+        ...((explicitApproval || nodeSourceHandlers.get(plugin.id)?.explicitApproval?.includes(name)) && { explicitApproval: () => ({}) }),
       }));
       await this.replace(id, {
         capability: { id, summary: id + " (" + label + " / " + plugin.name + ")", runsOn: "node", actions },
