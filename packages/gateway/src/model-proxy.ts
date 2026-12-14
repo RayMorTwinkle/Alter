@@ -12,7 +12,7 @@ import type { Instances } from "./instances.ts";
 import { instanceModelToken, modelProxyPath, ownModelKeys } from "./model-credentials.ts";
 import { modelQuotas } from "./model-quota.ts";
 import { fetchPublicModel, modelEndpoint, validateOwnModel, type ModelFetch } from "./model-upstream.ts";
-import { gatewayHeaders, nodeUser, targetRequest } from "./proxy.ts";
+import { nodeUser, verifyNode } from "./proxy.ts";
 
 export type ModelOptions = { secret: string; env: NodeJS.ProcessEnv; ownFetch?: ModelFetch; now?: () => number };
 const cacheLifetime = 60_000;
@@ -122,13 +122,7 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
       const release = limit(undefined, ip, "Too many node token attempts");
       const valid = (async () => {
         const target = await instances.ready(owner);
-        const reply = await targetRequest(target, { path: "/api/internal/node-token",
-          method: "POST", headers: { ...gatewayHeaders(owner, target), authorization: "Bearer " + token },
-          signal: AbortSignal.timeout(5000),
-        });
-        reply.resume();
-        if (reply.statusCode === 401) return false;
-        if (reply.statusCode !== 204) throw new Error("Node token validation unavailable");
+        if (!await verifyNode(owner, target, token)) return false;
         release();
         return true;
       })().catch(error => { release(); throw error; });

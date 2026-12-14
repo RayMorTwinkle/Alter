@@ -6,7 +6,7 @@ function ring(nodeId: string, caller: string, muted: boolean) {
   const pluginId = "phone";
   const label = caller + (muted ? "（已静音）" : "");
   const actions: NativeNotificationAction[] = [
-    { id: "answer", label: "接听", style: "primary", type: "stream", stream: { nodeId, pluginId, streamId: "audio", codec: "pcmu/8000" } },
+    { id: "answer", label: "接听", style: "primary", type: "stream", stream: { nodeId, pluginId, streamId: "audio" } },
     { id: "speaker", label: "在手机上接（免提）", type: "invoke", invoke: { nodeId, pluginId, tool: phoneActions.answer } },
     { id: "hangup", label: "挂断", style: "danger", type: "invoke", invoke: { nodeId, pluginId, tool: phoneActions.hangup } },
     { id: "silence", label: muted ? "已静音" : "静音", keepOpen: true, disabled: muted, type: "invoke",

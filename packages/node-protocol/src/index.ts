@@ -235,3 +235,7 @@ export function parseNodeToken(token: string): { userId: string; secret: string 
   if (at <= 0 || at === token.length - 1) return undefined;
   return { userId: token.slice(0, at), secret: token.slice(at + 1) };
 }
+
+export const nodeStreamRoute = /^\/api\/nodes\/([\w-]+)\/streams\/([a-z0-9-]{1,48})\/([a-z0-9-]{1,48})$/;
+
+export const nodeToolRoute = /^\/api\/nodes\/([^/]+)\/plugins\/([^/]+)\/tools\/([^/]+)$/;

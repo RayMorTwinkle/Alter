@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  parseBrowserManagement, parseBrowserRequest, parseBrowserSelection,
+  nodeBearer, nodeStreamRoute, nodeToolRoute, parseBrowserManagement, parseBrowserRequest, parseBrowserSelection,
   validNodePluginId, validSettingsChange,
 } from "@alter/node-protocol";
 import { validHarness, type AlterApp } from "@alter/core";
@@ -8,7 +8,7 @@ import { body, json, requestOrigin } from "./http.ts";
 import { HttpError } from "./static.ts";
 
 export function parseNodeStreamRoute(url: string | undefined) {
-  const match = /^\/api\/nodes\/([\w-]+)\/streams\/([a-z0-9-]{1,48})\/([a-z0-9-]{1,48})$/.exec(url ?? "");
+  const match = nodeStreamRoute.exec(url ?? "");
   return match && { nodeId: match[1]!, pluginId: match[2]!, stream: match[3]! };
 }
 
@@ -25,7 +25,7 @@ export function isBodylessNodeMutation(req: IncomingMessage, method: string | un
   if (!noBody || method !== "POST") return false;
   const nodeBrowser = /^\/api\/nodes\/([^/]+)\/browser\/(install|open-extension)$/.exec(path);
   if (nodeBrowser) return true;
-  if (/^\/api\/nodes\/([^/]+)\/plugins\/([^/]+)\/tools\/([^/]+)$/.test(path)) return true;
+  if (nodeToolRoute.test(path)) return true;
   return false;
 }
 
@@ -36,7 +36,7 @@ export async function handleNodeRoute(app: AlterApp, { req, res, path, method, m
   }
 
   // Generic node plugin tool RPC: POST /api/nodes/:id/plugins/:pluginId/tools/:toolName
-  const pluginRpc = method === "POST" && /^\/api\/nodes\/([^/]+)\/plugins\/([^/]+)\/tools\/([^/]+)$/.exec(path);
+  const pluginRpc = method === "POST" && nodeToolRoute.exec(path);
   if (pluginRpc) {
     if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin)
       throw new HttpError(403, "Cross-origin node plugin mutation");
@@ -45,7 +45,8 @@ export async function handleNodeRoute(app: AlterApp, { req, res, path, method, m
       throw new HttpError(400, "Invalid node plugin tool");
     const input = await body(req, true);
     res.setHeader("Cache-Control", "no-store");
-    const result = await app.nodes.invokePluginTool(nodeId!, pluginId, toolName, input);
+    const caller = nodeBearer(req.headers.authorization) ? "user" : undefined;
+    const result = await app.nodes.invokePluginTool(nodeId!, pluginId, toolName, input, caller);
     await mutation(200, result);
     return true;
   }

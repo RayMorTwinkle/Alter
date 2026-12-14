@@ -34,12 +34,12 @@
 
 ### 二、信令复用流路由
 
-- 客户端仍然连 `/api/nodes/:id/streams/:plugin/:stream`，这条 WebSocket 只传信令：客户端发 `rtc.offer`，节点回 `rtc.answer`，双方用 `rtc.candidate` 逐个交换候选地址（trickle ICE），结束用现有的 `stream.ended`。
+- 客户端仍然连 `/api/nodes/:id/streams/:plugin/:stream`，这条 WebSocket 只传信令：客户端先发带 iceServers 的 `stream.start`，节点确认后 Brain 发 `stream.ready`。双方通过 `rtc.signal` 的 signal 字段传递 offer（客户端）、answer（节点）和 candidate（可为 null），节点侧消息另带 streamId，逐个交换候选地址（trickle ICE），结束用现有的 `stream.ended`。
 - Brain 原样转发信令，校验来源、方向和「每个节点每个流同时一个客户端」，不碰媒体。
 
 ### 三、Hub 发 TURN 凭据
 
-- Hub 是多用户的服务端本体（网关、中转、模型套餐、Brain 远程控制），TURN 凭据由它发：新增 `GET /gateway/rtc/ice-servers`，登录用户可用，用 Cloudflare Realtime TURN 的 API 生成短期凭据并缓存。配置是 `ALTER_TURN_KEY_ID`、`ALTER_TURN_API_TOKEN`，只在 Hub 进程里。
+- Hub 是多用户的服务端本体（网关、中转、模型套餐、Brain 远程控制），TURN 凭据由它发：新增 `GET /gateway/rtc/ice-servers`，登录用户及其已配对节点可用，用 Cloudflare Realtime TURN 的 API 生成短期凭据并缓存。配置是 `ALTER_TURN_KEY_ID`、`ALTER_TURN_API_TOKEN`，只在 Hub 进程里。
 - 客户端取到 ICE 服务器后放进开流请求，Brain 随 `stream.start` 转给节点。Brain 和节点都不接触 TURN 的 API 密钥。
 - 没有 Hub 的自部署 Brain 只用公共 STUN（`stun:stun.cloudflare.com:3478`），同一局域网或可打洞的网络仍然能直连。
 
@@ -72,7 +72,7 @@
 - 通话延迟由网络直接决定，大多数情况下不经过 SM 和 Cloudflare 回源。
 - 安卓包体积增加约 10 MB（libwebrtc 原生库）。
 - 中转代码整套删除，流协议变成纯信令，Brain 不再承担媒体带宽。
-- 新风险：校园网等对称 NAT 打不通时依赖 TURN；TURN 凭据接口要防滥用（只给登录用户，按用户限频）。
+- 新风险：校园网等对称 NAT 打不通时依赖 TURN；TURN 凭据接口要防滥用（只给登录用户及其已配对节点，按用户限频）。
 
 ## 如何验证
 

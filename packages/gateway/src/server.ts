@@ -4,7 +4,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { join } from "node:path";
-import { attachmentUploadPath, brainCloseReason, brainOfflineCloseCode, brainOfflinePayload, connectPath, isNodeModelPath, nodeBearer,
+import { nodeStreamRoute, nodeToolRoute, attachmentUploadPath, brainCloseReason, brainOfflineCloseCode, brainOfflinePayload, connectPath, isNodeModelPath, nodeBearer,
   protocolMismatch, protocolMismatchStatus, protocolVersion, protocolVersionHeader, type BrainConnection } from "@alter/node-protocol";
 import { WebSocketServer } from "ws";
 import serverPackage from "@alter/server/package.json" with { type: "json" };
@@ -17,7 +17,8 @@ import { BrainUnavailable, type Instances } from "./instances.ts";
 import { brainConnectPath, brainRoutes } from "./brain.ts";
 import { modelProxyPath } from "./model-credentials.ts";
 import { modelProxy, type ModelOptions } from "./model-proxy.ts";
-import { createNodePairing, failUpgrade, nodeUser, proxyHttp, proxyUpgrade } from "./proxy.ts";
+import { iceProvider } from "./ice.ts";
+import { verifyNode, createNodePairing, failUpgrade, nodeUser, proxyHttp, proxyUpgrade } from "./proxy.ts";
 
 const cookieName = (req: IncomingMessage) => "alter_gw_" + req.socket.localPort;
 function cookie(req: IncomingMessage, token: string) {
@@ -66,6 +67,9 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     pages = join(gatewayDirectory({}), "pages") } = options;
   const official = options.env.ALTER_OFFICIAL_HUB === "1";
   const models = modelProxy(accounts, instances, options);
+  const iceServers = iceProvider(options.env);
+  const limitIce = loginLimiter();
+  const limitNode = loginLimiter();
   const limit = loginLimiter();
   const limitPairing = loginLimiter();
   const limitSetup = loginLimiter();
@@ -134,8 +138,35 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     }
   }
 
-  function route(req: IncomingMessage, path: string) {
+  // Only these owner-client operations accept a node in place of a browser session.
+  // A token prefix selects a Brain. Verify the full pairing before issuing trusted headers.
+  async function ownerClient(req: IncomingMessage) {
+    const bearer = nodeBearer(req.headers.authorization);
+    if (!bearer) {
+      const token = session(req);
+      return { user: current(token), token };
+    }
+    const user = nodeUser(bearer, accounts);
+    if (!user) throw new HttpError(401, "Unauthorized node");
+    const release = limitNode(undefined, clientIp(req), "Too many node token attempts");
+    let valid;
+    try { valid = await verifyNode(user, await instances.ready(user), bearer); }
+    catch {
+      release();
+      throw new HttpError(503, "Node token validation unavailable");
+    }
+    if (!valid) throw new HttpError(401, "Unauthorized node");
+    release();
+    const fresh = accounts.find(user.id);
+    if (!fresh || fresh.disabled || fresh.brain !== user.brain) throw new HttpError(401, "Unauthorized node");
+    return { user: fresh, token: "" };
+  }
+
+  async function route(req: IncomingMessage, path: string) {
     if (path === "/api/internal" || path.startsWith("/api/internal/")) throw new HttpError(404, "Unknown endpoint");
+    if (req.method === "POST" && nodeToolRoute.test(path) ||
+        req.method === "GET" && req.headers.upgrade?.toLowerCase() === "websocket" && nodeStreamRoute.test(path))
+      return ownerClient(req);
     if (!nodeRoute(path)) {
       const token = session(req);
       return { user: current(token), token };
@@ -209,7 +240,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     }
     if (path !== "/gateway" && !path.startsWith("/gateway/")) {
       const api = path === "/api" || path.startsWith("/api/");
-      const { user, token } = route(req, path);
+      const { user, token } = await route(req, path);
       if (user) {
         track(user.id, token, res);
         const nodeRequest = nodeRoute(path);
@@ -244,6 +275,13 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       return serveStatic(dist, site ? "/site/index.html" : path === "/app" ? "/index.html" : path, res);
     }
     res.setHeader("Cache-Control", "no-store");
+    if (path === "/gateway/rtc/ice-servers") {
+      if (method !== "GET") throw new HttpError(405, "Method not allowed");
+      const { user } = await ownerClient(req);
+      if (!user) throw new HttpError(401, "Login required");
+      limitIce(undefined, user.id, "Too many ICE requests");
+      return json(res, 200, { iceServers: await iceServers() });
+    }
     if (path.startsWith("/gateway/desktop/")) return serveDesktop(req, res, path.slice("/gateway/desktop".length), desktopReleases);
     if (path === modelProxyPath || path.startsWith(modelProxyPath + "/")) return models.proxy(req, res, path, clientIp(req), user => track(user.id, "", res));
     if (path === "/gateway/me/model") return models.account(req, res, () => current(token));
@@ -423,7 +461,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     if (path === "/gateway" || path.startsWith("/gateway/")) throw new HttpError(404, "Unknown endpoint");
     if (path !== connectPath && req.headers.origin && (!URL.canParse(req.headers.origin) ||
         new URL(req.headers.origin).host !== req.headers.host)) throw new HttpError(403, "Cross-origin upgrade");
-    const { user, token } = route(req, path);
+    const { user, token } = await route(req, path);
     if (!user) throw new HttpError(401, "Login required");
     track(user.id, token, socket);
     const isNode = path === connectPath;
