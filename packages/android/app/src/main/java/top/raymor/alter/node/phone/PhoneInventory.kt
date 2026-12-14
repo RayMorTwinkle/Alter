@@ -29,8 +29,7 @@ internal object PhoneInventory {
         "id" to ID, "name" to "电话短信", "enabled" to enabled,
         // Keep reads available with partial permissions; each operation checks exactly what it needs.
         "state" to when { !enabled -> "off"; missing.isNotEmpty() -> "error"; else -> "ok" }, "detail" to detail(enabled, missing),
-        "streams" to JSONArray().put(json("id" to AUDIO, "codec" to PhonePcm.CODEC,
-            "direction" to "duplex", "frameBytes" to PhonePcm.SIZE)),
+        "streams" to JSONArray().put(json("id" to AUDIO, "kind" to "audio", "direction" to "duplex")),
         "tools" to JSONArray(listOf(
             tool("phone_sms", "List/search this Android device's SMS, newest first. Categories: verification (with extracted code), marketing, other. Filters and nextCursor apply to the device SMS store.", "read",
                 filters().put("category", json("type" to "string", "enum" to JSONArray(listOf("verification", "marketing", "other"))))),

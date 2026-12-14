@@ -79,3 +79,9 @@
 - T508N 来电时，网页、桌面、平板都弹出带按钮的来电通知；在任一端接听，双方都能听到。
 - 通话中记录 `getStats`：候选类型、往返时延、抖动、丢包，写进私有仓库的 metrics。
 - 若经 TURN 的单向延迟长期 > 300 ms，或打洞成功率很低，重新评估部署位置或中继方案。
+
+### 安卓接法
+
+检查 Maven Central 的 `io.github.webrtc-sdk:android:150.7871.10` AAR（`classes.jar`，`javap -p -c`）。`JavaAudioDeviceModule` 支持指定采集源和首选输入，但没有对应的输出设备选择或实际路由查询。播放线程先处理 speakerMute，再写系统 AudioTrack，最后才回调 PlaybackSamplesReadyCallback，静音后该回调只剩零。直接用它可能在手机本地放出远端声音。
+
+主机保留 CallAudio 的 8 kHz 单声道 PCM16 采集、Telephony Tx 播放及路由检查。ADM 用 `setAudioRecordEnabled(false)` 关闭内部录音，录音线程仍按 10 ms 给 `setAudioBufferCallback` 可写缓冲，随后送入 native。默认播放静音以保留解码时钟，远端 AudioTrack 挂 `AudioTrackSink` 在播放静音前取 PCM。客户端用 VOICE_COMMUNICATION 和回声消除。双方用音频收发器选择 Opus。真机合成音回环只能证明编解码和回调链，蜂窝路由仍需真人通话验证。

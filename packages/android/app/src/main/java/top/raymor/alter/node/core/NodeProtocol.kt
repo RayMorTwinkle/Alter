@@ -13,7 +13,8 @@ internal fun JSONObject.string(key: String): String? = (opt(key) as? String)?.ta
 internal fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
 
 internal sealed interface HubFrame {
-    data class StreamStart(val id: String, val pluginId: String, val stream: String, val codec: String) : HubFrame
+    data class StreamStart(val id: String, val pluginId: String, val stream: String, val iceServers: JSONArray) : HubFrame
+    data class Signal(val id: String, val signal: JSONObject) : HubFrame
     data class StreamStop(val id: String) : HubFrame
     data class Welcome(val userId: String, val sourceAck: Long, val nodeId: String) : HubFrame
     data class Notices(val items: JSONArray) : HubFrame
@@ -84,7 +85,8 @@ internal object NodeProtocol {
                 require(number("protocol").toDouble() == VERSION.toDouble() && m.optJSONObject("ackSeq") != null)
                 HubFrame.Welcome(required("userId"), m.getLong("sourceAckSeq"), required("nodeId"))
             }
-            "stream.start" -> HubFrame.StreamStart(required("streamId"), required("pluginId"), required("stream"), required("codec"))
+            "stream.start" -> HubFrame.StreamStart(required("streamId"), required("pluginId"), required("stream"), m.getJSONArray("iceServers"))
+            "rtc.signal" -> HubFrame.Signal(required("streamId"), m.getJSONObject("signal"))
             "stream.stop" -> HubFrame.StreamStop(required("streamId"))
             "notifications.sync" -> HubFrame.Notices(m.getJSONArray("items"))
             "ping" -> HubFrame.Ping(number("at"))

@@ -40,6 +40,7 @@ dependencies {
     implementation(libs.core.ktx)
     implementation(libs.coroutines)
     implementation(libs.okhttp)
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
     implementation(libs.work.runtime)
     implementation(libs.webkit)
     testImplementation(libs.junit4)
