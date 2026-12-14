@@ -68,7 +68,7 @@ function Chain({ title, hint, entries, pool, fallback, onChange }: {
               <li key={entry.provider + "\n" + entry.model} className="list-row chain-row">
                 <span className="chain-rank">{i + 1}</span>
                 <span className="list-main">
-                  <span className="list-title"><b className="mono" title={label}>{label}</b>{label === entry.model && <small>{provider?.name ?? entry.provider}</small>}</span>
+                  <span className="list-title"><b className={label === entry.model ? "mono" : undefined} title={label}>{label}</b>{label === entry.model && <small>{provider?.name ?? entry.provider}</small>}</span>
                   {model && <span className="list-meta">{caps(model.capabilities)}<Cooldown model={model} /></span>}
                 </span>
                 <span className="list-trail">
@@ -124,7 +124,7 @@ function Picker({ title, pool, taken, onPick, onClose }: { title: string; pool: 
               <li key={m.id}>
                 <button className="list-row pick-row" onClick={() => onPick({ provider: p.id, model: m.id })}>
                   <span className="list-main">
-                    <span className="list-title"><b className="mono">{modelLabel(p, m.id, t)}</b></span>
+                    <span className="list-title"><b className={p.opaque ? undefined : "mono"}>{modelLabel(p, m.id, t)}</b></span>
                     <span className="list-meta">{caps(m.capabilities)}</span>
                   </span>
                   <Plus className="pick-plus" />
@@ -283,7 +283,7 @@ function ProviderSheet({ provider, onChanged, onDeleted, onClose }: { provider: 
                     <input type="checkbox" checked={model.enabled} disabled={busy || provider.readonly}
                       onChange={e => void run(() => api.updatePoolModel(provider.id, model.id, { enabled: e.target.checked }))} />
                     <span className="list-main">
-                      <span className="list-title"><b className="mono">{modelLabel(provider, model.id, t)}</b></span>
+                      <span className="list-title"><b className={provider.opaque ? undefined : "mono"}>{modelLabel(provider, model.id, t)}</b></span>
                       <span className="list-meta">{caps(model.capabilities)}<Cooldown model={model} /></span>
                     </span>
                   </label>
