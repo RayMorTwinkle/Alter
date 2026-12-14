@@ -35,8 +35,8 @@ export function ModelAccount() {
 
   const { usage, quota } = model;
   // Daily and trial plans are shown as today's allowance; a monthly quota keeps the month view.
-  const day = model.mode === "plan" && model.allowance.limit != null && model.allowance.plan !== "monthly" ? model.allowance : null;
-  const used = day ? day.used : usage.inputTokens + usage.outputTokens;
+  const day = model.allowance.limit != null && model.allowance.plan !== "monthly" ? model.allowance : null;
+  const used = model.allowance.used;
   const share = day ? Math.min(day.used / day.limit!, 1) : quota ? Math.min(used / quota, 1) : null;
   const ready = form && /^https?:\/\/\S+$/.test(form.baseUrl.trim()) && form.apiKey.trim() && form.model.trim();
 
@@ -52,8 +52,8 @@ export function ModelAccount() {
         </SettingRow>
         <SettingRow title={day ? (day.plan === "trial-first-day" ? t.firstDayLeft : day.plan === "stage" ? t.stageLeft : t.left)(compactNumber(day.remaining ?? 0)) : t.used(compactNumber(used))}
           hint={day ? [day.planName, day.stageLabel, day.resetsAt !== null && resetText(t, day)].filter(Boolean).join(" · ")
-            : `${t.month(usage.month)} · ${model.mode === "own" || quota === null ? t.unlimited : t.of(compactNumber(quota))} · ${t.requests(usage.requests)}`}>
-          {share !== null && model.mode === "plan" && (
+            : `${t.month(usage.month)} · ${quota === null ? t.unlimited : t.of(compactNumber(quota))} · ${t.requests(usage.requests)}`}>
+          {share !== null && (
             <span className={`usage-meter${meterClass}`}>
               <span className="meter-text">{Math.round(share * 100)}%</span>
               <span className="meter-bar"><i className={share >= 0.9 ? "hot" : ""} style={{ width: `${share * 100}%` }} /></span>
@@ -68,7 +68,7 @@ export function ModelAccount() {
           </li>
         ))}
       </ul>
-      {share !== null && model.mode === "plan" && share >= 0.9 && <p className={share >= 1 ? "form-error" : "group-hint"}>{share >= 1 ? (day ? t.dayOver : t.over) : (day ? t.dayNear : t.near)}</p>}
+      {share !== null && share >= 0.9 && <p className={share >= 1 ? "form-error" : "group-hint"}>{share >= 1 ? (day ? t.dayOver : t.over) : (day ? t.dayNear : t.near)}</p>}
       {form && (
         <form className="form card" onSubmit={event => { event.preventDefault(); if (ready && !busy) void run(() => gatewayApi.saveModel({ baseUrl: form.baseUrl.trim(), apiKey: form.apiKey.trim(), model: form.model.trim() })); }}>
           <label className="field"><span>{t.baseUrl}</span><input type="text" value={form.baseUrl} placeholder={t.baseUrlPlaceholder} autoComplete="off" onChange={e => setForm({ ...form, baseUrl: e.target.value })} /></label>

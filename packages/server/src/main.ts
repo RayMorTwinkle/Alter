@@ -35,6 +35,12 @@ async function start() {
   const host = process.env.ALTER_WEB_HOST || "127.0.0.1";
   const port = Number(process.env.ALTER_WEB_PORT || 4317);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid ALTER_WEB_PORT");
+  // Previously paired local runtimes persisted the original environment at pairing time.
+  if (managed && process.env.ALTER_LLM_API_KEY?.startsWith("brain.") && !process.env.ALTER_LLM_ALIASES) {
+    process.env.ALTER_MAIN_MODEL = process.env.ALTER_MAIN_MODEL ? "hub/main" : "";
+    process.env.ALTER_TASK_MODEL = process.env.ALTER_TASK_MODEL ? "hub/task" : "";
+    process.env.ALTER_LLM_ALIASES = "{}";
+  }
   const config = gatewayConfig();
   const { models, mainModel, taskModel, thinking } = await createGatewayModels(config, {
     providerFetch: modelProviderFetch(true),

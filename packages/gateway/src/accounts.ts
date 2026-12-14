@@ -338,7 +338,7 @@ export async function openAccounts(path: string, basePort: number, adminName: st
     },
     deleteOwnModel: (id: string) => db.prepare("DELETE FROM ownModels WHERE userId=?").run(id),
     usedTokens: (id: string, month: string) => Number(db.prepare(`SELECT COALESCE(SUM(inputTokens + outputTokens), 0) AS tokens
-      FROM modelUsage WHERE month=? AND userId=?`).get(month, id)!.tokens),
+      FROM modelUsage WHERE month=? AND userId=? AND model!='hub/own'`).get(month, id)!.tokens),
     periodTokens: (id: string, period: string) => Number(db.prepare("SELECT tokens FROM quotaUsage WHERE userId=? AND period=?")
       .get(id, period)?.tokens ?? 0),
     addModelUsage(id: string, month: string, model: string, source: ModelSource, requests: number, tokens?: TokenUsage, period?: string) {

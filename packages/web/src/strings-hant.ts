@@ -266,6 +266,7 @@ export const hant = {
     compactAt: "壓縮閾值（token）",
     compactHint: (n: string) => `上下文達到 ${n} 時，主會話先把該記的寫進記憶，再壓縮成摘要。模型窗口更小時按窗口算。`,
     pool: {
+      hubMain: "伺服器主模型", hubTask: "伺服器任務模型",
       main: "主模型", mainHint: "主會話用，排在前面的先用；限流、超時、服務故障或額度用完時依次換下一個。",
       task: "任務模型", taskHint: "派出去的任務和巡檢等後台工作用，回退規則同上。",
       emptyChain: "還沒有選模型", add: "添加模型", pick: "選擇模型…", up: "上移", down: "下移", remove: "移出",
@@ -356,7 +357,7 @@ export const hant = {
   admin: {
     users: "用戶", running: (n: number) => `${n} 個實例運行中`, monthUsage: "本月用量", health: "實例狀態", healthy: "正常", failingCount: (n: number) => `${n} 個異常`, instances: "所有用戶的 Brain 實例",
     openInvites: "個可用", invitesLead: "生成後註冊鏈接自動複製；名額是能註冊的賬號數。", instance: "實例", memory: "內存", failing: "實例反覆重啟或不可用，試試重啟；仍不行就看伺服器日誌。",
-    usage: "本月用量", ownHint: "這個用戶用自己的模型 key，不佔額度。", quotaHint: "每月 token 額度，如 2M、500K；留空表示不限。", unlimited: "不限", save: "保存",
+    usage: "本月用量", ownHint: "此用戶已設定自己的模型 key。", quotaHint: "每月 token 額度，如 2M、500K；留空表示不限。", unlimited: "不限", save: "保存",
     account: "賬號", enabled: "允許登入", enabledHint: "關閉後這個用戶無法登入，實例會停止。", disabledHint: "已停用，打開後可以重新登入。",
     saved: "已保存", restarted: "已重啟", passwordSet: "密碼已更新",
     registration: "開放註冊", registrationOpen: "任何人打開登入頁就能註冊，邀請碼可填可不填。", registrationInvite: "現在要邀請碼才能註冊。",
@@ -391,7 +392,7 @@ export const hant = {
     model: {
       title: "模型", plan: "使用 Alter 提供的模型", own: "使用你自己的模型 key",
       planHint: "對話和任務用的模型由 Alter 提供，按月統計用量。",
-      ownHint: "所有請求改走你填的供應商，費用由你的賬號承擔，不受額度限制。key 加密保存，任何頁面都不會再顯示明文。",
+      ownHint: "在模型池中加入此模型並設定順序。自有模型由你付費，只有伺服器模型佔用方案額度。",
       month: (m: string) => `${m} 用量`, used: (n: string) => `已用 ${n} tokens`, of: (n: string) => `額度 ${n}`, unlimited: "不限額度",
       requests: (n: number) => `${n} 次請求`, near: "本月額度快用完了。", over: "本月額度已用完，模型請求會被拒絕。",
       planDailyHint: "對話和任務用的模型由 Alter 提供，按天計額度，當天沒用完不累計。", left: (n: string) => `今天剩 ${n} tokens`, firstDayLeft: (n: string) => `試用首日剩 ${n} tokens`,
@@ -399,10 +400,10 @@ export const hant = {
       stageLeft: (n: string) => `本階段剩 ${n} tokens`, stageEnds: (time: string) => `本階段 ${time} 結束`,
       dayNear: "今天的額度快用完了；也可以改用自己的模型 key。", dayOver: "今天的額度已用完，重置前模型請求會被拒絕；可以改用自己的模型 key。",
       byModel: "按模型", input: "輸入", output: "輸出",
-      useOwn: "改用自己的 key…", baseUrl: "API 地址", baseUrlPlaceholder: "https://api.example.com/v1",
+      useOwn: "添加自己的 key…", baseUrl: "API 地址", baseUrlPlaceholder: "https://api.example.com/v1",
       apiKey: "API key", modelId: "模型", modelPlaceholder: "例如 deepseek-chat",
       formHint: "需要 OpenAI 兼容接口。保存時會先試連一次。", save: "驗證並保存", saving: "正在驗證…",
-      remove: "改回 Alter 提供的模型", removeConfirm: "刪除你保存的 key，改回 Alter 提供的模型？",
+      remove: "移除自己的 key", removeConfirm: "刪除儲存的 key？",
       keyHint: (h: string) => `key 末四位 ${h}`, cancel: "取消",
     },
     usageLine: (used: string, quota: string | null) => quota ? `本月 ${used} / ${quota} tokens` : `本月 ${used} tokens`,

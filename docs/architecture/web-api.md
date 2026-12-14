@@ -471,11 +471,23 @@ type ModelPoolProvider = {
   name: string;
   baseUrl: string;
   readonly: boolean;
+  opaque?: true;
   key: { set: boolean; last4?: string };
   models: { id: string; enabled: boolean; capabilities: ModelCapabilities }[];
   fetchedAt?: number;
   error?: string;
 };
+```
+
+普通账号的 Hub 供应商带有 `id: "env"`、`readonly: true`、`opaque: true`、`baseUrl: ""`，不返回 `key.last4`。只在该供应商下将 `hub/main`、`hub/task` 显示为「服务端主模型」「服务端任务模型」。账号托管的自有模型在同一目录中按原 ID 显示。每条链中每个该供应商的模型只能出现一次。普通自有供应商继续支持显式重试。
+
+例如，向 `PUT /api/model-pool/chains` 提交以下结构可分别设置两个方向的回退。
+
+```json
+{
+  "main": [{"provider":"my-provider","model":"my-model"},{"provider":"env","model":"hub/main"}],
+  "task": [{"provider":"env","model":"hub/task","thinking":"low"},{"provider":"my-provider","model":"my-model"}]
+}
 ```
 
 `fetchedAt` 是上次成功拉取的 Unix 毫秒。供应商发现的模型默认未启用。禁用模型时会同时移除链中的引用。路径中的模型 ID 使用 URL 编码，例如 `vendor%2Fmodel`。拉取和连通性测试的超时为 15 秒。写入参数无效返回 `400`，编辑或删除 `env` 返回 `403`，未知供应商或模型返回 `404`，重复添加模型返回 `409`。

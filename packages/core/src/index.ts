@@ -40,8 +40,9 @@ export { calendarTime } from "./calendar-time.ts";
 export { MemoryInputError, MemoryConflict, type MemoryChange, type MemoryEntry, type MemoryItem } from "./memory.ts";
 
 // ---- Models, usage & network ---------------------------------------------
-export { createGatewayModels } from "./models.ts";
+export { createGatewayModels, isUnsupportedImageError } from "./models.ts";
 export { validModelOverrides, type ModelCapabilities, type ModelOverrides } from "./model-capabilities.ts";
+export { prepareModelPool } from "./model-pool.ts";
 export type { ModelPool, ModelPoolView, ModelPoolProvider, ModelPoolChains, ModelPoolRef } from "./model-pool.ts";
 export { ModelPoolError, type ModelFetch } from "./model-upstream.ts";
 export { appendUsage, historyDays, readUsage, usageSummary, usageTotals, type UsageLine } from "./usage.ts";

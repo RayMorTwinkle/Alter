@@ -477,6 +477,7 @@ export async function createGatewayModels(config: Config, options?: ModelPoolOpt
     register("main");
     register("task");
   }, options);
+  await pool.refreshAliases();
   gatewayPools.set(models, { ...pool, node: nodeModelPool(config, pool) });
   gatewayCapabilities.set(models, pool.legacy);
   function register(conversation: Conversation) {

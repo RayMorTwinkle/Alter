@@ -73,9 +73,9 @@ export function modelQuotas(accounts: Accounts, timeZone: string) {
     return { plan: planType, planId: plan.id, planName: plan.name, stageLabel, limit, key, resetsAt: limit === null ? null : resetsAt } as const;
   }
 
-  function allowance(user: QuotaUser, month: string, { key, ...current }: ReturnType<typeof period>, monthlyUsed?: number): Allowance {
+  function allowance(user: QuotaUser, month: string, { key, ...current }: ReturnType<typeof period>): Allowance {
     const { limit } = current;
-    const used = limit !== null && key !== undefined ? accounts.periodTokens(user.id, key) : monthlyUsed ?? accounts.usedTokens(user.id, month);
+    const used = limit !== null && key !== undefined ? accounts.periodTokens(user.id, key) : accounts.usedTokens(user.id, month);
     return { ...current, used, remaining: limit === null ? null : Math.max(0, limit - used), timeZone };
   }
 

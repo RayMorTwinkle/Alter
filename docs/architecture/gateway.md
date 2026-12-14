@@ -189,20 +189,20 @@ type HubSettings = { registration: "open" | "invite"; defaultPlanId: string };
 
 | 方法与路径 | 行为 |
 | --- | --- |
-| `GET /gateway/llm/v1/models` | 返回 `{ object: "list", data: [{ id, object: "model", contextWindow, maxTokens, input }] }`。套餐模式对任务链和主会话链依次去重，托管模式列出用户配置的单个模型。能力字段沿用 Brain 的模型目录和默认值 |
-| `POST /gateway/llm/v1/chat/completions` | 套餐模式使用网关环境里的 `ALTER_LLM_BASE_URL` 和 `ALTER_LLM_API_KEY`。托管模式使用用户配置的上游和密钥，所有请求统一改写为所配置的模型 |
+| `GET /gateway/llm/v1/models` | 返回 `{ object: "list", data: [{ id, object: "model", contextWindow, maxTokens, input }] }`。普通账号依次列出已托管的自有模型和已配置的套餐别名 `hub/task`、`hub/main`。别名另含 `reasoning`。请求头 `X-Alter-Model-Source: plan` 只列套餐。管理员可查看完整套餐目录 |
+| `POST /gateway/llm/v1/chat/completions` | 套餐模式使用网关环境里的 `ALTER_LLM_BASE_URL` 和 `ALTER_LLM_API_KEY`。普通账号只能请求已发布的别名或自己的托管模型 ID。别名始终走套餐，托管模型走自己的上游和密钥 |
 
-代理逐块转发 SSE。客户端断开时取消上游请求。流式请求省略 `stream_options` 时，网关补上 `{ "include_usage": true }`。上游返回错误时，保持原状态码和响应体。对话请求的 JSON 请求体上限为 32 MiB。
+普通账号的套餐请求由 Hub 按环境配置依次尝试，首段输出后停止回退。JSON 和 SSE 只输出标准聊天字段、别名和用量，隐藏上游元数据。客户端断开时取消上游请求。流式请求省略 `stream_options` 时，网关补上 `{ "include_usage": true }`。请求格式问题返回通用 400，套餐链不可用返回 502。管理员和自有模型请求保留上游响应。对话请求的 JSON 请求体上限为 32 MiB。
 
 模型目录缺少能力时，默认上下文窗口为 1,000,000 token，最大输出为 131,072 token，输入支持文字和图片。Brain 的主会话和内置任务收到上游明确拒绝图片的 HTTP 400 或 422 时，若该模型的输入能力来自默认值，会用文字占位并重试一次，同时将识别结果写入 Brain 数据目录的 `model-capabilities.json`。模型页的手动设置优先。
 
-`accounts.sqlite` 按账号、自然月、实际转发模型和调用来源（`node`、`instance` 或 `brain`）累计请求数与输入、输出 token。取不到 `usage` 时只记请求数。有限套餐的流式请求会要求上游返回 `usage`。用量归到请求开始转发时的自然月及套餐窗口。达到额度时，网关返回 OpenAI 格式的 `429 quota_exceeded`，说明重置时间并提示「设置 → 模型」。没有自动重置时间的阶段会直接说明。已放行的请求仍可能把账面用量推过额度。
+`accounts.sqlite` 按账号、自然月、模型标识和调用来源（`node`、`instance` 或 `brain`）累计请求数与输入、输出 token。取不到 `usage` 时只记请求数。有限套餐的流式请求会要求上游返回 `usage`。用量归到请求开始转发时的自然月及套餐窗口。达到额度时，网关返回 OpenAI 格式的 `429 quota_exceeded`，说明重置时间并提示「设置 → 模型」。没有自动重置时间的阶段会直接说明。已放行的请求仍可能把账面用量推过额度。
 
 - `stage` 按账号和阶段起点累计该阶段的 hub 套餐调用。阶段切换时开始另一阶段的计量。
 - `day` 按账号及 hub 本地日期累计每日窗口内的 hub 套餐调用，本地午夜重置。两段每日窗口在同一天交接时，当天已用量继续计入新上限。
-- `month` 沿用按账号统计的自然月总用量。月中更换套餐或阶段后，使用当月已经入账的总量。
+- `month` 按账号统计自然月套餐用量。月中更换套餐或阶段后，使用当月已经入账的总量。
 
-主模型和内置任务模型共用账号额度。Claude Code、Codex 等使用自有账号的执行器直接调用其供应商。使用自有模型密钥的代理请求可以在额度耗尽后继续调用，仍计入月度统计，日和阶段窗口只累计 hub 套餐请求。
+主模型和内置任务模型共用账号额度。Claude Code、Codex 等使用自有账号的执行器直接调用其供应商。使用自有模型密钥的代理请求可以在额度耗尽后继续调用，仍计入月度统计，新的自有请求标为 `hub/own`，不占用套餐额度。升级前的月度用量无法可靠区分来源，保留原计数。
 
 官方试用从注册起计时。H1 在首 24 小时结束当天开启优惠期，并在第 16 个自然日零点结束。H2 从首 24 小时结束起持续 360 小时，因此可能在日中切换到每天 30 万。日界默认仍为上海时间，配置了 `ALTER_TZ` 的 hub 改用该时区。H1 已入账的首日和每日用量按原键保留。旧每日记录只有上海日期标签，更换时区时无法重新划分历史用量。
 
@@ -211,10 +211,10 @@ type HubSettings = { registration: "open" | "invite"; defaultPlanId: string };
 | `GET /gateway/quota` | 已登录 | `{ plan, planId, planName, stageLabel, limit, used, remaining, resetsAt, timeZone }` |
 | `GET /gateway/me/model` | 已登录 | `{ mode, own, usage, quota, allowance }` |
 | `PUT /gateway/me/model` | `{ baseUrl, apiKey, model }` | 验证成功后保存，返回与读取相同的结构 |
-| `DELETE /gateway/me/model` | 已登录 | 恢复套餐，返回与读取相同的结构 |
+| `DELETE /gateway/me/model` | 已登录 | 删除托管模型，返回与读取相同的结构 |
 | `GET /gateway/admin/usage` | 管理员 | `{ month, users: [{ id, username, role, mode, quota, inputTokens, outputTokens, requests, allowance }] }` |
 
-`mode` 为 `plan` 或 `own`。`own` 为 `{ baseUrl, model, keyHint }` 或 `null`，`keyHint` 显示密钥末四位，四位及以下完全遮盖。数据库使用由网关密钥派生的 AES-256-GCM 密钥加密供应商密钥。托管地址支持公网 HTTP(S)，保存时优先请求 `/models`，供应商不支持时用一次小型对话验证。`usage` 包含 `{ month, inputTokens, outputTokens, requests, byModel }`，其中 `month` 形如 `2026-12`，`byModel` 的每项包含 `model, inputTokens, outputTokens, requests`。外层 `quota` 等同于当前的 `allowance.limit`。
+`mode` 为 `plan` 或 `own`，表示是否配置了托管密钥。普通账号的请求由所选模型决定。套餐用量按 `hub/main` 和 `hub/task` 归集，未标明来源的旧记录合并为 `hub/other`。`own` 为 `{ baseUrl, model, keyHint }` 或 `null`，`keyHint` 显示密钥末四位，四位及以下完全遮盖。数据库使用由网关密钥派生的 AES-256-GCM 密钥加密供应商密钥。托管地址支持公网 HTTP(S)，保存时优先请求 `/models`，供应商不支持时用一次小型对话验证。`usage` 包含 `{ month, inputTokens, outputTokens, requests, byModel }`，其中 `month` 形如 `2026-12`，`byModel` 的每项包含 `model, inputTokens, outputTokens, requests`。外层 `quota` 等同于当前的 `allowance.limit`。
 
 `allowance` 与 `/gateway/quota` 结构相同。`plan` 兼容 H1 的 `trial-first-day`、`trial-daily`、`daily`、`monthly` 和 `unlimited`，通用阶段窗口使用 `stage`。`planId` 和 `planName` 指向实际生效的套餐，管理员显示 `planId: null` 和 `planName: "不限量"`。`stageLabel` 是当前阶段的展示文案，例如「试用首日」「每月额度」「第 2 阶段」。
 

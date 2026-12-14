@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { gatewayConfig, prepareModelPool } from "@alter/core";
 import { archiveBrainData } from "@alter/node-protocol/brain-archive";
 import { brainNameHeader, brainPlatform, brainPlatformHeader } from "@alter/node-protocol";
 import { relayMaxPayload, relayServer } from "@alter/node-protocol/relay";
@@ -62,7 +63,8 @@ export function brainRoutes(accounts: Accounts, instances: Instances, env: NodeJ
         const temp = await mkdtemp(join(tmpdir(), "alter-brain-export-"));
         try {
           const file = join(temp, "data.tar.gz");
-          await archiveBrainData(join(users, user.id), file);
+          const models = gatewayConfig(brainEnv(env, user, "http://localhost"));
+          await archiveBrainData(join(users, user.id), file, stage => prepareModelPool(stage, models));
           if (res.destroyed) return;
           res.writeHead(200, { "Content-Type": "application/gzip" });
           await pipeline(createReadStream(file), res);

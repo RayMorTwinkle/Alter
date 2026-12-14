@@ -15,7 +15,7 @@ export async function modelPoolRoute(pool: ModelPool | undefined, path: string, 
   const method = req.method;
   if (path === "/api/model-pool" && method === "GET") {
     pool?.syncEnvironment();
-    await pool?.loadCatalog();
+    await Promise.all([pool?.loadCatalog(), pool?.refreshAliases()]);
     return { status: 200, data: pool?.view() ?? { providers: [], chains: { main: [], task: [] } } };
   }
   if (!pool) throw new HttpError(404, "Model pool unavailable");
