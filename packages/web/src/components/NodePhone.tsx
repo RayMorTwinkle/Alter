@@ -1,4 +1,4 @@
-import { AddressBook, ArrowLeft, ChatText, Microphone, NotePencil, Phone, PhoneIncoming, PhoneOutgoing, PhoneX } from "@phosphor-icons/react";
+import { AddressBook, ArrowLeft, ChatText, Microphone, NotePencil, Robot, Phone, PhoneIncoming, PhoneOutgoing, PhoneX } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api.ts";
 import { readCache, writeCache } from "../cache.ts";
@@ -239,20 +239,20 @@ function RecordingList({ node }: { node: Node }) {
       {items.map(r => (
         <li key={r.id}>
           <button className="list-row phone-row" aria-expanded={open === r.id} onClick={() => setOpen(open === r.id ? undefined : r.id)}>
-            <ItemIcon icon={Microphone} state={r.status.endsWith("failed") ? "alert" : "off"} />
+            <ItemIcon icon={r.bytes ? Microphone : Robot} state={r.status.endsWith("failed") ? "alert" : "off"} />
             <span className="list-main">
-              <span className="list-title"><b>{clock(r.start)}</b><small>{duration(Math.round(r.bytes / 96000))}</small></span>
+              <span className="list-title"><b>{clock(r.start)}</b><small>{r.bytes ? duration(Math.round(r.bytes / 96000)) : t.aiAnswered}</small></span>
               <span className="list-meta">{t.recordingStatus[r.status]}</span>
             </span>
           </button>
-          {open === r.id && <RecordingDetail id={r.id} onGone={() => { setOpen(undefined); void load(); }} />}
+          {open === r.id && <RecordingDetail id={r.id} audio={r.bytes > 0} onGone={() => { setOpen(undefined); void load(); }} />}
         </li>
       ))}
     </ul>
   );
 }
 
-function RecordingDetail({ id, onGone }: { id: string; onGone: () => void }) {
+function RecordingDetail({ id, audio, onGone }: { id: string; audio: boolean; onGone: () => void }) {
   const t = useT().nodePhone;
   const [rec, setRec] = useState<PhoneRecording>();
   const [note, setNote] = useState("");
@@ -263,7 +263,7 @@ function RecordingDetail({ id, onGone }: { id: string; onGone: () => void }) {
   }
   return (
     <div className="list-detail recording-detail">
-      <audio controls preload="none" src={api.phoneRecordingAudio(id)} />
+      {audio && <audio controls preload="none" src={api.phoneRecordingAudio(id)} />}
       {rec?.summary && <p className="recording-summary">{rec.summary}</p>}
       {rec?.transcript && <details><summary>{t.transcript}</summary><p className="recording-transcript">{rec.transcript}</p></details>}
       <span className="recording-actions">
