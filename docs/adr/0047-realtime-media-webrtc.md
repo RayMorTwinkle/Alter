@@ -34,7 +34,7 @@
 
 ### 二、信令复用流路由
 
-- 客户端仍然连 `/api/nodes/:id/streams/:plugin/:stream`，这条 WebSocket 只传信令：客户端先发带 iceServers 的 `stream.start`，节点确认后 Brain 发 `stream.ready`。双方通过 `rtc.signal` 的 signal 字段传递 offer（客户端）、answer（节点）和 candidate（可为 null），节点侧消息另带 streamId，逐个交换候选地址（trickle ICE），结束用现有的 `stream.ended`。
+- 客户端仍然连 `/api/nodes/:id/streams/:plugin/:stream`，这条 WebSocket 只传信令：客户端先发带 iceServers 的 `stream.start`，紧接着发 offer 和候选。Brain 在节点启动期间按序暂存一个 offer 和最多 128 个候选，节点确认后发 `stream.ready` 并按序转发；启动失败则丢弃。这样客户端收集 ICE 与节点接听、路由校验可以并行，节点仍在就绪后才处理信令。双方通过 `rtc.signal` 的 signal 字段传递 offer（客户端）、answer（节点）和 candidate（可为 null），节点侧消息另带 streamId，逐个交换候选地址（trickle ICE），结束用现有的 `stream.ended`。
 - Brain 原样转发信令，校验来源、方向和「每个节点每个流同时一个客户端」，不碰媒体。
 
 ### 三、Hub 发 TURN 凭据

@@ -57,20 +57,24 @@ internal class PhoneAudio(private val scope: CoroutineScope, private val device:
             try {
                 withContext(Dispatchers.IO) {
                     val audio = CallPcm()
-                    device.run(true, audio.playback, ready = {
-                        launch {
-                            AudioPeer(device.app, audio).run(false, request.iceServers, incoming, ready = {
-                                withContext(Dispatchers.Main.immediate) {
-                                    slot.started()
-                                    started = true
-                                    result(null)
-                                }
-                            }) { signal ->
-                                withContext(Dispatchers.Main.immediate) {
-                                    if (slot.accepts(id)) send(json("type" to "rtc.signal", "streamId" to id, "signal" to signal))
-                                }
+                    // Build the native peer while Telephony answers. Do not negotiate until both routes pass.
+                    val routed = CompletableDeferred<Unit>()
+                    launch {
+                        AudioPeer(device.app, audio).run(false, request.iceServers, incoming, ready = {
+                            routed.await()
+                            withContext(Dispatchers.Main.immediate) {
+                                slot.started()
+                                started = true
+                                result(null)
+                            }
+                        }) { signal ->
+                            withContext(Dispatchers.Main.immediate) {
+                                if (slot.accepts(id)) send(json("type" to "rtc.signal", "streamId" to id, "signal" to signal))
                             }
                         }
+                    }
+                    device.run(true, audio.playback, ready = {
+                        routed.complete(Unit)
                     }, counts = audio::counts, downlink = audio::enqueue)
                 }
             } catch (e: CallAudio.Failure) {

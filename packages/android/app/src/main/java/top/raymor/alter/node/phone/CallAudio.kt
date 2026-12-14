@@ -168,13 +168,18 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
     suspend fun run(acceptRinging: Boolean, input: ReceiveChannel<ByteArray>, ready: suspend () -> Unit,
                     counts: () -> String = { "" },
                     downlink: (ByteArray) -> Unit) = exclusive {
+        val start = elapsedRealtime()
+        fun mark(stage: String) = Log.i(TAG, "phone $stage ms=${elapsedRealtime() - start}")
         for (name in required) {
             if (!PhonePermissions.has(app, "android.permission.$name")) throw Failure("missing_$name")
         }
         if (telephony(AudioManager.GET_DEVICES_OUTPUTS) == null) throw Failure("tx_missing")
         if (acceptRinging && call.state == CALL_STATE_RINGING) answerCall() else requireCall()
+        mark("offhook")
         remoteMode {
+            mark("mode")
             val (record, source) = capture()
+            mark("capture")
             try {
                 val output = track()
                 try {
@@ -188,6 +193,7 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
                     } ?: throw Failure("tx_not_routed")
                     requireCall()
                     if (call.onSpeaker) throw Failure("speaker_active")
+                    mark("tx")
                     ready()
                     coroutineScope {
                         val txWrites = AtomicLong()

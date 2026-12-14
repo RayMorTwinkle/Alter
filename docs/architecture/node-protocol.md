@@ -119,12 +119,12 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 
 调用只关联当前认证连接。Brain 等待最多 120 秒，连接断开、被替换或撤销时结束等待。
 
-## 插件实时流（ADR-0046）
+## 插件实时流（ADR-0046、ADR-0047）
 
-节点在 `hello.plugins` 与 `plugins.state` 中声明可选的 `streams`。每个插件最多声明 16 路，同一插件内的流名不能重复。每项包含 `id`、`codec`、`frameBytes`（1–4096 字节）和 `direction`。方向以节点为准，`send` 只发，`receive` 只收，`duplex` 双向。
+节点在 `hello.plugins` 与 `plugins.state` 中声明可选的 `streams`。每个插件最多声明 16 路，同一插件内的流名不能重复。每项包含 `id`、`kind: "audio"` 和 `direction`。方向以节点为准，`send` 只发，`receive` 只收，`duplex` 双向。
 
-- Brain 发 `{type:"stream.start", pluginId, stream, streamId, codec}`。`stream` 是声明里的名字，`streamId` 是本次会话的 UUID。节点按插件和流名选择实现，返回 `{type:"stream.started", streamId, ok, codec, error?}`。
-- 建立后，节点连接上的每个二进制消息包含一个字节 0x53、36 字节 ASCII UUID 和一帧有效载荷。过期会话帧不转给新会话。
+- Brain 发 `{type:"stream.start", pluginId, stream, streamId, iceServers}`。`stream` 是声明里的名字，`streamId` 是本次会话的 UUID。节点按插件和流名选择实现，返回 `{type:"stream.started", streamId, ok, error?}`。
+- 启动成功后，Brain 按序向节点转发客户端提前发来的 offer 和候选。双方用 `{type:"rtc.signal", streamId, signal}` 交换 SDP 和 ICE 候选，节点回复 answer。音频经 WebRTC 传输。
 - Brain 发 `{type:"stream.stop", streamId}` 停止，节点以 `{type:"stream.ended", streamId, reason}` 报告结束。任一端断开、插件停用或流声明变更时释放会话。详见[流协议](../../packages/node-protocol/src/streams.ts)。
 
 ## 节点设置（ADR-0042，协议 1 扩展）

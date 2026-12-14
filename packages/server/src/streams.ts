@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import type { AlterApp } from "@alter/core";
-import { validStreamRequest, type StreamDeclaration, type StreamEvent, type StreamMessage } from "@alter/node-protocol";
+import { validStreamRequest, type RtcSignal, type StreamDeclaration, type StreamEvent, type StreamMessage } from "@alter/node-protocol";
 
 type Target = { nodeId: string; pluginId: string; stream: string };
 type Active = Target & {
@@ -35,6 +35,7 @@ export function nodeStreams(nodes: AlterApp["nodes"], allowed?: StreamAccess) {
     const { peer, declaration } = source;
     const streamId = randomUUID();
     let phase: "initial" | "starting" | "ready" | "offered" | "answered" = "initial";
+    const pending: RtcSignal[] = [];
     const timeout = setTimeout(() => end("启动超时", 1011), 15_000).unref();
     function end(reason: string, code: number, stop = true) {
       if (!active.delete(streamId)) return;
@@ -56,6 +57,12 @@ export function nodeStreams(nodes: AlterApp["nodes"], allowed?: StreamAccess) {
       }
       if (msg.type !== "rtc.signal") return end("重复启动", 1008);
       const { signal } = msg;
+      if (phase === "starting") {
+        if (signal.type !== (pending.length ? "candidate" : "offer")) return end("客户端信令顺序错误", 1008);
+        if (pending.length >= 129) return end("启动信令过多", 1008);
+        pending.push(signal);
+        return;
+      }
       if (signal.type === "offer" && phase === "ready") {
         phase = "offered";
         timeout.refresh();
@@ -70,9 +77,10 @@ export function nodeStreams(nodes: AlterApp["nodes"], allowed?: StreamAccess) {
       if (msg.type === "stream.started") {
         if (phase !== "starting") return end("节点重复启动", 1011);
         if (!msg.ok) return end(msg.error || "流启动失败", 1011);
-        phase = "ready";
+        phase = pending.length ? "offered" : "ready";
         timeout.refresh();
         send({ type: "stream.ready", streamId });
+        for (const signal of pending.splice(0)) peer.send({ type: "rtc.signal", streamId, signal });
         void nodes.dismissStreamNotifications(nodeId, pluginId, stream).catch(() => console.warn("Could not dismiss stream notification"));
         return;
       }
