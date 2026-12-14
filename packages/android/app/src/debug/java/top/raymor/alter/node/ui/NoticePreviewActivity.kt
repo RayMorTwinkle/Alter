@@ -23,13 +23,18 @@ class NoticePreviewActivity : ComponentActivity() {
         val night = if (intent.getBooleanExtra("dark", false)) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
         config.uiMode = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
         val density = resources.displayMetrics.widthPixels / intent.getIntExtra("width", 390).coerceIn(320, 720).toFloat()
-        val action = NoticeAction(JSONObject("""{"id":"end","type":"invoke","label":"挂断","style":"danger",
-            "invoke":{"nodeId":"demo","pluginId":"demo","tool":"end"}}"""))
+        fun invoke(id: String, label: String, style: String = "") = NoticeAction(JSONObject(
+            """{"id":"$id","type":"invoke","label":"$label","style":"$style","invoke":{"nodeId":"demo","pluginId":"demo","tool":"$id"}}"""))
+        val ringing = intent.getBooleanExtra("ringing", false)
+        val actions = if (!ringing) listOf(invoke("end", "挂断", "danger")) else listOf(
+            NoticeAction(JSONObject("""{"id":"answer","type":"stream","label":"接听","style":"primary",
+                "stream":{"nodeId":"demo","pluginId":"demo","streamId":"audio"}}""")),
+            invoke("end", "挂断", "danger"), invoke("speaker", "手机免提接听"), invoke("silence", "静音"))
         setContent {
             var muted by remember { mutableStateOf(false) }
             CompositionLocalProvider(LocalConfiguration provides config, LocalDensity provides Density(density)) {
                 AlterTheme {
-                    NoticeScreen("测试来电", "通话中", listOf(action), true, muted, false,
+                    NoticeScreen("来电 138****0000", if (ringing) "T508N" else "通话中", actions, !ringing, muted, false,
                         { finish() }, { muted = !muted }, { finish() })
                 }
             }

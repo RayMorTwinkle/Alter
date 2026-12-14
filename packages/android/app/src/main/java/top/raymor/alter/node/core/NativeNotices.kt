@@ -31,9 +31,13 @@ internal class NativeNotices(private val app: Context) {
     private val manager = app.getSystemService(NotificationManager::class.java)
     private val shown = mutableMapOf<String, String>()
     private val channel = "alter.native"
+    // Ongoing notices with actions (e.g. a ringing call) need heads-up on every device, so they get their own
+    // high-importance channel instead of inheriting whatever the OS or the user set for ordinary notices.
+    private val liveChannel = "alter.live"
 
     fun sync(items: JSONArray) {
         manager.createNotificationChannel(NotificationChannel(channel, "插件通知", NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(liveChannel, "实时通知", NotificationManager.IMPORTANCE_HIGH))
         val now = System.currentTimeMillis()
         val live = items.objects().filter { it.optLong("expiresAt", Long.MAX_VALUE) > now }
             .associateBy { it.getString("id") }
@@ -41,17 +45,18 @@ internal class NativeNotices(private val app: Context) {
         shown.keys.retainAll(live.keys)
         if (!manager.areNotificationsEnabled()) return
         for (notice in manager.activeNotifications) {
-            if (notice.notification.channelId == channel && notice.tag !in live) manager.cancel(notice.tag, notice.id)
+            if (notice.notification.channelId in listOf(channel, liveChannel) && notice.tag !in live) manager.cancel(notice.tag, notice.id)
         }
         for ((id, item) in live) {
             val title = item.getString("title")
             val snapshot = item.toString()
             if (shown[id] == snapshot) continue
-            val builder = Notification.Builder(app, channel).setSmallIcon(android.R.drawable.sym_action_chat)
-                .setContentTitle(title).setContentText(item.string("body")).setOnlyAlertOnce(true)
-                .setVisibility(Notification.VISIBILITY_PRIVATE).setOngoing(item.optBoolean("ongoing"))
-                .setAutoCancel(!item.optBoolean("ongoing"))
             val actions = item.actions()
+            val ongoing = item.optBoolean("ongoing")
+            val builder = Notification.Builder(app, if (ongoing && actions.isNotEmpty()) liveChannel else channel).setSmallIcon(android.R.drawable.sym_action_chat)
+                .setContentTitle(title).setContentText(item.string("body")).setOnlyAlertOnce(true)
+                .setVisibility(Notification.VISIBILITY_PRIVATE).setOngoing(ongoing)
+                .setAutoCancel(!ongoing)
             if (actions.isNotEmpty()) {
                 builder.setContentIntent(pending(id))
                 for (action in actions.filter { it.enabled }.sortedBy { it.style !in listOf("primary", "danger") }.take(3)) {

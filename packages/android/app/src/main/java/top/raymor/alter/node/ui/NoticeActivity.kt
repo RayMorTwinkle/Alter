@@ -12,7 +12,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.*
@@ -38,6 +40,8 @@ class NoticeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        setShowWhenLocked(true)
+        setTurnScreenOn(true)
         val ids = intent.data?.pathSegments.orEmpty()
         noticeId = ids.firstOrNull() ?: return finish()
         val notice = NativeNotices.lookup(noticeId) ?: return finish()
@@ -109,19 +113,30 @@ internal fun NoticeScreen(title: String, status: String, actions: List<NoticeAct
                           muted: Boolean, busy: Boolean, select: (NoticeAction) -> Unit,
                           mute: () -> Unit, leave: () -> Unit) {
     val t = LocalTokens.current
-    Column(Modifier.fillMaxSize().background(t.paper).safeDrawingPadding()
-        .verticalScroll(rememberScrollState()).padding(Dims.gutter), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(title, style = Type.title, color = t.ink)
-        if (status.isNotEmpty()) Text(status, style = Type.body, color = if (connected) t.ok else t.ink2)
-        if (connected) Btn(if (muted) "取消静音" else "麦克风静音", modifier = Modifier.fillMaxWidth(), onClick = mute)
-        for (action in actions) {
-            val kind = when (action.style) {
-                "danger" -> BtnKind.Danger
-                "primary" -> BtnKind.Primary
-                else -> BtnKind.Plain
-            }
-            Btn(action.label, kind, action.enabled && !busy, Modifier.fillMaxWidth()) { select(action) }
+    // Same layout as the web card: declared primary/danger actions share the main row, the rest are text links.
+    val (main, more) = actions.partition { it.style == "primary" || it.style == "danger" }
+    fun kind(action: NoticeAction) = when (action.style) {
+        "danger" -> BtnKind.Danger
+        "primary" -> BtnKind.Primary
+        else -> BtnKind.Text
+    }
+    Column(Modifier.fillMaxSize().background(t.paper).safeDrawingPadding().padding(Dims.gutter)) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(title, style = Type.title, color = t.ink, textAlign = TextAlign.Center)
+            if (status.isNotEmpty()) Text(status, style = Type.body, textAlign = TextAlign.Center,
+                color = if (connected) t.ok else t.muted)
         }
-        Btn(if (connected) "离开" else "关闭", BtnKind.Text, modifier = Modifier.fillMaxWidth(), onClick = leave)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (connected) Btn(if (muted) "取消静音" else "麦克风静音", modifier = Modifier.fillMaxWidth(), onClick = mute)
+            if (main.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (action in main) Btn(action.label, kind(action), action.enabled && !busy, Modifier.weight(1f)) { select(action) }
+            }
+            if (more.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                for (action in more) Btn(action.label, BtnKind.Text, action.enabled && !busy) { select(action) }
+            }
+            Btn(if (connected) "离开" else "关闭", BtnKind.Text, modifier = Modifier.fillMaxWidth(), onClick = leave)
+        }
     }
 }
