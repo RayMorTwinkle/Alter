@@ -10,7 +10,7 @@ import { HttpError } from "@alter/server/static";
 import { loginLimiter, type Accounts, type ModelSource, type TokenUsage, type User } from "./accounts.ts";
 import type { Instances } from "./instances.ts";
 import { instanceModelToken, modelProxyPath, ownModelKeys } from "./model-credentials.ts";
-import { modelChains, chainCapabilities } from "./model-chains.ts";
+import { modelChains, chainHealth, hasImages } from "./model-chains.ts";
 import { serveChain } from "./model-reply.ts";
 import { modelQuotas } from "./model-quota.ts";
 import { fetchPublicModel, modelEndpoint, validateOwnModel, type ModelFetch } from "./model-upstream.ts";
@@ -24,7 +24,7 @@ const maxJson = 32 * 1024 * 1024;
 const maxEvent = 1024 * 1024;
 const { rawJSON } = JSON as typeof JSON & { rawJSON(text: string): unknown };
 
-function chatBody(raw: string, model: string | undefined, includeUsage: boolean, rewriteUsage: boolean, plan = false) {
+function chatBody(raw: string, model: string | undefined, includeUsage: boolean, rewriteUsage: boolean, plan?: Record<string, unknown>) {
   if (model === undefined && !rewriteUsage) {
     if (!includeUsage) return raw;
     const end = raw.lastIndexOf("}");
@@ -34,11 +34,17 @@ function chatBody(raw: string, model: string | undefined, includeUsage: boolean,
   const payload = JSON.parse(raw, (_key, value, context?: { source: string }) =>
     typeof value === "number" && context ? rawJSON(context.source) : value);
   // Routing extensions (e.g. models, provider, fallbacks) must not override the Hub chain.
-  if (plan) {
+  if (plan && model !== undefined) {
     const fields = new Set(["messages", "tools", "tool_choice", "parallel_tool_calls", "stream", "temperature",
       "top_p", "max_tokens", "max_completion_tokens", "seed", "stop", "frequency_penalty", "presence_penalty",
-      "response_format", "reasoning_effort", "n", "logit_bias", "stream_options"]);
+      "response_format", "n", "logit_bias", "stream_options"]);
     for (const key of Object.keys(payload)) if (!fields.has(key)) delete payload[key];
+    // The next member may have a smaller output budget than the advertised first choice.
+    const { maxTokens } = resolveCapabilities(model);
+    for (const field of ["max_tokens", "max_completion_tokens"]) {
+      const requested = plan[field];
+      if (typeof requested === "number" && requested > maxTokens) payload[field] = maxTokens;
+    }
   }
   const options = payload.stream_options;
   return JSON.stringify({ ...payload, ...(model !== undefined && { model }), ...(includeUsage && { stream_options: {
@@ -101,6 +107,7 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
   const keys = ownModelKeys(secret);
   const quotas = modelQuotas(accounts, env.ALTER_TZ?.trim() || defaultTimeZone);
   const chains = modelChains(env);
+  const health = chainHealth(now);
   const planModels = [...new Set(Array.from(chains.values()).flat())];
   const planUrl = URL.parse(env.ALTER_LLM_BASE_URL?.trim() ?? "");
   if (planUrl?.pathname === "/") planUrl.pathname = "/v1";
@@ -249,7 +256,7 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
           const models = user.role === "admin" ? (own ? [own.model] : planModels) :
             [...(own && !chains.has(own.model) ? [own.model] : []), ...chains.keys()];
           return json(res, 200, { object: "list", data: models.map(id => {
-            if (chains.has(id) && user.role !== "admin") return { id, object: "model", ...chainCapabilities(chains.get(id)!) };
+            if (chains.has(id) && user.role !== "admin") return { id, object: "model", ...health.current(chains.get(id)!) };
             const { contextWindow, maxTokens, input } = resolveCapabilities(id);
             return { id, object: "model", contextWindow, maxTokens, input };
           }) });
@@ -291,11 +298,12 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
         accounts.addModelUsage(user.id, startedMonth, usageModel, source, 1);
         if (ids) {
           const timeout = Number(env.ALTER_FIRST_TOKEN_TIMEOUT_MS ?? 60_000);
+          const images = hasImages(payload.messages);
           return await serveChain(res, {
-            ids, alias: model, signal, stream, timeout, usage: tokenUsage,
+            ids: health.candidates(ids, images), images, health, alias: model, signal, stream, timeout, usage: tokenUsage,
             charge: tokens => accounts.addModelUsage(user.id, startedMonth, model, source, 0, tokens, period?.key),
             send: (id, signal) => fetch(url, { method: "POST", headers, signal, redirect: "manual",
-              body: chatBody(raw, id, includeUsage, rewriteUsage, true) }),
+              body: chatBody(raw, id, includeUsage, rewriteUsage, payload) }),
           });
         }
         let reply: Response;

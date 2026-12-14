@@ -4,6 +4,7 @@ import type { ServerResponse } from "node:http";
 import { isUnsupportedImageError } from "@alter/core";
 import { modelFailureKind } from "@alter/core/model-upstream";
 import { HttpError } from "@alter/server/static";
+import type { chainHealth } from "./model-chains.ts";
 import type { TokenUsage } from "./accounts.ts";
 
 const unavailable = () => new HttpError(502, "服务端模型暂时不可用");
@@ -77,6 +78,7 @@ async function* frames(reply: Response, stream: boolean) {
 }
 
 type Request = {
+  health: ReturnType<typeof chainHealth>; images: boolean;
   ids: string[]; alias: string; signal: AbortSignal; stream: boolean; timeout: number;
   send: (id: string, signal: AbortSignal) => Promise<Response>;
   usage: (raw: string) => TokenUsage | undefined;
@@ -100,7 +102,10 @@ export async function serveChain(res: ServerResponse, request: Request) {
           detail += new TextDecoder().decode(chunk);
           if (detail.length >= 16384) break;
         }
-        if (isUnsupportedImageError(reply.status, detail)) throw new HttpError(400, "服务端模型不支持图片");
+        if (request.images && isUnsupportedImageError(reply.status, detail)) {
+          request.health.rejectedImages(id);
+          continue;
+        }
         if (modelFailureKind(reply.status, false, id, detail) === "http" && reply.status !== 404 && reply.status >= 400) throw invalid();
         throw unavailable();
       }
@@ -123,6 +128,7 @@ export async function serveChain(res: ServerResponse, request: Request) {
     } catch (error) {
       if (signal.aborted || res.destroyed || res.headersSent) throw unavailable();
       if (error instanceof HttpError && error.status === 400) throw error;
+      request.health.failed(id);
     } finally {
       clearTimeout(timer);
       controller.abort();

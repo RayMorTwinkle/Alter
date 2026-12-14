@@ -38,7 +38,7 @@ const registeredAt = Date.parse("2026-11-30T16:05:00Z");
 const payload = { model: "hub/task", messages: [{ role: "user", content: "你好" }], max_tokens: 7 };
 
 async function fixture(options: {
-  quota?: number; official?: boolean; trial?: boolean; timeZone?: string; createdAt?: string;
+  main?: string; quota?: number; official?: boolean; trial?: boolean; timeZone?: string; createdAt?: string;
   ownFetch?: ModelFetch; upstream?: (res: ServerResponse, raw: string) => void;
 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "alter-model-"));
@@ -68,7 +68,7 @@ async function fixture(options: {
   const upstream = `http://127.0.0.1:${upstreamPort}`;
   const env = { ALTER_LLM_BASE_URL: upstream, ALTER_LLM_API_KEY: planKey, ALTER_TZ: options.timeZone || "Asia/Shanghai",
     ALTER_OFFICIAL_HUB: options.official ? "1" : undefined, ALTER_OFFICIAL_TRIAL: options.trial ? "1" : undefined,
-    ALTER_TASK_MODEL: "plan/task,plan/shared,plan/task", ALTER_MAIN_MODEL: "plan/main,plan/shared" };
+    ALTER_TASK_MODEL: "plan/task,plan/shared,plan/task", ALTER_MAIN_MODEL: options.main ?? "plan/main,plan/shared" };
   const accounts = await openAccounts(path, 4700, "admin", "password", [], options.quota ?? null, !!options.official && !!options.trial);
   cleanups.push(accounts.close);
   const admin = await accounts.login("admin", "password");
@@ -573,7 +573,11 @@ test("a paired pool can mix the account key and a plan alias without charging ow
     baseUrl: f.upstream + "/provider", model: mine.model, apiKey: "offline-key",
   })).status).toBe(200);
   await pool.refreshAliases();
-  expect(pool.setChains({ main: [mine, main], task: [main, mine] }).main).toEqual([mine, main]);
+  const ownRef = { ...mine, thinking: "high" };
+  expect(pool.setChains({ main: [ownRef, { ...main, thinking: "low" }], task: [main, mine] }).main).toEqual([ownRef, main]);
+  const models = pool.view().providers[0]!.models;
+  expect(models.find(m => m.id === mine.model)?.thinkingLocked).toBeUndefined();
+  expect(models.find(m => m.id === main.model)).toMatchObject({ thinkingLocked: true, capabilities: { thinkingLevelMap: null } });
   await pool.test("env", { model: mine.model });
   expect(await (await f.account(quotaPath)).json()).toMatchObject({ used: 0, remaining: 5 });
   await pool.test("env", { model: main.model });
@@ -592,11 +596,58 @@ test("returns one retryable error when the entire private chain is unavailable",
   expect((await (await f.account()).json()).usage.requests).toBe(1);
 });
 
-test("keeps the image retry signal without echoing the provider error", async () => {
+const imageMessages = [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] }];
+
+test("learns image rejection per member without retrying as text or exposing upstream errors", async () => {
   const f = await fixture({ upstream(res) {
     res.writeHead(422).end("plan/main does not support images");
   } });
-  const reply = await f.chat(f.instance, { ...payload, model: "hub/main" });
-  expect(reply.status).toBe(400);
-  expect((await reply.json()).error.message).toBe("服务端模型不支持图片");
+  const input = { model: "hub/main", messages: imageMessages };
+  const reply = await f.chat(f.instance, input);
+  expect(reply.status).toBe(502);
+  expect(await reply.text()).not.toContain("plan/");
+  expect((await f.chat(f.instance, input)).status).toBe(502);
+  expect(f.calls.map(c => JSON.parse(c.raw).messages)).toEqual([imageMessages, imageMessages]);
+  expect((await (await f.models(f.instance)).json()).data[1].input).toEqual(["text"]);
+});
+
+test("refreshes live alias capabilities, skips text-only fallbacks and ignores thinking overrides", async () => {
+  const main = "wbcn/minimax-m4,qwenwork/glm-5.4,wbcn/glm-5.3,gpt-4o";
+  const f = await fixture({ main, upstream(res, raw) {
+    const { model, stream } = JSON.parse(raw);
+    if (model === "wbcn/minimax-m4") return res.writeHead(503).end(model);
+    if (stream) return res.writeHead(200, { "Content-Type": "text/event-stream" })
+      .end('data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+    res.end('{"choices":[{"message":{"content":"ok"}}]}');
+  } });
+  const { brainEnv } = await import("../src/instances.ts");
+  const { createGatewayModels, gatewayConfig } = await import("@alter/core");
+  const dir = await mkdtemp(join(tmpdir(), "alter-live-"));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  const env = brainEnv({ ALTER_MAIN_MODEL: main }, f.member.user, f.base);
+  const app = await createGatewayModels(gatewayConfig({ ...env, ALTER_LLM_API_KEY: f.instance, ALTER_DATA_DIR: dir }),
+    { fetch: async () => new Response(null, { status: 503 }) });
+  const caps = () => app.pool.view().providers[0]!.models.find(m => m.id === "hub/main")!.capabilities;
+  expect(caps().input).toContain("image");
+  const reply = await f.chat(f.instance, { model: "hub/main", messages: imageMessages, max_tokens: 32768, reasoning_effort: "high", thinking: true });
+  expect(reply.status).toBe(200);
+  expect(f.calls.map(c => JSON.parse(c.raw))).toEqual([
+    { model: "wbcn/minimax-m4", messages: imageMessages, max_tokens: 32768 },
+    { model: "gpt-4o", messages: imageMessages, max_tokens: 16384 },
+  ]);
+  const invoke = () => app.models.completeSimple(app.models.getModel("alter-main", "chain")!,
+    { messages: [{ role: "user", content: "hi", timestamp: 1 }] });
+  expect((await invoke()).stopReason).toBe("stop");
+  expect(caps().input).toEqual(["text"]);
+  expect(JSON.parse(f.calls.at(-1)!.raw).model).toBe("qwenwork/glm-5.4");
+  await app.models.completeSimple(app.models.getModel("alter-main", "chain")!, {
+    messages: [{ role: "user", content: [{ type: "image", mimeType: "image/png", data: "AAAA" }], timestamp: 2 }],
+  });
+  expect(JSON.parse(f.calls.at(-1)!.raw)).toMatchObject({ model: "gpt-4o", messages: imageMessages });
+  f.advance(30_000);
+  await invoke();
+  expect(caps().input).toContain("image");
+  expect(JSON.stringify(app.pool.view())).not.toContain("wbcn/");
+  await f.chat("admin.valid", { ...payload, model: "gpt-4o", reasoning_effort: "high" });
+  expect(JSON.parse(f.calls.at(-1)!.raw).reasoning_effort).toBe("high");
 });

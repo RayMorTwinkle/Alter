@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { repoRoot } from "@alter/server/gateway-trust";
 import { HttpError } from "@alter/server/static";
 import type { User } from "./accounts.ts";
-import { chainCapabilities, modelChains } from "./model-chains.ts";
+import { publicCapabilities, modelChains } from "./model-chains.ts";
 import { instanceModelToken, modelProxyPath } from "./model-credentials.ts";
 
 export type Target = { port?: number; secret: string; connect?: () => Duplex };
@@ -25,7 +25,7 @@ function instanceSettings(env: NodeJS.ProcessEnv, user: User, browser: string, m
     settings.ALTER_MAIN_MODEL = chains.has("hub/main") ? "hub/main" : "";
     settings.ALTER_TASK_MODEL = chains.has("hub/task") ? "hub/task" : "";
     settings.ALTER_LLM_ALIASES = JSON.stringify(Object.fromEntries(
-      Array.from(chains, ([alias, ids]) => [alias, chainCapabilities(ids)])));
+      Array.from(chains, ([alias, ids]) => [alias, publicCapabilities(ids[0]!)])));
   }
   return { ...settings, ALTER_USER_ID: user.id, ALTER_AUTH: "gateway", ALTER_BROWSER: browser, ALTER_LLM_BASE_URL: modelUrl };
 }

@@ -473,13 +473,17 @@ type ModelPoolProvider = {
   readonly: boolean;
   opaque?: true;
   key: { set: boolean; last4?: string };
-  models: { id: string; enabled: boolean; capabilities: ModelCapabilities }[];
+  models: { id: string; enabled: boolean; thinkingLocked?: true; capabilities: ModelCapabilities }[];
   fetchedAt?: number;
   error?: string;
 };
 ```
 
 普通账号的 Hub 供应商带有 `id: "env"`、`readonly: true`、`opaque: true`、`baseUrl: ""`，不返回 `key.last4`。只在该供应商下将 `hub/main`、`hub/task` 显示为「服务端主模型」「服务端任务模型」。账号托管的自有模型在同一目录中按原 ID 显示。每条链中每个该供应商的模型只能出现一次。普通自有供应商继续支持显式重试。
+
+别名的 `models[].thinkingLocked === true` 表示隐藏思考下拉，PUT 会移除该引用的 `thinking`，Hub 忽略请求中的思考覆盖。不要仅按 `provider.opaque` 隐藏，同目录的自有模型仍可调。`capabilities.reasoning` 只表示推理能力，别名的 `thinkingLevelMap` 为 null。
+
+GET 和 Brain 调用别名前刷新 Hub 目录，失败沿用最近快照。`capabilities.input` 包含 `"image"` 表示当前首选收图，和 `contextWindow`、`maxTokens`、`reasoning` 一起随冷却变化。带图请求只在可收图成员间回退，无可用成员时返回脱敏错误。
 
 例如，向 `PUT /api/model-pool/chains` 提交以下结构可分别设置两个方向的回退。
 
@@ -492,7 +496,7 @@ type ModelPoolProvider = {
 
 `fetchedAt` 是上次成功拉取的 Unix 毫秒。供应商发现的模型默认未启用。禁用模型时会同时移除链中的引用。路径中的模型 ID 使用 URL 编码，例如 `vendor%2Fmodel`。拉取和连通性测试的超时为 15 秒。写入参数无效返回 `400`，编辑或删除 `env` 返回 `403`，未知供应商或模型返回 `404`，重复添加模型返回 `409`。
 
-每次尝试使用当前条目的 `thinking`，再按该模型支持的档位调整。省略时沿用主会话的 `ALTER_MAIN_THINKING`（默认 `medium`）或任务的 `ALTER_TASK_THINKING`（默认 `high`）。调用方显式指定的档位优先，包括定时任务和审批判断。GET 和 PUT 响应保留条目原来的 `thinking` 字段，非法档位返回 `400`。
+未锁定的模型每次尝试使用当前条目的 `thinking`，再按该模型支持的档位调整。省略时沿用主会话的 `ALTER_MAIN_THINKING`（默认 `medium`）或任务的 `ALTER_TASK_THINKING`（默认 `high`）。调用方显式指定的档位优先，包括定时任务和审批判断。GET 和 PUT 响应保留条目原来的 `thinking` 字段，非法档位返回 `400`。
 
 系统供应商 `env` 从当前进程环境读取，名称为「默认」。没有保存链时，从 `ALTER_MAIN_MODEL` 和 `ALTER_TASK_MODEL` 读取默认链，生成的条目省略 `thinking`。可刷新 `env` 的内存能力快照。密钥长度不超过四位时，响应只提供 `key.set`。配置原子保存到 Brain 数据目录的 `models.json`，供应商密钥单独加密保存到 `model-secrets.json`。旧的 `/api/models` 继续提供链上模型的能力和手动覆盖接口。
 
