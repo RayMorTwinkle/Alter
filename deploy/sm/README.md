@@ -71,3 +71,7 @@ docker compose exec -T brain curl -qfsS http://127.0.0.1:4317/healthz
 3. 私下通过 ServerX 配置迁移原先由环境变量提供的凭据。网关密钥文件和账号库随数据一起迁移。若外部插件引用了 Mac 上的绝对路径，或 Brain 保存了 Mac 工作区目录，在 SM 启动后检查并更新这些配置。新建容器的默认工作区在 `/data/AlterWorkspace`，数据目录之外的旧工作区需单独迁移。
 4. 启动 SM Brain，确认账号、记忆、对话和飞书配置可用，再走上面的云端节点配对步骤。切换 nginx 上游到新网关，验证公网 HTTPS、SSE 和节点 WebSocket。公网域名沿用时，已有的 Mac 节点可使用迁移后的配对记录重连；原先直连本机 Brain（`http://127.0.0.1:4317`）的节点要把节点配置里的 `server` 改成公网地址再重启节点。域名变化时更新节点地址及飞书回调。
 5. 若迁移中断，Mac 源数据仍在原位置。处理失败原因后可重试，或先 `launchctl enable` 再重新加载 Mac 上的 Brain 与网关服务（迁移脚本会禁用它们，防止登录后自启和 SM 抢飞书机器人），再使用原公网入口。
+
+### WebRTC 中继
+
+仅在 Hub 服务（示例 Compose 的 `brain` 服务）配置 Cloudflare Realtime TURN 的 `ALTER_TURN_KEY_ID` 和 `ALTER_TURN_API_TOKEN`。两项齐全时，Hub 为登录用户和已配对节点签发有效期 24 小时的 ICE 凭据，缓存 12 小时，每账号每分钟最多请求 10 次。缺少任一项时只提供公共 STUN，无法直连的网络可能通话失败。不要把这两个变量传给独立 Brain 或节点。

@@ -9,7 +9,12 @@ export function supervise(entries) {
   }
   function launch(slot) {
     const started = Date.now();
-    const child = fork(slot.entry, [], { execArgv: [], stdio: ["ignore", "inherit", "inherit", "ipc"] });
+    const env = { ...process.env };
+    if (slot.name !== "gateway") {
+      delete env.ALTER_TURN_KEY_ID;
+      delete env.ALTER_TURN_API_TOKEN;
+    }
+    const child = fork(slot.entry, [], { env, execArgv: [], stdio: ["ignore", "inherit", "inherit", "ipc"] });
     slot.child = child;
     child.on("error", error => console.error(slot.name, error.message));
     child.on("message", message => {
