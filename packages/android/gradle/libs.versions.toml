@@ -1,4 +1,5 @@
 [versions]
+webrtc = "150.7871.10"
 agp = "9.2.0-alpha07"
 kotlin = "2.3.10"
 xposed = "82"
@@ -14,6 +15,7 @@ webkit = "1.12.1"
 junit4 = "4.13.2"
 
 [libraries]
+webrtc = { module = "io.github.webrtc-sdk:android", version.ref = "webrtc" }
 xposed-api = { group = "de.robv.android.xposed", name = "api", version.ref = "xposed" }
 compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "compose-bom" }
 compose-ui = { group = "androidx.compose.ui", name = "ui" }
