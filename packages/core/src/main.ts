@@ -188,8 +188,11 @@ export async function openAlter(
       const preferences = await harness.snapshot(Preferences, main.id, context);
       return judge(auxiliaryModels(currentModels(), dir, now, "judge", owner), taskModel, statement, call, metadata, preferences?.permissionNotes[call.tool]);
     }, (id, answer) => nodes.send(id, answer), tx => nodes.list(tx));
+  const brainApplicants = () => plugins.flatMap(p => p.hostCapabilities?.length ? [{
+    id: p.capability.id, name: p.capability.summary ?? p.capability.id, enabled: true, nodeId: null, declarations: p.hostCapabilities,
+  }] : []);
   const nodes: NodeHub = new NodeHub(() => main, now, request, replacePlugin, settings, {
-    date: at => clock(at).date, localTime: at => clock(at).time, receiveEvent: (tx, event) => watches.receive(tx, event), attachments, leasing,
+    brainApplicants, date: at => clock(at).date, localTime: at => clock(at).time, receiveEvent: (tx, event) => watches.receive(tx, event), attachments, leasing,
   });
   const taskExtensions = [extension, TaskTools, broker];
   const dispatch = createDispatcher(taskExtensions, taskModel, clock, (requested = thinking.task ?? "high") => {
@@ -378,9 +381,12 @@ export async function openAlter(
   mainInterruptions.set(main, interruption.prepare);
   notificationClocks.set(main, now);
   if (options.now) approvalClocks.set(main, options.now);
+  // Node reports are persisted. Only include startup plugins for an existing Brain.
+  const existingBrain = brainApplicants().length > 0 && !!await harness.snapshot(Tasks, main.id, context);
   // root's agent options only apply on creation. Upgrade M0's model refs before resume,
   // preserving persisted leases and conversational history.
   await main.commit(async tx => {
+    await nodes.initializeGrants(tx, existingBrain);
     await configure(tx, main.id, { extensions: [...mainExtensions, mainPluginTools], model: mainModel, thinkingLevel: thinking.main, instructions: mainInstructions });
     await reconcilePermissions(tx, id => options.deferredLeases === true || !!options.deferredLeases?.includes(id));
     await tx.doc(ProviderDoc, main.id);
@@ -418,7 +424,7 @@ export async function openAlter(
     attachments, receivedAttachments, watching: watches.watching,
     emit: (event, accept) => emitEvent(main, event, watches.receive, accept) };
   const pluginHost = (id: string): PluginHost => ({
-    ...host, notifications: pluginNotifications(id, now, work => main.commit(work, context)),
+    ...host, notifications: pluginNotifications(id, now, work => main.commit(work, context), () => brainApplicants().find(p => p.id === id)),
   });
   let replacing = Promise.resolve();
   const lifecycle = createLifecycle();

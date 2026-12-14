@@ -38,12 +38,13 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       check(actionEffect(app.capabilities.toolActions.get(name), args) === "read", "Sources can only borrow enabled read tools");
       return app.borrowSource(id, name, args as Parameters<typeof app.borrowSource>[2], signal);
     },
+    notifications: id => app.pluginHost(capability(id)).notifications!,
     notify: (id, reason) => app.notifications.alert("ext-plugin:" + id, reason),
   }, { timeZone: app.timeZone });
   const { store } = runtime;
   function plugin(v: Version): AlterPlugin {
     const { id, tools } = v.manifest;
-    return { capability: { id: capability(id), mainLeasable: true, actions: tools.map(t => ({ name: t.name, effect: t.effect })) },
+    return { hostCapabilities: v.manifest.hostCapabilities, capability: { id: capability(id), mainLeasable: true, actions: tools.map(t => ({ name: t.name, effect: t.effect })) },
       tools: tools.map(t => defineTool({ name: capability(id) + "_" + t.name, description: t.description, parameters: t.inputSchema,
         async execute(args, api, ctx) {
           let seq = 0;
@@ -171,6 +172,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
         } else throw new PluginError("Unknown plugin action", 404);
         if (action !== "reject") await runtime.stop(id);
         await reconcile();
+        if (action === "delete") await app.nodes.forgetGrants(capability(id));
         if (store.list().some(p => p.id === id)) runtime.schedule(id);
         appliedOverrides = enabledVersions();
         changed();

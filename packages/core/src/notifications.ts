@@ -1,3 +1,4 @@
+import { checkGrant, type Applicant } from "./host-grants.ts";
 import { copyJson } from "@earendil-works/chord/json";
 import { createHash } from "node:crypto";
 import type { NativeNotification, NativeNotificationAction } from "@alter/node-protocol";
@@ -35,7 +36,8 @@ export type PluginNotifications = {
 
 // Use the source event's transaction on nodes and a fresh commit for Brain plugins.
 export function pluginNotifications(pluginId: string, now: () => number,
-  commit: <T>(work: (tx: Tx) => Promise<T>) => Promise<T>, nodeId?: string): PluginNotifications {
+  commit: <T>(work: (tx: Tx) => Promise<T>) => Promise<T>, applicant: () => Applicant | undefined,
+  nodeId?: string, onDenied?: (reason: string) => void): PluginNotifications {
   const source = nodeId ? `node-${pluginId}-${nodeId}` : `plugin-${pluginId}`;
   const key = (id: string) => "notice-" + createHash("sha256").update(JSON.stringify([pluginId, nodeId, id])).digest("base64url");
   return {
@@ -44,23 +46,31 @@ export function pluginNotifications(pluginId: string, now: () => number,
       const item = (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries.find(n => n.id === target);
       if (item) return copyJson(item) as Notification;
     }),
-    publish: item => commit(async tx => {
-      for (const action of item.actions ?? []) {
-        const target = action.type === "invoke" ? action.invoke : action.stream;
-        if (target.pluginId !== pluginId || (nodeId && target.nodeId !== nodeId)) throw Error("通知动作必须指向本插件");
-      }
-      const id = key(item.id);
-      const prior = (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries.find(n => n.id === id);
-      if (prior) {
-        if (prior.ongoing && !prior.dismissed) {
-          const { title, body, state, actions, expiresAt, expiredTitle } = item;
-          Object.assign(prior, { title, body, state, actions, expiresAt, expiredTitle });
+    async publish(item) {
+      const denied = await commit(async tx => {
+        for (const action of item.actions ?? []) {
+          const target = action.type === "invoke" ? action.invoke : action.stream;
+          if (target.pluginId !== pluginId || (nodeId && target.nodeId !== nodeId)) throw Error("通知动作必须指向本插件");
         }
-        return;
-      }
-      await addNotification(tx, { ...item, id, source, ...(nodeId && { nodeId }), channel: "alter", kind: "notify", at: now(),
-        level: item.level ?? "now", nativePush: true, status: "unread" });
-    }),
+        const id = key(item.id);
+        const prior = (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries.find(n => n.id === id);
+        const live = item.ongoing || item.actions?.length || prior?.ongoing;
+        const reason = await checkGrant(tx, pluginId, live ? "notify.live" : "notify", nodeId ?? null, now(), applicant());
+        if (reason) return reason;
+        if (prior) {
+          if (prior.ongoing && !prior.dismissed) {
+            const { title, body, state, actions, expiresAt, expiredTitle } = item;
+            Object.assign(prior, { title, body, state, actions, expiresAt, expiredTitle });
+          }
+          return;
+        }
+        await addNotification(tx, { ...item, id, source, ...(nodeId && { nodeId }), channel: "alter", kind: "notify", at: now(),
+          level: item.level ?? "now", nativePush: true, status: "unread" });
+      });
+      // Throw outside the commit so a denial cannot roll back its own audit entry.
+      if (denied && onDenied) return onDenied(denied);
+      if (denied) throw new Error(denied);
+    },
     end(id) {
       const target = key(id);
       return commit(tx => finishOngoingNotifications(tx, n => n.id === target));

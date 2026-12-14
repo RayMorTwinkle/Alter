@@ -3,8 +3,8 @@ import type { Duplex } from "node:stream";
 import { posix, win32 } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { parseNodeStreamRoute } from "./node-routes.ts";
-import { nodeStreams, type StreamAccess } from "./streams.ts";
-import { validRtcSignal, validStreamId, browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeAuthenticatedHeader, nodeBearer, protocolMismatch,
+import { nodeStreams } from "./streams.ts";
+import { validHostDeclarations, validRtcSignal, validStreamId, browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeAuthenticatedHeader, nodeBearer, protocolMismatch,
   validBrowserToolName, protocolVersion, validNodePluginTool, validNodePluginId, validNodeAttachmentId, validNodeId, validSettingsResult, validSettingsState,
   type HubMessage, type NodeMessage, type NodePluginReport } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
@@ -24,7 +24,8 @@ function validSources(value: unknown) {
 const only = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).every(key => keys.includes(key));
 function validPlugins(value: unknown): value is NodePluginReport[] {
   return Array.isArray(value) && value.every(plugin => record(plugin) &&
-    only(plugin, ["id", "name", "enabled", "state", "detail", "tools", "streams"]) &&
+    only(plugin, ["id", "name", "enabled", "state", "detail", "tools", "streams", "hostCapabilities"]) &&
+    (plugin.hostCapabilities === undefined || validHostDeclarations(plugin.hostCapabilities)) &&
     (plugin.streams === undefined || Array.isArray(plugin.streams) && plugin.streams.length <= 16 &&
       plugin.streams.every(s => record(s) && only(s, ["id", "kind", "direction"]) &&
         validNodePluginId(s.id) && s.kind === "audio" &&
@@ -123,8 +124,8 @@ function valid(m: unknown): m is NodeMessage {
 }
 
 export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"],
-  session: (req: IncomingMessage) => Promise<string | number>, allowed?: StreamAccess) {
-  const streams = nodeStreams(nodes, allowed);
+  session: (req: IncomingMessage) => Promise<string | number>) {
+  const streams = nodeStreams(nodes);
   const clients = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 });
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false });
   const online = new Set<WebSocket>();
@@ -225,6 +226,7 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"],
     }
   }, 20_000).unref();
   async function close() {
+    streams.dispose();
     clearInterval(timer);
     for (const ws of clients.clients) ws.terminate();
     clients.close();

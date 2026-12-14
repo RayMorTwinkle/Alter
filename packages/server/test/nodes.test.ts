@@ -1593,6 +1593,11 @@ it("keeps OTP out of triage, updates a live ring across nodes, and reads only th
     items: expect.arrayContaining([expect.objectContaining({ title: "短信：张三", nodeId: pairing.id })]),
   });
   expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries).toHaveLength(2);
+  await web.post("/api/plugin-grants", { pluginId: "phone", capability: "notify", granted: false });
+  phone.send({ type: "source.event", sourceId, seq: 8, at: web.app.now(), item: { id: "8", title: "仅分流", type: "sms" } });
+  expect(await phone.take("source.ack")).toMatchObject({ error: { code: "capability_denied" } });
+  expect((await web.state()).notifications.some(n => n.title === "仅分流")).toBe(false);
+  expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries).toHaveLength(3);
   const action = web.app.capabilities.toolActions.get(nodeCapability(pairing.id, "phone") + "_phone_send_sms");
   expect(action?.explicitApproval?.({})).toBeDefined();
   const path = "/api/nodes/" + pairing.id + "/plugins/phone/tools/phone_";
@@ -1829,6 +1834,9 @@ it("rejects undeclared streams and stops a live audio stream when its plugin is 
     cleanup.push(() => ws.terminate());
     return ws;
   }
+  expect((await once(connect("audio"), "close"))[0]).toBe(1008);
+  const grant = (granted: boolean) => web.post("/api/plugin-grants", { pluginId: "meter", capability: "stream", granted });
+  expect((await grant(true)).ok).toBe(true);
   expect((await once(connect("missing"), "close"))[0]).toBe(1011);
   expect(node.frames.some(f => f.type === "stream.start")).toBe(false);
   for (const message of [Buffer.alloc(1), "bad", JSON.stringify({ type: "rtc.signal", signal: { type: "offer", sdp: "early" } })]) {
@@ -1843,8 +1851,58 @@ it("rejects undeclared streams and stops a live audio stream when its plugin is 
   const ready = once(client, "message");
   node.send({ type: "stream.started", streamId: start.streamId, ok: true });
   expect(JSON.parse((await ready)[0]).type).toBe("stream.ready");
-  const closed = once(client, "close");
-  node.send({ type: "plugins.state", plugins: [{ ...plugin, enabled: false, state: "off" }] });
+  const revoked = once(client, "close");
+  expect((await grant(false)).ok).toBe(true);
   expect((await node.take("stream.stop")).streamId).toBe(start.streamId);
+  expect((await revoked)[0]).toBe(1008);
+  expect((await once(connect("audio"), "close"))[0]).toBe(1008);
+  const page = await (await web.read("/api/plugin-grants/ledger?limit=1")).json();
+  expect(page.items).toMatchObject([{ pluginId: "meter", nodeId: web.created.id, capability: "stream", result: "deny", reason: "not_granted" }]);
+  expect((await (await web.read("/api/plugin-grants/ledger?limit=1&before=" + page.nextBefore)).json()).items)
+    .toMatchObject([{ result: "revoke" }]);
+  expect((await grant(true)).ok).toBe(true);
+  const resumed = connect("audio");
+  resumed.once("open", () => resumed.send(JSON.stringify({ type: "stream.start", iceServers: [] })));
+  const restarted = await node.take("stream.start");
+  const closed = once(resumed, "close");
+  node.send({ type: "plugins.state", plugins: [{ ...plugin, enabled: false, state: "off" }] });
+  expect((await node.take("stream.stop")).streamId).toBe(restarted.streamId);
   expect((await closed)[0]).toBe(1008);
+});
+
+it("revokes live notices across restarts, audits refusal and allows the next ring after regrant", async () => {
+  const web = await fixture();
+  const phone = await socket(web, web.created.token);
+  const sourceId = "phone-messages";
+  const hello: Partial<Hello> = { ...android, plugins: [{ id: "phone", name: "电话短信", enabled: true, state: "ok", tools: [] }],
+    sources: [{ id: sourceId, adapterId: "phone", name: "来电" }] };
+  await phone.hello([], hello);
+  const path = "/api/plugin-grants";
+  const change = { pluginId: "phone", capability: "notify.live", granted: false };
+  expect((await web.post(path, { ...change, capability: "agent" })).status).toBe(404);
+  const ring = (seq: number) => ({ type: "source.event" as const, seq, sourceId, at: Date.now(),
+    item: { id: String(seq), ref: String(seq), title: "来电：张三", type: "phone.ringing" } });
+  phone.send(ring(1));
+  await phone.take("source.ack");
+  expect((await web.state()).notifications.some(n => n.ongoing)).toBe(true);
+  expect((await web.post(path, change)).ok).toBe(true);
+  expect((await web.state()).notifications.some(n => n.ongoing)).toBe(false);
+  await phone.close();
+  await web.close();
+  const next = await web.reopen();
+  await next.login();
+  expect(await (await next.read(path)).json()).toMatchObject([{ pluginId: "phone", hostCapabilities: [
+    { capability: "notify", granted: true }, { capability: "notify.live", granted: false }, { capability: "stream", granted: true },
+  ] }]);
+  const peer = await socket(next, web.created.token);
+  await peer.hello([], hello);
+  peer.send(ring(2));
+  expect(await peer.take("source.ack")).toMatchObject({ seq: 2, error: { code: "capability_denied" } });
+  expect((await (await next.read(path + "/ledger?limit=1")).json()).items).toMatchObject([
+    { pluginId: "phone", nodeId: web.created.id, capability: "notify.live", result: "deny", reason: "not_granted" },
+  ]);
+  expect((await next.post(path, { ...change, granted: true })).ok).toBe(true);
+  peer.send(ring(3));
+  expect(await peer.take("source.ack")).toEqual({ type: "source.ack", seq: 3 });
+  expect((await next.state()).notifications.some(n => n.ongoing)).toBe(true);
 });

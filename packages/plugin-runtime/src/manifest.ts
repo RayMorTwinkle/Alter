@@ -1,3 +1,4 @@
+import { validHostDeclarations, type HostDeclaration } from "@alter/core";
 import { isIP } from "node:net";
 import { toolArgumentError } from "@alter/core/tool-validation";
 
@@ -11,6 +12,7 @@ export type Manifest = {
   schemaVersion: 1; id: string; version: string; displayName: string; description: string;
   tools: { name: string; description: string; effect: Effect; inputSchema: Schema; outputSchema?: Schema }[];
   sources: { name: string; minIntervalSeconds: number }[];
+  hostCapabilities?: HostDeclaration[];
   requires?: string[];
   network?: { host: string; methods: string[]; pathPrefixes: string[] }[];
   secrets: { name: string; purpose: string }[]; borrows: string[];
@@ -90,7 +92,8 @@ export function storedEffect(effect: unknown): Effect {
 }
 
 export function parseManifest(v: unknown, stored = false): Manifest {
-  fields(v, "schemaVersion id version displayName description tools sources network requires secrets borrows resources");
+  fields(v, "schemaVersion id version displayName description tools sources network requires secrets borrows resources hostCapabilities");
+  if ("hostCapabilities" in v) check(validHostDeclarations(v.hostCapabilities), "Invalid hostCapabilities");
   check(v.schemaVersion === 1, "Unsupported schemaVersion");
   check(typeof v.id === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(v.id) && !Object.hasOwn(Object.prototype, v.id), "Invalid plugin id");
   label(v.version); label(v.displayName); label(v.description);
@@ -126,6 +129,7 @@ function toolPermission(t: Manifest["tools"][number]) {
 export function permissions(m: Manifest) {
   return [
     ...m.tools.map(toolPermission),
+    ...(m.hostCapabilities ?? []).map(h => "申请宿主能力 " + h.capability + " " + h.purpose),
     ...m.sources.map(s => "订阅 " + s.name),
     ...(m.requires ?? []).map(item => "外部程序或设备 " + item),
     ...(m.network ?? []).flatMap(r => r.methods.flatMap(method => r.pathPrefixes.map(p => method + " https://" + r.host + p))),

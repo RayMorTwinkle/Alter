@@ -1,6 +1,6 @@
 // Mirrors docs/architecture/web-api.md (v1.30).
 
-import type { BrowserDetection as NodeBrowserDetection, Hello, HarnessId, NodeAdapterToolSummary, NodePluginReport, NodeSettings, TaskEnd } from "@alter/node-protocol";
+import type { HostCapability, HostDeclaration, BrowserDetection as NodeBrowserDetection, Hello, HarnessId, NodeAdapterToolSummary, NodePluginReport, NodeSettings, TaskEnd } from "@alter/node-protocol";
 
 export type { StreamMessage, StreamTarget, NativeNotificationAction } from "@alter/node-protocol";
 export type { PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneOperation, PhoneReceipt, PhoneSendSms, PhoneCategory, PhonePage, PhoneQuery, SmsQuery } from "@alter/plugin-phone/types";
@@ -327,6 +327,15 @@ export type PluginStatus = { state: "off" | "needs-config" | "connecting" | "ok"
 export type PluginView = PluginDescription & {
   enabled: boolean; values: Record<string, string | boolean | null | { set: boolean }>; status: PluginStatus;
 };
+export type PluginGrant = { pluginId: string; capability: HostCapability; granted: boolean };
+export type PluginGrants = {
+  pluginId: string; name: string; enabled: boolean; hostCapabilities: (HostDeclaration & { granted: boolean })[];
+};
+export type PluginGrantLedger = {
+  items: { id: number; at: number; pluginId: string; capability: HostCapability; nodeId: string | null;
+    result: "grant" | "revoke" | "allow" | "deny"; reason: string | null }[];
+  nextBefore: number | null;
+};
 export type PluginPatch = { enabled?: boolean; settings?: Record<string, string | boolean | null> };
 export type { CapabilityTool, CapabilityTools, CatalogItem } from "@alter/core";
 export type FeishuGuide = { permissionsJson: string; redirectUri: string; eventsMode: "long-connection"; steps: string[] };
@@ -360,6 +369,7 @@ export type ExtPluginTool = {
   name: string; description: string; effect: ExtPluginEffect; inputSchema: ExtPluginSchema; outputSchema?: ExtPluginSchema;
 };
 export type ExtPluginManifest = {
+  hostCapabilities?: HostDeclaration[];
   schemaVersion: 1; id: string; version: string; displayName: string; description: string;
   tools: ExtPluginTool[];
   sources: { name: string; minIntervalSeconds: number }[];

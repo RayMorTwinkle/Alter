@@ -57,6 +57,12 @@ async function phoneNotification(notices: PluginNotifications, node: string, eve
 
 export const phoneSource: NodeSourceHandler = {
   id: "phone",
+  hostCapabilities: [
+    { capability: "notify", purpose: "推送短信、验证码和未接来电" },
+    { capability: "notify.live", purpose: "显示来电和接听、静音、挂断操作" },
+    { capability: "stream", purpose: "远程接听时双向传输通话音频" },
+  ],
+  defaultGrants: ["notify", "notify.live", "stream"],
   match: source => source.adapterId === "phone" && source.id === "phone-messages",
   bypassDisabled: true,
   handle: phoneNotification,

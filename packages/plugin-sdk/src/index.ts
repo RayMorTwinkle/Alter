@@ -2,6 +2,10 @@ export type Item = { id: string; title: string; url?: string; body?: string; pub
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type HttpRequest = { url: string; method: string; headers?: Record<string,string>; body?: string; secretHeaders?: Record<string,string> };
 export type Context = {
+  notifications: {
+    publish(item: { id: string; title: string; body?: string; ongoing?: boolean; expiresAt?: number; level?: "now" | "digest" | "silent" }): Promise<void>;
+    end(id: string): Promise<void>;
+  };
   secrets: { get(name: string): Promise<string | undefined>; list(): Promise<string[]> };
   http: { request(input: HttpRequest): Promise<{ status: number; body: string }> };
   kv: { get(key: string): Promise<Json>; set(key: string, value: Json): Promise<void>; delete(key: string): Promise<void>; list(): Promise<string[]> };

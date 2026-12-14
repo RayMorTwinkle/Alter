@@ -85,3 +85,14 @@ it("requires fresh user approval for a hash previously approved under the old pe
   await migrated.approve("sample", sha);
   expect(openStore(data).active("sample")).toMatchObject({ userApproved: true, status: "enabled", kv: { keep: true } });
 });
+
+it("validates host declarations without accepting self-grants", () => {
+  const { pkg, write } = fixture();
+  const declaration = { capability: "model" as const, purpose: "摘要" };
+  write({ ...manifest, hostCapabilities: [declaration] });
+  expect(inspect(pkg).manifest.hostCapabilities).toEqual([declaration]);
+  for (const hostCapabilities of [[declaration, declaration], [{ ...declaration, granted: true }], [{ ...declaration, purpose: "" }]]) {
+    write({ ...manifest, hostCapabilities });
+    expect(() => inspect(pkg)).toThrow("Invalid hostCapabilities");
+  }
+});
