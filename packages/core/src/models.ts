@@ -23,7 +23,8 @@ const completions = openAICompletionsApi();
 type Meter = ReturnType<typeof startUsage>;
 const attemptContext = new AsyncLocalStorage<{ start(line: UsageStart): Meter | undefined;
   record(line: UsageLine, message?: AssistantMessage, attempt?: Meter): Promise<void>; now(): number }>();
-type Attribution = Pick<UsageLine, "watchWakeId" | "wakeId" | "wakeAt" | "wakeSource" | "taskId" | "role"> & {
+type Attribution = Pick<UsageLine, "watchWakeId" | "wakeId" | "wakeAt" | "wakeSource" | "taskId" | "role" | "pluginId"> & {
+  authorize?: () => Promise<void>;
   conversation: Conversation; conversationId: string; entryId?: number; entryKind?: string;
   thinking?: "low" | "medium" | "high" | "max"; defaultThinking?: ModelThinkingLevel;
 };
@@ -77,10 +78,12 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
       options = { ...options, reasoning: level === "off" ? undefined : level };
     }
     const gateway = gatewayCapabilities.has(models);
-    if (!proactive && attribution?.conversation !== "main" && !(attribution && traces) && (!dir || (!attribution && gateway))) {
+    if (!attribution?.pluginId && !proactive && attribution?.conversation !== "main" && !(attribution && traces) && (!dir || (!attribution && gateway))) {
       return models.streamSimple(model, context, options);
     }
     async function* run() {
+      // pi treats extension hook errors as recoverable. Gate the provider stream itself.
+      if (attribution?.authorize) await attribution.authorize();
       const permit = proactive ? await budget.acquire(options?.signal) : undefined;
       if (proactive && !permit) throw new Error(budgetExhausted);
       try {
@@ -90,7 +93,7 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
         let recorded = false;
         const started = performance.now();
         const elapsed = () => Math.round(performance.now() - started);
-        const { conversationId, entryId, entryKind, thinking: _thinking, defaultThinking: _defaultThinking, ...owner }: Partial<Attribution> = attribution ?? {};
+        const { authorize: _authorize, conversationId, entryId, entryKind, thinking: _thinking, defaultThinking: _defaultThinking, ...owner }: Partial<Attribution> = attribution ?? {};
         const trace = conversationId && traces ? traces.request({ conversation, conversationId, entryKind, entryId, taskId: owner.taskId,
           wakeId: owner.wakeId, wakeAt: owner.wakeAt, trigger: owner.wakeSource ?? proactiveRole ?? entryKind?.replace(/^alter\./, "") ?? conversation },
           context, options?.reasoning) : undefined;
@@ -102,7 +105,7 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
             return replaced;
           } };
         } else trace?.capture(model.id);
-        const attributed = <T extends UsageStart>(line: T) => ({ ...owner, ...line, conversation, role: proactiveRole ?? line.role ?? conversation,
+        const attributed = <T extends UsageStart>(line: T) => ({ ...owner, ...line, conversation, role: proactiveRole ?? owner.role ?? line.role ?? conversation,
             thinking: line.thinking ?? options?.reasoning ?? "off", ...(proactive && { proactive: true as const }) });
         const begin = (line: UsageStart) => dir ? startUsage(dir, attributed(line)) : undefined;
         const initial = { at, model: model.id, attempt: 1, ...(!proactive && { statsOnly: true as const }) };

@@ -1893,6 +1893,7 @@ it("revokes live notices across restarts, audits refusal and allows the next rin
   await next.login();
   expect(await (await next.read(path)).json()).toMatchObject([{ pluginId: "phone", hostCapabilities: [
     { capability: "notify", granted: true }, { capability: "notify.live", granted: false }, { capability: "stream", granted: true },
+    { capability: "model", granted: true },
   ] }]);
   const peer = await socket(next, web.created.token);
   await peer.hello([], hello);
@@ -1932,11 +1933,67 @@ it("links an authenticated recording upload to its device and runs online ASR an
   const client = await socket(web, node.token);
   await client.hello([], { ...android, sources: [], plugins: [{ ...native, id: "phone" }] });
   const id = randomUUID(), path = "/api/phone/recordings/" + id;
-  const upload = () => fetch(web.base + "/api/node/plugins/phone/upload", { method: "POST",
+  const upload = (id: string) => fetch(web.base + "/api/node/plugins/phone/upload", { method: "POST",
     headers: { authorization: "Bearer " + node.token, "Content-Type": "application/json" },
     body: JSON.stringify({ id, start: Date.now(), callId: "1", index: 0, last: true, pcm: Buffer.alloc(960).toString("base64") }) });
-  expect((await upload()).status).toBe(200);
+  expect((await upload(id)).status).toBe(200);
   expect((await fetch(web.base + path, { headers: { authorization: "Bearer " + node.token } })).status).toBe(401);
   await expect.poll(async () => (await web.read(path)).json()).toMatchObject({ nodeId: node.id, summary: "约定明天见面" });
   expect((await (await web.read(path + "/audio")).arrayBuffer()).byteLength).toBe(1004);
-});
+  const owner = { pluginId: "phone", nodeId: node.id, capability: "model" };
+  expect((await web.app.nodes.grantLedger(100, 10)).items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ ...owner, result: "grant", reason: "default" }),
+    expect.objectContaining({ ...owner, result: "allow", usage: expect.objectContaining({ used: 1 }) }),
+  ]));
+
+  await web.app.nodes.setGrant("phone", "model", false);
+  client.send({ type: "plugins.state", plugins: [{ ...native, id: "phone" }] });
+  const second = randomUUID(), retry = "/api/phone/recordings/" + second;
+  expect((await upload(second)).status).toBe(200);
+  // The transcription queue spaces consecutive uploads by 6.1 seconds.
+  await expect.poll(async () => (await web.read(retry)).json(), { timeout: 10000 })
+    .toMatchObject({ status: "summary_failed", transcript: "明天见" });
+  expect((await web.app.nodes.grantLedger(100, 1)).items).toMatchObject([
+    { ...owner, result: "deny", reason: "not_granted", usage: { used: 1 } },
+  ]);
+  await web.app.nodes.setGrant("phone", "model", true);
+  expect((await web.post(retry + "/retry", {})).status).toBe(202);
+  await expect.poll(async () => (await web.read(retry)).json()).toMatchObject({ status: "ready", summary: "约定明天见面" });
+  expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", used: 2 }));
+}, 15000);
+
+it("binds host AI calls to the sending device and enforces grants on each call", async () => {
+  const web = await fixture();
+  const node = await socket(web, web.created.token);
+  const plugin = { ...native, hostCapabilities: [
+    { capability: "model" as const, purpose: "摘要" }, { capability: "agent" as const, purpose: "处理" },
+  ] };
+  await node.hello([], { plugins: [plugin] });
+  const call = async (capability: "model" | "agent") => {
+    const frame = { type: "host.call" as const, pluginId: plugin.id, callId: randomUUID() };
+    node.send(capability === "model" ? { ...frame, capability, input: { chain: "main", prompt: "测试" } }
+      : { ...frame, capability, input: { brief: "整理" } });
+    await expect.poll(() => node.frames.some(m => m.type === "host.result" && m.callId === frame.callId), { timeout: 10000 }).toBe(true);
+    const result = await node.take("host.result");
+    expect(result.callId).toBe(frame.callId);
+    return result;
+  };
+  for (const capability of ["model", "agent"] as const) {
+    expect(await call(capability)).toMatchObject({ ok: false, error: "not_granted" });
+    await web.app.nodes.setGrant(plugin.id, capability, true);
+    expect(await call(capability)).toMatchObject({ ok: true, result: capability === "model" ? "收到" : { summary: "Alter 任务完成" } });
+    await web.app.nodes.setGrant(plugin.id, capability, false);
+    expect(await call(capability)).toMatchObject({ ok: false, error: "not_granted" });
+  }
+  expect((await web.app.nodes.grantLedger(100, 20)).items.filter(i => i.result === "deny")).toHaveLength(4);
+  await web.app.nodes.setGrant(plugin.id, "model", true);
+  const host = web.app.nodes.pluginAI(web.created.id, plugin.id);
+  const summarize = () => host.model({ chain: "main", instructions: "只做摘要", prompt: "转写内容" });
+  expect(await summarize()).toBe("收到");
+  expect(JSON.parse(web.modelInputs.at(-1)!)).toMatchObject([
+    { role: "system", content: "只做摘要" }, { role: "user", content: "转写内容" },
+  ]);
+  node.send({ type: "plugins.state", plugins: [{ ...plugin, enabled: false }] });
+  expect(await call("model")).toMatchObject({ ok: false, error: "plugin_disabled" });
+  await expect(summarize()).rejects.toThrow("plugin_disabled");
+}, 20000);

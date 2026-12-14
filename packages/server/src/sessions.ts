@@ -10,7 +10,7 @@ import { HttpError } from "./static.ts";
 type SessionSummary = {
   key: string; node: string | null; harness: HarnessId | "brain"; sessionId?: string;
   title: string; cwd?: string; inRoots: boolean; managed: boolean; updatedAt: number; taskId?: string; stage?: TaskStage; pending?: number;
-  headline?: string; source?: TaskSource;
+  headline?: string; source?: TaskSource; pluginId?: string;
 };
 type SessionGroup = { harness: SessionSummary["harness"]; available: boolean; error?: string; sessions: SessionSummary[] };
 type SessionsOverview = { computers: { node: string | null; name: string; online: boolean; harnesses: SessionGroup[] }[] };
@@ -111,7 +111,7 @@ export function createSessionsApi(app: AlterApp) {
         const stage = taskStage(task, count);
         const updatedAt = Math.max(task.createdAt, task.endedAt ?? 0, task.messages?.at(-1)?.at ?? 0);
         const headline = task.headline ?? historical?.get(taskId);
-        const metadata = { taskId, stage, pending: count, source: taskSource(task), ...(headline && { headline }) };
+        const metadata = { taskId, ...(task.pluginId && { pluginId: task.pluginId }), stage, pending: count, source: taskSource(task), ...(headline && { headline }) };
         const row = byKey.get(key);
         if (native && !managed(native)) {
           if (row) {

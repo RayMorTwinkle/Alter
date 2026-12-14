@@ -333,7 +333,7 @@ a.btn { color: inherit; text-decoration: none; display: inline-flex; align-items
 .tool-call { margin: 0; display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted); font-size: 13px; }
 .tool-call svg { flex: none; }
 .tool-call code { flex: none; color: var(--ink-2); }
-.tool-args { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono, ui-monospace, monospace); font-size: 12px; }
+.tool-args { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; }
 .tool-call.failed code, .tool-error { color: var(--accent); font-weight: 550; }
 .tool-toggle { flex: none; font-size: 12px; padding: 1px 6px; }
 .tool-error-detail {
@@ -1551,3 +1551,7 @@ input[type=search].phone-search { width: 100%; }
 .recording-actions { display: flex; gap: 14px; margin-left: -8px; }
 @media (max-width: 640px) { .recording-detail { padding-left: 14px; } }
 .recording-actions .danger { color: var(--accent); }
+.grant-limit { width: 80px; text-align: right; }
+.grant-tools { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 320px; }
+.grant-tools .chip { border: 0; cursor: pointer; font-family: var(--mono); padding: 3px 10px; }
+.grant-tools .chip.on { background: var(--ink); color: var(--on-ink); }

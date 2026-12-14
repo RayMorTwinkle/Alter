@@ -237,7 +237,7 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
 
   let nextTranscription = 0;
   const recordings = openRecordings(join(dataDir, "recordings.sqlite"), {
-    taskText: app.taskText,
+    host: nodeId => app.nodes.pluginAI(nodeId, phoneSource.id),
     async transcribe(audio, signal) {
       const base = env.ALTER_LLM_BASE_URL?.replace(/\/+$/, "");
       const key = env.ALTER_LLM_API_KEY;

@@ -166,6 +166,8 @@ export function createBroker(
 
       // 1. Scope & execution location checks
       if (!isMain && task?.status !== "running") return block("Inactive task");
+      if (identity?.agent && call.name !== "finish" && !identity.agent.tools.includes(call.name))
+        return block("Tool not granted to this plugin");
       if (remote && (await tx.doc(NodeRuns, api.conversationId)).byId[taskId]?.stopping) return block("Task is stopping");
       if (descriptor?.mainOnly && (!isMain || borrower)) return block("Tool is only available in the main session");
       const manifest = !remote && registry.manifests.find(cap => cap.id === capability);

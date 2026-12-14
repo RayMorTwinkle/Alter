@@ -17,7 +17,7 @@ const active = (stage?: TaskStage) => stage === "needs-you" || stage === "runnin
 // Matches the Brain's session keys: the native id is base64url so any harness id survives the URL.
 const base64url = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
-export type TaskSource = "heartbeat" | "scheduled" | "user";
+export type TaskSource = "plugin" | "heartbeat" | "scheduled" | "user";
 const sourceOf = (task: Task): TaskSource => task.source ?? (task.heartbeatAt !== undefined ? "heartbeat" : task.triggerSource === "scheduled" ? "scheduled" : "user");
 
 function taskSummary(task: Task): SessionSummary {

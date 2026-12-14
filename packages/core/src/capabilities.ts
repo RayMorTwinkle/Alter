@@ -59,7 +59,7 @@ export type WatchSource = {
   authorize(where: WatchWhere): Promise<void>;
   poll(where: WatchWhere, since: number, until: number): Promise<ExternalEvent[]>;
 };
-export type PluginHost = { attachments?: AttachmentStore;
+export type PluginHost = Partial<import("./host-ai.ts").PluginAI> & { attachments?: AttachmentStore;
   notifications?: import("./notifications.ts").PluginNotifications;
   main?: Pick<Conversation, "id" | "commit">;
   snapshot?<T extends JsonObject>(doc: ConversationDocToken<T>, id: ConversationId): Promise<Readonly<T> | undefined>;

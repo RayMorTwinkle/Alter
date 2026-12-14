@@ -9,8 +9,9 @@ it("recovers an ASR failure, reuses the transcript, and blocks resurrection by a
     expect(wav.readUInt32LE(24)).toBe(48000);
     return "明天下午三点开会";
   }).mockRejectedValueOnce(Error("offline"));
-  const taskText = vi.fn(async () => "会议时间为明天下午三点").mockRejectedValueOnce(Error("timeout"));
-  const db = openRecordings(":memory:", { transcribe, taskText });
+  const model = vi.fn(async () => "会议时间为明天下午三点").mockRejectedValueOnce(Error("timeout"));
+  const host = vi.fn((_nodeId: string) => ({ model }));
+  const db = openRecordings(":memory:", { transcribe, host });
   const id = randomUUID(), path = "/api/phone/recordings/" + id, upload = "/api/node/plugins/phone/upload";
   async function request(method: string, url = path, body = {}) {
     const route = db.web.routes!.find(r => r.method === method && (typeof r.path === "string" ? r.path === url : r.path.test(url)))!;
@@ -35,6 +36,10 @@ it("recovers an ASR failure, reuses the transcript, and blocks resurrection by a
       status: "ready", transcript: "明天下午三点开会", summary: "会议时间为明天下午三点", callId: "17", nodeId: "n1",
     }));
     expect(transcribe).toHaveBeenCalledTimes(2);
+    expect(host.mock.calls).toEqual([["n1"], ["n1"]]);
+    expect(model).toHaveBeenLastCalledWith({
+      chain: "task", prompt: "明天下午三点开会", instructions: expect.stringContaining("未经信任"),
+    }, expect.any(AbortSignal));
     await request("DELETE");
     await request("POST", upload, first);
     await expect(request("GET")).rejects.toMatchObject({ status: 404 });

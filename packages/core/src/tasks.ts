@@ -15,7 +15,7 @@ import { harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
 import type { NodeHub } from "./nodes.ts";
 import {
   configure, context, defineTask, defineTool, LiveDoc, ProviderDoc, reply,
-  ROOT_CONVERSATION_ID, type Conversation, type ConversationHandle, type ConversationId, type Cursor, type Extension, type Harness, type ModelRef, type ModelThinkingLevel, type TaskId, type Tx,
+  ROOT_CONVERSATION_ID, type Conversation, type ConversationHandle, type ConversationId, type Cursor, type Extension, type Harness, type ModelRef, type ModelThinkingLevel, type TaskId, type ToolRegistration, type Tx,
 } from "./runtime.ts";
 import { nativeSessionManagement, SessionManagement } from "./session-management.ts";
 import { Ledger, ScopeDoc, TaskIdentity, Tasks, type TaskRecord } from "./state.ts";
@@ -32,6 +32,7 @@ export { BackgroundTask, clearRequests, endNodeTask, ExplorationEnded, finishTas
 const nonempty = str({ minLength: 1 });
 
 type DispatchArgs = Pick<TaskRecord, "runner" | "cwd" | "brief" | "context" | "permission" | "continuedFrom" | "triggerSource" | "heartbeatId" | "heartbeatAt"> & {
+  agent?: { pluginId: string; nodeId: string | null; tools: ToolRegistration[] };
   thinking?: ModelThinkingLevel; userReply?: true; exactUserMessage?: true;
 };
 class TaskWorkspaceError extends Error {}
@@ -49,6 +50,7 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
       args.triggerSource || args.userReply ? undefined : await activeHeartbeat(tx, mainId);
     const brief = inspection && !args.heartbeatId ? args.brief + "\n" + proactivePrinciple : args.brief;
     const previous = args.continuedFrom ? await findTask(tx, mainId, args.continuedFrom) : undefined;
+    if (previous?.pluginId) throw new TaskMessageError(409, "插件任务结束后不能续接");
     const goal = previous?.goal; // Preserve read-only scope when resuming historical research.
     const runner: NodeRunner | undefined = previous?.runner
       ? { node: previous.runner.node, harness: previous.runner.harness, reason: "沿用原任务的电脑和代理", picked: "explicit" }
@@ -79,10 +81,11 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     const childId = previous?.conversationId ?? (at === undefined
       ? await tx.createConversation(options) : await tx.forkConversation(mainId, at, options)).id;
     const thinking = runner ? args.thinking ?? previous?.thinking ?? "high" : resolveThinking(args.thinking);
+    const allowed = args.agent ? [...args.agent.tools, ...(TaskTools.tools ?? [])] : null;
     if (!runner) await configure(tx, childId, {
-      model, thinkingLevel: thinking, tools: null, modelTools: null, maxTurns: 40,
+      model, thinkingLevel: thinking, tools: allowed, modelTools: allowed, maxTurns: 40,
       extensions: watch ? extensions.map(ext => ext === TaskTools ? watch.tools : ext) : extensions,
-      ...(watch ? { compaction: { enabled: false } } : previous?.watch ? { compaction: null } : {}),
+      ...(watch || args.agent ? { compaction: { enabled: false } } : previous?.watch ? { compaction: null } : {}),
       instructions: (watch?.instructions ?? (goal ? "完成只读调研后汇报结果。 " + reminder : workerInstructions)) +
         "\n任务工作目录为 " + JSON.stringify(cwd) + "。默认在这里读写任务文件。需要路径的工具请传绝对路径。",
     });
@@ -106,6 +109,8 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     if (scheduled) identity.scheduled = true;
     else delete identity.scheduled;
     delete identity.watchWakeId;
+    if (args.agent) identity.agent = { pluginId: args.agent.pluginId, nodeId: args.agent.nodeId,
+      tools: args.agent.tools.map(t => t.name), prepaid: true };
     identity.taskId = taskId;
     if (wake) identity.wakeId = wake.wakeId;
     else delete identity.wakeId;
@@ -122,6 +127,7 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
       await tx.appendEntry(childId, { kind: "alter.node-event", data: { kind: "user", at: stamp.at, text: args.brief } });
     }
     const task: TaskRecord = tasks.byId[taskId] = {
+      ...(args.agent && { pluginId: args.agent.pluginId, headline: "[" + args.agent.pluginId + "] " + brief.split("\n")[0]!.slice(0, 60), triggerSource: "plugin" as const }),
       ...(runner && { runner }), ...(cwd && { cwd }), worker, ...(originSilent && { originSilent: true }), ...(scheduled && { triggerSource: "scheduled" }), ...(watch && { watch: watch.settings }),
       ...(wake && { wakeId: wake.wakeId }), conversationId: childId, brief, context: args.context, createdAt: stamp.at, thinking,
       permission, status: runner ? "queued" : "running", ...(!runner && { startedAt: stamp.at }),
@@ -170,6 +176,7 @@ export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, node
         }, ctx);
         if (!chain) return reply("Unknown task", true);
         const { previous, latest, id } = chain;
+        if (previous.pluginId) return reply("插件任务结束后不能续接", true);
         target = previous.runner;
         if (latest.status === "running" || latest.status === "queued") return reply(`Task ${id} is running; use task_message`, true);
         if (target && !previous.nativeSessionId) return reply("Node task has no native session to resume", true);
@@ -380,6 +387,7 @@ export function createTaskReplies(main: Conversation, harness: Harness, nodes: N
           if (status === "stopping") return { error: "任务正在停止。", status: 409 };
           if (status === "ended") return { wait: task.worker };
         } else {
+          if (task?.pluginId) return { error: "插件任务结束后不能续接", status: 409 };
           if (task && settled !== task.worker) return { wait: task.worker };
           if (typeof target === "string" && task?.runner && !native) return { error: "原任务没有可续接的代理会话。", status: 409 };
           if (task?.runner && !(await nodes.list(tx)).some(n => n.id === task.runner!.node)) return { error: "找不到原任务的电脑。", status: 404 };

@@ -1,10 +1,10 @@
-import { contentText } from "@earendil-works/pi-ai";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { attachmentPrompt, openAttachments, type Attachment } from "./attachments.ts";
 import { attachmentTools } from "./attachment-tools.ts";
 import { startSurface, type AlterSurface } from "./observe.ts";
 import { registerUserChannel, type UserChannel } from "./user-channels.ts";
+import { createHostAI } from "./host-ai.ts";
 import { NodeHub, nodeSessionsTool, nodeStatusTool } from "./nodes.ts";
 import { createFeedback } from "./feedback-service.ts";
 import { FeedbackError } from "./feedback.ts";
@@ -138,6 +138,7 @@ export async function openAlter(
       const first = live?.run?.first;
       const entry = first === undefined ? undefined : await api.entry(first, ctx);
       return tagRequest(messages, { conversation: "task", conversationId: String(api.conversationId), taskId: identity?.taskId, wakeId: identity?.wakeId,
+        ...(identity?.agent && { pluginId: identity.agent.pluginId, role: "plugin", authorize: () => ai.nextTurn(api.conversationId) }),
         entryId: entry?.id, entryKind: entry?.kind,
         ...(identity?.usesDefaultThinking && { defaultThinking: thinking.task ?? "high" }),
         ...(identity?.scheduled && { role: "schedule" }),
@@ -193,7 +194,7 @@ export async function openAlter(
     id: p.capability.id, name: p.capability.summary ?? p.capability.id, enabled: true, nodeId: null, declarations: p.hostCapabilities,
   }] : []);
   const nodes: NodeHub = new NodeHub(() => main, now, request, replacePlugin, settings, {
-    brainApplicants, date: at => clock(at).date, localTime: at => clock(at).time, receiveEvent: (tx, event) => watches.receive(tx, event), attachments, leasing,
+    ai: () => ai, brainApplicants, date: at => clock(at).date, localTime: at => clock(at).time, receiveEvent: (tx, event) => watches.receive(tx, event), attachments, leasing,
   });
   const taskExtensions = [extension, TaskTools, broker];
   const dispatch = createDispatcher(taskExtensions, taskModel, clock, (requested = thinking.task ?? "high") => {
@@ -207,6 +208,10 @@ export async function openAlter(
   const reports = registerReports(scheduler, () => main, now, budget, timeZone, proactive.reportTime, () => settings.heartbeat,
     digestSummary(meteredModels, taskModel, now));
   const cancellation = createTaskCancellation(() => harness, nodes);
+  const ai = createHostAI({ main: () => main, harness: () => harness, models: meteredModels, mainModel, taskModel,
+    clock, time, dir, thinking, applicants: tx => nodes.applicants(tx), dispatch, cancel: cancellation.cancel,
+    tools: () => tools().filter(t => !forMainOnly(t)).map(tool => ({ tool, capability: capabilities.toolActions.get(tool.name)!.capability })),
+  });
   const interruption = createMainInterruption(() => harness, now);
   const heartbeat = registerHeartbeat(scheduler, () => main, memory, () => plugins.find(p => typeof p.agenda === "function"),
     explorationSources, budget, timeZone, () => settings.heartbeat, now, dispatch, cancellation.cancel,
@@ -424,12 +429,12 @@ export async function openAlter(
   const host: PluginHost = { main, snapshot: (doc, id) => harness.snapshot(doc, id, context),
     attachments, receivedAttachments, watching: watches.watching,
     emit: (event, accept) => emitEvent(main, event, watches.receive, accept) };
-  const pluginHost = (id: string): PluginHost => ({
-    ...host, notifications: pluginNotifications(id, now, work => main.commit(work, context), () => brainApplicants().find(p => p.id === id)),
+  const pluginHost = (id: string) => ({
+    ...host, ...ai.bind(id), notifications: pluginNotifications(id, now, work => main.commit(work, context), () => brainApplicants().find(p => p.id === id)),
   });
   let replacing = Promise.resolve();
   const lifecycle = createLifecycle();
-  lifecycle.beforeShutdown(async () => { await syncingSettings; await replacing; });
+  lifecycle.beforeShutdown(async () => { ai.abortModels(); await syncingSettings; await replacing; });
   let consolidation: Awaited<ReturnType<typeof startConsolidation>>;
   let closing: Promise<void> | undefined;
   let traceObserver: ReturnType<DebugTraces["observe"]> | undefined;
@@ -559,18 +564,7 @@ export async function openAlter(
     }
     return [...byName.values()];
   }
-  async function taskText(systemPrompt: string, content: string, signal: AbortSignal) {
-    const client = meteredModels();
-    const model = client.getModel(taskModel.provider, taskModel.modelId);
-    if (!model) throw new Error("Missing task model");
-    const result = await client.completeSimple(model, { systemPrompt,
-      messages: [{ role: "user", timestamp: now(), content }] },
-    { signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]), maxRetries: 0, disableContinuation: true });
-    if (result.stopReason !== "stop" || !contentText(result.content).trim()) throw new Error("Incomplete task");
-    return contentText(result.content).trim();
-  }
-
-  const app = { taskText, attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, skills, syncSettings, subscribeSettings, traces, debugSchedule, nodes, coreTools,
+  const app = { pluginAI: { usage: ai.usage, configure: ai.configure }, attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, skills, syncSettings, subscribeSettings, traces, debugSchedule, nodes, coreTools,
     get modelCapabilities() { return gatewayCapabilities.get(currentModels()); },
     get modelPool() { return gatewayPools.get(currentModels()); },
     feedback, replacePlugin, finishPluginRegistration, borrowSource, demo, memory, scheduler, schedules, watches, capabilities, now, timeZone, events: host, pluginHost, reports,

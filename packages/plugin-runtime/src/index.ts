@@ -1,4 +1,4 @@
-import { externalEventTitle, type ExternalEvent, type PluginNotifications } from "@alter/core";
+import { validAgentInput, validModelInput, externalEventTitle, type PluginAI, type ExternalEvent, type PluginNotifications } from "@alter/core";
 import { runPollBatch, type PollerState } from "@alter/plugin-sdk/poller";
 import { createHash } from "node:crypto";
 import { openAudit } from "./audit.ts";
@@ -15,6 +15,7 @@ type Host = {
   secrets(id: string, names: string[]): Record<string, string>;
   emit(event: ExternalEvent & { author: "external" }): Promise<void>;
   borrowSource?(id: string, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
+  ai?(id: string): PluginAI;
   notifications?(id: string): PluginNotifications;
   notify(id: string, reason: string): Promise<void>;
   changed(): void;
@@ -104,6 +105,14 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       withholdCredentials(p, values);
       if (method === "secrets.list") { fields(p, ""); return names; }
       if (method === "http.request") return proxy(m, p, { effect, secrets, signal });
+      if (method === "model") {
+        check(host.ai && validModelInput(p), "Invalid model request");
+        return host.ai(id).model(p, signal);
+      }
+      if (method === "agent") {
+        check(host.ai && validAgentInput(p), "Invalid agent request");
+        return host.ai(id).agent(p, signal);
+      }
       if (method === "notifications.publish" || method === "notifications.end") {
         fields(p, method === "notifications.end" ? "id" : "id title body ongoing expiresAt level");
         check(host.notifications && typeof p.id === "string" && p.id.length && p.id.length <= 256, "Invalid notification");

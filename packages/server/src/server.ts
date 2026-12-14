@@ -407,6 +407,20 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       await ext.action(id!, action!, await body(req, action !== "approve"));
     } else if (ext && method === "DELETE" && /^\/api\/ext-plugins\/[^/]+$/.test(path)) {
       await ext.action(path.split("/")[3]!, "delete", {});
+    } else if (method === "GET" && path === "/api/plugin-grants/usage") {
+      return json(res, 200, await app.pluginAI.usage());
+    } else if (method === "POST" && path === "/api/plugin-grants/usage") {
+      if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin)
+        throw new HttpError(403, "Cross-origin plugin policy");
+      const input = await body(req);
+      const { pluginId, dailyLimit, extraTools } = input;
+      if (typeof pluginId !== "string" || typeof dailyLimit !== "number" || !Number.isSafeInteger(dailyLimit) || dailyLimit < 0 ||
+          !Array.isArray(extraTools) || extraTools.some(t => typeof t !== "string") ||
+          new Set(extraTools).size !== extraTools.length || Object.keys(input).length !== 3) throw new HttpError(400, "Invalid plugin policy");
+      const result = await app.pluginAI.configure(pluginId, dailyLimit, extraTools);
+      if (result === "unknown") throw new HttpError(404, "Unknown plugin or undeclared capability");
+      if (result === "invalid") throw new HttpError(400, "Invalid agent tools");
+      return mutation(200, input);
     } else if (method === "GET" && path === "/api/plugin-grants") {
       return json(res, 200, await app.nodes.grants());
     } else if (method === "POST" && path === "/api/plugin-grants") {

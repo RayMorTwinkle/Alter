@@ -55,7 +55,7 @@ function surfaceTasks(records: Readonly<Record<string, TaskRecord>>, management:
     if (native && !managed(native)) return [];
     const headline = task.headline ?? historical.get(taskId);
     return [{ ...task, ...(headline && { headline }), source: taskSource(task), allow: [], taskId,
-      status: status === "cancelled" ? "failed" as const : status, ...(status === "cancelled" && { failure: status }),
+      status: status === "cancelled" ? "failed" as const : status, ...(status === "cancelled" && { failure: task.failure ?? status }),
       conversationId: String(task.conversationId), pending: pending.filter(req => req.taskId === taskId) }];
   });
 }

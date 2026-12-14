@@ -85,7 +85,7 @@ export const hant = {
     working: "正在做", thinking: "思考", steerPlaceholder: "補充給這個任務，它下一步就能看到…", continuePlaceholder: "在這個會話裡接著說…",
     usedTools: (n: number) => `用了 ${n} 個工具`, toolFailed: "有失敗", call: "調用", result: "結果",
     tabs: { alter: "Alter 的任務", local: "節點上的會話" }, search: "搜索標題、資料夾、內容", noMatch: "沒有符合的。", emptyTasks: "Alter 還沒做過任務。",
-  sources: { heartbeat: "巡檢", scheduled: "定時", user: "你派的" }, periods: { today: "今天", yesterday: "昨天", week: "本週", earlier: "更早" },
+  sources: { plugin: "插件派的", heartbeat: "巡檢", scheduled: "定時", user: "你派的" }, periods: { today: "今天", yesterday: "昨天", week: "本週", earlier: "更早" },
     takeover: "交給 Alter", release: "不再接管", managedTag: "Alter 接管中", takeoverHint: "把資料夾加入允許範圍，並告訴 Alter 你想讓它接手這個會話；之後的結果會回報給它。", releaseHint: "之後在這裡對話不再通知 Alter，也不喚醒主會話。", releaseConfirm: "不再讓 Alter 接管這個會話？之後的結果不會再回報給它，歷史會保留。", dispatched: "派了任務", waitingOnYou: "等你批准", readOnly: "Brain 更新後就能在這裡直接給任務發消息。", outsideRoots: (cwd: string) => `這個會話在 ${cwd}，不在 Alter 允許的資料夾裡，只能查看；加入後就能接著聊。`, allowFolder: "加入允許的資料夾", allowing: "加入中…", manageFolders: "管理資料夾",
   },
   shell: {
@@ -559,6 +559,10 @@ export const hant = {
     revoke: "撤銷",
   },
   pluginGrants: {
+    quota: "每日次數上限",
+    used: (n: number, tokens: number) => `今天已用 ${n} 次 · ${tokens.toLocaleString()} token。調用模型和派任務共用，每輪生成算一次。`,
+    extraTools: "任務可額外使用的工具",
+    extraToolsHint: "插件派的 AI 任務默認只能用插件自己的工具；這裡選的也能用，照常走審批。",
     title: "插件權限",
     hint: "插件申請的系統能力。關掉後立即生效，所有設備一起收回。",
     empty: "目前沒有插件申請系統能力。",

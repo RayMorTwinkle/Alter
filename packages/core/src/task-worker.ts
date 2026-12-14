@@ -41,6 +41,7 @@ const ReviewAnswer = defineTask<null, { phase: "review" }, YieldDecision>({
 export const ExplorationEnded = defineSignal({ name: "alter.exploration-ended", version: 1, schema: bool() });
 
 async function report(tx: Tx, main: ConversationHandle, task: TaskRecord, taskId: string, at: number, summary: string, fullReportPath?: string) {
+  if (task.pluginId) return;
   if (task.heartbeatReview !== undefined) {
     await tx.signal(task.heartbeatReview, ExplorationEnded, taskId, true);
     return;
@@ -61,7 +62,7 @@ async function report(tx: Tx, main: ConversationHandle, task: TaskRecord, taskId
   const heartbeatAt = run?.at ?? task.heartbeatAt;
   const details = [
     "任务简报：" + Array.from(task.brief.trim()).slice(0, 800).join(""),
-    "任务来源：" + { heartbeat: "巡检", scheduled: "定时", user: "用户委托" }[source],
+    "任务来源：" + { heartbeat: "巡检", scheduled: "定时", plugin: "插件", user: "用户委托" }[source],
     heartbeatAt === undefined ? "" : "巡检时间：" + new Date(heartbeatAt).toISOString(),
     run?.conclusion ? "巡检结论摘录：" + Array.from(run.conclusion.trim()).slice(0, 1000).join("") : "",
   ].filter(Boolean).join("\n");
@@ -123,7 +124,7 @@ export async function finishTask(raw: string, refs: { kind: string; ref: string 
     const at = api.now();
     settleTask(task, "completed", at);
     const title = headline?.trim() || headlineFromSummary(summary);
-    if (title) task.headline = title;
+    if (title) task.headline = task.pluginId ? "[" + task.pluginId + "] " + title : title;
     if (task.watch) task.watch.finished = true;
     const filed = await taskResult(tx, taskId, task, { summary, refs });
     await report(tx, main, task, taskId, at, filed.summary);
