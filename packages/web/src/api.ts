@@ -1,5 +1,5 @@
 import { emptyPhoneAction, phoneActions, type PhoneOperation, type PhoneResource } from "@alter/plugin-phone/types";
-import type { PluginGrant, PluginGrants, PluginGrantLedger, StreamTarget } from "./types.ts";
+import type { PluginAIPolicy, PluginAIUsage, PluginGrant, PluginGrants, PluginGrantLedger, StreamTarget } from "./types.ts";
 import type { PhoneRecording, PhoneRecordingInfo, PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneReceipt, PhoneSendSms, PhonePage, PhoneQuery, SmsQuery } from "./types.ts";
 import type { GatewayAdminUser, GatewayInfo, GatewayInvite, GatewayMode, GatewayPlan, GatewaySettings, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage, BrowserDetection, BrowserPatch } from "./types.ts";
 import type { Node, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery, SettingsChange } from "./types.ts";
@@ -160,6 +160,8 @@ export const api = {
   updateAdapter: (id: string, patch: AdapterPatch) => request<AdapterView>(`/api/adapters/${encodeURIComponent(id)}`, { method: "PATCH", body: patch }),
   refreshAdapter: (id: string) => request<AdapterView>(`/api/adapters/${encodeURIComponent(id)}/refresh`, { body: {} }),
   deleteAdapter: (id: string) => request<void>(`/api/adapters/${encodeURIComponent(id)}`, { method: "DELETE", body: {} }),
+  pluginAIUsage: () => request<PluginAIUsage>("/api/plugin-grants/usage"),
+  setPluginAIPolicy: (body: PluginAIPolicy) => request<PluginAIPolicy>("/api/plugin-grants/usage", { body }),
   pluginGrants: () => request<PluginGrants[]>("/api/plugin-grants"),
   setPluginGrant: (body: PluginGrant) => request<PluginGrant>("/api/plugin-grants", { body }),
   pluginGrantLedger: (before?: number, limit = 50) =>

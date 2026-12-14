@@ -30,14 +30,15 @@ export type TaskRecord = {
   status: "queued" | "interrupted" | "running" | "completed" | "failed" | "cancelled";
   failure?: string;
   stopped?: true;
-  triggerSource?: "scheduled";
+  pluginId?: string;
+  triggerSource?: "scheduled" | "plugin";
   proactive?: true;
   watch?: WatchSettings;
   heartbeatAt?: number; heartbeatId?: string;
   goal?: { text: string; timeZone: string };
 };
 
-export type TaskSource = "heartbeat" | "scheduled" | "user";
+export type TaskSource = "plugin" | "heartbeat" | "scheduled" | "user";
 
 export function taskSource(task: Pick<TaskRecord, "heartbeatId" | "heartbeatAt" | "triggerSource">): TaskSource {
   if (task.heartbeatId !== undefined || task.heartbeatAt !== undefined) return "heartbeat";
@@ -59,7 +60,7 @@ export function taskStage(task: Pick<TaskRecord, "status" | "stopped" | "failure
 }
 
 export const Tasks = conversationDoc<{ byId: Record<string, TaskRecord> }>("tasks", () => ({ byId: {} }));
-export const TaskIdentity = conversationDoc<{ taskId: string; reminders: number; sourcePlugin?: string; wakeId?: string; scheduled?: true;
+export const TaskIdentity = conversationDoc<{ taskId: string; reminders: number; agent?: { pluginId: string; nodeId: string | null; tools: string[]; prepaid?: true }; sourcePlugin?: string; wakeId?: string; scheduled?: true;
   watchWakeId?: string; usesDefaultThinking?: true }>(
   "task-identity", () => ({ taskId: "", reminders: 0 }),
 );

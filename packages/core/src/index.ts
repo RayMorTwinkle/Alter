@@ -19,6 +19,7 @@ export { toolArgumentError, withStrictToolArguments } from "./tool-validation.ts
 
 // ---- Policy, capabilities & approvals ------------------------------------
 export { approvalStats, choices, isApprovalDecision, parseApprovalDecision, type ApprovalDecision, answerUserPermission, Audit, Requests, type PermissionState } from "./broker.ts";
+export type { PluginAI } from "./host-ai.ts";
 export { judge, type ApprovalCall, type ApprovalContext, type Judgment } from "./approval-model.ts";
 export {
   actionEffect, createCapabilityRegistry, externalEventTitle, permitsBorrow, demoManifests as manifests, toolActions, ToolLocations,
@@ -53,7 +54,7 @@ export { createPublicHttpFetch, fakeIpRanges, publicAddress } from "./net.ts";
 export { NodeSessionsError, PairingError } from "./nodes.ts";
 export { validHarness } from "./node-state.ts";
 export { nodePluginActionName, nodeCapability } from "./node-plugins.ts";
-export { validHostDeclarations, type HostDeclaration } from "@alter/node-protocol";
+export { validAgentInput, validModelInput, validHostDeclarations, type HostDeclaration } from "@alter/node-protocol";
 export { nodeSourceHandlers, NodeSourceHandlerRegistry, type NodeSourceHandler } from "./node-source-handlers.ts";
 export { nodeChatInput, nodeChatResult, nodeChatTool } from "./node-chat.ts";
 export type { UserChannel } from "./user-channels.ts";

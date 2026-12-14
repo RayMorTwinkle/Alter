@@ -2,6 +2,8 @@ export type Item = { id: string; title: string; url?: string; body?: string; pub
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type HttpRequest = { url: string; method: string; headers?: Record<string,string>; body?: string; secretHeaders?: Record<string,string> };
 export type Context = {
+  model(input: { chain: "main" | "task"; prompt: string; instructions?: string }): Promise<string>;
+  agent(input: { brief: string }): Promise<{ taskId: string; summary: string }>;
   notifications: {
     publish(item: { id: string; title: string; body?: string; ongoing?: boolean; expiresAt?: number; level?: "now" | "digest" | "silent" }): Promise<void>;
     end(id: string): Promise<void>;

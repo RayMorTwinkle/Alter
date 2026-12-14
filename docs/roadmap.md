@@ -62,7 +62,7 @@
 | H3 | 节点 pi 用所属 Brain 的模型池（不托管密钥到 hub） | ADR-0038 | ✅ 本 PR | M | H2 |
 | H4 | P2P（iroh）与中转端到端加密 | ADR-0037 | 未开始 | L | 开源后 |
 | H5 | 服务端模型别名：普通用户只见「服务端主 / 任务模型」，可与自有模型混排；能力按当前生效成员，思考深度由服务端定 | [ADR-0048](adr/0048-hub-model-aliases.md) | ✅ #333、本 PR | M | H2 |
-| H6 | 插件逐项授权、撤权和账本（ADR-0046 第 1 步） | [ADR-0046](adr/0046-plugin-host-capabilities.md) | 后端已完成，`notify`、`notify.live`、`stream` 和电话迁移已接入。待设置页，`model`、`agent` 仅有授权模型 | M | — |
+| H6 | 插件授权、账本、模型与任务（ADR-0046） | [ADR-0046](adr/0046-plugin-host-capabilities.md) | 后端已完成通知、流、model 和 agent。按插件共用每日额度，可授予额外工具。P2 总结已接入 model，待设置页、任务来源展示和 P3 接入 | M | — |
 
 ### 第五批：安卓电话短信
 

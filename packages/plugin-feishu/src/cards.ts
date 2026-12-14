@@ -9,7 +9,7 @@ const Cards = conversationDoc<{ byId: Record<string, Receipt> }>("feishu-cards",
 const plain = (content: string) => ({ tag: "plain_text", content });
 export const cardUuid = (chatId: string, id: string) => createHash("sha256").update(chatId + "/" + id).digest("hex").slice(0, 32);
 
-const sources = { heartbeat: "巡检", scheduled: "定时", user: "用户委托" };
+const sources = { plugin: "插件", heartbeat: "巡检", scheduled: "定时", user: "用户委托" };
 const statuses = { queued: "排队中", running: "运行中", completed: "已完成", failed: "失败", interrupted: "已中断", cancelled: "已取消" };
 
 function notificationFooter(item: Notification, details: NotificationContext | undefined, alterOrigin: string | undefined, timeZone: string) {

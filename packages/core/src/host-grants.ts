@@ -5,6 +5,7 @@ import { conversationDoc, ROOT_CONVERSATION_ID, type Tx } from "./runtime.ts";
 type Decision = { pluginId: string; capability: HostCapability; granted: boolean };
 type Entry = {
   id: number; at: number; pluginId: string; capability: HostCapability; nodeId: string | null;
+  usage?: { date: string; used: number; dailyLimit: number; taskId?: string };
   result: "grant" | "revoke" | "allow" | "deny"; reason: string | null;
 };
 type State = { migrated: boolean; sequence: number; decisions: Decision[]; entries: Entry[] };
@@ -38,9 +39,11 @@ export async function initializeGrants(tx: Tx, applicants: Applicant[], at: numb
     if (!p.enabled) continue;
     const defaults = p.nodeId ? nodeSourceHandlers.get(p.id)?.defaultGrants : undefined;
     for (const { capability } of p.declarations) {
-      if ((!migrate && !defaults?.includes(capability)) || decision(doc, p.id, capability)) continue;
+      const byMigration = migrate && capability !== "model";
+      if (capability === "agent" || decision(doc, p.id, capability)) continue;
+      if (!byMigration && !defaults?.includes(capability)) continue;
       doc.decisions.push({ pluginId: p.id, capability, granted: true });
-      record(doc, at, p.id, capability, p.nodeId, "grant", migrate ? "migration" : "default");
+      record(doc, at, p.id, capability, p.nodeId, "grant", byMigration ? "migration" : "default");
     }
   }
   if (migrate) doc.migrated = true;
@@ -86,12 +89,13 @@ export async function forgetGrants(tx: Tx, id: string, at: number) {
 }
 
 export async function checkGrant(tx: Tx, pluginId: string, capability: HostCapability, nodeId: string | null,
-  at: number, applicant?: Applicant, unavailable?: string) {
+  at: number, applicant?: Applicant, unavailable?: string, usage?: Entry["usage"]) {
   const doc = await state(tx);
   const reason = !applicant?.enabled ? "plugin_disabled" :
     !applicant.declarations.some(d => d.capability === capability) ? "undeclared" :
     !decision(doc, pluginId, capability)?.granted ? "not_granted" : unavailable ?? null;
   record(doc, at, pluginId, capability, nodeId, reason ? "deny" : "allow", reason);
+  if (usage) doc.entries.at(-1)!.usage = { ...usage, used: usage.used + (reason ? 0 : 1) };
   return reason;
 }
 
@@ -102,7 +106,7 @@ export async function grantLedger(tx: Tx, before: number, limit: number) {
     const entry = entries[i]!;
     if (entry.id >= before) continue;
     if (items.length === limit) return { items, nextBefore: items.at(-1)!.id };
-    items.push({ ...entry });
+    items.push({ ...entry, ...(entry.usage && { usage: { ...entry.usage } }) });
   }
   return { items, nextBefore: null };
 }

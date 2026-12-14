@@ -98,7 +98,7 @@ export type Task = {
   brief: string;
   context: "fork" | "fresh";
   heartbeatAt?: number; heartbeatId?: string;
-  headline?: string; source?: "heartbeat" | "scheduled" | "user"; // Available from the Brain that writes task headlines.
+  pluginId?: string; headline?: string; source?: "heartbeat" | "scheduled" | "user"; // Available from the Brain that writes task headlines.
   originSilent?: true;
   continuedFrom?: string;
   triggerSource?: "scheduled";
@@ -188,7 +188,7 @@ export type SessionSummary = {
   key: string; node: string | null; harness: HarnessId | "brain"; sessionId?: string;
   title: string; cwd?: string; updatedAt: number; inRoots?: boolean; managed?: boolean;
   taskId?: string; stage?: TaskStage; pending?: number;
-  headline?: string; source?: "heartbeat" | "scheduled" | "user";
+  pluginId?: string; headline?: string; source?: "heartbeat" | "scheduled" | "user";
 };
 export type SessionsOverview = { computers: Array<{
   node: string | null; name: string; online: boolean;
@@ -331,8 +331,14 @@ export type PluginGrant = { pluginId: string; capability: HostCapability; grante
 export type PluginGrants = {
   pluginId: string; name: string; enabled: boolean; hostCapabilities: (HostDeclaration & { granted: boolean })[];
 };
+export type PluginAIPolicy = { pluginId: string; dailyLimit: number; extraTools: string[] };
+export type PluginAIUsage = {
+  plugins: (PluginAIPolicy & { date: string; used: number; inputTokens: number; outputTokens: number })[];
+  availableTools: string[];
+};
 export type PluginGrantLedger = {
   items: { id: number; at: number; pluginId: string; capability: HostCapability; nodeId: string | null;
+    usage?: { date: string; used: number; dailyLimit: number; taskId?: string };
     result: "grant" | "revoke" | "allow" | "deny"; reason: string | null }[];
   nextBefore: number | null;
 };

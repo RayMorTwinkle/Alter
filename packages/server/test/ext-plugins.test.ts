@@ -1,3 +1,4 @@
+import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -149,3 +150,81 @@ it("checks worker notifications under the installed plugin identity on every pub
   expect((await (await web.read("/api/plugin-grants/ledger?limit=1")).json()).items)
     .toMatchObject([{ pluginId: "ext-notifier", result: "revoke", reason: "uninstall" }]);
 });
+
+it("runs a real worker through both AI grants, pi and a shared daily quota", async () => {
+  const requests: { model: string; tools: string[]; text: string }[] = [];
+  const web = await setup(({ model, tools, messages }, res) => {
+    requests.push({ model, tools: tools?.map(t => t.function.name).sort() ?? [], text: messages.at(-1)!.content });
+    if (tools?.length) return toolCall(res, "finish", { summary: "已整理来电", refs: [] });
+    say(res, "明早回电");
+  }, false, undefined, Date.now, (app, dir) => installedPlugins(app, dir, { ALTER_BROWSER: "off" }));
+  await web.login();
+  const path = join(web.dir, "assistant");
+  mkdirSync(path);
+  writeFileSync(join(path, "index.mjs"), `export default {tools:{run: async (_, ctx) => {
+    const text = await ctx.model({chain:"main",prompt:"总结转写：明早回电话"});
+    const result = await ctx.agent({brief:"处理来电：" + text});
+    return ctx.notifications.publish({id:"done",title:result.summary,body:result.taskId});
+  }}}`);
+  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ schemaVersion: 1, id: "assistant", version: "1",
+    displayName: "Assistant", description: "test", hostCapabilities: ["model", "agent", "notify"].map(capability => ({ capability, purpose: "来电处理" })),
+    tools: [{ name: "run", description: "run", effect: "read", inputSchema: { type: "object" } }], sources: [], borrows: [],
+    secrets: [], resources: { memoryMB: 256, storageKB: 10, timeoutMs: 15000 } }));
+  const { sha } = await (await web.post("/api/ext-plugins/install", { path })).json();
+  expect((await web.post("/api/ext-plugins/assistant/approve", { sha })).status).toBe(204);
+  const pluginId = "ext-assistant", base = "/api/plugin-grants";
+  for (const capability of ["model", "agent", "notify"])
+    expect((await web.post(base, { pluginId, capability, granted: true })).status).toBe(200);
+  expect((await web.post(base + "/usage", { pluginId, dailyLimit: 2, extraTools: [] })).status).toBe(200);
+  await web.app.borrowSource("example", "ext-assistant_run", {}, AbortSignal.timeout(15000));
+  expect(requests).toEqual([
+    { model: "offline/main", tools: [], text: "总结转写：明早回电话" },
+    { model: "offline/task", tools: ["ext-assistant_run", "finish"], text: "处理来电：明早回电" },
+  ]);
+  const state = await web.state();
+  const task = state.tasks.find(t => t.pluginId === pluginId);
+  expect(task).toMatchObject({ source: "plugin", status: "completed", context: "fresh", permission: "auto" });
+  expect(state.notifications).toContainEqual(expect.objectContaining({ title: "已整理来电", body: task!.taskId }));
+  expect((await (await web.read(base + "/usage")).json()).plugins).toContainEqual(expect.objectContaining({
+    pluginId, used: 2, dailyLimit: 2, inputTokens: 16, outputTokens: 6 }));
+  await expect(web.app.pluginHost(pluginId).agent({ brief: "再试" })).rejects.toThrow("quota_exceeded");
+  expect((await (await web.read(base + "/ledger?limit=1")).json()).items).toMatchObject([
+    { pluginId, result: "deny", reason: "quota_exceeded", usage: { used: 2, dailyLimit: 2 } }]);
+}, 25000);
+
+it("bounds built-in host AI across concurrent calls and multi-turn tool use, and stops on revocation", async () => {
+  let calls = 0, hold = false;
+  const offered: string[][] = [];
+  const web = await setup(({ tools, messages }, res) => {
+    calls++;
+    if (hold) return;
+    if (!tools?.length) return say(res, "ok");
+    offered.push(tools.map(t => t.function.name).sort());
+    if (messages.at(-1)?.role === "tool") return toolCall(res, "finish", { summary: "done", refs: [] });
+    toolCall(res, "notes_read", { id: "welcome" });
+  });
+  const id = "assistant";
+  await web.app.replacePlugin(id, { capability: { id, actions: [] }, tools: [], hostCapabilities: [
+    { capability: "model", purpose: "summary" }, { capability: "agent", purpose: "follow up" },
+  ] });
+  const host = web.app.pluginHost(id);
+  const model = () => host.model({ chain: "task", prompt: "text" });
+  const agent = () => host.agent({ brief: "read" });
+  for (const cap of ["model", "agent"]) await web.app.nodes.setGrant(id, cap, true);
+  expect(await web.app.pluginAI.configure(id, 3, ["notes_read"])).toBe("ok");
+  expect(await agent()).toMatchObject({ summary: "done" });
+  expect(offered).toEqual([["finish", "notes_read"], ["finish", "notes_read"]]);
+  const pair = await Promise.allSettled([model(), model()]);
+  expect(pair.filter(p => p.status === "fulfilled")).toHaveLength(1);
+  expect(calls).toBe(3);
+  await web.app.pluginAI.configure(id, 4, ["notes_read"]);
+  await expect(agent()).rejects.toThrow("quota_exceeded");
+  expect(calls).toBe(4);
+  expect((await web.app.nodes.grantLedger(100, 1)).items[0]).toMatchObject({ reason: "quota_exceeded", capability: "agent" });
+  hold = true;
+  await web.app.pluginAI.configure(id, 10, []);
+  const running = Promise.allSettled([model(), agent()]);
+  await expect.poll(() => calls, { timeout: 10000 }).toBe(6);
+  for (const cap of ["model", "agent"]) await web.app.nodes.setGrant(id, cap, false);
+  expect((await running).map(r => r.status === "rejected" && r.reason.message)).toEqual(["cancelled", "cancelled"]);
+}, 25000);

@@ -38,6 +38,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       check(actionEffect(app.capabilities.toolActions.get(name), args) === "read", "Sources can only borrow enabled read tools");
       return app.borrowSource(id, name, args as Parameters<typeof app.borrowSource>[2], signal);
     },
+    ai: id => app.pluginHost(capability(id)),
     notifications: id => app.pluginHost(capability(id)).notifications!,
     notify: (id, reason) => app.notifications.alert("ext-plugin:" + id, reason),
   }, { timeZone: app.timeZone });

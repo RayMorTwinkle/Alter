@@ -13,6 +13,7 @@ export type UsageLine = {
   source?: "node";
   role?: string;
   thinking?: string;
+  pluginId?: string;
   taskId?: string;
   wakeId?: string;
   wakeSource?: string;

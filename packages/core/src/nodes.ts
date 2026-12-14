@@ -13,6 +13,7 @@ import type { ExternalEvent } from "./capabilities.ts";
 import { findTask } from "./history.ts";
 import { NodeBrowserHub } from "./node-browser-hub.ts";
 import { nodeSourceHandlers } from "./node-source-handlers.ts";
+import { publicAIError, type createHostAI } from "./host-ai.ts";
 import { checkGrant, forgetGrants, grantLedger, initializeGrants, listGrants, nodeApplicant, setGrant, type Applicant } from "./host-grants.ts";
 import { NodePlugins } from "./node-plugins.ts";
 import { buildNodesPrompt, buildNodesStatus, findNode, selectNodeRunner, unavailableRunnerMessage, usageWindow } from "./node-selection.ts";
@@ -43,6 +44,7 @@ export { NodeRpcError as NodeSessionsError };
 export type NodePeer = { send(message: HubMessage): void; close(): void; open(): boolean };
 type RequestApproval = (tx: Tx, task: TaskRecord, message: ApprovalRequest) => Promise<void>;
 type NodeServices = {
+  ai(): ReturnType<typeof createHostAI>;
   brainApplicants(): Applicant[];
   date: (at?: number) => string; localTime: (at: number) => string;
   receiveEvent: (tx: Tx, event: ExternalEvent) => Promise<void>; attachments: AttachmentStore; leasing: boolean;
@@ -102,7 +104,7 @@ export class NodeHub {
     return next;
   }
 
-  private async applicants(tx: Tx, includeBrain = true) {
+  async applicants(tx: Tx, includeBrain = true) {
     const { records } = await tx.doc(Nodes, this.main().id);
     return [...(includeBrain ? this.services.brainApplicants() : []), ...records.flatMap(n => (n.plugins ?? []).map(p => nodeApplicant(n.id, p)))];
   }
@@ -128,10 +130,12 @@ export class NodeHub {
   async setGrant(id: string, capability: string, granted: boolean) {
     const found = await this.main().commit(async tx => {
       if (!await setGrant(tx, await this.applicants(tx), id, capability, granted, this.now())) return false;
+      if (!granted && capability === "agent") await this.services.ai().cancelTasks(tx, id);
       if (!granted && capability === "notify.live")
         await finishOngoingNotifications(tx, n => n.source === (n.nodeId ? `node-${id}-${n.nodeId}` : `plugin-${id}`));
       return true;
     }, context);
+    if (found && !granted && capability === "model") this.services.ai().abortModels(id);
     if (found && !granted && capability === "stream") for (const stop of this.streamRevocations) stop(id);
     return found;
   }
@@ -139,9 +143,16 @@ export class NodeHub {
   async forgetGrants(id: string) {
     await this.main().commit(async tx => {
       await forgetGrants(tx, id, this.now());
+      await this.services.ai().forget(tx, id);
       await finishOngoingNotifications(tx, n => n.source === "plugin-" + id);
     }, context);
+    this.services.ai().abortModels(id);
     for (const stop of this.streamRevocations) stop(id);
+  }
+
+  // Brain-side processors bind to the authenticated device stored with the source event.
+  pluginAI(nodeId: string, pluginId: string) {
+    return this.services.ai().bind(pluginId, nodeId);
   }
 
   authorizeStream(nodeId: string, pluginId: string, unavailable?: string) {
@@ -537,6 +548,17 @@ export class NodeHub {
   receive(id: string, peer: NodePeer, msg: Exclude<NodeMessage, Hello | StreamEvent>) {
     return this.serial(async () => {
       if (this.peers.get(id) !== peer) throw new Error("Stale connection");
+      if (msg.type === "host.call") {
+        // Release the socket queue immediately so this task can call tools on the same node.
+        const host = this.pluginAI(id, msg.pluginId);
+        const work = msg.capability === "model" ? host.model(msg.input) : host.agent(msg.input);
+        const reply = { type: "host.result", callId: msg.callId } as const;
+        void work.then(result => ({ ...reply, ok: true as const, result }),
+          error => ({ ...reply, ok: false as const, error: publicAIError(error) })).then(message => {
+          if (this.peers.get(id) === peer && peer.open()) peer.send(message);
+        }).catch(() => peer.close());
+        return;
+      }
       if (msg.type === "settings.state") return this.settingsHub.onState(id, msg.settings, this.now());
       if (msg.type === "settings.result") return this.settingsHub.onResult(peer, msg);
       const main = this.main();
