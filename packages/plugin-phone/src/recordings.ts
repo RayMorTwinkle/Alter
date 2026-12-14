@@ -1,10 +1,11 @@
+import { monoPcm16Header } from "@alter/core/audio";
 import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { PluginHttpError, type PluginAI, type PluginWebExtensions } from "@alter/core";
 
 type Processing = {
-  transcribe(audio: Buffer, signal: AbortSignal): Promise<string>;
+  transcribe(audio: Buffer, signal: AbortSignal, nodeId: string): Promise<string>;
   host(nodeId: string): Pick<PluginAI, "model">;
 };
 const day = 86400000;
@@ -12,21 +13,38 @@ const chunk = 576000;
 const base = "/api/phone/recordings";
 const item = /^\/api\/phone\/recordings\/([a-f0-9-]{36})$/;
 
-function header(bytes: number) {
-  const wav = Buffer.alloc(44);
-  wav.write("RIFF");
-  wav.writeUInt32LE(bytes + 36, 4);
-  wav.write("WAVEfmt ", 8);
-  wav.writeUInt32LE(16, 16);
-  wav.writeUInt16LE(1, 20);
-  wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(48000, 24);
-  wav.writeUInt32LE(96000, 28);
-  wav.writeUInt16LE(2, 32);
-  wav.writeUInt16LE(16, 34);
-  wav.write("data", 36);
-  wav.writeUInt32LE(bytes, 40);
-  return wav;
+// Prefer a quiet 100 ms window straddling an upload boundary. The checkpoint
+// stays an exact chunk index even when the selected duration changes.
+function segmentLength(frames: Buffer[]) {
+  let best = 30, energy = Infinity;
+  for (let i = 30; i >= 25; i--) {
+    const left = frames[i - 1]!, right = frames[i]!;
+    let sum = 0;
+    for (let j = 0; j < 4800; j += 2) {
+      sum += left.readInt16LE(left.length - j - 2) ** 2;
+      if (j < right.length) sum += right.readInt16LE(j) ** 2;
+    }
+    if (sum < energy) { energy = sum; best = i; }
+  }
+  return best;
+}
+
+// Windowed sinc low-pass before 3:1 decimation. Keep the playback original.
+const taps = Array.from({ length: 25 }, (_, i) => {
+  const x = i - 12;
+  return x ? Math.sin(Math.PI * x / 3) / (Math.PI * x) * (0.54 + 0.46 * Math.cos(Math.PI * x / 12)) : 1 / 3;
+});
+const gain = taps.reduce((a, b) => a + b);
+function speechWav(frames: Buffer[]) {
+  const pcm = Buffer.concat(frames);
+  const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.length / 2);
+  const output = Buffer.alloc(Math.ceil(samples.length / 3) * 2);
+  for (let i = 0; i < samples.length; i += 3) {
+    let sum = 0;
+    for (let j = 0; j < taps.length; j++) sum += (samples[i + j - 12] ?? 0) * taps[j]!;
+    output.writeInt16LE(Math.min(32767, Math.max(-32768, Math.round(sum / gain))), i / 3 * 2);
+  }
+  return Buffer.concat([monoPcm16Header(output.length, 16000), output]);
 }
 
 export function openRecordings(path: string, processing: Processing) {
@@ -55,7 +73,7 @@ export function openRecordings(path: string, processing: Processing) {
   const timer = setInterval(sweep, 3600000).unref();
   sweep();
 
-  // Single consumer. Commit each minute independently so retries preserve completed work.
+  // Single consumer. Commit each segment independently so retries preserve completed work.
   async function work() {
     if (current || closed) return;
     const row = db.prepare("SELECT * FROM calls WHERE status='processing' ORDER BY start LIMIT 1").get();
@@ -67,13 +85,14 @@ export function openRecordings(path: string, processing: Processing) {
     try {
       let text = String(row.transcript);
       const count = Math.ceil(Number(row.bytes) / chunk);
-      for (let i = Number(row.processed); i < count; i += 10) {
-        const frames = Array.from({ length: Math.min(10, count - i) }, (_, j) => pcm(id, i + j));
-        const audio = Buffer.concat(frames);
-        const result = await processing.transcribe(Buffer.concat([header(audio.length), audio]), signal);
+      for (let i = Number(row.processed); i < count;) {
+        const frames = Array.from({ length: Math.min(31, count - i) }, (_, j) => pcm(id, i + j));
+        if (frames.length > 30) frames.length = segmentLength(frames);
+        const result = await processing.transcribe(speechWav(frames), signal, String(row.nodeId));
         signal.throwIfAborted();
-        text += (text ? "\n" : "") + result.trim();
-        db.prepare("UPDATE calls SET processed=?, transcript=? WHERE id=?").run(i + frames.length, text, id);
+        if (result.trim()) text += (text ? "\n" : "") + result.trim();
+        i += frames.length;
+        db.prepare("UPDATE calls SET processed=?, transcript=? WHERE id=?").run(i, text, id);
       }
       stage = "summary_failed";
       const summary = text.trim() ? (await processing.host(String(row.nodeId)).model({
@@ -137,7 +156,7 @@ export function openRecordings(path: string, processing: Processing) {
     { method: "GET", path: /^\/api\/phone\/recordings\/[a-f0-9-]{36}\/audio$/, async handle(ctx) {
       const row = lookup(ctx.path), bytes = Number(row.bytes);
       function* stream() {
-        yield header(bytes);
+        yield monoPcm16Header(bytes, 48000);
         for (let i = 0; i * chunk < bytes; i++) yield pcm(String(row.id), i);
       }
       ctx.res.writeHead(200, { "Content-Type": "audio/wav", "Content-Length": bytes + 44 });

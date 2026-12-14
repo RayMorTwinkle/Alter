@@ -1893,7 +1893,7 @@ it("revokes live notices across restarts, audits refusal and allows the next rin
   await next.login();
   expect(await (await next.read(path)).json()).toMatchObject([{ pluginId: "phone", hostCapabilities: [
     { capability: "notify", granted: true }, { capability: "notify.live", granted: false }, { capability: "stream", granted: true },
-    { capability: "model", granted: true },
+    { capability: "speech.asr", granted: true }, { capability: "model", granted: true },
   ] }]);
   const peer = await socket(next, web.created.token);
   await peer.hello([], hello);
@@ -1915,7 +1915,8 @@ it("links an authenticated recording upload to its device and runs online ASR an
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     if (req.url !== "/gateway/llm/v1/audio/transcriptions" || req.headers.authorization !== "Bearer brain.test" ||
-        Buffer.concat(chunks).readUInt32LE(40) !== 960) return res.writeHead(400).end();
+        Buffer.concat(chunks).readUInt32LE(40) !== 320) return res.writeHead(400).end();
+    res.setHeader("x-alter-speech-usage", "12,4");
     res.end(JSON.stringify({ text: "明天见" }));
   });
   gateway.listen(0, "127.0.0.1");
@@ -1940,10 +1941,16 @@ it("links an authenticated recording upload to its device and runs online ASR an
   expect((await fetch(web.base + path, { headers: { authorization: "Bearer " + node.token } })).status).toBe(401);
   await expect.poll(async () => (await web.read(path)).json()).toMatchObject({ nodeId: node.id, summary: "约定明天见面" });
   expect((await (await web.read(path + "/audio")).arrayBuffer()).byteLength).toBe(1004);
+  const usage = (await web.app.pluginAI.usage()).plugins.find(p => p.pluginId === "phone")!;
+  expect(usage.used).toBe(2);
+  expect(usage.inputTokens).toBeGreaterThanOrEqual(12);
+  expect(usage.outputTokens).toBeGreaterThanOrEqual(4);
   const owner = { pluginId: "phone", nodeId: node.id, capability: "model" };
   expect((await web.app.nodes.grantLedger(100, 10)).items).toEqual(expect.arrayContaining([
     expect.objectContaining({ ...owner, result: "grant", reason: "default" }),
-    expect.objectContaining({ ...owner, result: "allow", usage: expect.objectContaining({ used: 1 }) }),
+    expect.objectContaining({ ...owner, capability: "speech.asr", result: "grant", reason: "default" }),
+    expect.objectContaining({ ...owner, capability: "speech.asr", result: "allow", usage: expect.objectContaining({ used: 1 }) }),
+    expect.objectContaining({ ...owner, result: "allow", usage: expect.objectContaining({ used: 2 }) }),
   ]));
 
   await web.app.nodes.setGrant("phone", "model", false);
@@ -1954,12 +1961,12 @@ it("links an authenticated recording upload to its device and runs online ASR an
   await expect.poll(async () => (await web.read(retry)).json(), { timeout: 10000 })
     .toMatchObject({ status: "summary_failed", transcript: "明天见" });
   expect((await web.app.nodes.grantLedger(100, 1)).items).toMatchObject([
-    { ...owner, result: "deny", reason: "not_granted", usage: { used: 1 } },
+    { ...owner, result: "deny", reason: "not_granted", usage: { used: 3 } },
   ]);
   await web.app.nodes.setGrant("phone", "model", true);
   expect((await web.post(retry + "/retry", {})).status).toBe(202);
   await expect.poll(async () => (await web.read(retry)).json()).toMatchObject({ status: "ready", summary: "约定明天见面" });
-  expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", used: 2 }));
+  expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", used: 4 }));
 }, 15000);
 
 it("binds host AI calls to the sending device and enforces grants on each call", async () => {
@@ -1997,3 +2004,52 @@ it("binds host AI calls to the sending device and enforces grants on each call",
   expect(await call("model")).toMatchObject({ ok: false, error: "plugin_disabled" });
   await expect(summarize()).rejects.toThrow("plugin_disabled");
 }, 20000);
+
+it("requires a distinct speech grant and cancels the PCM request on revocation", async () => {
+  const { pluginSpeech } = await import("../src/speech.ts");
+  const { createServer } = await import("node:http");
+  let calls = 0;
+  const gateway = createServer((req, res) => {
+    req.resume();
+    if (req.url !== "/gateway/llm/v1/audio/speech") return res.writeHead(404).end();
+    res.setHeader("Trailer", "x-alter-speech-usage");
+    res.write(Buffer.from([1, 2]));
+    if (++calls === 2) {
+      res.addTrailers({ "x-alter-speech-usage": "3,7" });
+      res.end();
+    }
+  });
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  cleanup.push(() => { gateway.closeAllConnections(); gateway.close(); });
+  const address = gateway.address();
+  if (!address || typeof address === "string") throw Error();
+  const web = await fixture();
+  const client = await socket(web, web.created.token);
+  await client.hello([], { ...android, plugins: [{ ...native, hostCapabilities: [{ capability: "speech.tts", purpose: "朗读" }] }] });
+  const speech = pluginSpeech(web.app.nodes, { ALTER_LLM_BASE_URL: "http://127.0.0.1:" + address.port + "/gateway/llm/v1",
+    ALTER_LLM_API_KEY: "brain.test" }, native.id);
+  const signal = AbortSignal.timeout(3000);
+  const grant = (granted: boolean) => web.post("/api/plugin-grants", { pluginId: native.id, capability: "speech.tts", granted });
+  await expect(speech.synthesize(web.created.id, { text: "你好" }, signal)).rejects.toThrow("not_granted");
+  expect((await grant(true)).ok).toBe(true);
+  expect(await web.app.pluginAI.configure(native.id, 1, [])).toBe("ok");
+  const received: number[] = [];
+  await expect(speech.streamPcm(web.created.id, { text: "你好" }, signal, async bytes => {
+    received.push(...bytes);
+    await grant(false);
+  })).rejects.toThrow("cancelled");
+  expect(received).toEqual([1, 2]);
+  expect(signal.aborted).toBe(false);
+  expect((await grant(true)).ok).toBe(true);
+  await expect(speech.synthesize(web.created.id, { text: "你好" }, signal)).rejects.toThrow("quota_exceeded");
+  expect((await web.app.nodes.grantLedger(100, 1)).items).toMatchObject([
+    { capability: "speech.tts", result: "deny", reason: "quota_exceeded", usage: { dailyLimit: 1, used: 1 } },
+  ]);
+  expect(await web.app.pluginAI.configure(native.id, 2, [])).toBe("ok");
+  await speech.streamPcm(web.created.id, { text: "你好" }, signal, async () => {});
+  expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({
+    pluginId: native.id, dailyLimit: 2, used: 2, inputTokens: 3, outputTokens: 7,
+  }));
+  expect(calls).toBe(2);
+});

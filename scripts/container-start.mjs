@@ -11,6 +11,7 @@ export function supervise(entries) {
     const started = Date.now();
     const env = { ...process.env };
     if (slot.name !== "gateway") {
+      for (const key of Object.keys(env)) if (/^ALTER_(ASR|TTS)_/.test(key)) delete env[key];
       delete env.ALTER_TURN_KEY_ID;
       delete env.ALTER_TURN_API_TOKEN;
     }

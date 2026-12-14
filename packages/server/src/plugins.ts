@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { modelProxyPath } from "@alter/core/model-upstream";
+import { pluginSpeech } from "./speech.ts";
 import { openRecordings, phoneSource } from "@alter/plugin-phone";
 import { nodeSourceHandlers, nodePluginActionName, type AlterApp, type CatalogItem } from "@alter/core";
 import { isPlaywrightBackend } from "@alter/node-protocol";
@@ -235,25 +234,10 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
     },
   };
 
-  let nextTranscription = 0;
+  const speech = pluginSpeech(app.nodes, env, phoneSource.id);
   const recordings = openRecordings(join(dataDir, "recordings.sqlite"), {
     host: nodeId => app.nodes.pluginAI(nodeId, phoneSource.id),
-    async transcribe(audio, signal) {
-      const base = env.ALTER_LLM_BASE_URL?.replace(/\/+$/, "");
-      const key = env.ALTER_LLM_API_KEY;
-      if (!base?.endsWith(modelProxyPath) || !key || !/^(brain|instance)\./.test(key)) throw new Error("Hub required");
-      // The Hub accepts ten requests per user per minute, including adjacent jobs.
-      if (nextTranscription > Date.now()) await delay(nextTranscription - Date.now(), undefined, { signal });
-      nextTranscription = Date.now() + 6100;
-      const response = await fetch(base + "/audio/transcriptions", {
-        method: "POST", headers: { authorization: "Bearer " + key, "content-type": "audio/wav" },
-        body: new Uint8Array(audio), redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(100000)]),
-      });
-      if (!response.ok) { await response.body?.cancel(); throw new Error("ASR unavailable"); }
-      const result = await response.json() as { text: string };
-      if (typeof result.text !== "string") throw new Error("Invalid transcription");
-      return result.text;
-    },
+    transcribe: speech.transcribe,
   });
   const registry = createPluginRegistry([builtinProvider, sourcesProvider, adaptersProvider, extProvider, nodeProvider]);
 

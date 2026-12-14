@@ -19,7 +19,8 @@ export class BrainUnavailable extends HttpError {
 type BrainHost = Pick<BrainConnection, "name" | "platform" | "lastSeenAt">;
 
 function instanceSettings(env: NodeJS.ProcessEnv, user: User, browser: string, modelUrl: string) {
-  const { ALTER_TURN_KEY_ID, ALTER_TURN_API_TOKEN, ALTER_ASR_URL, ALTER_ASR_API_KEY, ALTER_ASR_MODEL, ...settings } = env;
+  const { ALTER_TURN_KEY_ID, ALTER_TURN_API_TOKEN, ...settings } = env;
+  for (const key of Object.keys(settings)) if (/^ALTER_(ASR|TTS)_/.test(key)) delete settings[key];
   if (user.role !== "admin") {
     const chains = modelChains(env);
     settings.ALTER_MAIN_MODEL = chains.has("hub/main") ? "hub/main" : "";
