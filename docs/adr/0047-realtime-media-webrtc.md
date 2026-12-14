@@ -1,0 +1,78 @@
+# ADR-0047 实时媒体走 WebRTC 点对点：Opus、Hub 发 TURN 凭据、各端一致
+
+- 状态：已接受
+- 日期：2026-12-14
+- 关联：[ADR-0044](0044-phone-plugin.md)、[ADR-0045](0045-architecture-convergence.md)、[ADR-0046](0046-plugin-host-capabilities.md)
+
+## 背景
+
+远程接听（#327、#328）的通话音频经服务器中转：节点 → Cloudflare → Hub → Brain → Hub → Cloudflare → 客户端，走 WebSocket（TCP），编码 μ-law 8 kHz。实测能通，但有两个问题：
+
+1. **延迟 0.5～1 秒，仍然卡顿。** 远程控制软件能做到几十毫秒，音频流量比视频小得多，没有理由更慢。慢在链路：TCP 丢包重传会阻塞后面所有帧；每一跳 Cloudflare 都加时延；SM 回源带宽约 100 KB/s；为了抗抖动又加了 120～600 ms 的缓冲。
+2. **各端不一致。** 只有网页和桌面能看到来电卡片、能接听。安卓应用只弹一条没有按钮的普通通知，平板收不到可操作的来电，也没法接听。要求是：一个端有电话，其他所有端都能收到、都能接听。
+
+## 决策
+
+### 零、不自己造：用现成的 WebRTC
+
+打洞、中继、编码、抖动缓冲、回声消除都用现成实现，Alter 只写信令和「把通话音频接进去」这两小块：
+
+| 部分 | 用什么 |
+|---|---|
+| 网页、桌面（Electron） | 浏览器自带的 `RTCPeerConnection` |
+| 安卓 | libwebrtc 预编译包 `io.github.webrtc-sdk:android`（LiveKit 维护，flutter-webrtc 等也用它） |
+| 打洞与中继 | Cloudflare Realtime TURN（STUN + TURN） |
+| 参考实现 | 自己的 RayRemote：WebRTC + Cloudflare TURN 凭据缓存、信令与重连，已在用 |
+
+一对一通话不需要 SFU（LiveKit、mediasoup 这类多方转发服务器），点对点即可。
+
+### 一、媒体流走 WebRTC，Brain 只做信令
+
+- ADR-0046 的 `stream` 宿主能力改为 WebRTC：节点和客户端之间直接建立点对点连接（UDP），打不通时经 TURN 中继。音频用 Opus，由 WebRTC 自带抖动缓冲、丢包补偿和静音不发包（DTX）。
+- 现有的二进制中转（`0x53` 帧、`pcmu/8000`、网页 AudioWorklet 收发、安卓的中转收发）在 WebRTC 通路验证通过后同一个 PR 删除，不保留两套。以后真有非媒体的实时数据，用 WebRTC DataChannel。
+- 节点清单里流的声明改为 `{ id, kind: "audio", direction }`，去掉 `codec` 和 `frameBytes`。
+
+### 二、信令复用流路由
+
+- 客户端仍然连 `/api/nodes/:id/streams/:plugin/:stream`，这条 WebSocket 只传信令：客户端发 `rtc.offer`，节点回 `rtc.answer`，双方用 `rtc.candidate` 逐个交换候选地址（trickle ICE），结束用现有的 `stream.ended`。
+- Brain 原样转发信令，校验来源、方向和「每个节点每个流同时一个客户端」，不碰媒体。
+
+### 三、Hub 发 TURN 凭据
+
+- Hub 是多用户的服务端本体（网关、中转、模型套餐、Brain 远程控制），TURN 凭据由它发：新增 `GET /gateway/rtc/ice-servers`，登录用户可用，用 Cloudflare Realtime TURN 的 API 生成短期凭据并缓存。配置是 `ALTER_TURN_KEY_ID`、`ALTER_TURN_API_TOKEN`，只在 Hub 进程里。
+- 客户端取到 ICE 服务器后放进开流请求，Brain 随 `stream.start` 转给节点。Brain 和节点都不接触 TURN 的 API 密钥。
+- 没有 Hub 的自部署 Brain 只用公共 STUN（`stun:stun.cloudflare.com:3478`），同一局域网或可打洞的网络仍然能直连。
+
+### 四、安卓用 libwebrtc，同时当流的主机和客户端
+
+- 安卓应用引入 libwebrtc。电话插件在 T508N 上是流的主机：通话下行（`VOICE_DOWNLINK`）作为 WebRTC 的音频输入，收到的声音写进 Telephony Tx。具体接法（替换采集缓冲、取播放数据自己写 AudioTrack，或自定义音频设备）先做原型在真机上验证。
+- 安卓应用也是客户端：平板等设备用自己的麦克风和扬声器加入流。
+
+### 五、各端按声明渲染实时通知
+
+- 网页、桌面和安卓都按 ADR-0045 的声明渲染实时通知和动作，不为电话写特例。
+- 安卓：实时通知用高优先级通知并带声明的动作按钮；`invoke` 动作经通用插件 RPC 执行；`stream` 动作打开应用内的通话界面并加入。通知结束、过期或被别的端处理时各端同步收起。
+
+### 六、目标
+
+- 同一网络内点对点：单向延迟 < 150 ms；经 TURN：< 300 ms。
+- 用 WebRTC 统计（`getStats` 的往返时延、抖动、丢包、候选类型）量化，不靠主观判断。
+
+## 备选方案
+
+- **继续中转，只换 Opus**：字节数再降一半，但 TCP 的队头阻塞和多跳 Cloudflare 的时延还在，到不了几十毫秒。
+- **自建 TURN（coturn）**：多一个要维护的服务；Cloudflare TURN 每月 1 TB 流量足够。
+- **安卓只当主机，接听只在网页和桌面**：不满足「所有端都能接」。
+
+## 后果
+
+- 通话延迟由网络直接决定，大多数情况下不经过 SM 和 Cloudflare 回源。
+- 安卓包体积增加约 10 MB（libwebrtc 原生库）。
+- 中转代码整套删除，流协议变成纯信令，Brain 不再承担媒体带宽。
+- 新风险：校园网等对称 NAT 打不通时依赖 TURN；TURN 凭据接口要防滥用（只给登录用户，按用户限频）。
+
+## 如何验证
+
+- T508N 来电时，网页、桌面、平板都弹出带按钮的来电通知；在任一端接听，双方都能听到。
+- 通话中记录 `getStats`：候选类型、往返时延、抖动、丢包，写进私有仓库的 metrics。
+- 若经 TURN 的单向延迟长期 > 300 ms，或打洞成功率很低，重新评估部署位置或中继方案。
