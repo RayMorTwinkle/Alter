@@ -13,6 +13,8 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        // 自己的設備都是 arm64；libwebrtc 每種 ABI 約 12 MB
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     compileOptions {
@@ -40,6 +42,7 @@ dependencies {
     implementation(libs.core.ktx)
     implementation(libs.coroutines)
     implementation(libs.okhttp)
+    implementation(libs.webrtc)
     implementation(libs.work.runtime)
     implementation(libs.webkit)
     testImplementation(libs.junit4)

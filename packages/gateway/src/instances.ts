@@ -18,7 +18,8 @@ export class BrainUnavailable extends HttpError {
 type BrainHost = Pick<BrainConnection, "name" | "platform" | "lastSeenAt">;
 
 function instanceSettings(env: NodeJS.ProcessEnv, user: User, browser: string, modelUrl: string) {
-  return { ...env, ALTER_USER_ID: user.id, ALTER_AUTH: "gateway", ALTER_BROWSER: browser, ALTER_LLM_BASE_URL: modelUrl };
+  const { ALTER_TURN_KEY_ID, ALTER_TURN_API_TOKEN, ...settings } = env;
+  return { ...settings, ALTER_USER_ID: user.id, ALTER_AUTH: "gateway", ALTER_BROWSER: browser, ALTER_LLM_BASE_URL: modelUrl };
 }
 
 export function brainEnv(env: NodeJS.ProcessEnv, user: User, origin: string) {

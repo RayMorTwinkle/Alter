@@ -1005,7 +1005,7 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
   expect(accounts.find(user.id)?.brain).toBe("local");
 }, 15_000);
 
-test("routes cookie-authenticated call audio and node frames through the user's local Brain tunnel", async () => {
+test("routes session and paired node signaling and verifies ICE and RPC access through the user's local Brain tunnel", async () => {
   const { base, call, login, register } = await fixture();
   const user = await register(await login("admin", "password"), "audiouser");
   const cookie = await login(user.username, "password");
@@ -1036,25 +1036,50 @@ test("routes cookie-authenticated call audio and node frames through the user's 
   cleanup.push(() => phone.terminate());
   await once(phone, "open");
   phone.send(JSON.stringify({ type: "hello", protocol: protocolVersion, nodeId: "phone", name: "Phone", platform: "android",
-    nodeVersion: "24", roots: [], harnesses: [], tasks: [], plugins: [{ id: "phone", name: "电话", state: "ok", enabled: true, streams: [{ id: "audio", codec: "pcmu/8000", direction: "duplex", frameBytes: 160 }], tools: [] }] } satisfies Hello));
+    nodeVersion: "24", roots: [], harnesses: [], tasks: [], plugins: [{ id: "phone", name: "电话", state: "ok", enabled: true, streams: [{ id: "audio", kind: "audio", direction: "duplex" }], tools: [
+      { name: "status", effect: "read", directCallers: ["user"], inputSchema: { type: "object" } },
+      { name: "restricted", effect: "read", directCallers: ["adapter"], inputSchema: { type: "object" } },
+    ] }] } satisfies Hello));
   expect(JSON.parse((await once(phone, "message"))[0]).type).toBe("welcome");
   const url = wsBase + "/api/nodes/" + pairing.id + "/streams/phone/audio";
   const headers = { cookie, origin: base };
-  const client = new RelayWebSocket(url, { headers });
+  const auth = { Authorization: "Bearer " + pairing.token };
+  const ice = "/gateway/rtc/ice-servers";
+  expect((await call(ice)).status).toBe(401);
+  const servers = { iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }] };
+  expect(await (await call(ice, "GET", undefined, cookie)).json()).toEqual(servers);
+  expect(await (await fetch(base + ice, { headers: auth })).json()).toEqual(servers);
+  const forged = { Authorization: auth.Authorization + "x" };
+  expect((await fetch(base + ice, { headers: forged })).status).toBe(401);
+  expect((await fetch(base + "/api/state", { headers: auth })).status).toBe(401);
+  const rpc = base + "/api/nodes/" + pairing.id + "/plugins/phone/tools/status";
+  const invoke = (credentials: typeof auth) => fetch(rpc, { method: "POST",
+    headers: { ...credentials, "Content-Type": "application/json" }, body: "{}" });
+  expect((await invoke(forged)).status).toBe(401);
+  const request = invoke(auth);
+  const action = JSON.parse((await once(phone, "message"))[0]);
+  expect(action.type).toBe("tool.call");
+  phone.send(JSON.stringify({ type: "tool.result", callId: action.callId, ok: true, content: "done" }));
+  expect(await (await request).json()).toEqual({ output: "done", attachmentIds: [] });
+  expect((await fetch(rpc.replace("/status", "/restricted"), { method: "POST", headers: auth })).status).toBe(403);
+  for (let i = 0; i < 8; i++) expect((await call(ice, "GET", undefined, cookie)).status).toBe(200);
+  expect((await fetch(base + ice, { headers: auth })).status).toBe(429);
+  const client = new RelayWebSocket(url, { headers: auth });
   cleanup.push(() => client.terminate());
-  const { streamId, codec, type } = JSON.parse((await once(phone, "message"))[0]);
+  await once(client, "open");
+  client.send(JSON.stringify({ type: "stream.start", ...servers }));
+  const { streamId, type } = JSON.parse((await once(phone, "message"))[0]);
   expect(type).toBe("stream.start");
   const busy = new RelayWebSocket(url, { headers });
   expect((await once(busy, "close"))[0]).toBe(4409);
-  phone.send(JSON.stringify({ type: "stream.started", ok: true, streamId, codec }));
-  expect(JSON.parse((await once(client, "message"))[0])).toEqual({ type: "stream.ready", streamId, codec });
-  const pcm = Buffer.alloc(160, 42);
-  client.send(pcm);
-  const [frame, binary] = await once(phone, "message");
-  expect(binary).toBe(true);
-  expect(frame).toEqual(Buffer.concat([Buffer.from("S" + streamId), pcm]));
-  phone.send(frame);
-  expect(await once(client, "message")).toEqual([pcm, true]);
+  phone.send(JSON.stringify({ type: "stream.started", ok: true, streamId }));
+  expect(JSON.parse((await once(client, "message"))[0])).toEqual({ type: "stream.ready", streamId });
+  const offer = { type: "rtc.signal", signal: { type: "offer", sdp: "offer" } };
+  client.send(JSON.stringify(offer));
+  expect(JSON.parse((await once(phone, "message"))[0])).toEqual({ ...offer, streamId });
+  const answer = { type: "rtc.signal", signal: { type: "answer", sdp: "answer" } };
+  phone.send(JSON.stringify({ ...answer, streamId }));
+  expect(JSON.parse((await once(client, "message"))[0])).toEqual(answer);
   client.close();
   expect(JSON.parse((await once(phone, "message"))[0])).toEqual({ type: "stream.stop", streamId });
 }, 15_000);

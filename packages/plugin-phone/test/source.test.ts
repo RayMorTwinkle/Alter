@@ -20,7 +20,7 @@ it("declares the stream and local controls and derives both titles from state", 
   const ring = () => entries.get("ring-r")!;
   expect(ring().state?.muted).toBe(false);
   expect(ring().actions).toMatchObject([
-    { type: "stream", stream: { pluginId: "phone", streamId: "audio", nodeId: "n", codec: "pcmu/8000" } },
+    { type: "stream", stream: { pluginId: "phone", streamId: "audio", nodeId: "n" } },
     { type: "invoke", invoke: { tool: "phone_answer" } },
     { type: "invoke", invoke: { tool: "phone_hangup" } },
     { type: "invoke", invoke: { tool: "phone_silence" }, disabled: false, keepOpen: true },

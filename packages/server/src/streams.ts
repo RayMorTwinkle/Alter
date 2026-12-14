@@ -1,15 +1,15 @@
+import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import type { AlterApp } from "@alter/core";
-import type { StreamDeclaration, StreamEvent, StreamMessage } from "@alter/node-protocol";
-import { binaryStream } from "./binary-stream.ts";
+import { validStreamRequest, type StreamDeclaration, type StreamEvent, type StreamMessage } from "@alter/node-protocol";
 
 type Target = { nodeId: string; pluginId: string; stream: string };
-type Active = Target & { relay: ReturnType<typeof binaryStream>; node: WebSocket; session: string; declaration: StreamDeclaration };
+type Active = Target & {
+  node: WebSocket; client: WebSocket; session: string; declaration: StreamDeclaration;
+  end(reason: string, code: number, stop?: boolean): void;
+  event(message: StreamEvent): void;
+};
 export type StreamAccess = (target: Target, session: string) => boolean;
-
-function send(client: WebSocket, message: StreamMessage) {
-  if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify(message));
-}
 
 export function nodeStreams(nodes: AlterApp["nodes"], allowed?: StreamAccess) {
   const sockets = new WeakMap<object, WebSocket>();
@@ -17,8 +17,11 @@ export function nodeStreams(nodes: AlterApp["nodes"], allowed?: StreamAccess) {
 
   function connect(client: WebSocket, session: string, target: Target) {
     client.on("error", () => client.terminate());
+    function send(message: StreamMessage) {
+      if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify(message));
+    }
     function ended(reason: string, code: number) {
-      send(client, { type: "stream.ended", reason });
+      send({ type: "stream.ended", reason });
       client.close(code, code === 4409 ? reason : undefined);
     }
     const { nodeId, pluginId, stream } = target;
@@ -27,49 +30,84 @@ export function nodeStreams(nodes: AlterApp["nodes"], allowed?: StreamAccess) {
     const node = source && sockets.get(source.peer);
     if (!source || !node) return ended("节点离线或流不可用", 1011);
     for (const entry of active.values()) {
-      if (entry.node === node && entry.pluginId === pluginId && entry.stream === stream) return ended("流已被占用", 4409);
+      if (entry.nodeId === nodeId && entry.pluginId === pluginId && entry.stream === stream) return ended("流已被占用", 4409);
     }
     const { peer, declaration } = source;
-    const relay = binaryStream(node, client, declaration, (reason, code, stop) => {
-      active.delete(relay.id);
-      if (stop && peer.open()) peer.send({ type: "stream.stop", streamId: relay.id });
+    const streamId = randomUUID();
+    let phase: "initial" | "starting" | "ready" | "offered" | "answered" = "initial";
+    const timeout = setTimeout(() => end("启动超时", 1011), 15_000).unref();
+    function end(reason: string, code: number, stop = true) {
+      if (!active.delete(streamId)) return;
+      clearTimeout(timeout);
+      if (stop && phase !== "initial" && peer.open()) peer.send({ type: "stream.stop", streamId });
       ended(reason, code);
+    }
+    client.once("close", () => end("客户端断开", 1000));
+    client.on("message", (data, binary) => {
+      if (!active.has(streamId)) return;
+      if (binary) return end("仅支持文本信令", 1003);
+      let msg: unknown;
+      try { msg = JSON.parse(data.toString()); } catch { return end("无效 JSON", 1007); }
+      if (!validStreamRequest(msg)) return end("无效信令", 1008);
+      if (msg.type === "stream.start" && phase === "initial") {
+        phase = "starting";
+        timeout.refresh();
+        return peer.send({ type: "stream.start", streamId, pluginId, stream, iceServers: msg.iceServers });
+      }
+      if (msg.type !== "rtc.signal") return end("重复启动", 1008);
+      const { signal } = msg;
+      if (signal.type === "offer" && phase === "ready") {
+        phase = "offered";
+        timeout.refresh();
+      } else if (signal.type !== "candidate" || (phase !== "offered" && phase !== "answered")) {
+        return end("客户端信令顺序错误", 1008);
+      }
+      peer.send({ type: "rtc.signal", streamId, signal });
     });
-    active.set(relay.id, { ...target, relay, node, session, declaration });
-    peer.send({ type: "stream.start", streamId: relay.id, pluginId, stream, codec: declaration.codec });
+    function event(msg: StreamEvent) {
+      if (phase === "initial") return;
+      if (msg.type === "stream.ended") return end(msg.reason, 1000, false);
+      if (msg.type === "stream.started") {
+        if (phase !== "starting") return end("节点重复启动", 1011);
+        if (!msg.ok) return end(msg.error || "流启动失败", 1011);
+        phase = "ready";
+        timeout.refresh();
+        send({ type: "stream.ready", streamId });
+        void nodes.dismissStreamNotifications(nodeId, pluginId, stream).catch(() => console.warn("Could not dismiss stream notification"));
+        return;
+      }
+      const { signal } = msg;
+      if (signal.type === "answer" && phase === "offered") {
+        phase = "answered";
+        clearTimeout(timeout);
+      } else if (signal.type !== "candidate" || (phase !== "offered" && phase !== "answered")) {
+        return end("节点信令顺序错误", 1011);
+      }
+      send({ type: "rtc.signal", signal });
+    }
+    active.set(streamId, { ...target, node, client, session, declaration, event, end });
   }
 
   return {
     sockets, connect,
     logout(token: string) {
-      for (const entry of active.values()) if (entry.session === token) entry.relay.client.terminate();
+      for (const entry of active.values()) if (entry.session === token) entry.client.terminate();
     },
     disconnect(node: WebSocket) {
-      for (const entry of active.values()) if (entry.node === node) entry.relay.end("节点断开", 1011);
+      for (const entry of active.values()) if (entry.node === node) entry.end("节点断开", 1011, false);
     },
     refresh(node: WebSocket) {
       for (const entry of active.values()) {
         if (entry.node !== node) continue;
         const { nodeId, pluginId, stream, declaration } = entry;
         const current = nodes.streamPeer(nodeId, pluginId, stream)?.declaration;
-        if (!current || current.codec !== declaration.codec || current.direction !== declaration.direction ||
-            current.frameBytes !== declaration.frameBytes) entry.relay.end("流声明已变更", 1008);
+        if (!current || current.kind !== declaration.kind || current.direction !== declaration.direction)
+          entry.end("流声明已变更", 1008);
       }
-    },
-    frame(node: WebSocket, streamId: string, payload: Uint8Array) {
-      const entry = active.get(streamId);
-      if (entry?.node === node) entry.relay.receive(payload);
     },
     event(node: WebSocket, msg: StreamEvent) {
       const entry = active.get(msg.streamId);
-      if (entry?.node !== node) return;
-      const { relay, declaration, nodeId, pluginId, stream } = entry;
-      if (msg.type === "stream.ended") return relay.end(msg.reason, 1000, false);
-      if (!msg.ok || msg.codec !== declaration.codec) return relay.end(msg.error || "流启动失败", 1011);
-      if (relay.start()) {
-        send(relay.client, { type: "stream.ready", streamId: relay.id, codec: msg.codec });
-        void nodes.dismissStreamNotifications(nodeId, pluginId, stream).catch(() => console.warn("Could not dismiss stream notification"));
-      }
+      if (entry?.node === node) entry.event(msg);
     },
   };
 }

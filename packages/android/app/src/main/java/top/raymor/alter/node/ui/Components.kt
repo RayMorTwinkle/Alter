@@ -82,12 +82,13 @@ fun ListRow(
     }
 }
 
-enum class BtnKind { Primary, Plain, Text }
+enum class BtnKind { Primary, Plain, Text, Danger }
 
 @Composable
 fun Btn(label: String, kind: BtnKind = BtnKind.Plain, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val t = LocalTokens.current
     val (bg, fg) = when (kind) {
+        BtnKind.Danger -> t.accentSoft to t.accent
         BtnKind.Primary -> t.ink to t.onInk
         BtnKind.Plain -> t.fill to t.ink
         BtnKind.Text -> Color.Transparent to t.ink2
