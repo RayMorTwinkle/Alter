@@ -98,7 +98,7 @@ export type Task = {
   brief: string;
   context: "fork" | "fresh";
   heartbeatAt?: number; heartbeatId?: string;
-  pluginId?: string; headline?: string; source?: "heartbeat" | "scheduled" | "user"; // Available from the Brain that writes task headlines.
+  pluginId?: string; headline?: string; source?: "plugin" | "heartbeat" | "scheduled" | "user"; // Available from the Brain that writes task headlines.
   originSilent?: true;
   continuedFrom?: string;
   triggerSource?: "scheduled";
@@ -188,7 +188,7 @@ export type SessionSummary = {
   key: string; node: string | null; harness: HarnessId | "brain"; sessionId?: string;
   title: string; cwd?: string; updatedAt: number; inRoots?: boolean; managed?: boolean;
   taskId?: string; stage?: TaskStage; pending?: number;
-  pluginId?: string; headline?: string; source?: "heartbeat" | "scheduled" | "user";
+  pluginId?: string; headline?: string; source?: "plugin" | "heartbeat" | "scheduled" | "user";
 };
 export type SessionsOverview = { computers: Array<{
   node: string | null; name: string; online: boolean;

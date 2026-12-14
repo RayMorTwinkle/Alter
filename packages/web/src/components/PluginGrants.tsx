@@ -2,14 +2,15 @@ import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { useT } from "../i18n.tsx";
 import { clock } from "../format.ts";
-import type { PluginGrantLedger, PluginGrants as Grants } from "../types.ts";
+import type { PluginAIPolicy, PluginAIUsage, PluginGrantLedger, PluginGrants as Grants } from "../types.ts";
 import { Empty, Section, SettingRow, Switch } from "./Ui.tsx";
 
 export function PluginGrants() {
   const t = useT().pluginGrants;
   const [plugins, setPlugins] = useState<Grants[] | null>(null);
+  const [usage, setUsage] = useState<PluginAIUsage | null>(null);
   const [error, setError] = useState("");
-  useEffect(() => { api.pluginGrants().then(setPlugins, () => {}); }, []);
+  useEffect(() => { api.pluginGrants().then(setPlugins, () => {}); api.pluginAIUsage().then(setUsage, () => {}); }, []);
   if (!plugins) return null;
   const declared = plugins.filter(p => p.hostCapabilities.length);
 
@@ -19,6 +20,14 @@ export function PluginGrants() {
       await api.setPluginGrant({ pluginId, capability, granted });
       setPlugins(list => list && list.map(p => p.pluginId !== pluginId ? p : {
         ...p, hostCapabilities: p.hostCapabilities.map(c => c.capability === capability ? { ...c, granted } : c) }));
+    } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+  }
+
+  async function setPolicy(policy: PluginAIPolicy) {
+    setError("");
+    try {
+      const saved = await api.setPluginAIPolicy(policy);
+      setUsage(u => u && { ...u, plugins: u.plugins.map(p => p.pluginId === saved.pluginId ? { ...p, ...saved } : p) });
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
   }
 
@@ -33,6 +42,27 @@ export function PluginGrants() {
                 <Switch checked={c.granted} label={t.names[c.capability] ?? c.capability} onChange={on => void set(p.pluginId, c.capability, on)} />
               </SettingRow>
             ))}
+            {p.hostCapabilities.some(c => c.capability === "model" || c.capability === "agent") && (() => {
+              const u = usage?.plugins.find(x => x.pluginId === p.pluginId);
+              if (!u || !usage) return null;
+              return <>
+                <SettingRow title={t.quota} hint={t.used(u.used, u.inputTokens + u.outputTokens)}>
+                  <input className="input grant-limit" type="number" min={0} defaultValue={u.dailyLimit} aria-label={t.quota}
+                    onBlur={e => { const n = Math.max(0, Math.floor(Number(e.target.value))); if (n !== u.dailyLimit) void setPolicy({ pluginId: u.pluginId, dailyLimit: n, extraTools: u.extraTools }); }} />
+                </SettingRow>
+                {p.hostCapabilities.some(c => c.capability === "agent") && usage.availableTools.length > 0 && (
+                  <SettingRow title={t.extraTools} hint={t.extraToolsHint}>
+                    <span className="grant-tools">
+                      {usage.availableTools.map(tool => {
+                        const on = u.extraTools.includes(tool);
+                        return <button key={tool} className={`chip${on ? " on" : ""}`} aria-pressed={on}
+                          onClick={() => void setPolicy({ pluginId: u.pluginId, dailyLimit: u.dailyLimit, extraTools: on ? u.extraTools.filter(x => x !== tool) : [...u.extraTools, tool] })}>{tool}</button>;
+                      })}
+                    </span>
+                  </SettingRow>
+                )}
+              </>;
+            })()}
           </ul>
         </div>
       ))}
