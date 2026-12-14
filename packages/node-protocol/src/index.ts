@@ -118,7 +118,9 @@ export function validNodePluginTool(value: unknown): value is NodePluginToolRepo
   };
   return Object.values(fields).every(Boolean) && Object.keys(tool).every(key => Object.hasOwn(fields, key));
 }
+export * from "./host-capabilities.ts";
 export type NodePluginReport = {
+  hostCapabilities?: import("./host-capabilities.ts").HostDeclaration[];
   streams?: StreamDeclaration[];
   id: string; name: string; enabled: boolean;
   state: "off" | "connecting" | "ok" | "error"; detail?: string; tools: NodePluginToolReport[];
@@ -130,7 +132,7 @@ export type NodeSource = { id: string; name: string; adapterId: string; defaultE
 export type SourceItem = { id: string; title: string; body?: string; url?: string; ref?: string; publishedAt?: string; repo?: string; type?: string };
 export type SourceEvent = { type: "source.event"; seq: number; sourceId: string; at: number; item: SourceItem };
 export type SourceAck = { type: "source.ack"; seq: number; error?: {
-  code: "duplicate_sequence" | "duplicate_item" | "unknown_source" | "source_disabled"; message: string;
+  code: "duplicate_sequence" | "duplicate_item" | "unknown_source" | "source_disabled" | "capability_denied"; message: string;
 } };
 export type SourceSequenceError = { type: "source.error"; seq: number; expectedSeq: number; code: "sequence_gap"; message: string };
 

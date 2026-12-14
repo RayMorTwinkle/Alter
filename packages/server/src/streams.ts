@@ -9,11 +9,14 @@ type Active = Target & {
   end(reason: string, code: number, stop?: boolean): void;
   event(message: StreamEvent): void;
 };
-export type StreamAccess = (target: Target, session: string) => boolean;
 
-export function nodeStreams(nodes: AlterApp["nodes"], allowed?: StreamAccess) {
+export function nodeStreams(nodes: AlterApp["nodes"]) {
   const sockets = new WeakMap<object, WebSocket>();
   const active = new Map<string, Active>();
+
+  const dispose = nodes.onStreamRevoked(id => {
+    for (const entry of active.values()) if (entry.pluginId === id) entry.end("授权已收回", 1008);
+  });
 
   function connect(client: WebSocket, session: string, target: Target) {
     client.on("error", () => client.terminate());
@@ -25,12 +28,13 @@ export function nodeStreams(nodes: AlterApp["nodes"], allowed?: StreamAccess) {
       client.close(code, code === 4409 ? reason : undefined);
     }
     const { nodeId, pluginId, stream } = target;
-    if (allowed && !allowed(target, session)) return ended("未授权", 1008);
     const source = nodes.streamPeer(nodeId, pluginId, stream);
     const node = source && sockets.get(source.peer);
-    if (!source || !node) return ended("节点离线或流不可用", 1011);
-    for (const entry of active.values()) {
-      if (entry.nodeId === nodeId && entry.pluginId === pluginId && entry.stream === stream) return ended("流已被占用", 4409);
+    const busy = [...active.values()].some(e => e.nodeId === nodeId && e.pluginId === pluginId && e.stream === stream);
+    if (!source || !node || busy) {
+      void nodes.authorizeStream(nodeId, pluginId, busy ? "busy" : "unavailable")
+        .catch(() => console.warn("Could not record stream denial"));
+      return busy ? ended("流已被占用", 4409) : ended("节点离线或流不可用", 1011);
     }
     const { peer, declaration } = source;
     const streamId = randomUUID();
@@ -43,9 +47,13 @@ export function nodeStreams(nodes: AlterApp["nodes"], allowed?: StreamAccess) {
       if (stop && phase !== "initial" && peer.open()) peer.send({ type: "stream.stop", streamId });
       ended(reason, code);
     }
+    // Reserve the slot before awaiting storage. Revocation also reaches pending connections.
+    client.pause();
+    let authorized = false;
     client.once("close", () => end("客户端断开", 1000));
     client.on("message", (data, binary) => {
       if (!active.has(streamId)) return;
+      if (!authorized) return end("未授权", 1008);
       if (binary) return end("仅支持文本信令", 1003);
       let msg: unknown;
       try { msg = JSON.parse(data.toString()); } catch { return end("无效 JSON", 1007); }
@@ -94,10 +102,15 @@ export function nodeStreams(nodes: AlterApp["nodes"], allowed?: StreamAccess) {
       send({ type: "rtc.signal", signal });
     }
     active.set(streamId, { ...target, node, client, session, declaration, event, end });
+    void nodes.authorizeStream(nodeId, pluginId).then(reason => {
+      if (!active.has(streamId)) return;
+      if (reason) return end("未授权", 1008);
+      authorized = true;
+    }).catch(() => end("授权检查失败", 1011)).finally(() => client.resume());
   }
 
   return {
-    sockets, connect,
+    sockets, connect, dispose,
     logout(token: string) {
       for (const entry of active.values()) if (entry.session === token) entry.client.terminate();
     },

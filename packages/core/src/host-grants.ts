@@ -1,0 +1,108 @@
+import type { HostCapability, HostDeclaration, NodePluginReport } from "@alter/node-protocol";
+import { nodeSourceHandlers } from "./node-source-handlers.ts";
+import { conversationDoc, ROOT_CONVERSATION_ID, type Tx } from "./runtime.ts";
+
+type Decision = { pluginId: string; capability: HostCapability; granted: boolean };
+type Entry = {
+  id: number; at: number; pluginId: string; capability: HostCapability; nodeId: string | null;
+  result: "grant" | "revoke" | "allow" | "deny"; reason: string | null;
+};
+type State = { migrated: boolean; sequence: number; decisions: Decision[]; entries: Entry[] };
+const Grants = conversationDoc<State>("host-grants", () => ({ migrated: false, sequence: 0, decisions: [], entries: [] }));
+const state = (tx: Tx) => tx.doc(Grants, ROOT_CONVERSATION_ID);
+export type GrantReport = Pick<NodePluginReport, "id" | "name" | "enabled" | "hostCapabilities" | "streams">;
+export type Applicant = { id: string; name: string; enabled: boolean; declarations: HostDeclaration[]; nodeId: string | null };
+
+export function nodeApplicant(nodeId: string, plugin: GrantReport): Applicant {
+  const { id, name, enabled } = plugin;
+  const declarations = [...(nodeSourceHandlers.get(id)?.hostCapabilities ?? plugin.hostCapabilities ?? [])];
+  if (plugin.streams?.length && !declarations.some(d => d.capability === "stream"))
+    declarations.push({ capability: "stream", purpose: "连接节点声明的媒体流" });
+  return { id, name, enabled, declarations, nodeId };
+}
+
+function record(doc: State, at: number, pluginId: string, capability: HostCapability, nodeId: string | null,
+  result: Entry["result"], reason: string | null) {
+  doc.entries.push({ id: ++doc.sequence, at, pluginId, capability, nodeId, result, reason });
+  if (doc.entries.length > 2000) doc.entries.splice(0, doc.entries.length - 2000);
+}
+
+function decision(doc: State, id: string, cap: HostCapability) {
+  return doc.decisions.find(d => d.pluginId === id && d.capability === cap);
+}
+
+export async function initializeGrants(tx: Tx, applicants: Applicant[], at: number, startup = false) {
+  const doc = await state(tx);
+  const migrate = startup && !doc.migrated;
+  for (const p of applicants) {
+    if (!p.enabled) continue;
+    const defaults = p.nodeId ? nodeSourceHandlers.get(p.id)?.defaultGrants : undefined;
+    for (const { capability } of p.declarations) {
+      if ((!migrate && !defaults?.includes(capability)) || decision(doc, p.id, capability)) continue;
+      doc.decisions.push({ pluginId: p.id, capability, granted: true });
+      record(doc, at, p.id, capability, p.nodeId, "grant", migrate ? "migration" : "default");
+    }
+  }
+  if (migrate) doc.migrated = true;
+}
+
+export async function listGrants(tx: Tx, applicants: Applicant[]) {
+  const doc = await state(tx);
+  const plugins = new Map<string, { pluginId: string; name: string; enabled: boolean;
+    hostCapabilities: (HostDeclaration & { granted: boolean })[] }>();
+  for (const p of applicants) {
+    if (!p.declarations.length) continue;
+    const row = plugins.get(p.id) ?? { pluginId: p.id, name: p.name, enabled: false, hostCapabilities: [] };
+    row.enabled ||= p.enabled;
+    for (const { capability, purpose } of p.declarations) {
+      if (row.hostCapabilities.some(d => d.capability === capability)) continue;
+      row.hostCapabilities.push({ capability, purpose, granted: decision(doc, p.id, capability)?.granted === true });
+    }
+    plugins.set(p.id, row);
+  }
+  return [...plugins.values()];
+}
+
+export async function setGrant(tx: Tx, applicants: Applicant[], pluginId: string, capability: string, granted: boolean, at: number) {
+  const declaration = applicants.flatMap(p => p.id === pluginId ? p.declarations : []).find(d => d.capability === capability);
+  if (!declaration) return false;
+  const doc = await state(tx);
+  const cap = declaration.capability;
+  const current = decision(doc, pluginId, cap);
+  if (current?.granted !== granted) {
+    if (current) current.granted = granted;
+    else doc.decisions.push({ pluginId, capability: cap, granted });
+    record(doc, at, pluginId, cap, null, granted ? "grant" : "revoke", "manual");
+  }
+  return true;
+}
+
+export async function forgetGrants(tx: Tx, id: string, at: number) {
+  const doc = await state(tx);
+  for (const d of doc.decisions) {
+    if (d.pluginId === id && d.granted) record(doc, at, id, d.capability, null, "revoke", "uninstall");
+  }
+  doc.decisions = doc.decisions.filter(d => d.pluginId !== id);
+}
+
+export async function checkGrant(tx: Tx, pluginId: string, capability: HostCapability, nodeId: string | null,
+  at: number, applicant?: Applicant, unavailable?: string) {
+  const doc = await state(tx);
+  const reason = !applicant?.enabled ? "plugin_disabled" :
+    !applicant.declarations.some(d => d.capability === capability) ? "undeclared" :
+    !decision(doc, pluginId, capability)?.granted ? "not_granted" : unavailable ?? null;
+  record(doc, at, pluginId, capability, nodeId, reason ? "deny" : "allow", reason);
+  return reason;
+}
+
+export async function grantLedger(tx: Tx, before: number, limit: number) {
+  const { entries } = await state(tx);
+  const items: Entry[] = [];
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!;
+    if (entry.id >= before) continue;
+    if (items.length === limit) return { items, nextBefore: items.at(-1)!.id };
+    items.push({ ...entry });
+  }
+  return { items, nextBefore: null };
+}

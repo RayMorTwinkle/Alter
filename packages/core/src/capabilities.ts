@@ -76,6 +76,7 @@ export type ScheduleEvents = {
   subscribe(listener: (id: string) => void): () => void;
 };
 export type AlterPlugin = {
+  hostCapabilities?: import("@alter/node-protocol").HostDeclaration[];
   capability: Capability;
   tools: ToolRegistration[];
   command?: CommandDeclaration;

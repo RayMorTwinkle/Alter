@@ -61,6 +61,11 @@ it("scopes Brain notifications, keeps undated ones and expires the latest title"
   const { app, login, post } = await setup(undefined, false, undefined, () => now);
   await login();
   const notices = app.pluginHost("demo").notifications!;
+  await app.replacePlugin("demo", { capability: { id: "demo", actions: [] }, tools: [],
+    hostCapabilities: [{ capability: "notify.live", purpose: "测试持续通知" }] });
+  await expect(notices.publish({ id: "undeclared", title: "ordinary" })).rejects.toThrow("undeclared");
+  await expect(notices.publish({ id: "locked", title: "live", ongoing: true })).rejects.toThrow("not_granted");
+  expect((await post("/api/plugin-grants", { pluginId: "demo", capability: "notify.live", granted: true })).ok).toBe(true);
   const item = { id: "active", title: "live", ongoing: true, state: { muted: false } };
   await notices.publish(item);
   await expect(notices.publish({ ...item, actions: [{ type: "invoke", id: "x", label: "X",

@@ -500,6 +500,32 @@ GET 和 Brain 调用别名前刷新 Hub 目录，失败沿用最近快照。`cap
 
 系统供应商 `env` 从当前进程环境读取，名称为「默认」。没有保存链时，从 `ALTER_MAIN_MODEL` 和 `ALTER_TASK_MODEL` 读取默认链，生成的条目省略 `thinking`。可刷新 `env` 的内存能力快照。密钥长度不超过四位时，响应只提供 `key.set`。配置原子保存到 Brain 数据目录的 `models.json`，供应商密钥单独加密保存到 `model-secrets.json`。旧的 `/api/models` 继续提供链上模型的能力和手动覆盖接口。
 
+## 插件宿主能力授权（ADR-0046）
+
+以下接口沿用登录会话。节点令牌不能管理授权。授权按 Brain 上的插件 ID 共用，节点使用原始插件 ID，外部插件使用 `ext-<id>`。各设备的启用开关仍独立生效。
+
+- `GET /api/plugin-grants` 返回有宿主能力声明的注册插件数组，含离线节点最后的声明。同一插件合并，`enabled` 表示至少一处启用，不表示在线。能力名为 `notify | notify.live | stream | model | agent | sync`，后三项只保存授权。
+- `POST /api/plugin-grants` 使用 JSON，提交 `{"pluginId":"phone","capability":"notify.live","granted":false}`。设为 true 授予，false 收回，成功返回 200 和相同对象。重复设置幂等。参数格式错误返回 400，跨源写入返回 403，插件不存在或未声明返回 404。收回实时通知会收起该插件持续通知，收回流会停止已有连接。被拒的来源发布返回 `source.ack`，错误码 `capability_denied`；流授权失败关闭码 1008。
+- `GET /api/plugin-grants/ledger?limit=50&before=42` 按序号从大到小返回最近 2000 条内的记录。首屏省略 before，后续使用上一页的 nextBefore（不含该序号），null 表示没有下一页。limit 默认 50，范围 1–100，非法参数返回 400。
+
+列表响应示例
+
+```json
+[{"pluginId":"phone","name":"电话短信","enabled":true,"hostCapabilities":[
+  {"capability":"notify","purpose":"推送短信、验证码和未接来电","granted":true},
+  {"capability":"notify.live","purpose":"显示来电和接听、静音、挂断操作","granted":false},
+  {"capability":"stream","purpose":"远程接听时双向传输通话音频","granted":true}
+]}]
+```
+
+账本响应示例（limit=1）
+
+```json
+{"items":[{"id":41,"at":1797206400000,"pluginId":"phone","capability":"notify.live","nodeId":"node-1","result":"deny","reason":"not_granted"}],"nextBefore":41}
+```
+
+`at` 为 Brain 的 Unix 毫秒，`nodeId` 为插件所在节点，Brain 插件和手动更改为 null。`result` 为 grant / revoke（原因 manual、default、migration 或 uninstall）、allow（原因 null）、deny（原因 not_granted、undeclared、plugin_disabled、busy 或 unavailable）。记录通知发布和流连接的授权判定，不记录消息正文、信令和后续投递结果。前端调用见 `api.pluginGrants()`、`api.setPluginGrant(body)`、`api.pluginGrantLedger(before?, limit?)`。
+
 ## 设置与插件
 
 以下接口沿用会话鉴权和 JSON 写入规则。字段类型见 `packages/web/src/types.ts`。

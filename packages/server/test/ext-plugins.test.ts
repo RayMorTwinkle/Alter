@@ -120,3 +120,32 @@ it("publishes external source checkpoints over HTTP and SSE and awaits graceful 
   expect(readFileSync(marker, "utf8")).toBe("closed");
   expect(await (await web.read(base)).json()).toMatchObject([{ sources: [{ nextPollAt: null, lastPollAt: s.lastPollAt }] }]);
 });
+
+it("checks worker notifications under the installed plugin identity on every publish", async () => {
+  const web = await setup(undefined, false, undefined, Date.now, (app, dir) => installedPlugins(app, dir, { ALTER_BROWSER: "off" }));
+  await web.login();
+  const path = join(web.dir, "notifier");
+  mkdirSync(path);
+  writeFileSync(join(path, "index.mjs"), `export default {tools:{run: async (_, ctx) => {
+    try { await ctx.notifications.publish({ id: "activity", title: "worker notice", ongoing: true }); }
+    catch (err) { return err.message; }
+    return "published";
+  }}}`);
+  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ schemaVersion: 1, id: "notifier", version: "1",
+    displayName: "Notifier", description: "test", hostCapabilities: [{ capability: "notify.live", purpose: "activity" }],
+    tools: [{ name: "run", description: "run", effect: "read", inputSchema: { type: "object" } }], sources: [], borrows: [],
+    secrets: [], resources: { memoryMB: 128, storageKB: 10, timeoutMs: 5000 } }));
+  const { sha } = await (await web.post("/api/ext-plugins/install", { path })).json();
+  expect((await web.post("/api/ext-plugins/notifier/approve", { sha })).status).toBe(204);
+  const invoke = () => web.app.borrowSource("example", "ext-notifier_run", {}, AbortSignal.timeout(5000));
+  await invoke();
+  expect((await (await web.read("/api/plugin-grants/ledger")).json()).items)
+    .toMatchObject([{ pluginId: "ext-notifier", result: "deny", reason: "not_granted", nodeId: null }]);
+  expect((await web.post("/api/plugin-grants", { pluginId: "ext-notifier", capability: "notify.live", granted: true })).ok).toBe(true);
+  await invoke();
+  expect((await web.state()).notifications).toContainEqual(expect.objectContaining({ title: "worker notice", ongoing: true }));
+  expect((await fetch(web.base + "/api/ext-plugins/notifier", { method: "DELETE",
+    headers: { cookie: web.sessionCookie(), "content-type": "application/json" } })).status).toBe(204);
+  expect((await (await web.read("/api/plugin-grants/ledger?limit=1")).json()).items)
+    .toMatchObject([{ pluginId: "ext-notifier", result: "revoke", reason: "uninstall" }]);
+});

@@ -2,7 +2,6 @@ import { nodeToolRoute, attachmentUploadPath, isNodeModelPath, nodeBearer } from
 import type { PluginRegistry } from "./plugin-registry.ts";
 export { createPluginRegistry } from "./plugin-registry.ts";
 import { capabilityTools, catalog } from "./catalog.ts";
-import type { StreamAccess } from "./streams.ts";
 import { attachNodeSockets } from "./node-sockets.ts";
 import { handleNodeRoute, isBodylessNodeMutation } from "./node-routes.ts";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -46,7 +45,6 @@ type WebOptions = {
   password: string; dataDir: string; dist?: string;
   webExtensions?: PluginWebExtensions[];
   service?: ServiceOptions;
-  streamAccess?: StreamAccess;
 } & ({ plugins: WebPluginManager } | { plugins?: undefined; registry: PluginRegistry });
 
 export async function createWebServer(app: AlterApp, options: WebOptions) {
@@ -399,6 +397,24 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       await ext.action(id!, action!, await body(req, action !== "approve"));
     } else if (ext && method === "DELETE" && /^\/api\/ext-plugins\/[^/]+$/.test(path)) {
       await ext.action(path.split("/")[3]!, "delete", {});
+    } else if (method === "GET" && path === "/api/plugin-grants") {
+      return json(res, 200, await app.nodes.grants());
+    } else if (method === "POST" && path === "/api/plugin-grants") {
+      if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin)
+        throw new HttpError(403, "Cross-origin plugin grant");
+      const input = await body(req);
+      const { pluginId, capability, granted } = input;
+      if (typeof pluginId !== "string" || typeof capability !== "string" || typeof granted !== "boolean" ||
+          Object.keys(input).length !== 3) throw new HttpError(400, "Expected pluginId, capability and granted");
+      if (!await app.nodes.setGrant(pluginId, capability, granted)) throw new HttpError(404, "Unknown plugin or undeclared capability");
+      return mutation(200, { pluginId, capability, granted });
+    } else if (method === "GET" && path === "/api/plugin-grants/ledger") {
+      const query = new URL(req.url!, "http://localhost").searchParams;
+      const before = Number(query.get("before") ?? Number.MAX_SAFE_INTEGER);
+      const limit = Number(query.get("limit") ?? 50);
+      if (!Number.isSafeInteger(before) || before < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+        throw new HttpError(400, "Invalid before or limit");
+      return json(res, 200, await app.nodes.grantLedger(before, limit));
     } else if (method === "GET" && path === "/api/plugins") {
       return json(res, 200, plugins?.list() ?? []);
     } else if (method === "GET" && path === "/api/catalog") {
@@ -482,7 +498,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       const bearer = !gatewayMode && nodeBearer(req.headers.authorization);
       return bearer && await app.nodes.authenticate(bearer) ? "" : 401;
     } catch { return 400; }
-  }, options.streamAccess);
+  });
   function dispose() {
     service?.close();
     events.dispose();

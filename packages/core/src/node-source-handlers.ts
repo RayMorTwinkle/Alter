@@ -1,8 +1,10 @@
-import type { Effect, NodeSource, SourceEvent } from "@alter/node-protocol";
+import type { Effect, HostCapability, HostDeclaration, NodeSource, SourceEvent } from "@alter/node-protocol";
 import type { PluginNotifications } from "./notifications.ts";
 
 export type NodeSourceHandler = {
   id: string;
+  hostCapabilities?: HostDeclaration[];
+  defaultGrants?: HostCapability[];
   /** Optional Brain-side adapter and result checks. Only the node grants direct access. */
   toolAdapter?(tool: string): {
     caller: "adapter" | "user";

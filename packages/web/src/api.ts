@@ -1,5 +1,5 @@
 import { emptyPhoneAction, phoneActions, type PhoneOperation, type PhoneResource } from "@alter/plugin-phone/types";
-import type { StreamTarget } from "./types.ts";
+import type { PluginGrant, PluginGrants, PluginGrantLedger, StreamTarget } from "./types.ts";
 import type { PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneReceipt, PhoneSendSms, PhonePage, PhoneQuery, SmsQuery } from "./types.ts";
 import type { GatewayAdminUser, GatewayInfo, GatewayInvite, GatewayMode, GatewayPlan, GatewaySettings, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage, BrowserDetection, BrowserPatch } from "./types.ts";
 import type { Node, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery, SettingsChange } from "./types.ts";
@@ -154,6 +154,10 @@ export const api = {
   updateAdapter: (id: string, patch: AdapterPatch) => request<AdapterView>(`/api/adapters/${encodeURIComponent(id)}`, { method: "PATCH", body: patch }),
   refreshAdapter: (id: string) => request<AdapterView>(`/api/adapters/${encodeURIComponent(id)}/refresh`, { body: {} }),
   deleteAdapter: (id: string) => request<void>(`/api/adapters/${encodeURIComponent(id)}`, { method: "DELETE", body: {} }),
+  pluginGrants: () => request<PluginGrants[]>("/api/plugin-grants"),
+  setPluginGrant: (body: PluginGrant) => request<PluginGrant>("/api/plugin-grants", { body }),
+  pluginGrantLedger: (before?: number, limit = 50) =>
+    request<PluginGrantLedger>(`/api/plugin-grants/ledger?limit=${limit}` + (before === undefined ? "" : "&before=" + before)),
   plugins: () => request<PluginView[]>("/api/plugins"),
   catalog: () => request<CatalogItem[]>("/api/catalog"),
   capabilityTools: () => request<CapabilityTools[]>("/api/capabilities/tools"),

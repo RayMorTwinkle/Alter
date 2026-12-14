@@ -13,6 +13,7 @@ import type { ExternalEvent } from "./capabilities.ts";
 import { findTask } from "./history.ts";
 import { NodeBrowserHub } from "./node-browser-hub.ts";
 import { nodeSourceHandlers } from "./node-source-handlers.ts";
+import { checkGrant, forgetGrants, grantLedger, initializeGrants, listGrants, nodeApplicant, setGrant, type Applicant } from "./host-grants.ts";
 import { NodePlugins } from "./node-plugins.ts";
 import { buildNodesPrompt, buildNodesStatus, findNode, selectNodeRunner, unavailableRunnerMessage, usageWindow } from "./node-selection.ts";
 import { NodeRpcError, NodeSessionsRpc, NodeSettingsHub } from "./node-sessions-hub.ts";
@@ -42,6 +43,7 @@ export { NodeRpcError as NodeSessionsError };
 export type NodePeer = { send(message: HubMessage): void; close(): void; open(): boolean };
 type RequestApproval = (tx: Tx, task: TaskRecord, message: ApprovalRequest) => Promise<void>;
 type NodeServices = {
+  brainApplicants(): Applicant[];
   date: (at?: number) => string; localTime: (at: number) => string;
   receiveEvent: (tx: Tx, event: ExternalEvent) => Promise<void>; attachments: AttachmentStore; leasing: boolean;
 };
@@ -98,6 +100,56 @@ export class NodeHub {
     const next = this.tail.then(work);
     this.tail = next.then(() => {}, () => {});
     return next;
+  }
+
+  private async applicants(tx: Tx, includeBrain = true) {
+    const { records } = await tx.doc(Nodes, this.main().id);
+    return [...(includeBrain ? this.services.brainApplicants() : []), ...records.flatMap(n => (n.plugins ?? []).map(p => nodeApplicant(n.id, p)))];
+  }
+
+  async initializeGrants(tx: Tx, upgrading: boolean) {
+    await initializeGrants(tx, await this.applicants(tx, upgrading), this.now(), true);
+  }
+
+  grants() {
+    return this.main().commit(async tx => listGrants(tx, await this.applicants(tx)), context);
+  }
+
+  grantLedger(before: number, limit: number) {
+    return this.main().commit(tx => grantLedger(tx, before, limit), context);
+  }
+
+  private streamRevocations = new Set<(id: string) => void>();
+  onStreamRevoked(fn: (id: string) => void) {
+    this.streamRevocations.add(fn);
+    return () => this.streamRevocations.delete(fn);
+  }
+
+  async setGrant(id: string, capability: string, granted: boolean) {
+    const found = await this.main().commit(async tx => {
+      if (!await setGrant(tx, await this.applicants(tx), id, capability, granted, this.now())) return false;
+      if (!granted && capability === "notify.live")
+        await finishOngoingNotifications(tx, n => n.source === (n.nodeId ? `node-${id}-${n.nodeId}` : `plugin-${id}`));
+      return true;
+    }, context);
+    if (found && !granted && capability === "stream") for (const stop of this.streamRevocations) stop(id);
+    return found;
+  }
+
+  async forgetGrants(id: string) {
+    await this.main().commit(async tx => {
+      await forgetGrants(tx, id, this.now());
+      await finishOngoingNotifications(tx, n => n.source === "plugin-" + id);
+    }, context);
+    for (const stop of this.streamRevocations) stop(id);
+  }
+
+  authorizeStream(nodeId: string, pluginId: string, unavailable?: string) {
+    return this.main().commit(async tx => {
+      const node = (await tx.doc(Nodes, this.main().id)).records.find(n => n.id === nodeId);
+      const plugin = node?.plugins?.find(p => p.id === pluginId);
+      return checkGrant(tx, pluginId, "stream", nodeId, this.now(), plugin && nodeApplicant(nodeId, plugin), unavailable);
+    }, context);
   }
 
   dismissStreamNotifications(nodeId: string, pluginId: string, streamId: string) {
@@ -214,7 +266,7 @@ export class NodeHub {
       .filter(node => node.plugins?.length)
       .map(node => ({
         id: node.id, name: node.name,
-        plugins: JSON.stringify(node.plugins!.map(({ id, name, enabled, state, detail, tools }) => ({ id, name, enabled, state, detail, tools }))),
+        plugins: JSON.stringify(node.plugins),
       })), context);
     for (const { id, name, plugins } of records) await this.plugins.update(id, name, undefined, JSON.parse(plugins));
   }
@@ -373,6 +425,7 @@ export class NodeHub {
         if (node.deviceId && node.name !== hello.name) node.name = hello.name;
         Object.assign(node, { deviceId: hello.nodeId, platform: hello.platform, harnesses: hello.harnesses, roots: hello.roots, lastSeen: this.now() });
         node.plugins = (hello.plugins ?? []) as StoredPlugin[];
+        await initializeGrants(tx, node.plugins.map(p => nodeApplicant(id, p)), this.now());
         if (hello.sources) node.sources = hello.sources.map(({ id, name, adapterId, defaultEnabled }) =>
           ({ id, name, adapterId, ...(defaultEnabled === false && { defaultEnabled }) }));
         else delete node.sources;
@@ -491,6 +544,7 @@ export class NodeHub {
         await main.commit(async tx => {
           const node = (await tx.doc(Nodes, main.id)).records.find(node => node.id === id)!;
           node.plugins = msg.plugins as StoredPlugin[];
+          await initializeGrants(tx, node.plugins.map(p => nodeApplicant(id, p)), this.now());
           node.lastSeen = this.now();
         }, context);
         return this.plugins.update(id, this.labels.get(id)!, peer, msg.plugins);

@@ -1,3 +1,4 @@
+import { nodeApplicant, type GrantReport } from "./host-grants.ts";
 import { pluginNotifications } from "./notifications.ts";
 import { nodeSourceHandlers } from "./node-source-handlers.ts";
 import { createHash } from "node:crypto";
@@ -47,7 +48,7 @@ export function offlineMessage(node: OfflineNode | undefined, localTime: (at: nu
   return `状态：${device}离线。上次在线时间：${lastSeen}。${guidance}`;
 }
 
-export async function acceptSourceEvent(tx: Tx, main: Conversation, node: NodeSourceState & { id: string },
+export async function acceptSourceEvent(tx: Tx, main: Conversation, node: NodeSourceState & { id: string; plugins?: GrantReport[] },
   { seq, sourceId, at, item }: SourceEvent, receivedAt: number, day: string,
   receive?: (tx: Tx, event: ExternalEvent) => Promise<void>): Promise<SourceAck | SourceSequenceError> {
   const cursor = node.sourceAckSeq ?? 0;
@@ -70,7 +71,12 @@ export async function acceptSourceEvent(tx: Tx, main: Conversation, node: NodeSo
     return { ...ack, error: { code: "duplicate_item", message: "此来源的外部消息 ID 已接收" } };
   receipt.received = true;
   if (handler) {
-    const notices = pluginNotifications(handler.id, () => receivedAt, work => work(tx), node.id);
+    const plugin = node.plugins?.find(p => p.id === handler.id);
+    const notices = pluginNotifications(handler.id, () => receivedAt, work => work(tx),
+      () => plugin && nodeApplicant(node.id, plugin), node.id, message => {
+        // Let the handler decide independently whether the source item also belongs in triage.
+        ack.error = { code: "capability_denied", message };
+      });
     if (await handler.handle(notices, node.id, { type: "source.event", seq, sourceId, at, item }, receivedAt)) return ack;
     if (!sourceEnabled(node, source)) return { ...ack, error: { code: "source_disabled", message: "消息来源已停用" } };
   }

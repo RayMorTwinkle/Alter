@@ -44,6 +44,7 @@ function rpc(method, params) {
   return work;
 }
 const ctx = {
+  notifications: { publish: item => rpc("notifications.publish", item), end: id => rpc("notifications.end", { id }) },
   secrets: { get: async name => (await rpc("secrets.get", { name })) ?? undefined, list: () => rpc("secrets.list", {}) },
   http: { request: request => rpc("http.request", request) },
   kv: {

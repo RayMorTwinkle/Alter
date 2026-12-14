@@ -1,4 +1,4 @@
-import { externalEventTitle, type ExternalEvent } from "@alter/core";
+import { externalEventTitle, type ExternalEvent, type PluginNotifications } from "@alter/core";
 import { runPollBatch, type PollerState } from "@alter/plugin-sdk/poller";
 import { createHash } from "node:crypto";
 import { openAudit } from "./audit.ts";
@@ -15,6 +15,7 @@ type Host = {
   secrets(id: string, names: string[]): Record<string, string>;
   emit(event: ExternalEvent & { author: "external" }): Promise<void>;
   borrowSource?(id: string, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
+  notifications?(id: string): PluginNotifications;
   notify(id: string, reason: string): Promise<void>;
   changed(): void;
 };
@@ -103,6 +104,20 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       withholdCredentials(p, values);
       if (method === "secrets.list") { fields(p, ""); return names; }
       if (method === "http.request") return proxy(m, p, { effect, secrets, signal });
+      if (method === "notifications.publish" || method === "notifications.end") {
+        fields(p, method === "notifications.end" ? "id" : "id title body ongoing expiresAt level");
+        check(host.notifications && typeof p.id === "string" && p.id.length && p.id.length <= 256, "Invalid notification");
+        const notices = host.notifications(id);
+        if (method === "notifications.end") return notices.end(p.id);
+        const { title, body, ongoing, expiresAt, level } = p;
+        check(typeof title === "string" && title.trim() && title.length <= 256 &&
+          (body === undefined || typeof body === "string" && body.length <= 2000) &&
+          (ongoing === undefined || typeof ongoing === "boolean") &&
+          (expiresAt === undefined || typeof expiresAt === "number" && Number.isSafeInteger(expiresAt)) &&
+          (level === undefined || level === "now" || level === "digest" || level === "silent"), "Invalid notification");
+        return notices.publish({ id: p.id, title, ...(body !== undefined && { body }), ...(ongoing !== undefined && { ongoing }),
+          ...(expiresAt !== undefined && { expiresAt }), ...(level && { level }) });
+      }
       if (method === "borrow") {
         fields(p, "tool args");
         check(typeof p.tool === "string" && m.borrows.includes(p.tool) && record(p.args), "Undeclared or unavailable borrow");
