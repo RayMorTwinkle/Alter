@@ -5,11 +5,21 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import top.raymor.alter.node.phone.CallPcm
+import top.raymor.alter.node.rtc.CaptureClock
 import top.raymor.alter.node.rtc.iceServers
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class RtcTest {
+    @Test fun externalCapturePacesTenMillisecondFramesWithoutCatchUpBursts() {
+        val clock = CaptureClock()
+        assertEquals(0L, clock.next(0L))
+        assertEquals(10_000_000L, clock.next(75_000L))
+        assertEquals(20_000_000L, clock.next(10_900_000L))
+        assertEquals(65_000_000L, clock.next(65_000_000L))
+        assertEquals(75_000_000L, clock.next(65_100_000L))
+    }
+
     @Test fun iceUrls() {
         val list = iceServers(JSONArray("""[{"urls":"stun:example.org"},{"urls":["turn:a","turn:b"],"username":"a","credential":"b"}]"""))
         assertEquals(listOf("stun:example.org"), list.first().urls)

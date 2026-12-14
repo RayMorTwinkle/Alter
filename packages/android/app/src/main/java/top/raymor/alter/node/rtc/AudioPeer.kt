@@ -11,6 +11,28 @@ import org.webrtc.*
 import org.webrtc.audio.JavaAudioDeviceModule
 import top.raymor.alter.node.core.*
 import java.nio.ByteBuffer
+import java.util.concurrent.locks.LockSupport
+
+// With AudioRecord disabled, the SDK repeatedly requests 10 ms of PCM without waiting.
+// Keep a monotonic deadline per ADM, and skip missed ticks instead of flooding the encoder.
+internal class CaptureClock {
+    private var deadline = Long.MIN_VALUE
+
+    fun next(now: Long): Long {
+        val tick = maxOf(now, deadline)
+        deadline = tick + 10_000_000L
+        return tick
+    }
+
+    fun awaitTick() {
+        val tick = next(System.nanoTime())
+        while (true) {
+            val remaining = tick - System.nanoTime()
+            if (remaining <= 0 || Thread.currentThread().isInterrupted) return
+            LockSupport.parkNanos(remaining)
+        }
+    }
+}
 
 internal interface ExternalAudio {
     fun capture(buffer: ByteBuffer)
@@ -110,7 +132,9 @@ internal class AudioPeer(private val context: Context, private val external: Ext
                 if (external != null) {
                     setUseHardwareNoiseSuppressor(false)
                     setInputSampleRate(8000)
+                    val clock = CaptureClock()
                     setAudioBufferCallback { buffer, _, channels, rate, _, time ->
+                        clock.awaitTick()
                         buffer.clear()
                         if (channels == 1 && rate == 8000 && buffer.remaining() == 160) external.capture(buffer)
                         else fail()
