@@ -1,18 +1,13 @@
 import { expect, it } from "vitest";
-import { decodeStreamFrame, encodeStreamFrame } from "../src/index.ts";
+import { validStreamRequest } from "../src/index.ts";
 
-it("preserves the exact S + ASCII UUID + PCM layout and rejects malformed headers", () => {
-  const id = "12345678-1234-4321-8765-123456789abc";
-  const pcm = new Uint8Array(160).fill(0xff);
-  const bytes = encodeStreamFrame(id, pcm);
-  expect(bytes.length).toBe(37 + 160);
-  expect(bytes.slice(0, 37)).toEqual(new TextEncoder().encode("S" + id));
-  expect(decodeStreamFrame(bytes)).toEqual({ streamId: id, payload: pcm });
-  expect(decodeStreamFrame(bytes.slice(0, 37))).toBeUndefined();
-  bytes[0] = 0;
-  expect(decodeStreamFrame(bytes)).toBeUndefined();
-  bytes[0] = 0x53;
-  bytes[1] = 0xb1;
-  expect(decodeStreamFrame(bytes)).toBeUndefined();
-  expect(() => encodeStreamFrame("bad", pcm)).toThrow();
+it("accepts ICE servers and trickle ICE but rejects invalid payloads and client-selected session IDs", () => {
+  const start = { type: "stream.start", iceServers: [{ urls: ["stun:example.org"] }] };
+  expect(validStreamRequest(start)).toBe(true);
+  expect(validStreamRequest({ ...start, streamId: "other" })).toBe(false);
+  expect(validStreamRequest({ ...start, iceServers: [{ urls: "https://example.org" }] })).toBe(false);
+  const candidate = (candidate: unknown) => validStreamRequest({ type: "rtc.signal", signal: { type: "candidate", candidate } });
+  expect(candidate(null)).toBe(true);
+  expect(candidate({ candidate: "ice", sdpMid: null, sdpMLineIndex: 0 })).toBe(true);
+  expect(candidate({ candidate: "ice", sdpMid: "0", sdpMLineIndex: -1 })).toBe(false);
 });

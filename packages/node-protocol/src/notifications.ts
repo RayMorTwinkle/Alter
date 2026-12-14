@@ -9,7 +9,7 @@ export type NativeNotificationAction = {
   | { type: "invoke"; invoke: { nodeId: string; pluginId: string; tool: string; args?: Record<string, JsonArg> } }
   | { type: "stream"; stream: StreamTarget }
 );
-export type StreamTarget = { nodeId: string; pluginId: string; streamId: string; codec: string };
+export type StreamTarget = { nodeId: string; pluginId: string; streamId: string };
 export type NativeNotification = {
   id: string; title: string; body?: string; at: number; ongoing?: boolean; expiresAt?: number;
   source: string; state?: Record<string, JsonArg>; nodeId?: string; actions?: NativeNotificationAction[];
