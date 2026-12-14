@@ -11,30 +11,10 @@ import org.webrtc.*
 import org.webrtc.audio.JavaAudioDeviceModule
 import top.raymor.alter.node.core.*
 import java.nio.ByteBuffer
-import java.util.concurrent.locks.LockSupport
-
-// With AudioRecord disabled, the SDK repeatedly requests 10 ms of PCM without waiting.
-// Keep a monotonic deadline per ADM, and skip missed ticks instead of flooding the encoder.
-internal class CaptureClock {
-    private var deadline = Long.MIN_VALUE
-
-    fun next(now: Long): Long {
-        val tick = maxOf(now, deadline)
-        deadline = tick + 10_000_000L
-        return tick
-    }
-
-    fun awaitTick() {
-        val tick = next(System.nanoTime())
-        while (true) {
-            val remaining = tick - System.nanoTime()
-            if (remaining <= 0 || Thread.currentThread().isInterrupted) return
-            LockSupport.parkNanos(remaining)
-        }
-    }
-}
 
 internal interface ExternalAudio {
+    val inputRate: Int
+    // Must pace the ADM thread and fill exactly 10 ms, including silence on timeout.
     fun capture(buffer: ByteBuffer)
     fun render(buffer: ByteBuffer, sampleRate: Int, channels: Int, frames: Int)
 }
@@ -131,14 +111,14 @@ internal class AudioPeer(private val context: Context, private val external: Ext
             .apply {
                 if (external != null) {
                     setUseHardwareNoiseSuppressor(false)
-                    setInputSampleRate(8000)
-                    val clock = CaptureClock()
+                    setInputSampleRate(external.inputRate)
                     setAudioBufferCallback { buffer, _, channels, rate, _, time ->
-                        clock.awaitTick()
                         buffer.clear()
-                        if (channels == 1 && rate == 8000 && buffer.remaining() == 160) external.capture(buffer)
-                        else fail()
-                        while (buffer.hasRemaining()) buffer.put(0)
+                        if (channels == 1 && rate == external.inputRate && buffer.remaining() == rate / 100 * 2) external.capture(buffer)
+                        else {
+                            fail()
+                            while (buffer.hasRemaining()) buffer.put(0)
+                        }
                         buffer.rewind()
                         time
                     }

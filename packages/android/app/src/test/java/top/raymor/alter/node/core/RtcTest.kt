@@ -5,21 +5,13 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import top.raymor.alter.node.phone.CallPcm
-import top.raymor.alter.node.rtc.CaptureClock
+import top.raymor.alter.node.phone.FRAME_BYTES
+import top.raymor.alter.node.phone.RATE
+import top.raymor.alter.node.phone.SIZE
 import top.raymor.alter.node.rtc.iceServers
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 class RtcTest {
-    @Test fun externalCapturePacesTenMillisecondFramesWithoutCatchUpBursts() {
-        val clock = CaptureClock()
-        assertEquals(0L, clock.next(0L))
-        assertEquals(10_000_000L, clock.next(75_000L))
-        assertEquals(20_000_000L, clock.next(10_900_000L))
-        assertEquals(65_000_000L, clock.next(65_000_000L))
-        assertEquals(75_000_000L, clock.next(65_100_000L))
-    }
-
     @Test fun iceUrls() {
         val list = iceServers(JSONArray("""[{"urls":"stun:example.org"},{"urls":["turn:a","turn:b"],"username":"a","credential":"b"}]"""))
         assertEquals(listOf("stun:example.org"), list.first().urls)
@@ -40,20 +32,35 @@ class RtcTest {
         assertFalse(actions.last().enabled)
     }
 
-    @Test fun bridgeOwnsRecorderDataAndReassemblesPlayback() {
+    @Test fun recorderOwnsTimingAndCanReuseItsArray() {
         val bridge = CallPcm()
-        val pcm = ByteArray(320) { it.toByte() }
-        bridge.enqueue(pcm)
+        val pcm = ByteArray(SIZE) { it.toByte() }
         val copy = pcm.clone()
+        bridge.enqueue(pcm)
         pcm.fill(0)
-        repeat(2) { bridge.capture(ByteBuffer.wrap(pcm, it * 160, 160)) }
+        repeat(2) { bridge.capture(ByteBuffer.wrap(pcm, it * FRAME_BYTES, FRAME_BYTES)) }
         assertArrayEquals(copy, pcm)
-        repeat(2) {
-            val frame = ByteBuffer.allocate(960).order(ByteOrder.LITTLE_ENDIAN)
-            repeat(480) { frame.putShort(1234) }
-            bridge.render(frame.apply { flip() }, 48000, 1, 480)
+        assertEquals(2L, bridge.injected.get())
+        bridge.capture(ByteBuffer.wrap(pcm))
+        assertArrayEquals(ByteArray(FRAME_BYTES), pcm.copyOf(FRAME_BYTES))
+        assertEquals(1L, bridge.underruns.get())
+    }
+
+    @Test fun backlogDropsOnlyOldestFramesAndCountsBothDirections() {
+        val bridge = CallPcm()
+        repeat(5) { index -> bridge.enqueue(ByteArray(SIZE) { index.toByte() }) }
+        repeat(10) { index ->
+            val frame = ByteArray(FRAME_BYTES) { index.toByte() }
+            bridge.render(ByteBuffer.wrap(frame), RATE, 1, RATE / 100)
+            frame.fill(0)
         }
-        val output = ByteBuffer.wrap(bridge.playback.tryReceive().getOrThrow()).order(ByteOrder.LITTLE_ENDIAN)
-        repeat(160) { assertEquals(1234, output.short.toInt()) }
+        assertEquals(2L, bridge.drops.get())
+        assertEquals(2L, bridge.txDrops.get())
+        for (index in 2..9) {
+            val next = ByteBuffer.allocate(FRAME_BYTES)
+            bridge.capture(next)
+            assertArrayEquals(ByteArray(FRAME_BYTES) { (index / 2).toByte() }, next.array())
+            assertArrayEquals(ByteArray(FRAME_BYTES) { index.toByte() }, bridge.playback.tryReceive().getOrThrow())
+        }
     }
 }

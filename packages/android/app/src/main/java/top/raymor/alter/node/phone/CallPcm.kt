@@ -5,40 +5,68 @@ import kotlinx.coroutines.channels.Channel
 import top.raymor.alter.node.rtc.ExternalAudio
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
-// The recorder reuses its 20 ms array. ADM pulls 10 ms at a time on its own thread.
+internal const val RATE = 48000
+internal const val FRAME_BYTES = RATE / 100 * 2 // 10 ms mono PCM16
+internal const val SIZE = FRAME_BYTES * 2 // 20 ms recorder read
+
 internal class CallPcm : ExternalAudio {
-    private val recorded = Channel<ByteArray>(2, BufferOverflow.DROP_OLDEST)
-    val playback = Channel<ByteArray>(2, BufferOverflow.DROP_OLDEST)
-    private var second: ByteArray? = null
-    private var output = ByteBuffer.allocate(SIZE).order(ByteOrder.LITTLE_ENDIAN)
+    override val inputRate = RATE
+    private val recorded = ArrayBlockingQueue<ByteArray>(8)
+    private val silence = ByteArray(FRAME_BYTES)
+    val captured = AtomicLong()
+    val injected = AtomicLong()
+    val underruns = AtomicLong()
+    val drops = AtomicLong()
+    val rendered = AtomicLong()
+    val txDrops = AtomicLong()
+    val playback = Channel<ByteArray>(8, BufferOverflow.DROP_OLDEST) { txDrops.incrementAndGet() }
+    @Volatile private var sinkRate = 0
 
-    fun enqueue(frame: ByteArray) { recorded.trySend(frame.copyOf()) }
-
-    override fun capture(buffer: ByteBuffer) {
-        val previous = second
-        if (previous != null) {
-            buffer.put(previous, SIZE / 2, SIZE / 2)
-            second = null
-        } else {
-            second = recorded.tryReceive().getOrNull()
-            second?.let { buffer.put(it, 0, SIZE / 2) }
-        }
-    }
-
-    override fun render(buffer: ByteBuffer, sampleRate: Int, channels: Int, frames: Int) {
-        // Opus decoder sink is before the device resampler. Average each 8 kHz interval.
-        val step = sampleRate / 8000
-        if (step < 1 || sampleRate % 8000 != 0 || channels !in 1..2 || buffer.remaining() < frames * channels * 2) return
-        buffer.order(ByteOrder.LITTLE_ENDIAN)
-        repeat(frames / step) {
-            var sum = 0
-            repeat(step * channels) { sum += buffer.short }
-            output.putShort((sum / (step * channels)).toShort())
-            if (!output.hasRemaining()) {
-                playback.trySend(output.array())
-                output = ByteBuffer.allocate(SIZE).order(ByteOrder.LITTLE_ENDIAN)
+    // One recorder producer. The ADM can consume a frame between offer and poll.
+    fun enqueue(frame: ByteArray) {
+        require(frame.size == SIZE)
+        for (offset in frame.indices step FRAME_BYTES) {
+            val copy = frame.copyOfRange(offset, offset + FRAME_BYTES)
+            captured.incrementAndGet()
+            if (!recorded.offer(copy)) {
+                if (recorded.poll() != null) drops.incrementAndGet()
+                recorded.add(copy)
             }
         }
     }
+
+    override fun capture(buffer: ByteBuffer) {
+        val frame = try {
+            recorded.poll(90, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            null // ADM shutdown
+        }
+        if (frame == null) underruns.incrementAndGet() else injected.incrementAndGet()
+        buffer.put(frame ?: silence)
+    }
+
+    override fun render(buffer: ByteBuffer, sampleRate: Int, channels: Int, frames: Int) {
+        sinkRate = sampleRate
+        if (sampleRate != RATE || channels !in 1..2 || frames != RATE / 100 ||
+            buffer.remaining() < FRAME_BYTES * channels) {
+            txDrops.incrementAndGet()
+            return
+        }
+        val frame = ByteArray(FRAME_BYTES)
+        if (channels == 1) buffer.get(frame)
+        else {
+            buffer.order(ByteOrder.LITTLE_ENDIAN)
+            val mono = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN)
+            repeat(frames) { mono.putShort(((buffer.short + buffer.short) / 2).toShort()) }
+        }
+        rendered.incrementAndGet()
+        playback.trySend(frame)
+    }
+
+    fun counts() = "captured=$captured injected=$injected underruns=$underruns drops=$drops " +
+        "rendered=$rendered txDrops=$txDrops admHz=$inputRate sinkHz=$sinkRate"
 }

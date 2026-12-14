@@ -84,6 +84,20 @@
 
 检查 Maven Central 的 `io.github.webrtc-sdk:android:150.7871.10` AAR（`classes.jar`，`javap -p -c`）。`JavaAudioDeviceModule` 支持指定采集源和首选输入，但没有对应的输出设备选择或实际路由查询。播放线程先处理 speakerMute，再写系统 AudioTrack，最后才回调 PlaybackSamplesReadyCallback，静音后该回调只剩零。直接用它可能在手机本地放出远端声音。
 
-主机保留 CallAudio 的 8 kHz 单声道 PCM16 采集、Telephony Tx 播放及路由检查。ADM 用 `setAudioRecordEnabled(false)` 关闭内部录音，每次 `setAudioBufferCallback` 需要 10 ms 的 PCM，但没有阻塞读取时线程会连续回调（WebRtcAudioRecord$AudioRecordThread 字节码 656 → 741 → 787 → 888 → 103）。每个 ADM 用单调时钟按 10 ms 节拍填充，落后时跳过错过的节拍，缺数据补零。只采集 VOICE_DOWNLINK 或实际路由为 Telephony Rx 的输入，不用可能混入本机上行的 VOICE_CALL。默认播放静音以保留解码时钟，远端 AudioTrack 挂 `AudioTrackSink` 在播放静音前取 PCM。客户端用 VOICE_COMMUNICATION 和回声消除。双方用音频收发器选择 Opus。真机合成音回环只能证明编解码和回调链，蜂窝路由仍需真人通话验证。
+主机的 ADM 用 `setAudioRecordEnabled(false)` 关闭内部录音，每次 `setAudioBufferCallback` 需要 10 ms 的 PCM。没有阻塞读取时线程会连续回调（WebRtcAudioRecord$AudioRecordThread 字节码 656 → 741 → 787 → 888 → 103）。只采集 VOICE_DOWNLINK 或实际路由为 Telephony Rx 的输入，不用可能混入本机上行的 VOICE_CALL。默认播放静音以保留解码时钟，远端 AudioTrack 挂 `AudioTrackSink` 在播放静音前取 PCM。客户端用 VOICE_COMMUNICATION 和回声消除。双方用音频收发器选择 Opus。真机合成音回环只能证明编解码和回调链，蜂窝路由仍需真人通话验证。
 
 2026-12-14 在 T508N 上跑 DEBUG_RTC_LOOP。未限速时两端采集回调每秒 9482 / 9722 次，解码 sink 已收到 405 / 388 次回调，但双向目标音均为 0/150。限速后每秒 99～100 次，同一进程连续五轮，主机发 1 kHz 检出 145～148/150，客户端发 500 Hz 检出 144～147/150。连接后预热 500 ms，从首次入队到对端 20 ms 帧目标频率幅值超过 1000，两个方向延迟中位数分别为 79 / 91 ms。每轮从入队开始统计 150 帧，包含起音等待时间，不代表网络丢包率；不包含蜂窝硬件和公网链路。
+
+#### #330 后的连续性修正
+
+真人通话报告持续音断续。旧的 ADM 单调定时器每 10 ms 非阻塞取帧，遇到迟到的录音立即补零，积压超过两个 20 ms 包又会丢旧包。Tx 每 20 ms 也独立取包补零。旧回环只看每包是否有目标音，半包静音也可能通过。改为：
+
+- 由 AudioRecord 决定发送速度。每个 20 ms 录音包拆为两个 10 ms 帧，ADM 等待下一帧，最多等 90 ms（涵盖 20 ms 周期、前一包早到 8 ms 和一次 55 ms 调度暂停），超时才补零。队列上限 8 帧，满时淘汰最旧帧，限制连接建立或线程停顿后的积压，不预填固定延迟。
+- 主机录音、ADM 输入和 Tx 均为 48 kHz 单声道 PCM16。8 kHz 接口无法保留 4 kHz 以上频带，旧的六点平均再抽取也不能充分滤除带外信号。设备采样率转换交给 Android，不能据此推断蜂窝侧实际带宽。
+- Opus sink 交给有界队列，写线程有数据就写，靠 AudioTrack 可写空间提供背压，避免在 WebRTC 播放线程阻塞或另起定时器。保留 Tx 路由检查、写入超时与取消。每 5 秒记录累计计数和当前设备，区分录音饥饿、积压丢帧和 Tx 欠载。
+
+验证用 T508N 的 `DEBUG_RTC_LOOP`。主机发 950 Hz，客户端发 550 Hz，每包 20 ms，按绝对时间加固定种子的 ±8 ms 抖动。第二组每秒把一包改为迟到 55 ms，随后补齐。每组预热 1 秒，再看 1,000 个 10 ms 窗口。验收目标是双向近静音（PCM16 RMS < 300）为零；同时记录目标音幅值 ≤ 1000 的窗口和相邻强音窗口相位偏差 > 60° 的次数。整周期丢失可能不改变相位，需结合队列计数。分方向的计数仅统计测量期，totals 还包括连接期间无生产者、无消费者时的补零和溢出。
+
+旧版仅改测量，连续两轮常规抖动均无近静音，压力组每轮两个方向各 30/1,000 个近静音窗口。两组相位跳变均为零。不能把普通抖动单独认定为真人通话卡顿的原因。
+
+新版最终构建连续两轮，两组双向各 1,000 窗口的近静音、弱音、相位跳变、补零和两侧丢帧均为零。加测量期计数前的两轮也无近静音，其中一轮压力组 550 Hz 有 2 次相位跳变，原因未定位。旧六点平均算法的独立数值验证：48 kHz 采样的 6 kHz 正弦（峰值 6000，100 ms）抽取后在 2 kHz 出现约 1848 的幅值。T508N 枚举的 Telephony Rx 支持 48 kHz，DOWNLINK、RX 和指定 Tx 的 AudioTrack 都能初始化。回环只测到播放队列，未拨号，未验证实际通话路由、Tx 写入和主观音质。

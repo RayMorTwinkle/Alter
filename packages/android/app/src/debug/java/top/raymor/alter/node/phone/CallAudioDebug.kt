@@ -11,7 +11,6 @@ import top.raymor.alter.node.phone.CallAudio.Companion.TAG
 import org.json.JSONArray
 import org.json.JSONObject
 import top.raymor.alter.node.rtc.AudioPeer
-import top.raymor.alter.node.rtc.ExternalAudio
 import android.os.SystemClock.elapsedRealtime
 import java.io.File
 import java.nio.ByteBuffer
@@ -65,7 +64,7 @@ private class Finished : RuntimeException()
 private suspend fun loopback(app: Context, device: CallAudio) {
     val input = Channel<ByteArray>(100)
     val tone = ByteBuffer.allocate(SIZE).order(ByteOrder.LITTLE_ENDIAN)
-    repeat(SIZE / 2) { tone.putShort((4000 * sin(2 * PI * it / 8)).toInt().toShort()) }
+    repeat(SIZE / 2) { tone.putShort((4000 * sin(2 * PI * 1000 * it / RATE)).toInt().toShort()) }
     repeat(100) { input.trySend(tone.array()) }
     val file = File(app.filesDir, "call-downlink.pcm")
     val data = ByteBuffer.allocate(250 * SIZE)
@@ -80,39 +79,16 @@ private suspend fun loopback(app: Context, device: CallAudio) {
     }
 }
 
-// Observe the real adapter at both JNI boundaries. Count callbacks, not bytes or RTP packets.
-private class Probe : ExternalAudio {
-    val pcm = CallPcm()
-    @Volatile var captured = 0
-    @Volatile var filled = 0
-    @Volatile var rendered = 0
-    @Volatile var rate = 0
-
-    override fun capture(buffer: ByteBuffer) {
-        pcm.capture(buffer)
-        captured++
-        if (!buffer.hasRemaining()) filled++
-    }
-
-    override fun render(buffer: ByteBuffer, sampleRate: Int, channels: Int, frames: Int) {
-        rate = sampleRate
-        rendered++
-        pcm.render(buffer, sampleRate, channels, frames)
-    }
-
-    fun counts() = "capture=$captured filled=$filled sink=$rendered rate=$rate"
-}
-
 // No phone, microphone, TURN, or files. Cross-wire the production signaling and PCM adapters.
 private suspend fun rtcLoop(app: Context) = coroutineScope {
     val toHost = Channel<JSONObject>(64)
     val toClient = Channel<JSONObject>(64)
-    val host = Probe()
-    val client = Probe()
+    val host = CallPcm()
+    val client = CallPcm()
     val start = elapsedRealtime()
     val hostReady = CompletableDeferred<Unit>()
     val clientReady = CompletableDeferred<Unit>()
-    fun peer(offer: Boolean, audio: Probe) = launch {
+    fun peer(offer: Boolean, audio: CallPcm) = launch {
         AudioPeer(app, audio).run(offer, JSONArray(), if (offer) toClient else toHost, connected = {
             Log.i(TAG, "RTC offerer=$offer connectedMs=${elapsedRealtime() - start}")
             (if (offer) clientReady else hostReady).complete(Unit)
@@ -121,54 +97,81 @@ private suspend fun rtcLoop(app: Context) = coroutineScope {
         }
     }
 
-    suspend fun transmit(source: Probe, receiver: Probe, hz: Int) = coroutineScope {
+    suspend fun transmit(source: CallPcm, receiver: CallPcm, hz: Int, stall: Boolean) = coroutineScope {
         val tone = ByteBuffer.allocate(SIZE).order(ByteOrder.LITTLE_ENDIAN)
-        repeat(SIZE / 2) { tone.putShort((6000 * sin(2 * PI * hz * it / 8000)).toInt().toShort()) }
-        val before = source.captured
+        repeat(SIZE / 2) { tone.putShort((6000 * sin(2 * PI * hz * it / RATE)).toInt().toShort()) }
         val onset = elapsedRealtime()
         val producer = launch(start = CoroutineStart.UNDISPATCHED) {
-            var next = onset
+            val random = kotlin.random.Random(hz)
+            var index = 0
             while (isActive) {
-                source.pcm.enqueue(tone.array())
-                next += 20
-                delay(maxOf(1, next - elapsedRealtime()))
+                val jitter = if (stall && index % 50 == 25) 55 else random.nextInt(-8, 9)
+                delay(onset + 20L * index++ + jitter - elapsedRealtime())
+                source.enqueue(tone.array())
             }
         }
         try {
-            var good = 0
-            var latency = -1L
-            repeat(150) {
-                val frame = ByteBuffer.wrap(receiver.pcm.playback.receive()).order(ByteOrder.LITTLE_ENDIAN)
+            var gaps = 0
+            var jumps = 0
+            var weak = 0
+            var previous: Double? = null
+            var underruns = 0L
+            var drops = 0L
+            var txDrops = 0L
+            val samples = RATE / 100
+            val step = 2 * PI * hz / RATE
+            val sine = DoubleArray(samples) { sin(step * it) }
+            val cosine = DoubleArray(samples) { kotlin.math.cos(step * it) }
+            repeat(1100) { window ->
+                val frame = ByteBuffer.wrap(receiver.playback.receive()).order(ByteOrder.LITTLE_ENDIAN)
+                var energy = 0.0
                 var x = 0.0
                 var y = 0.0
-                repeat(SIZE / 2) {
-                    val phase = 2 * PI * hz * it / 8000
-                    val sample = frame.short
-                    x += sample * sin(phase)
-                    y += sample * kotlin.math.cos(phase)
+                repeat(samples) {
+                    val value = frame.short.toDouble()
+                    energy += value * value
+                    x += value * sine[it]
+                    y += value * cosine[it]
                 }
-                if (kotlin.math.hypot(x, y) / (SIZE / 4) > 1000) {
-                    if (good == 0) latency = elapsedRealtime() - onset
-                    good++
+                val audible = kotlin.math.hypot(x, y) * 2 / samples > 1000
+                // Ignore setup silence and sink overflow before the consumer starts.
+                if (window == 99) {
+                    underruns = source.underruns.get()
+                    drops = source.drops.get()
+                    txDrops = receiver.txDrops.get()
+                }
+                if (window >= 100) {
+                    if (energy < samples * 300.0 * 300) gaps++
+                    if (!audible) weak++
+                    // Compare adjacent strong windows with the expected phase advance.
+                    // A whole cycle slip is invisible here, so also report queue losses.
+                    val phase = kotlin.math.atan2(y, x)
+                    previous?.let {
+                        if (audible && kotlin.math.cos(phase - it - step * samples) < 0.5) jumps++
+                    }
+                    previous = if (audible) phase else null
                 }
             }
-            val elapsed = elapsedRealtime() - onset
-            Log.i(TAG, "RTC hz=$hz good=$good/150 onsetMs=$latency windowMs=$elapsed captureHz=${(source.captured - before) * 1000L / elapsed}")
+            Log.i(TAG, "RTC hz=$hz stall=$stall windows=1000 gaps=$gaps weak=$weak jumps=$jumps " +
+                "underruns=${source.underruns.get() - underruns} drops=${source.drops.get() - drops} " +
+                "txDrops=${receiver.txDrops.get() - txDrops}")
         } finally { producer.cancel() }
     }
 
     val peers = listOf(peer(false, host), peer(true, client))
     try {
-        withTimeout(15000) {
+        withTimeout(40000) {
             hostReady.await()
             clientReady.await()
-            delay(500) // Establish silence before timing each burst. Remove queued pre-burst frames.
-            for (probe in listOf(host, client)) while (probe.pcm.playback.tryReceive().isSuccess) Unit
-            launch { transmit(host, client, 1000) }
-            launch { transmit(client, host, 500) }
+            delay(500) // Drain setup silence before starting both producers.
+            for (probe in listOf(host, client)) while (probe.playback.tryReceive().isSuccess) Unit
+            for (stall in listOf(false, true)) coroutineScope {
+                launch { transmit(host, client, 950, stall) }
+                launch { transmit(client, host, 550, stall) }
+            }
         }
     } finally {
-        Log.i(TAG, "RTC host ${host.counts()} client ${client.counts()}")
+        Log.i(TAG, "RTC totals host ${host.counts()} client ${client.counts()}")
         peers.forEach { it.cancel() }
     }
 }
