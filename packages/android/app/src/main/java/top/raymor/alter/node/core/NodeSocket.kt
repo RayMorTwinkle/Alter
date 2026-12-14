@@ -23,17 +23,12 @@ import java.util.concurrent.TimeUnit
 
 internal interface NodeStream {
     companion object {
-        const val HEADER = 37
         private val uuid = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
         fun valid(id: String) = uuid.matches(id)
-        fun frameId(bytes: ByteString): String? {
-            if (bytes.size <= HEADER || bytes[0].toInt() != 0x53) return null
-            return bytes.substring(1, HEADER).utf8().takeIf(::valid)
-        }
     }
     val activeId: String?
-    fun start(request: HubFrame.StreamStart, send: (JSONObject) -> Unit, sendFrame: (ByteString) -> Boolean)
-    fun receive(bytes: ByteString): Boolean
+    fun start(request: HubFrame.StreamStart, send: (JSONObject) -> Unit)
+    fun signal(frame: HubFrame.Signal)
     fun stop(reason: String, id: String? = null)
 }
 
@@ -199,13 +194,7 @@ internal class NodeSocket(
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                 scope.launch {
                     if (session !== active || !active.online) return@launch
-                    val id = NodeStream.frameId(bytes)
-                    // A delayed frame for a released stream must never reach its successor.
-                    if (id == null || streams.values.find { it.activeId == id }?.receive(bytes) == false) {
-                        disconnect(active, NodeMessage("无效二进制消息", "無效二進制訊息"))
-                        return@launch
-                    }
-                    active.lastFrame = SystemClock.elapsedRealtime()
+                    disconnect(active, NodeMessage("无效二进制消息", "無效二進制訊息"))
                 }
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -310,11 +299,10 @@ internal class NodeSocket(
                 if (code == null) Log.i(HIT_SOURCE_LOG, "Brain ACK seq=${frame.seq}")
                 else Log.w(HIT_SOURCE_LOG, "Brain ACK seq=${frame.seq} [${code.take(48)}]")
             } else if (active.online) when (frame) {
-                is HubFrame.StreamStart -> streams[frame.pluginId to frame.stream]?.start(frame, { send(active, it) }) { bytes ->
-                    // OkHttp is thread-safe. Drop stale frames under backpressure.
-                    active.wire.queueSize() > 16_384 || active.wire.send(bytes)
-                } ?: send(active, json("type" to "stream.started", "streamId" to frame.id,
-                    "ok" to false, "error" to "unknown_stream", "codec" to frame.codec))
+                is HubFrame.StreamStart -> streams[frame.pluginId to frame.stream]?.start(frame) { send(active, it) }
+                    ?: send(active, json("type" to "stream.started", "streamId" to frame.id,
+                        "ok" to false, "error" to "unknown_stream"))
+                is HubFrame.Signal -> streams.values.find { it.activeId == frame.id }?.signal(frame)
                 is HubFrame.StreamStop -> streams.values.find { it.activeId == frame.id }?.stop("stopped", frame.id)
                 is HubFrame.Notices -> notices.sync(frame.items)
                 is HubFrame.Call -> startTool(active, frame)
