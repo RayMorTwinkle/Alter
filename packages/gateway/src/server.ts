@@ -401,7 +401,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       const input = await body(req);
       const user = await accounts.patch(token, match[1]!, input);
       if ("role" in input || "disabled" in input || "password" in input) disconnect(user.id);
-      if (user.disabled) { instances.disconnectRelay(user.id); await instances.stop(user.id); }
+      if (user.disabled || "role" in input) { instances.disconnectRelay(user.id); await instances.stop(user.id); }
       return json(res, 200, { ...user, instance: await instances.info(user) });
     }
     if (match?.[2] && method === "POST") {

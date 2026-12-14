@@ -35,7 +35,7 @@ const modelsPath = "/gateway/llm/v1/models";
 const settingsPath = "/gateway/me/model";
 const quotaPath = "/gateway/quota";
 const registeredAt = Date.parse("2026-11-30T16:05:00Z");
-const payload = { model: "plan/task", messages: [{ role: "user", content: "你好" }], max_tokens: 7 };
+const payload = { model: "hub/task", messages: [{ role: "user", content: "你好" }], max_tokens: 7 };
 
 async function fixture(options: {
   quota?: number; official?: boolean; trial?: boolean; timeZone?: string; createdAt?: string;
@@ -103,6 +103,9 @@ async function fixture(options: {
     checks: () => checks, advance: (ms: number) => { now += ms; }, travelTo: (date: string) => { now = Date.parse(date); } };
 }
 
+const aliases = { object: "list", data: ["hub/task", "hub/main"].map(id => ({
+  id, object: "model", contextWindow: 1_000_000, maxTokens: 131_072, input: ["text", "image"], reasoning: true,
+})) };
 const planModels = { object: "list", data: ["plan/task", "plan/shared", "plan/main"].map(id => ({
   id, object: "model", contextWindow: 1_000_000, maxTokens: 131_072, input: ["text", "image"],
 })) };
@@ -131,7 +134,7 @@ test("authenticates the external node, caches accepts and rejections for 60s, an
   expect((await f.models(f.member.token)).status).toBe(401);
   expect((await f.models(instanceModelToken("wrong-secret", f.member.user.id))).status).toBe(401);
   expect((await f.models(instanceModelToken(secret, f.admin.user.id))).status).toBe(401);
-  expect(await (await f.models(f.instance)).json()).toEqual(planModels);
+  expect(await (await f.models(f.instance)).json()).toEqual(aliases);
   expect(f.checks()).toBe(0);
   const concurrent = await Promise.all([f.models("admin.valid"), f.models("admin.valid")]);
   for (const response of concurrent) expect(await response.json()).toEqual(planModels);
@@ -149,7 +152,7 @@ test("authenticates the external node, caches accepts and rejections for 60s, an
   expect(f.checks()).toBe(4);
 });
 
-test("forwards plan requests and errors verbatim, attributes month and source, and enforces quota only for ordinary plan accounts", async () => {
+test("expands member aliases and forwards admin errors verbatim, attributes month and source, and enforces quota only for ordinary plan accounts", async () => {
   const f = await fixture({ quota: 5, upstream(res, raw) {
     if (JSON.parse(raw).model === "plan/error") return res.writeHead(418, { "Content-Type": "text/plain" }).end("upstream error\n");
     res.writeHead(200, { "Content-Type": "application/json" }).end('{"usage":{"prompt_tokens":2,"completion_tokens":3}}');
@@ -157,7 +160,7 @@ test("forwards plan requests and errors verbatim, attributes month and source, a
   const first = await f.chat();
   expect(first.status).toBe(200);
   await first.text();
-  expect(f.calls[0]).toMatchObject({ method: "POST", url: "/v1/chat/completions", raw: JSON.stringify(payload),
+  expect(f.calls[0]).toMatchObject({ method: "POST", url: "/v1/chat/completions", raw: JSON.stringify({ messages: payload.messages, max_tokens: 7, model: "plan/task" }),
     headers: { authorization: "Bearer " + planKey, accept: "application/json", "content-type": "application/json" } });
   expect(f.calls[0]!.headers).not.toHaveProperty("cookie");
   expect(f.calls[0]!.headers).not.toHaveProperty("x-client-test");
@@ -178,7 +181,7 @@ test("forwards plan requests and errors verbatim, attributes month and source, a
     resetsAt: Date.parse("2026-12-31T16:00:00Z"), timeZone: "Asia/Shanghai",
     planId: "monthly-5", planName: "每月 0.0005 万", stageLabel: "每月额度" };
   expect(await (await f.account()).json()).toEqual({ mode: "plan", own: null, quota: 5,
-    usage: { month: "2026-12", ...row, byModel: [{ model: "plan/task", ...row }] }, allowance });
+    usage: { month: "2026-12", ...row, byModel: [{ model: "hub/task", ...row }] }, allowance });
   const adminUsage = "/gateway/admin/usage";
   expect((await f.account(adminUsage)).status).toBe(403);
   expect((await f.account(adminUsage, "")).status).toBe(401);
@@ -191,7 +194,7 @@ test("forwards plan requests and errors verbatim, attributes month and source, a
   const db = new DatabaseSync(f.path, { readOnly: true });
   try {
     expect(db.prepare("SELECT source, model FROM modelUsage ORDER BY source").all()).toEqual([
-      { source: "instance", model: "plan/task" }, { source: "node", model: "plan/error" },
+      { source: "instance", model: "hub/task" }, { source: "node", model: "plan/error" },
     ]);
   } finally { db.close(); }
   const memberPatch = "/gateway/admin/users/" + f.member.user.id;
@@ -216,10 +219,10 @@ test("shares the official trial across models and resets at 24 hours and hub day
   expect(await (await f.account("/gateway/info", "")).json()).toMatchObject({ official: true });
   expect(await get()).toEqual({ plan: "trial-first-day", limit: 3_000_000, used: 0, remaining: 3_000_000,
     resetsAt: registeredAt + day, timeZone: "UTC", planId: "official-trial", planName: "官方试用", stageLabel: "试用首日" });
-  await chat("plan/main");
+  await chat("hub/main");
   f.travelTo("2026-12-01T16:00:00Z");
   expect(await get()).toMatchObject({ plan: "trial-first-day", used: 1_500_000, remaining: 1_500_000 });
-  await chat("plan/task");
+  await chat("hub/task");
   const denied = await f.chat();
   expect(denied.status).toBe(429);
   expect(await denied.json()).toMatchObject({ error: { code: "quota_exceeded",
@@ -231,8 +234,8 @@ test("shares the official trial across models and resets at 24 hours and hub day
   expect(await get()).toMatchObject({ plan: "trial-daily", limit: 1_000_000, used: 0, remaining: 1_000_000,
     resetsAt: Date.parse("2026-12-02T00:00:00Z") });
   tokens = 1_000_000;
-  await chat("plan/task");
-  expect((await f.chat(f.instance, { ...payload, model: "plan/main" })).status).toBe(429);
+  await chat("hub/task");
+  expect((await f.chat(f.instance, { ...payload, model: "hub/main" })).status).toBe(429);
   f.travelTo("2026-12-01T23:59:59.999Z");
   expect(await get()).toMatchObject({ plan: "trial-daily", used: 1_000_000, remaining: 0 });
   f.advance(1);
@@ -248,7 +251,7 @@ test("shares the official trial across models and resets at 24 hours and hub day
     expect.objectContaining({ id: f.member.user.id, allowance: finalTrial }),
   ]) });
   tokens = 300_001;
-  await chat("plan/main");
+  await chat("hub/main");
   f.advance(1);
   expect(await get()).toMatchObject({ plan: "daily", limit: 300_000, used: 300_001, remaining: 0,
     resetsAt: Date.parse("2026-12-17T00:00:00Z") });
@@ -296,7 +299,7 @@ test("charges an official stream to the period when it started, including when t
   let upstream!: ServerResponse;
   const f = await fixture({ official: true, trial: true, upstream(res) {
     upstream = res;
-    res.writeHead(200, { "Content-Type": "text/event-stream" }).write("data: {}\n\n");
+    res.writeHead(200, { "Content-Type": "text/event-stream" }).write('data: {"choices":[{"delta":{"content":"ok"}}]}\n\n');
   } });
   f.advance(day - 1);
   const response = await f.chat(f.instance, { ...payload, stream: true, stream_options: { include_usage: false, vendor: "keep" } });
@@ -365,13 +368,13 @@ test("streams each chunk before upstream closes, adds usage opt-in, and records 
     upstream = res;
     res.writeHead(200, { "Content-Type": "text/event-stream" }).write(first);
   } });
-  const input = '{ "model": "plan/task", "max_tokens": 7, "stream": true, "seed": 9223372036854775807 }\n';
+  const input = '{ "model": "hub/task", "max_tokens": 7, "stream": true, "seed": 9223372036854775807 }\n';
   const response = await f.chat(f.instance, input);
   const reader = response.body!.getReader();
-  expect(new TextDecoder().decode((await reader.read()).value)).toBe(first);
+  expect(new TextDecoder().decode((await reader.read()).value)).toContain('"model":"hub/task"');
   const split = final.indexOf("\r\n") + 1;
   upstream.write(final.slice(0, split));
-  expect(new TextDecoder().decode((await reader.read()).value)).toBe(final.slice(0, split));
+
   upstream.end(final.slice(split));
   let rest = "";
   for (;;) {
@@ -379,8 +382,10 @@ test("streams each chunk before upstream closes, adds usage opt-in, and records 
     if (next.done) break;
     rest += new TextDecoder().decode(next.value);
   }
-  expect(rest).toBe(final.slice(split));
-  expect(f.calls[0]!.raw).toBe(input.replace("}", ',"stream_options":{"include_usage":true}}'));
+  expect(rest).toContain('"prompt_tokens":4');
+  expect(rest).toContain("data: [DONE]");
+  expect(f.calls[0]!.raw).toContain('"seed":9223372036854775807');
+  expect(JSON.parse(f.calls[0]!.raw)).toMatchObject({ model: "plan/task", stream_options: { include_usage: true } });
   expect(await (await f.account()).json()).toMatchObject({ usage: { requests: 1, inputTokens: 4, outputTokens: 6 } });
 });
 
@@ -388,7 +393,7 @@ test("aborts the upstream on disconnect and preserves client-provided stream_opt
   let abort!: Promise<unknown>;
   const f = await fixture({ upstream(res) {
     abort = once(res, "close");
-    res.writeHead(200, { "Content-Type": "text/event-stream" }).write("data: first\n\n");
+    res.writeHead(200, { "Content-Type": "text/event-stream" }).write('data: {"choices":[{"delta":{"content":"first"}}]}\n\n');
   } });
   const controller = new AbortController();
   const input = { ...payload, stream: true, stream_options: { include_usage: false, vendor: "keep" } };
@@ -396,7 +401,7 @@ test("aborts the upstream on disconnect and preserves client-provided stream_opt
   expect((await response.body!.getReader().read()).done).toBe(false);
   controller.abort();
   await abort;
-  expect(JSON.parse(f.calls[0]!.raw)).toEqual(input);
+  expect(JSON.parse(f.calls[0]!.raw)).toEqual({ ...input, model: "plan/task" });
   expect(await (await f.account()).json()).toMatchObject({ usage: { requests: 1, inputTokens: 0, outputTokens: 0 } });
 });
 
@@ -433,20 +438,21 @@ test("validates and encrypts own keys, rewrites the model, and returns to plan o
     expect(db.prepare("SELECT keyHint, encryptedKey FROM ownModels").get()).toMatchObject({ keyHint: "1234", encryptedKey: expect.any(String) });
     expect((await readFile(f.path)).includes(Buffer.from(key))).toBe(false);
   } finally { db.close(); }
-  expect(await (await f.models(f.instance)).json()).toEqual({ object: "list", data: [{ ...planModels.data[0], id: "own/model" }] });
+  expect(await (await f.models(f.instance)).json()).toEqual({ object: "list", data: [{ ...planModels.data[0], id: "own/model" }, ...aliases.data] });
   const planHeaders = { Authorization: "Bearer " + f.instance, "X-Alter-Model-Source": "plan" };
-  expect(await (await fetch(f.base + modelsPath, { headers: planHeaders })).json()).toEqual(planModels);
+  expect(await (await fetch(f.base + modelsPath, { headers: planHeaders })).json()).toEqual(aliases);
   expect((await fetch(f.base + chatPath, { method: "POST", headers: { ...planHeaders, "Content-Type": "application/json" },
     body: JSON.stringify(payload) })).status).toBe(429);
-  const raw = JSON.stringify(payload).replace(/}$/, ',"seed":9223372036854775807}');
+  expect((await f.chat()).status).toBe(429);
+  const raw = JSON.stringify({ ...payload, model: "own/model" }).replace(/}$/, ',"seed":9223372036854775807}');
   const chat = await f.chat(f.instance, raw);
   expect(chat.status).toBe(200);
   await chat.text();
   expect(f.calls[2]).toMatchObject({ url: "/provider/chat/completions", headers: { authorization: "Bearer " + key } });
-  expect(f.calls[2]!.raw).toBe(raw.replace('"plan/task"', '"own/model"'));
-  expect(await (await f.account()).json()).toMatchObject({ usage: { requests: 1, byModel: [{ model: "own/model", inputTokens: 2, outputTokens: 3 }] } });
+  expect(f.calls[2]!.raw).toBe(raw);
+  expect(await (await f.account()).json()).toMatchObject({ usage: { requests: 1, byModel: [{ model: "hub/own", inputTokens: 2, outputTokens: 3 }] } });
   expect(await (await f.account(settingsPath, f.member.token, "DELETE")).json()).toMatchObject({ mode: "plan", own: null, quota: 0 });
-  expect(await (await f.models(f.instance)).json()).toEqual(planModels);
+  expect(await (await f.models(f.instance)).json()).toEqual(aliases);
   expect((await f.chat()).status).toBe(429);
   expect((await f.account(memberPatch, f.admin.token, "PATCH", { planId: null })).status).toBe(200);
   expect(await (await f.account(quotaPath)).json()).toMatchObject({ plan: "trial-first-day", used: 0 });
@@ -479,7 +485,7 @@ test("uses the plan quota and records usage for authenticated Brain credentials"
   f.accounts.setLocalBrain(f.member.user.id, token, "encrypted");
   expect((await f.models(token + "x")).status).toBe(401);
   expect((await f.models(f.instance)).status).toBe(401);
-  expect(await (await f.models(token)).json()).toEqual(planModels);
+  expect(await (await f.models(token)).json()).toEqual(aliases);
   const chat = await f.chat(token);
   expect(chat.status).toBe(200);
   await chat.text();
@@ -492,4 +498,105 @@ test("uses the plan quota and records usage for authenticated Brain credentials"
   }
   f.accounts.cancelBrainSetup(f.member.user.id);
   expect((await f.models(token)).status).toBe(401);
+});
+
+test("keeps routing private across fallback, direct requests, metadata, old usage and errors", async () => {
+  const f = await fixture({ upstream(res, raw) {
+    const { model } = JSON.parse(raw);
+    if (model === "plan/main") return res.writeHead(503).end("plan/main");
+    if (model === "plan/task") return res.writeHead(400).end("plan/task bad request");
+    res.writeHead(200, { "Content-Type": "application/json; vendor=plan/shared" }).end(JSON.stringify({
+      id: model, provider: model, model, system_fingerprint: model,
+      choices: [{ message: { role: "assistant", content: "ok", provider: model }, model }],
+      usage: { prompt_tokens: 2, completion_tokens: 1, provider: model },
+    }));
+  } });
+  for (const model of ["plan/task", "plan/shared", "anything", "hub/unknown"]) {
+    const response = await f.chat(f.instance, { model });
+    expect(response.status).toBe(400);
+    expect(await response.text()).not.toContain(model);
+  }
+  expect(f.calls).toHaveLength(0);
+  const result = await f.chat(f.instance, { ...payload, model: "hub/main", models: ["plan/shared"], provider: "other" });
+  expect(result.headers.get("content-type")).toBe("application/json");
+  const data = await result.json();
+  expect(data).toMatchObject({ model: "hub/main", choices: [{ message: { content: "ok" } }] });
+  expect(JSON.stringify(data)).not.toContain("plan/");
+  expect(f.calls.map(call => JSON.parse(call.raw).model)).toEqual(["plan/main", "plan/shared"]);
+  expect(JSON.parse(f.calls[0]!.raw)).not.toHaveProperty("models");
+  f.accounts.addModelUsage(f.member.user.id, "2026-12", "plan/retired", "instance", 1);
+  const settings = await (await f.account()).json();
+  expect(JSON.stringify(settings)).not.toContain("plan/");
+  expect(settings.usage).toMatchObject({ requests: 2, inputTokens: 2, outputTokens: 1 });
+  const bad = await f.chat();
+  expect(bad.status).toBe(400);
+  expect(await bad.text()).not.toContain("plan/");
+  expect(f.calls).toHaveLength(3);
+});
+
+test("discards SSE metadata and retries pre-output errors without exposing the chain", async () => {
+  const f = await fixture({ upstream(res, raw) {
+    const { model } = JSON.parse(raw);
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write(": plan/comment\r\nid: plan/id\r\n");
+    res.write('data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n');
+    if (model === "plan/main") return res.end('data: {"error":{"message":"plan/main"}}\n\n');
+    res.write('data: {"model":"plan/');
+    res.end('shared","provider":"plan","choices":[{"delta":{"content":"你好","provider":"plan"}}]}\r\n\r\ndata: [DONE]\n\n');
+  } });
+  const reply = await f.chat(f.instance, { ...payload, model: "hub/main", stream: true });
+  const text = await reply.text();
+  expect(text).toContain("hub/main");
+  expect(text).toContain("你好");
+  expect(text).not.toContain("plan");
+  expect(f.calls).toHaveLength(2);
+});
+
+test("a paired pool can mix the account key and a plan alias without charging own tokens", async () => {
+  const f = await fixture({ quota: 5, ownFetch: (url, init) => fetch(url, init), upstream(res) {
+    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+      choices: [{ message: { role: "assistant", content: "ok" } }], usage: { prompt_tokens: 2, completion_tokens: 3 },
+    }));
+  } });
+  const { brainEnv } = await import("../src/instances.ts");
+  const { createGatewayModels, gatewayConfig } = await import("@alter/core");
+  const env = brainEnv({ ALTER_MAIN_MODEL: "plan/main,plan/shared", ALTER_TASK_MODEL: "plan/task" }, f.member.user, f.base);
+  expect(JSON.stringify(env)).not.toContain("plan/");
+  const dir = await mkdtemp(join(tmpdir(), "alter-paired-"));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  const config = gatewayConfig({ ...env, ALTER_LLM_API_KEY: f.instance, ALTER_DATA_DIR: dir });
+  const { pool } = await createGatewayModels(config, { fetch: async () => new Response(null, { status: 503 }) });
+  const main = { provider: "env", model: "hub/main" };
+  const mine = { provider: "env", model: "own/model" };
+  expect(pool.view().chains.main).toEqual([main]);
+  expect((await f.account(settingsPath, f.member.token, "PUT", {
+    baseUrl: f.upstream + "/provider", model: mine.model, apiKey: "offline-key",
+  })).status).toBe(200);
+  await pool.refreshAliases();
+  expect(pool.setChains({ main: [mine, main], task: [main, mine] }).main).toEqual([mine, main]);
+  await pool.test("env", { model: mine.model });
+  expect(await (await f.account(quotaPath)).json()).toMatchObject({ used: 0, remaining: 5 });
+  await pool.test("env", { model: main.model });
+  expect(await (await f.account(quotaPath)).json()).toMatchObject({ used: 5, remaining: 0 });
+  expect(f.calls.slice(-2).map(call => JSON.parse(call.raw).model)).toEqual(["own/model", "plan/main"]);
+});
+
+test("returns one retryable error when the entire private chain is unavailable", async () => {
+  const f = await fixture({ upstream(res, raw) {
+    res.writeHead(429).end("private error " + JSON.parse(raw).model);
+  } });
+  const response = await f.chat(f.instance, { ...payload, model: "hub/main" });
+  expect(response.status).toBe(502);
+  expect(await response.text()).not.toContain("plan/");
+  expect(f.calls.map(call => JSON.parse(call.raw).model)).toEqual(["plan/main", "plan/shared"]);
+  expect((await (await f.account()).json()).usage.requests).toBe(1);
+});
+
+test("keeps the image retry signal without echoing the provider error", async () => {
+  const f = await fixture({ upstream(res) {
+    res.writeHead(422).end("plan/main does not support images");
+  } });
+  const reply = await f.chat(f.instance, { ...payload, model: "hub/main" });
+  expect(reply.status).toBe(400);
+  expect((await reply.json()).error.message).toBe("服务端模型不支持图片");
 });

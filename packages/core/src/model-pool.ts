@@ -8,6 +8,7 @@ import { capabilitySnapshot, modelOverrideSchema, openLegacyModelCapabilities, r
   upstreamCapabilities, writeModelJson, type ModelCapabilities, type ModelOverrides } from "./model-capabilities.ts";
 import { containsKey, fetchModel, modelEndpointReachable, modelId, ModelPoolError, modelProxyPath, noModel, requestModelJson,
   type ModelCooldown, type ModelFetch } from "./model-upstream.ts";
+import { migrateModelHistory } from "./model-migration.ts";
 import { openModelsDev } from "./models-dev.ts";
 
 const idField = str({ minLength: 1, maxLength: 512 });
@@ -20,7 +21,7 @@ const storedModel = obj({ id: idField, enabled: bool(), raw: opt(unknown()), ove
   manual: opt(lit(true)), learnedTextOnly: opt(lit(true)) });
 const storedProvider = obj({ id: idField, name: nameField, baseUrl: addressField, modelsFetchedAt: nullable(int({ minimum: 0 })),
   models: arr(storedModel), error: opt(str()) });
-const fileSchema = obj({ providers: arr(storedProvider), chains: opt(chainsSchema) });
+const fileSchema = obj({ opaque: opt(lit(true)), providers: arr(storedProvider), chains: opt(chainsSchema) });
 const validFile = compile(fileSchema);
 const createInput = compile(obj({ name: nameField, baseUrl: addressField, apiKey: keyField }));
 const patchInput = compile(obj({ name: opt(nameField), baseUrl: opt(addressField), apiKey: opt(keyField) }));
@@ -36,7 +37,7 @@ type StoredProvider = Static<typeof storedProvider>;
 type StoredModel = Static<typeof storedModel>;
 type Environment = ReturnType<ReturnType<typeof gatewayConfig>["environmentModels"]>;
 export type ModelPoolProvider = {
-  id: string; name: string; baseUrl: string; readonly: boolean; key: { set: boolean; last4?: string };
+  id: string; name: string; baseUrl: string; readonly: boolean; opaque?: true; key: { set: boolean; last4?: string };
   models: { id: string; enabled: boolean; capabilities: ModelCapabilities; cooldown?: ModelCooldown }[]; fetchedAt?: number; error?: string;
 };
 export type ModelPoolView = { providers: ModelPoolProvider[]; chains: ModelPoolChains };
@@ -85,7 +86,7 @@ function modelHealth(now: () => number) {
   } };
 }
 
-export function openModelPool(dir: string, readEnv: () => Environment, changed: () => void, options: ModelPoolOptions = {}) {
+export function prepareModelPool(dir: string, environment: Pick<Environment, "main" | "task" | "aliases">) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, "models.json");
   let state: PoolFile = { providers: [] };
@@ -95,13 +96,38 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
     chmodSync(path, 0o600);
     state = data;
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  if (!!environment.aliases !== !!state.opaque) {
+    const opaque = !!environment.aliases;
+    if (opaque) migrateModelHistory(dir);
+    if (state.chains) {
+      for (const role of ["main", "task"] as const) {
+        let replaced = false;
+        state.chains[role] = state.chains[role].flatMap(ref => {
+          if (ref.provider !== "env") return [ref];
+          if (replaced) return [];
+          replaced = true;
+          return environment[role].map(model => ({ provider: "env", model }));
+        });
+      }
+    }
+    if (opaque) state.opaque = true;
+    else delete state.opaque;
+    writeModelJson(path, state);
+  }
+  return { path, state };
+}
+
+export function openModelPool(dir: string, readEnv: () => Environment, changed: () => void, options: ModelPoolOptions = {}) {
+  let environment = readEnv();
+  const prepared = prepareModelPool(dir, environment);
+  const path = prepared.path;
+  let state = prepared.state;
   let secretStore: ReturnType<typeof openSecrets> | undefined;
   const secrets = () => secretStore ??= openSecrets(dir, "model-secrets.json");
   const legacy = openLegacyModelCapabilities(dir);
   const now = options.now ?? Date.now;
   const send = options.providerFetch ?? fetchModel;
   const catalog = openModelsDev(dir, options.fetch ?? fetch, now, changed);
-  let environment = readEnv();
   let envCatalog: { models?: Map<string, Record<string, unknown>>; modelsFetchedAt?: number; error?: string } = {};
   const refreshes = new Map<string, object>();
   const health = new Map<string, Map<string, ReturnType<typeof modelHealth>>>();
@@ -124,9 +150,10 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
 
   function envProvider(): StoredProvider | undefined {
     const { baseUrl, apiKey, main, task } = environment;
+    const ids = environment.aliases && envCatalog.models ? envCatalog.models.keys() : [...main, ...task];
     if (baseUrl || apiKey || main.length || task.length) return { id: "env", name: "默认", baseUrl,
       modelsFetchedAt: envCatalog.modelsFetchedAt ?? null, error: envCatalog.error,
-      models: Array.from(new Set([...main, ...task]), id => ({ id, enabled: !!baseUrl, raw: envCatalog.models?.get(id) })) };
+      models: Array.from(new Set(ids), id => ({ id, enabled: !!baseUrl, raw: envCatalog.models?.get(id) ?? environment.aliases?.[id] })) };
   }
   const providers = () => {
     const env = envProvider();
@@ -182,9 +209,10 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
     const apiKey = key(provider.id);
     const baseUrl = URL.parse(provider.baseUrl);
     if (baseUrl) baseUrl.search = "";
+    const opaque = provider.id === "env" && environment.aliases;
     const url = baseUrl?.href.replace(/\/+$/, "") ?? "";
-    return { id: provider.id, name: provider.name, baseUrl: containsKey(url, apiKey) ? "" : url, readonly: provider.id === "env",
-      key: { set: !!apiKey, last4: apiKey.length > 4 ? apiKey.slice(-4) : undefined }, fetchedAt: provider.modelsFetchedAt ?? undefined, error: provider.error,
+    return { id: provider.id, name: provider.name, ...(opaque && { opaque: true as const }), baseUrl: opaque || containsKey(url, apiKey) ? "" : url, readonly: provider.id === "env",
+      key: { set: !!apiKey, last4: !opaque && apiKey.length > 4 ? apiKey.slice(-4) : undefined }, fetchedAt: provider.modelsFetchedAt ?? undefined, error: provider.error,
       models: provider.models.filter(model => !containsKey(model.id, apiKey)).map(model => modelView(provider, model)) };
   }
   const modelView = (provider: StoredProvider, model: StoredModel) => ({ id: model.id, enabled: model.enabled,
@@ -234,6 +262,17 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
       return { error: error instanceof ModelPoolError ? error.message : "无法拉取模型列表" };
     }
   }
+  async function refreshEnvironment() {
+    const provider = checkProvider("env");
+    if (!provider.baseUrl) throw new ModelPoolError(400, noModel);
+    const snapshot = environment;
+    const result = await fetchModels(connected(provider), fetchModel);
+    syncEnvironment();
+    if (snapshot === environment) {
+      envCatalog = { ...envCatalog, ...result, error: result.error };
+      changed();
+    }
+  }
   function setModel(provider: StoredProvider, model: StoredModel) {
     const next = { ...state };
     if (!model.enabled && next.chains) next.chains = withChains(next.chains, ref => ref.provider !== provider.id || ref.model !== model.id);
@@ -257,6 +296,9 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
 
   return {
     syncEnvironment, loadCatalog,
+    refreshAliases() {
+      if (environment.aliases && environment.baseUrl) return refreshEnvironment();
+    },
     async reachable(mainModel: string, taskModel: string) {
       const chains = effectiveChains();
       const probes = new Map<string, Promise<boolean>>();
@@ -369,21 +411,13 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
     remove(id: string) {
       checkProvider(id, true);
       refreshes.delete(id);
-      save({ providers: state.providers.filter(provider => provider.id !== id),
+      save({ ...state, providers: state.providers.filter(provider => provider.id !== id),
         chains: state.chains && withChains(state.chains, ref => ref.provider !== id) }, { id, value: null });
     },
     async refresh(id: string) {
       if (id === "env") {
         syncEnvironment();
-        const provider = checkProvider(id);
-        if (!provider.baseUrl) throw new ModelPoolError(400, noModel);
-        const snapshot = environment;
-        const result = await fetchModels(connected(provider), fetchModel);
-        syncEnvironment();
-        if (snapshot === environment) {
-          envCatalog = { ...envCatalog, ...result, error: result.error };
-          changed();
-        }
+        await refreshEnvironment();
         await loadCatalog();
         return visible(checkProvider(id));
       }
@@ -440,6 +474,12 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
       if (!chainInput.check(input)) throw new ModelPoolError(400, "无效的回退链或思考深度");
       if ([...input.main, ...input.task].some(ref => !resolveModel(ref))) {
         throw new ModelPoolError(400, "回退链只能引用已启用的模型");
+      }
+      if (environment.aliases) {
+        for (const refs of [input.main, input.task]) {
+          const ids = refs.filter(ref => ref.provider === "env").map(ref => ref.model);
+          if (new Set(ids).size !== ids.length) throw new ModelPoolError(400, "服务端模型不能重复添加");
+        }
       }
       save({ ...state, chains: input });
       return effectiveChains();

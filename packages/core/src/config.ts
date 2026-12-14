@@ -64,6 +64,7 @@ function environmentModels(env: NodeJS.ProcessEnv) {
   }
   if (endpoint?.pathname === "/") endpoint.pathname = "/v1";
   return { baseUrl: endpoint?.href.replace(/\/+$/, "") ?? "", apiKey: env.ALTER_LLM_API_KEY?.trim() ?? "",
+    aliases: env.ALTER_LLM_ALIASES ? JSON.parse(env.ALTER_LLM_ALIASES) as Record<string, unknown> : undefined,
     main: chain("ALTER_MAIN_MODEL"), task: chain("ALTER_TASK_MODEL") };
 }
 

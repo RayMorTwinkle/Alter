@@ -40,6 +40,12 @@ function useCapsLine() {
   ].filter(Boolean).join(" · ");
 }
 
+function modelLabel(provider: ModelProvider | undefined, id: string, t: { hubMain: string; hubTask: string }) {
+  if (provider?.opaque && id === "hub/main") return t.hubMain;
+  if (provider?.opaque && id === "hub/task") return t.hubTask;
+  return id;
+}
+
 function Chain({ title, hint, entries, pool, fallback, onChange }: {
   title: string; hint: string; entries: ChainEntry[]; pool: ModelPool; fallback: ThinkingLevel; onChange: (next: ChainEntry[]) => void;
 }) {
@@ -57,11 +63,12 @@ function Chain({ title, hint, entries, pool, fallback, onChange }: {
           {entries.map((entry, i) => {
             const model = find(entry);
             const provider = pool.providers.find(p => p.id === entry.provider);
+            const label = modelLabel(provider, entry.model, t);
             return (
               <li key={entry.provider + "\n" + entry.model} className="list-row chain-row">
                 <span className="chain-rank">{i + 1}</span>
                 <span className="list-main">
-                  <span className="list-title"><b className="mono">{entry.model}</b><small>{provider?.name ?? entry.provider}</small></span>
+                  <span className="list-title"><b className="mono" title={label}>{label}</b>{label === entry.model && <small>{provider?.name ?? entry.provider}</small>}</span>
                   {model && <span className="list-meta">{caps(model.capabilities)}<Cooldown model={model} /></span>}
                 </span>
                 <span className="list-trail">
@@ -103,7 +110,7 @@ function Picker({ title, pool, taken, onPick, onClose }: { title: string; pool: 
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   const groups = pool.providers.map(p => ({ p, models: p.models.filter(m => m.enabled && !taken.some(e => e.provider === p.id && e.model === m.id)
-    && (!q || m.id.toLowerCase().includes(q))) })).filter(g => g.models.length);
+    && (!q || modelLabel(p, m.id, t).toLowerCase().includes(q))) })).filter(g => g.models.length);
   const any = pool.providers.some(p => p.models.some(m => m.enabled && !taken.some(e => e.provider === p.id && e.model === m.id)));
   return (
     <Sheet title={title} onClose={onClose}>
@@ -117,7 +124,7 @@ function Picker({ title, pool, taken, onPick, onClose }: { title: string; pool: 
               <li key={m.id}>
                 <button className="list-row pick-row" onClick={() => onPick({ provider: p.id, model: m.id })}>
                   <span className="list-main">
-                    <span className="list-title"><b className="mono">{m.id}</b></span>
+                    <span className="list-title"><b className="mono">{modelLabel(p, m.id, t)}</b></span>
                     <span className="list-meta">{caps(m.capabilities)}</span>
                   </span>
                   <Plus className="pick-plus" />
@@ -245,7 +252,7 @@ function ProviderSheet({ provider, onChanged, onDeleted, onClose }: { provider: 
       <Section title={t.connection}>
         {editing ? <ProviderForm provider={provider} onCancel={() => setEditing(false)} onDone={next => { setEditing(false); onChanged(next); }} /> : (
           <ul className="list">
-            <SettingRow title={t.host} hint={<span className="mono">{provider.baseUrl}</span>} />
+            {provider.baseUrl && <SettingRow title={t.host} hint={<span className="mono">{provider.baseUrl}</span>} />}
             <SettingRow title={t.apiKey} hint={provider.readonly ? t.readonly : t.key(provider.key.last4)} />
           </ul>
         )}
@@ -273,15 +280,15 @@ function ProviderSheet({ provider, onChanged, onDeleted, onClose }: { provider: 
               <li key={model.id}>
                 <div className="list-row pool-row">
                   <label className="pool-check">
-                    <input type="checkbox" checked={model.enabled} disabled={busy}
+                    <input type="checkbox" checked={model.enabled} disabled={busy || provider.readonly}
                       onChange={e => void run(() => api.updatePoolModel(provider.id, model.id, { enabled: e.target.checked }))} />
                     <span className="list-main">
-                      <span className="list-title"><b className="mono">{model.id}</b></span>
+                      <span className="list-title"><b className="mono">{modelLabel(provider, model.id, t)}</b></span>
                       <span className="list-meta">{caps(model.capabilities)}<Cooldown model={model} /></span>
                     </span>
                   </label>
                   <span className="list-trail">
-                    <button className="text-btn" onClick={() => setDetail(detail === model.id ? null : model.id)}>{detail === model.id ? t.done : t.adjust}</button>
+                    {!provider.readonly && <button className="text-btn" onClick={() => setDetail(detail === model.id ? null : model.id)}>{detail === model.id ? t.done : t.adjust}</button>}
                     {!provider.readonly && (
                       <span className="row-actions">
                         <button className="icon-btn" title={t.deleteModel} aria-label={t.deleteModel} onClick={() => void run(() => api.deletePoolModel(provider.id, model.id))}><Trash /></button>

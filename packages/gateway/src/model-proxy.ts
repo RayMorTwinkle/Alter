@@ -10,6 +10,8 @@ import { HttpError } from "@alter/server/static";
 import { loginLimiter, type Accounts, type ModelSource, type TokenUsage, type User } from "./accounts.ts";
 import type { Instances } from "./instances.ts";
 import { instanceModelToken, modelProxyPath, ownModelKeys } from "./model-credentials.ts";
+import { modelChains, chainCapabilities } from "./model-chains.ts";
+import { serveChain } from "./model-reply.ts";
 import { modelQuotas } from "./model-quota.ts";
 import { fetchPublicModel, modelEndpoint, validateOwnModel, type ModelFetch } from "./model-upstream.ts";
 import { nodeUser, verifyNode } from "./proxy.ts";
@@ -17,11 +19,12 @@ import { nodeUser, verifyNode } from "./proxy.ts";
 export type ModelOptions = { secret: string; env: NodeJS.ProcessEnv; ownFetch?: ModelFetch; now?: () => number };
 const cacheLifetime = 60_000;
 const maxCache = 4096;
+const publicUsageModels = new Set(["hub/own", "hub/main", "hub/task"]);
 const maxJson = 32 * 1024 * 1024;
 const maxEvent = 1024 * 1024;
 const { rawJSON } = JSON as typeof JSON & { rawJSON(text: string): unknown };
 
-function chatBody(raw: string, model: string | undefined, includeUsage: boolean, rewriteUsage: boolean) {
+function chatBody(raw: string, model: string | undefined, includeUsage: boolean, rewriteUsage: boolean, plan = false) {
   if (model === undefined && !rewriteUsage) {
     if (!includeUsage) return raw;
     const end = raw.lastIndexOf("}");
@@ -30,6 +33,13 @@ function chatBody(raw: string, model: string | undefined, includeUsage: boolean,
   // Preserve numeric literals such as 64-bit seeds when rewriting the model.
   const payload = JSON.parse(raw, (_key, value, context?: { source: string }) =>
     typeof value === "number" && context ? rawJSON(context.source) : value);
+  // Routing extensions (e.g. models, provider, fallbacks) must not override the Hub chain.
+  if (plan) {
+    const fields = new Set(["messages", "tools", "tool_choice", "parallel_tool_calls", "stream", "temperature",
+      "top_p", "max_tokens", "max_completion_tokens", "seed", "stop", "frequency_penalty", "presence_penalty",
+      "response_format", "reasoning_effort", "n", "logit_bias", "stream_options"]);
+    for (const key of Object.keys(payload)) if (!fields.has(key)) delete payload[key];
+  }
   const options = payload.stream_options;
   return JSON.stringify({ ...payload, ...(model !== undefined && { model }), ...(includeUsage && { stream_options: {
     ...(options && typeof options === "object" && !Array.isArray(options) ? options : {}), include_usage: true,
@@ -90,7 +100,8 @@ function openAIError(res: ServerResponse, status: number, message: string, code?
 export function modelProxy(accounts: Accounts, instances: Instances, { env, secret, ownFetch = fetchPublicModel, now = Date.now }: ModelOptions) {
   const keys = ownModelKeys(secret);
   const quotas = modelQuotas(accounts, env.ALTER_TZ?.trim() || defaultTimeZone);
-  const planModels = [...new Set([env.ALTER_TASK_MODEL, env.ALTER_MAIN_MODEL].flatMap(chain => chain?.split(",").map(id => id.trim()).filter(Boolean) ?? []))];
+  const chains = modelChains(env);
+  const planModels = [...new Set(Array.from(chains.values()).flat())];
   const planUrl = URL.parse(env.ALTER_LLM_BASE_URL?.trim() ?? "");
   if (planUrl?.pathname === "/") planUrl.pathname = "/v1";
   const planKey = env.ALTER_LLM_API_KEY?.trim();
@@ -146,7 +157,20 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
     const own = stored ? { baseUrl: stored.baseUrl, model: stored.model, keyHint: stored.keyHint } : null;
     const at = now(), month = quotas.month(at);
     const usage = accounts.modelUsage(user.id, month);
-    const allowance = quotas.allowance(user, month, quotas.period(user, at), usage.inputTokens + usage.outputTokens);
+    if (user.role !== "admin") {
+      // Historical rows contain arbitrary upstream names. Only expose known public labels.
+      const groups = new Map<string, typeof usage.byModel[number]>();
+      for (const row of usage.byModel) {
+        const model = publicUsageModels.has(row.model) ? row.model : "hub/other";
+        const group = groups.get(model) ?? { model, requests: 0, inputTokens: 0, outputTokens: 0 };
+        group.requests += row.requests;
+        group.inputTokens += row.inputTokens;
+        group.outputTokens += row.outputTokens;
+        groups.set(model, group);
+      }
+      usage.byModel = [...groups.values()];
+    }
+    const allowance = quotas.allowance(user, month, quotas.period(user, at));
     return { mode: own ? "own" : "plan", own, usage, quota: allowance.limit, allowance };
   }
 
@@ -163,7 +187,7 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
       const { users } = accounts.adminUsage(month);
       return { month, users: users.map(user => {
         const { createdAt, planId, ...row } = user;
-        const allowance = quotas.allowance(user, month, quotas.period(user, at), row.inputTokens + row.outputTokens);
+        const allowance = quotas.allowance(user, month, quotas.period(user, at));
         return { ...row, quota: allowance.limit, allowance };
       }) };
     },
@@ -187,6 +211,7 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
       if (typeof model !== "string" || !model.trim()) throw new HttpError(400, "请填写模型 ID");
       if (typeof apiKey !== "string" || !/^[\x21-\x7E]+$/.test(apiKey.trim())) throw new HttpError(400, "请填写有效的 API key");
       const key = apiKey.trim(), id = model.trim();
+      if (user.role !== "admin" && ["hub/main", "hub/task"].includes(id)) throw new HttpError(400, "该模型 ID 由服务端保留");
       const url = endpoint.origin + endpoint.pathname.replace(/\/+$/, "") + endpoint.search;
       if (key === id || (key.length > 4 && (url.includes(key) || [...endpoint.searchParams.values()].some(value => value.includes(key))))) {
         throw new HttpError(400, "请只在 API key 字段填写密钥");
@@ -221,8 +246,10 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
         }
         if (path === modelProxyPath + "/models" && req.method === "GET") {
           const own = planOnly ? undefined : accounts.ownModel(user.id);
-          const models = own ? [own.model] : planModels;
+          const models = user.role === "admin" ? (own ? [own.model] : planModels) :
+            [...(own && !chains.has(own.model) ? [own.model] : []), ...chains.keys()];
           return json(res, 200, { object: "list", data: models.map(id => {
+            if (chains.has(id) && user.role !== "admin") return { id, object: "model", ...chainCapabilities(chains.get(id)!) };
             const { contextWindow, maxTokens, input } = resolveCapabilities(id);
             return { id, object: "model", contextWindow, maxTokens, input };
           }) });
@@ -235,7 +262,11 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
         const payload = jsonObject(raw);
         const latest = accounts.find(user.id);
         if (!latest || latest.disabled) throw new HttpError(401, "Invalid model proxy token");
-        const config = planOnly ? undefined : accounts.ownModel(user.id);
+        const ids = latest.role !== "admin" && typeof payload.model === "string" ? chains.get(payload.model) : undefined;
+        const config = planOnly || ids ? undefined : accounts.ownModel(user.id);
+        if (!ids && latest.role !== "admin" && (!config || payload.model !== config.model)) {
+          throw new HttpError(400, "无效的服务端模型");
+        }
         const model = config?.model ?? payload.model;
         if (typeof model !== "string" || !model.trim()) throw new HttpError(400, "Expected a model ID");
         const startedAt = now(), startedMonth = quotas.month(startedAt);
@@ -256,7 +287,17 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
         const includeUsage = stream && (!hasStreamOptions || rewriteUsage);
         const headers = { "content-type": contentType, authorization: "Bearer " + key,
           ...(req.headers.accept !== undefined && { accept: req.headers.accept }) };
-        accounts.addModelUsage(user.id, startedMonth, model, source, 1);
+        const usageModel = config && latest.role !== "admin" ? "hub/own" : model;
+        accounts.addModelUsage(user.id, startedMonth, usageModel, source, 1);
+        if (ids) {
+          const timeout = Number(env.ALTER_FIRST_TOKEN_TIMEOUT_MS ?? 60_000);
+          return await serveChain(res, {
+            ids, alias: model, signal, stream, timeout, usage: tokenUsage,
+            charge: tokens => accounts.addModelUsage(user.id, startedMonth, model, source, 0, tokens, period?.key),
+            send: (id, signal) => fetch(url, { method: "POST", headers, signal, redirect: "manual",
+              body: chatBody(raw, id, includeUsage, rewriteUsage, true) }),
+          });
+        }
         let reply: Response;
         try {
           reply = await (config ? ownFetch : fetch)(url, { method: "POST", headers, signal, redirect: "manual",
@@ -281,7 +322,7 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
           }
         } finally {
           const tokens = usage?.finish();
-          if (tokens) accounts.addModelUsage(user.id, startedMonth, model, source, 0, tokens, period?.key);
+          if (tokens) accounts.addModelUsage(user.id, startedMonth, usageModel, source, 0, tokens, period?.key);
           if (reader) await reader.cancel().catch(() => {});
         }
         if (!res.destroyed) res.end();

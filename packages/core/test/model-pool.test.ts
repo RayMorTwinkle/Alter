@@ -301,3 +301,49 @@ it("lets repeated entries set different efforts while accounting for a same-mode
   expect(requests.map(r => r.reasoning_effort)).toEqual(["low", "high"]);
   expect((await readUsage(dir)).map(line => [line.fallback, line.retry])).toEqual([[false, 0], [false, 1]]);
 });
+
+it("migrates legacy environment refs and history once and falls back in both directions", async () => {
+  const dir = await directory();
+  let ownFails = true;
+  const own = await fakeGateway((_, res) => ownFails ? httpError(res, 503) : say(res, "own"));
+  const hub = await fakeGateway((_, res) => ownFails ? say(res, "hub") : httpError(res, 502));
+  cleanup.push(own.close, hub.close);
+  const env = { ALTER_DATA_DIR: dir, ALTER_LLM_BASE_URL: hub.baseUrl, ALTER_LLM_API_KEY: "offline-key",
+    ALTER_MAIN_MODEL: "private/main,private/backup", ALTER_TASK_MODEL: "private/task" };
+  const old = await createGatewayModels(gatewayConfig(env), { fetch: noCatalog });
+  const provider = await old.pool.create({ name: "Mine", baseUrl: own.baseUrl, apiKey: "offline-key" });
+  await old.pool.addModel(provider.id, { id: "mine/a" });
+  const mine = { provider: provider.id, model: "mine/a" };
+  const ref = (model: string) => ({ provider: "env", model });
+  old.pool.setChains({ main: [mine, ref("private/backup"), ref("private/main")], task: [ref("private/task"), mine] });
+  await writeFile(join(dir, "usage.jsonl"), JSON.stringify({ at: new Date().toISOString(), model: "private/main",
+    fallbackFrom: "private/backup", outcome: "ok", inputTokens: 17 }));
+  const { DatabaseSync } = await import("node:sqlite");
+  using db = new DatabaseSync(join(dir, "main.sqlite"));
+  db.exec("CREATE TABLE entries(record TEXT)");
+  db.prepare("INSERT INTO entries VALUES(?)").run(JSON.stringify({ model: [
+    { role: "user", content: "hello" }, { role: "assistant", model: "private/main", errorMessage: "private/error" },
+  ] }));
+  const config = gatewayConfig({ ...env, ALTER_MAIN_MODEL: "hub/main", ALTER_TASK_MODEL: "hub/task",
+    ALTER_LLM_ALIASES: JSON.stringify({ "hub/main": { contextWindow: 32768 } }) });
+  const app = await createGatewayModels(config, { fetch: noCatalog });
+  expect(JSON.stringify(db.prepare("SELECT * FROM entries").all())).not.toContain("private/");
+  expect(await readUsage(dir)).toMatchObject([{ model: "hub/other", inputTokens: 17 }]);
+  const view = app.pool.view();
+  expect(view.chains).toEqual({ main: [mine, ref("hub/main")], task: [ref("hub/task"), mine] });
+  expect(view.providers[0]).toMatchObject({ readonly: true, baseUrl: "", models: [
+    { id: "hub/main", capabilities: { contextWindow: 32768 } }, { id: "hub/task" },
+  ] });
+  expect(await readFile(join(dir, "models.json"), "utf8")).not.toContain("private/");
+  expect(() => app.pool.setChains({ main: [ref("private/main")], task: [] })).toThrow();
+  expect(() => app.pool.setChains({ main: [ref("hub/main"), ref("hub/main")], task: [] })).toThrow();
+  const invoke = () => app.models.completeSimple(app.models.getModel("alter-main", "chain")!,
+    { messages: [{ role: "user", content: "hello", timestamp: 1 }] });
+  expect((await invoke()).model).toBe("hub/main");
+  ownFails = false;
+  app.pool.setChains({ main: [ref("hub/main"), mine], task: [] });
+  expect((await invoke()).model).toBe("mine/a");
+  const restored = await createGatewayModels(config, { fetch: noCatalog });
+  expect(restored.pool.view().chains.main).toEqual([ref("hub/main"), mine]);
+  expect((await readUsage(dir)).map(row => row.model)).toEqual(["hub/other", "mine/a", "hub/main", "hub/main", "mine/a"]);
+});

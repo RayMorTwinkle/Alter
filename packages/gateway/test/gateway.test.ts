@@ -506,7 +506,7 @@ test("new accounts get an offline page and gateway services without a managed in
   await writeFile(archive, Buffer.from(await snapshot.arrayBuffer()));
   await mkdir(unpacked);
   await unpackBrainArchive(archive, unpacked);
-  expect(await readdir(unpacked)).toEqual(["main.sqlite"]);
+  expect((await readdir(unpacked)).sort()).toEqual(["main.sqlite", "models.json"]);
   expect((await call("/gateway/brain/cancel-setup", "POST", undefined, "", bearer)).status).toBe(204);
   expect(accounts.find(user.id)).toMatchObject({ brain: "none", port: null });
   expect((await call("/gateway/brain/export", "GET", undefined, "", bearer)).status).toBe(401);
@@ -786,6 +786,13 @@ test("production gateway starts a real restricted server, reopens accounts and r
   const database = join(env.ALTER_GATEWAY_DATA, "accounts.sqlite");
   legacyCloud(database, user.id, childPort);
   const cookie = await login(user.username, "password");
+  const pool = await (await call("/api/model-pool", "GET", undefined, cookie)).json();
+  expect(pool.chains).toEqual({ main: [{ provider: "env", model: "hub/main" }], task: [{ provider: "env", model: "hub/task" }] });
+  expect(JSON.stringify(pool)).not.toContain("offline/");
+  expect(pool.providers[0]).toMatchObject({ opaque: true, readonly: true, baseUrl: "" });
+  expect((await call("/api/model-pool/chains", "PUT", {
+    main: [{ provider: "env", model: "offline/main" }], task: [],
+  }, cookie)).status).toBe(400);
   const service = await call("/api/service", "GET", undefined, cookie);
   expect(service.status).toBe(200);
   expect(await service.json()).toMatchObject({ supported: expect.any(Boolean) });
@@ -807,11 +814,18 @@ test("production gateway starts a real restricted server, reopens accounts and r
   expect(owner).toEqual(user);
   expect(token).toMatch(new RegExp("^" + user.id + "\\."));
   expect(await (await call("/gateway/llm/v1/models", "GET", undefined, "", { Authorization: "Bearer " + token })).json())
-    .toMatchObject({ object: "list", data: [{ id: "offline/task", object: "model" }, { id: "offline/main", object: "model" }] });
+    .toMatchObject({ object: "list", data: [{ id: "hub/task", object: "model" }, { id: "hub/main", object: "model" }] });
   expect(await (await call("/gateway/me/model", "GET", undefined, cookie)).json()).toMatchObject({ quota: 1234 });
   expect((await call("/api/messages", "POST", { text: "你好" }, cookie)).status).toBe(202);
   await expect.poll(async () => (await (await call("/gateway/me/model", "GET", undefined, cookie)).json()).usage.inputTokens,
     { timeout: 5000 }).toBeGreaterThan(0);
+  const traces = async () => (await (await call("/api/debug/traces", "GET", undefined, cookie)).json()).items;
+  await expect.poll(async () => (await traces())[0]?.model).toBe("hub/main");
+  for (const path of ["/api/state", "/api/usage", "/api/debug/traces/" + (await traces())[0].id]) {
+    const response = await call(path, "GET", undefined, cookie);
+    expect(response.status).toBe(200);
+    expect((await response.text()).includes("offline/")).toBe(false);
+  }
   expect(upstream.requests.length).toBeGreaterThan(0);
   const node = fork(join(import.meta.dirname, "fixtures/paired-node.mjs"), [], { execArgv: [] });
   const ended = once(node, "exit");
@@ -875,7 +889,7 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
   expect(userId).toBe(user.id);
   expect(token).toMatch(/^brain\.[\w-]+\.[\w-]{43}$/);
   expect(env).toEqual({ ALTER_USER_ID: user.id, ALTER_AUTH: "gateway", ALTER_BROWSER: "node",
-    ALTER_LLM_BASE_URL: base + "/gateway/llm/v1" });
+    ALTER_MAIN_MODEL: "", ALTER_TASK_MODEL: "", ALTER_LLM_ALIASES: "{}", ALTER_LLM_BASE_URL: base + "/gateway/llm/v1" });
   expect(() => process.kill(pid, 0)).toThrow();
   expect(accounts.find(user.id)?.brain).toBe("local");
   expect((await claim(await code(cookie, "brain"))).status).toBe(409);
@@ -933,7 +947,7 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
   await writeFile(snapshot, Buffer.from(await exported.arrayBuffer()));
   await mkdir(unpacked);
   await unpackBrainArchive(snapshot, unpacked);
-  expect(await readdir(unpacked)).toEqual(["main.sqlite"]);
+  expect((await readdir(unpacked)).sort()).toEqual(["main.sqlite", "models.json"]);
   {
     using db = new DatabaseSync(join(unpacked, "main.sqlite"));
     expect(db.prepare("SELECT value FROM sample").get()?.value).toBe("in WAL");

@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { repoRoot } from "@alter/server/gateway-trust";
 import { HttpError } from "@alter/server/static";
 import type { User } from "./accounts.ts";
+import { chainCapabilities, modelChains } from "./model-chains.ts";
 import { instanceModelToken, modelProxyPath } from "./model-credentials.ts";
 
 export type Target = { port?: number; secret: string; connect?: () => Duplex };
@@ -19,6 +20,13 @@ type BrainHost = Pick<BrainConnection, "name" | "platform" | "lastSeenAt">;
 
 function instanceSettings(env: NodeJS.ProcessEnv, user: User, browser: string, modelUrl: string) {
   const { ALTER_TURN_KEY_ID, ALTER_TURN_API_TOKEN, ...settings } = env;
+  if (user.role !== "admin") {
+    const chains = modelChains(env);
+    settings.ALTER_MAIN_MODEL = chains.has("hub/main") ? "hub/main" : "";
+    settings.ALTER_TASK_MODEL = chains.has("hub/task") ? "hub/task" : "";
+    settings.ALTER_LLM_ALIASES = JSON.stringify(Object.fromEntries(
+      Array.from(chains, ([alias, ids]) => [alias, chainCapabilities(ids)])));
+  }
   return { ...settings, ALTER_USER_ID: user.id, ALTER_AUTH: "gateway", ALTER_BROWSER: browser, ALTER_LLM_BASE_URL: modelUrl };
 }
 

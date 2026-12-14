@@ -17,7 +17,7 @@ export async function validateBrainData(dir: string) {
 }
 
 // Call only after the Brain has stopped. Keep each database's committed WAL data in its snapshot.
-export async function archiveBrainData(source: string, file: string) {
+export async function archiveBrainData(source: string, file: string, prepare?: (stage: string) => void) {
   const stage = await mkdtemp(join(tmpdir(), "alter-brain-snapshot-"));
   try {
     async function copy(from: string, to: string) {
@@ -47,6 +47,7 @@ export async function archiveBrainData(source: string, file: string) {
       using db = new DatabaseSync(join(stage, "main.sqlite"));
       db.exec("PRAGMA user_version=0");
     }
+    prepare?.(stage);
     await packBrainDirectory(stage, file);
   } finally { await rm(stage, { recursive: true, force: true }); }
 }
