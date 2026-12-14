@@ -4,7 +4,7 @@ import { api, nodeStreamUrl } from "../src/api.ts";
 afterEach(() => { vi.unstubAllGlobals(); });
 
 it("connects to the declared stream using the page origin", () => {
-  const target = { nodeId: "n", pluginId: "meter", streamId: "sample", codec: "raw" };
+  const target = { nodeId: "n", pluginId: "meter", streamId: "sample" };
   vi.stubGlobal("location", { origin: "https://example.org" });
   expect(nodeStreamUrl(target)).toBe("wss://example.org/api/nodes/n/streams/meter/sample");
   vi.stubGlobal("location", { origin: "http://localhost:1234" });
