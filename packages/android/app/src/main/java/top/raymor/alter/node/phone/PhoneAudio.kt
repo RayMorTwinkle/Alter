@@ -55,6 +55,7 @@ internal class PhoneAudio(private val scope: CoroutineScope, private val device:
             var started = false
             var failure = "stopped"
             try {
+                device.recording?.route(true)
                 withContext(Dispatchers.IO) {
                     val audio = CallPcm()
                     // Build the native peer while Telephony answers. Do not negotiate until both routes pass.
@@ -86,6 +87,7 @@ internal class PhoneAudio(private val scope: CoroutineScope, private val device:
             } catch (e: Exception) {
                 failure = "audio_error"
             } finally {
+                withContext(NonCancellable) { device.recording?.route(false) }
                 val reason = slot.reason ?: failure
                 incoming.cancel()
                 signals = null

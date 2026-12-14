@@ -3,7 +3,7 @@
 import type { HostCapability, HostDeclaration, BrowserDetection as NodeBrowserDetection, Hello, HarnessId, NodeAdapterToolSummary, NodePluginReport, NodeSettings, TaskEnd } from "@alter/node-protocol";
 
 export type { StreamMessage, StreamTarget, NativeNotificationAction } from "@alter/node-protocol";
-export type { PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneOperation, PhoneReceipt, PhoneSendSms, PhoneCategory, PhonePage, PhoneQuery, SmsQuery } from "@alter/plugin-phone/types";
+export type { PhoneRecordingInfo, PhoneRecording, PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneOperation, PhoneReceipt, PhoneSendSms, PhoneCategory, PhonePage, PhoneQuery, SmsQuery } from "@alter/plugin-phone/types";
 export type { HarnessId, NativeSession, NodeAdapterToolSummary, NodeSettings, SettingGroup, SettingItem, SettingAction, SettingsChange } from "@alter/node-protocol";
 export type BrowserDetection = NodeBrowserDetection;
 export type BrowserPatch = { backend: "ego" | "off" } | { backend: "existing"; browser: string; extensionToken?: string | null } | { backend: "profile"; browser: string };

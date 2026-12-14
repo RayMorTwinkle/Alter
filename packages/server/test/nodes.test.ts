@@ -1906,3 +1906,37 @@ it("revokes live notices across restarts, audits refusal and allows the next rin
   expect(await peer.take("source.ack")).toEqual({ type: "source.ack", seq: 3 });
   expect((await next.state()).notifications.some(n => n.ongoing)).toBe(true);
 });
+
+it("links an authenticated recording upload to its device and runs online ASR and the task chain", async () => {
+  const { installedPlugins } = await import("../src/plugins.ts");
+  const { createServer } = await import("node:http");
+  const gateway = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    if (req.url !== "/gateway/llm/v1/audio/transcriptions" || req.headers.authorization !== "Bearer brain.test" ||
+        Buffer.concat(chunks).readUInt32LE(40) !== 960) return res.writeHead(400).end();
+    res.end(JSON.stringify({ text: "明天见" }));
+  });
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  cleanup.push(() => { gateway.close(); });
+  const address = gateway.address();
+  if (!address || typeof address === "string") throw Error();
+  const web = await setup(({ model, messages }, res) => say(res,
+    model === "offline/task" && JSON.stringify(messages).includes("明天见") ? "约定明天见面" : "unexpected"),
+  false, undefined, Date.now, (app, dir) => installedPlugins(app, dir, {
+    ALTER_LLM_BASE_URL: "http://127.0.0.1:" + address.port + "/gateway/llm/v1", ALTER_LLM_API_KEY: "brain.test",
+  }));
+  await web.login();
+  const node = (await web.app.nodes.create("recorder"))!;
+  const client = await socket(web, node.token);
+  await client.hello([], { ...android, sources: [], plugins: [{ ...native, id: "phone" }] });
+  const id = randomUUID(), path = "/api/phone/recordings/" + id;
+  const upload = () => fetch(web.base + "/api/node/plugins/phone/upload", { method: "POST",
+    headers: { authorization: "Bearer " + node.token, "Content-Type": "application/json" },
+    body: JSON.stringify({ id, start: Date.now(), callId: "1", index: 0, last: true, pcm: Buffer.alloc(960).toString("base64") }) });
+  expect((await upload()).status).toBe(200);
+  expect((await fetch(web.base + path, { headers: { authorization: "Bearer " + node.token } })).status).toBe(401);
+  await expect.poll(async () => (await web.read(path)).json()).toMatchObject({ nodeId: node.id, summary: "约定明天见面" });
+  expect((await (await web.read(path + "/audio")).arrayBuffer()).byteLength).toBe(1004);
+});

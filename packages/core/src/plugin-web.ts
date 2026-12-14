@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 export type PluginRouteContext = {
+  nodeId?: string;
   req: IncomingMessage;
   res: ServerResponse;
   path: string;
