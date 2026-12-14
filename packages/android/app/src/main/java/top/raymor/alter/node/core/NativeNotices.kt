@@ -18,7 +18,18 @@ internal class NativeNotices(private val app: Context) {
         fun lookup(id: String) = current[id]?.takeIf {
             it.optLong("expiresAt", Long.MAX_VALUE) > System.currentTimeMillis()
         }
+
+        // While the app is on screen its web layer already shows live notices; a heads-up on top would be a duplicate.
+        @Volatile private var foreground = false
+        private var active: NativeNotices? = null
+        fun foreground(value: Boolean) {
+            foreground = value
+            active?.let { it.sync(it.last) }
+        }
     }
+
+    init { active = this }
+    private var last = JSONArray()
 
     private fun pending(id: String, actionId: String? = null): PendingIntent {
         val intent = Intent(app, NoticeActivity::class.java).apply {
@@ -35,7 +46,8 @@ internal class NativeNotices(private val app: Context) {
     // high-importance channel instead of inheriting whatever the OS or the user set for ordinary notices.
     private val liveChannel = "alter.live"
 
-    fun sync(items: JSONArray) {
+    @Synchronized fun sync(items: JSONArray) {
+        last = items
         manager.createNotificationChannel(NotificationChannel(channel, "插件通知", NotificationManager.IMPORTANCE_HIGH))
         manager.createNotificationChannel(NotificationChannel(liveChannel, "实时通知", NotificationManager.IMPORTANCE_HIGH))
         val now = System.currentTimeMillis()
@@ -48,11 +60,15 @@ internal class NativeNotices(private val app: Context) {
             if (notice.notification.channelId in listOf(channel, liveChannel) && notice.tag !in live) manager.cancel(notice.tag, notice.id)
         }
         for ((id, item) in live) {
+            val actions = item.actions()
+            val ongoing = item.optBoolean("ongoing")
+            if (foreground && ongoing && actions.isNotEmpty()) {
+                if (shown.remove(id) != null) manager.cancel(id, 2)
+                continue
+            }
             val title = item.getString("title")
             val snapshot = item.toString()
             if (shown[id] == snapshot) continue
-            val actions = item.actions()
-            val ongoing = item.optBoolean("ongoing")
             val builder = Notification.Builder(app, if (ongoing && actions.isNotEmpty()) liveChannel else channel).setSmallIcon(android.R.drawable.sym_action_chat)
                 .setContentTitle(title).setContentText(item.string("body")).setOnlyAlertOnce(true)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setOngoing(ongoing)

@@ -405,10 +405,6 @@ internal class Controller(private val app: Context) : NodeController {
 
     override fun webSession(): String? = pairing?.cookie
 
-    override fun webNodeSettingsUrl(): String? = pairing?.let { pair ->
-        pair.brainId?.let { "${pair.server}/?settings=nodes&node=${Uri.encode(it)}" }
-    }
-
     private fun isPairedWebPage(sourceOrigin: String, nodeId: String): Boolean {
         val pair = pairing ?: return false
         return pair.brainId == nodeId && isNodeWebSource(pair.server, sourceOrigin, true)

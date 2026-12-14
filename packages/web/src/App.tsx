@@ -15,7 +15,7 @@ import { MemoryPanel } from "./components/Memory.tsx";
 import { LedgerPanel, NodeNames, stageOf, TasksPanel } from "./components/Panels.tsx";
 import { TasksPage, type SessionFocus } from "./components/Sessions.tsx";
 import { NotificationsSheet, PageMode } from "./components/Sheets.tsx";
-import { NoticeBanner, NoticePopup } from "./components/LiveNotice.tsx";
+import { NoticeLayer, NoticePopup } from "./components/LiveNotice.tsx";
 import { clock } from "./format.ts";
 import { SettingsPage, type SettingsSection } from "./components/Settings.tsx";
 import { CapabilitiesPage } from "./components/Capabilities.tsx";
@@ -109,15 +109,10 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
   // Links from Feishu cards open a task directly: /app?task=<id>.
   const [linked] = useState(() => new URLSearchParams(location.search).get("task"));
   const [callPopup] = useState(() => { const p = new URLSearchParams(location.search); return p.get("popup") === "call" ? p.get("id") ?? "" : null; });
-  // The Android app opens its own settings directly: /?settings=nodes&node=<id> lands on Settings → This device.
-  const [linkedNode] = useState(() => {
-    const params = new URLSearchParams(location.search);
-    return params.get("settings") === "nodes" ? params.get("node") ?? "" : null;
-  });
   const [focus, setFocus] = useState<SessionFocus | null>(() => linked ? { taskId: linked, at: Date.now() } : null);
-  const [view, setView] = useState<View>(linked ? "tasks" : linkedNode !== null ? "settings" : "chat");
-  useEffect(() => { if (linked || linkedNode !== null) history.replaceState(null, "", location.pathname); }, [linked, linkedNode]);
-  const [section, setSection] = useState<SettingsSection>(linkedNode !== null ? "nodes" : "models");
+  const [view, setView] = useState<View>(linked ? "tasks" : "chat");
+  useEffect(() => { if (linked) history.replaceState(null, "", location.pathname); }, [linked]);
+  const [section, setSection] = useState<SettingsSection>("models");
   // Every page change is a history entry, so the system back (Android, browser) returns to the previous page instead of
   // leaving the app.
   const restoring = useRef(false);
@@ -208,6 +203,17 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
     setNavOpen(false);
     if (settingsSection) setSection(settingsSection);
   };
+  // The Android app's native bar switches pages without reloading, so live notices and calls in this page survive.
+  const goRef = useRef(go);
+  goRef.current = go;
+  useEffect(() => {
+    const open = (event: Event) => {
+      const { view: next, section: part } = (event as CustomEvent<{ view?: View; section?: SettingsSection }>).detail ?? {};
+      if (next) goRef.current(next, part);
+    };
+    addEventListener("alter-open", open);
+    return () => removeEventListener("alter-open", open);
+  }, []);
 
   const older = (kind: HistoryKind) => {
     const cursor = state.more?.[kind];
@@ -257,7 +263,7 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
   return (
     <NodeNames.Provider value={nodeNames}>
     <div className={`app tab-${tab} view-${view}${sideOpen ? "" : " side-closed"}${navOpen ? " nav-open" : ""}`}>
-      <NoticeBanner notices={notices} nodes={state.nodes ?? []} />
+      <NoticeLayer notices={notices} nodes={state.nodes ?? []} />
       <nav className="nav" aria-label="Alter">
         <div className="nav-head">
           <span className="wordmark">Alter</span>

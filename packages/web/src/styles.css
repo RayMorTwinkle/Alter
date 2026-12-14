@@ -1503,8 +1503,15 @@ input[type=search].phone-search { width: 100%; }
 }
 
 /* An incoming call: a banner over the app, or the whole page in the desktop's always-on-top popup. */
-.call-banner { position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 40;
-  width: min(560px, calc(100% - 24px)); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 12px; align-items: center;
+.notice-layer { position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 60;
+  width: min(560px, calc(100% - 24px)); display: grid; gap: 8px; pointer-events: none; }
+.notice-layer > * { pointer-events: auto; }
+.notice-pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.notice-pill { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 4px 12px 4px 4px; border: 0; border-radius: 999px;
+  background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; box-shadow: 0 6px 20px rgba(0, 0, 0, .16), 0 0 0 1px var(--fill); }
+.notice-pill > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notice-pill .call-pulse { width: 26px; height: 26px; font-size: 14px; }
+.call-banner { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 12px; align-items: center;
   padding: 12px 14px; border-radius: 16px; background: var(--surface); box-shadow: 0 10px 36px rgba(0, 0, 0, .18), 0 0 0 1px var(--fill); animation: fade .15s; }
 .call-banner .call-popup-head, .call-banner .call-actions, .call-banner .call-hint { grid-column: 1 / -1; }
 .call-pulse { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-size: 18px; animation: ring-pulse 1.4s ease-in-out infinite; }

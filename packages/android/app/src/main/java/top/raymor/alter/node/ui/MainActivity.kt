@@ -9,10 +9,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import top.raymor.alter.node.core.NativeNotices
 import top.raymor.alter.node.core.Node
 
 class MainActivity : ComponentActivity() {
-    override fun onResume() { super.onResume(); Node.refreshPhone(this) }
+    override fun onResume() { super.onResume(); NativeNotices.foreground(true); Node.refreshPhone(this) }
+    override fun onPause() { NativeNotices.foreground(false); super.onPause() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
