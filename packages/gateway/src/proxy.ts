@@ -18,6 +18,17 @@ export function nodeUser(token: string, accounts: Accounts) {
   return user && !user.disabled ? user : undefined;
 }
 
+export async function verifyNode(owner: User, target: Target, token: string) {
+  const reply = await targetRequest(target, { path: "/api/internal/node-token",
+    method: "POST", headers: { ...gatewayHeaders(owner, target), authorization: "Bearer " + token },
+    signal: AbortSignal.timeout(5000),
+  });
+  reply.resume();
+  if (reply.statusCode === 401) return false;
+  if (reply.statusCode !== 204) throw new Error("Node token validation unavailable");
+  return true;
+}
+
 export async function createNodePairing(user: User, target: Target, name: string, origin: string, cloud = false) {
   const signal = AbortSignal.timeout(15_000);
   for (let i = 1; i <= 100; i++) {
@@ -71,6 +82,8 @@ export function targetRequest(target: Target, options: RequestOptions, body?: st
 
 function upstream(req: IncomingMessage, user: User, target: Target, upgrade = false) {
   const headers = endToEnd(req.headers);
+  // Connection must not be able to strip a verified node caller's identity.
+  if (req.headers.authorization) headers.authorization = req.headers.authorization;
   headers["x-forwarded-proto"] = new URL(requestOrigin(req)).protocol.slice(0, -1);
   if (headers.cookie) {
     headers.cookie = headers.cookie.split(";").map(s => s.trim()).filter(s => !/^(?:alter_gw_\d+|alter_session(?:_\d+)?)=/.test(s)).join("; ");
