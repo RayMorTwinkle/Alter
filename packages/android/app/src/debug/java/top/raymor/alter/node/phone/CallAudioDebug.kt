@@ -11,6 +11,8 @@ import top.raymor.alter.node.phone.CallAudio.Companion.TAG
 import org.json.JSONArray
 import org.json.JSONObject
 import top.raymor.alter.node.rtc.AudioPeer
+import top.raymor.alter.node.rtc.ExternalAudio
+import android.os.SystemClock.elapsedRealtime
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -78,51 +80,95 @@ private suspend fun loopback(app: Context, device: CallAudio) {
     }
 }
 
+// Observe the real adapter at both JNI boundaries. Count callbacks, not bytes or RTP packets.
+private class Probe : ExternalAudio {
+    val pcm = CallPcm()
+    @Volatile var captured = 0
+    @Volatile var filled = 0
+    @Volatile var rendered = 0
+    @Volatile var rate = 0
+
+    override fun capture(buffer: ByteBuffer) {
+        pcm.capture(buffer)
+        captured++
+        if (!buffer.hasRemaining()) filled++
+    }
+
+    override fun render(buffer: ByteBuffer, sampleRate: Int, channels: Int, frames: Int) {
+        rate = sampleRate
+        rendered++
+        pcm.render(buffer, sampleRate, channels, frames)
+    }
+
+    fun counts() = "capture=$captured filled=$filled sink=$rendered rate=$rate"
+}
+
 // No phone, microphone, TURN, or files. Cross-wire the production signaling and PCM adapters.
 private suspend fun rtcLoop(app: Context) = coroutineScope {
     val toHost = Channel<JSONObject>(64)
     val toClient = Channel<JSONObject>(64)
-    val host = CallPcm()
-    val client = CallPcm()
-    val start = android.os.SystemClock.elapsedRealtime()
-    fun peer(offer: Boolean, audio: CallPcm) = launch {
+    val host = Probe()
+    val client = Probe()
+    val start = elapsedRealtime()
+    val hostReady = CompletableDeferred<Unit>()
+    val clientReady = CompletableDeferred<Unit>()
+    fun peer(offer: Boolean, audio: Probe) = launch {
         AudioPeer(app, audio).run(offer, JSONArray(), if (offer) toClient else toHost, connected = {
-            Log.i(TAG, "RTC offerer=$offer connectedMs=${android.os.SystemClock.elapsedRealtime() - start}")
+            Log.i(TAG, "RTC offerer=$offer connectedMs=${elapsedRealtime() - start}")
+            (if (offer) clientReady else hostReady).complete(Unit)
         }) {
             (if (offer) toHost else toClient).send(JSONObject(it.toString()))
         }
     }
-    fun tone(audio: CallPcm, hz: Int) = launch {
-        val frame = ByteBuffer.allocate(SIZE).order(ByteOrder.LITTLE_ENDIAN)
-        repeat(SIZE / 2) { frame.putShort((6000 * sin(2 * PI * hz * it / 8000)).toInt().toShort()) }
-        while (isActive) { audio.enqueue(frame.array()); delay(20) }
-    }
-    fun measure(audio: CallPcm, hz: Int) = async {
-        var good = 0
-        repeat(150) {
-            val frame = ByteBuffer.wrap(audio.playback.receive()).order(ByteOrder.LITTLE_ENDIAN)
-            var x = 0.0
-            var y = 0.0
-            repeat(SIZE / 2) {
-                val phase = 2 * PI * hz * it / 8000
-                val sample = frame.short
-                x += sample * sin(phase)
-                y += sample * kotlin.math.cos(phase)
+
+    suspend fun transmit(source: Probe, receiver: Probe, hz: Int) = coroutineScope {
+        val tone = ByteBuffer.allocate(SIZE).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(SIZE / 2) { tone.putShort((6000 * sin(2 * PI * hz * it / 8000)).toInt().toShort()) }
+        val before = source.captured
+        val onset = elapsedRealtime()
+        val producer = launch(start = CoroutineStart.UNDISPATCHED) {
+            var next = onset
+            while (isActive) {
+                source.pcm.enqueue(tone.array())
+                next += 20
+                delay(maxOf(1, next - elapsedRealtime()))
             }
-            if (kotlin.math.hypot(x, y) / (SIZE / 4) > 1000) good++
         }
-        good
+        try {
+            var good = 0
+            var latency = -1L
+            repeat(150) {
+                val frame = ByteBuffer.wrap(receiver.pcm.playback.receive()).order(ByteOrder.LITTLE_ENDIAN)
+                var x = 0.0
+                var y = 0.0
+                repeat(SIZE / 2) {
+                    val phase = 2 * PI * hz * it / 8000
+                    val sample = frame.short
+                    x += sample * sin(phase)
+                    y += sample * kotlin.math.cos(phase)
+                }
+                if (kotlin.math.hypot(x, y) / (SIZE / 4) > 1000) {
+                    if (good == 0) latency = elapsedRealtime() - onset
+                    good++
+                }
+            }
+            val elapsed = elapsedRealtime() - onset
+            Log.i(TAG, "RTC hz=$hz good=$good/150 onsetMs=$latency windowMs=$elapsed captureHz=${(source.captured - before) * 1000L / elapsed}")
+        } finally { producer.cancel() }
     }
-    val jobs = listOf(peer(false, host), peer(true, client), tone(host, 1000), tone(client, 500))
-    val a = measure(host, 500)
-    val b = measure(client, 1000)
+
+    val peers = listOf(peer(false, host), peer(true, client))
     try {
         withTimeout(15000) {
-            Log.i(TAG, "RTC host500=${a.await()}/150 client1000=${b.await()}/150")
+            hostReady.await()
+            clientReady.await()
+            delay(500) // Establish silence before timing each burst. Remove queued pre-burst frames.
+            for (probe in listOf(host, client)) while (probe.pcm.playback.tryReceive().isSuccess) Unit
+            launch { transmit(host, client, 1000) }
+            launch { transmit(client, host, 500) }
         }
     } finally {
-        jobs.forEach { it.cancel() }
-        a.cancel()
-        b.cancel()
+        Log.i(TAG, "RTC host ${host.counts()} client ${client.counts()}")
+        peers.forEach { it.cancel() }
     }
 }
