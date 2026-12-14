@@ -15,7 +15,7 @@ import kotlinx.coroutines.sync.Mutex
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
-internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Unit = {}) {
+internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Unit = {}, val recording: CallRecording? = null) {
     companion object {
         const val TAG = "AlterCallAudio"
         private val hardware = Mutex()
@@ -201,6 +201,7 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
                             for (frame in input) {
                                 if (output.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY) throw Failure("tx_route_lost")
                                 write(output, frame)
+                                recording?.tx(frame)
                                 txWrites.incrementAndGet()
                             }
                         }
@@ -234,6 +235,7 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
                                 // DEFAULT is safe only while routed to Telephony Rx.
                                 if (source == Source.RX && record.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY)
                                     throw Failure("rx_route_lost")
+                                recording?.rx(frame)
                                 downlink(frame)
                                 offset = 0
                                 last = now

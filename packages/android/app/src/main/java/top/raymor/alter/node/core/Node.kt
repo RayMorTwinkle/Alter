@@ -90,6 +90,7 @@ internal class Controller(private val app: Context) : NodeController {
     private val pluginRefreshLock = Mutex()
     @Volatile private var pairing = storage.pairing()
     @Volatile private var enabled = storage.hitEnabled
+    private val recording = top.raymor.alter.node.phone.CallRecording(app, scope)
     private val mutable = MutableStateFlow(NodeState(pairing != null, pairing?.server, pairing?.name,
         plugins = listOf(plugin(), phonePlugin()), nodeId = pairing?.brainId, locale = storage.locale.tag))
     override val state: StateFlow<NodeState> = mutable.asStateFlow()
@@ -102,7 +103,7 @@ internal class Controller(private val app: Context) : NodeController {
     private var keepAliveChecks: List<KeepAliveCheck>? = null
     private var connectionError: ConnectionFailure? = null
     private var recentOutages: List<RecordedOutage> = emptyList()
-    private val phoneAudio = PhoneAudio(scope, top.raymor.alter.node.phone.CallAudio(app, phoneTools::releaseSpeaker)) { storage.phoneEnabled }
+    private val phoneAudio = PhoneAudio(scope, top.raymor.alter.node.phone.CallAudio(app, phoneTools::releaseSpeaker, recording)) { storage.phoneEnabled }
     private val socket: NodeSocket = NodeSocket(scope, storage, {
         val link = HitConnection.state.value
         HitInventory.report(enabled, link, plugin(link = link).detail).put(
@@ -158,6 +159,7 @@ internal class Controller(private val app: Context) : NodeController {
         observingNetwork = runCatching { network.registerDefaultNetworkCallback(networkMonitor) }.isSuccess
         stopVivoObservation = storage.observeVivoConfirmations { socket.settingsChanged() }
         lifecycle = scope.launch {
+            recording.configure(pairing, storage.phoneEnabled && recording.enabled(pairing))
             phoneSource.configure(storage.phoneEnabled, pairing?.token?.let(::hitHash))
             launch {
                 HitConnection.state.collect { link ->
@@ -202,6 +204,7 @@ internal class Controller(private val app: Context) : NodeController {
     fun stop() {
         phoneTools.releaseSpeaker()
         phoneSource.stop()
+        scope.launch { recording.shutdown() }
         lifecycle?.cancel()
         lifecycle = null
         if (observingNetwork) runCatching { network.unregisterNetworkCallback(networkMonitor) }
@@ -281,7 +284,7 @@ internal class Controller(private val app: Context) : NodeController {
         val missing = PhonePermissions.missing(app)
         return PluginState("phone", "电话短信", storage.phoneEnabled,
             if (!storage.phoneEnabled) "off" else if (missing.isEmpty()) "ok" else "needs_setup",
-            PhoneInventory.detail(storage.phoneEnabled, missing))
+            PhoneInventory.detail(storage.phoneEnabled, missing), recording = recording.enabled(pairing))
     }
 
     private var lastPhonePermissions = PhonePermissions.missing(app)
@@ -304,6 +307,7 @@ internal class Controller(private val app: Context) : NodeController {
             if (lifecycle == null) Node.start(app)
             phoneSource.configure(storage.phoneEnabled, pairing?.token?.let(::hitHash))
             if (intent.action == android.telephony.TelephonyManager.ACTION_PHONE_STATE_CHANGED) {
+                recording.reconcile()
                 phoneSource.state(intent.getStringExtra(android.telephony.TelephonyManager.EXTRA_STATE).orEmpty(),
                     intent.getStringExtra(android.telephony.TelephonyManager.EXTRA_INCOMING_NUMBER))
             } else phoneSource.schedule()
@@ -349,6 +353,7 @@ internal class Controller(private val app: Context) : NodeController {
             withContext(Dispatchers.IO) { storage.save(paired) }
             socket.configure(null)
             notices.sync(JSONArray())
+            recording.configure(null, false)
             pairing = paired
             phoneSource.configure(storage.phoneEnabled, hitHash(paired.token))
             connectionError = null
@@ -376,6 +381,7 @@ internal class Controller(private val app: Context) : NodeController {
                 withContext(Dispatchers.IO) { storage.save(null) }
                 socket.configure(null)
                 notices.sync(JSONArray())
+                recording.configure(null, false)
                 pairing = null
                 phoneSource.configure(false, null)
                 connectionError = null
@@ -478,6 +484,11 @@ internal class Controller(private val app: Context) : NodeController {
             applyNodeSetting(request, settings(), s,
                 setToggle = { item, on ->
                     when (item) {
+                        "phone.recording" -> {
+                            require(!on || storage.phoneEnabled) { "请先启用电话插件" }
+                            recording.configure(current, on)
+                            refreshPlugin()
+                        }
                         "phone.enabled" -> setPluginEnabled("phone", on)
                         HIT_ENABLED -> setPluginEnabled(HitInventory.ID, on)
                         else -> storage.setVivoConfirmed(item, on)
@@ -515,6 +526,7 @@ internal class Controller(private val app: Context) : NodeController {
                 withContext(Dispatchers.IO) { storage.phoneEnabled = enabled }
                 if (!enabled) {
                     phoneAudio.stop("phone_disabled")
+                    recording.configure(null, false)
                     socket.cancelTools()
                 }
                 phoneSource.configure(enabled, pairing?.token?.let(::hitHash))

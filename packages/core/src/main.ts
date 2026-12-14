@@ -1,3 +1,4 @@
+import { contentText } from "@earendil-works/pi-ai";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { attachmentPrompt, openAttachments, type Attachment } from "./attachments.ts";
@@ -558,7 +559,18 @@ export async function openAlter(
     }
     return [...byName.values()];
   }
-  const app = { attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, skills, syncSettings, subscribeSettings, traces, debugSchedule, nodes, coreTools,
+  async function taskText(systemPrompt: string, content: string, signal: AbortSignal) {
+    const client = meteredModels();
+    const model = client.getModel(taskModel.provider, taskModel.modelId);
+    if (!model) throw new Error("Missing task model");
+    const result = await client.completeSimple(model, { systemPrompt,
+      messages: [{ role: "user", timestamp: now(), content }] },
+    { signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]), maxRetries: 0, disableContinuation: true });
+    if (result.stopReason !== "stop" || !contentText(result.content).trim()) throw new Error("Incomplete task");
+    return contentText(result.content).trim();
+  }
+
+  const app = { taskText, attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, skills, syncSettings, subscribeSettings, traces, debugSchedule, nodes, coreTools,
     get modelCapabilities() { return gatewayCapabilities.get(currentModels()); },
     get modelPool() { return gatewayPools.get(currentModels()); },
     feedback, replacePlugin, finishPluginRegistration, borrowSource, demo, memory, scheduler, schedules, watches, capabilities, now, timeZone, events: host, pluginHost, reports,

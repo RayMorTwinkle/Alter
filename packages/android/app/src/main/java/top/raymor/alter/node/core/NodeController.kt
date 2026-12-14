@@ -57,6 +57,7 @@ data class PluginState(
     val detail: String?,
     /** HIT: messages and files in the local mirror. */
     val mirror: MirrorStats? = null,
+    val recording: Boolean = false,
 )
 
 data class MirrorStats(val chats: Int, val messages: Int, val files: Int, val bytes: Long)

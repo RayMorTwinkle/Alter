@@ -4,7 +4,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { join } from "node:path";
-import { nodeStreamRoute, nodeToolRoute, attachmentUploadPath, brainCloseReason, brainOfflineCloseCode, brainOfflinePayload, connectPath, isNodeModelPath, nodeBearer,
+import { nodeStreamRoute, nodePluginUpload, nodeToolRoute, attachmentUploadPath, brainCloseReason, brainOfflineCloseCode, brainOfflinePayload, connectPath, isNodeModelPath, nodeBearer,
   protocolMismatch, protocolMismatchStatus, protocolVersion, protocolVersionHeader, type BrainConnection } from "@alter/node-protocol";
 import { WebSocketServer } from "ws";
 import serverPackage from "@alter/server/package.json" with { type: "json" };
@@ -43,7 +43,7 @@ function nodeName(name: unknown) {
   }
   return name.trim();
 }
-const nodeRoute = (path: string) => path === connectPath || path === attachmentUploadPath || isNodeModelPath(path);
+const nodeRoute = (path: string) => nodePluginUpload.test(path) || path === connectPath || path === attachmentUploadPath || isNodeModelPath(path);
 
 async function servePage(dir: string, path: string, res: ServerResponse) {
   const match = /^\/p\/([a-z0-9-]{6,64})(\/.*)?$/.exec(path);

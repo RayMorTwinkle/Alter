@@ -114,6 +114,7 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
   const planKey = env.ALTER_LLM_API_KEY?.trim();
   const nodeCache = new Map<string, { userId: string; expires: number; valid: Promise<boolean> }>();
   const limit = loginLimiter(now);
+  const speechLimit = loginLimiter(now);
 
   async function authenticate(req: IncomingMessage, ip: string): Promise<{ user: User; source: ModelSource }> {
     const unauthorized = new HttpError(401, "Invalid model proxy token");
@@ -241,6 +242,32 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
         const { user, source } = await authenticate(req, ip);
         if (signal.aborted || res.destroyed) return;
         track(user);
+        if (path === modelProxyPath + "/audio/transcriptions" && req.method === "POST") {
+          if (source === "node") throw new HttpError(403, "Brain required");
+          speechLimit(undefined, user.id, "Speech rate exceeded");
+          const url = URL.parse(env.ALTER_ASR_URL ?? "");
+          const key = env.ALTER_ASR_API_KEY, model = env.ALTER_ASR_MODEL;
+          if (!url || url.protocol !== "https:" || !key || !model) throw new HttpError(503, "ASR unavailable");
+          const chunks: Buffer[] = [];
+          let size = 0;
+          for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+            size += chunk.length;
+            if (size > 6_000_000) { req.resume(); throw new HttpError(413, "Audio too large"); }
+            chunks.push(chunk);
+          }
+          const wav = Buffer.concat(chunks);
+          if (size <= 44 || wav.toString("ascii", 0, 4) !== "RIFF" || wav.toString("ascii", 8, 12) !== "WAVE")
+            throw new HttpError(400, "Expected WAV");
+          const form = new FormData();
+          form.set("model", model);
+          form.set("file", new Blob([wav], { type: "audio/wav" }), "audio.wav");
+          const reply = await fetch(url, { method: "POST", headers: { authorization: "Bearer " + key }, body: form,
+            redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]) });
+          if (!reply.ok) { await reply.body?.cancel(); throw new HttpError(502, "ASR failed"); }
+          const { text } = await reply.json() as { text?: unknown };
+          if (typeof text !== "string" || text.length > 32000) throw new HttpError(502, "Invalid ASR reply");
+          return json(res, 200, { text });
+        }
         const planOnly = req.headers[hubPlanModelHeader] === "plan";
         if (path === modelProxyPath + "/health" && req.method === "GET") {
           const own = planOnly ? undefined : accounts.ownModel(user.id);

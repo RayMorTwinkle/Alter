@@ -651,3 +651,11 @@ test("refreshes live alias capabilities, skips text-only fallbacks and ignores t
   await f.chat("admin.valid", { ...payload, model: "gpt-4o", reasoning_effort: "high" });
   expect(JSON.parse(f.calls.at(-1)!.raw).reasoning_effort).toBe("high");
 });
+
+test("ASR accepts only Brain credentials and fails closed without Hub configuration", async () => {
+  const { base, instance } = await fixture();
+  const post = (token: string) => fetch(base + "/gateway/llm/v1/audio/transcriptions",
+    { method: "POST", headers: { authorization: "Bearer " + token, "Content-Type": "audio/wav" }, body: "test" });
+  expect((await post("admin.valid")).status).toBe(403);
+  expect((await post(instance)).status).toBe(503);
+});

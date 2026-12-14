@@ -1,6 +1,6 @@
 # ADR-0044 安卓节点「电话短信」插件
 
-- 状态为第一阶段已接受，T508N 已完成首轮试测，本轮修复与新增操作待真机复验。第二、三阶段为设计方向。
+- 状态为第一阶段已接受，T508N 已完成首轮试测，本轮修复与新增操作待真机复验。第二阶段已设计，待真机验收，第三阶段为设计方向。
 - 日期为 2026-12-12。关联 [ADR-0035](0035-plugins-by-placement-and-registration.md)、[ADR-0041](0041-android-node.md)、[ADR-0042](0042-node-settings.md)。
 
 ## 第一阶段
@@ -36,38 +36,27 @@ WebView 使用页面的 device-width 和初始比例，关闭全页缩小，文�
 
 ## 第二阶段 · 录音、转写和总结
 
-参考 [BCR](https://github.com/chenxiaolong/BCR)，针对 root、系统级权限和 ROM 验证双向录音。独立开关，明确录音提示、保留期限、转写位置和删除策略。用真实通话检查上下行缺失、蓝牙、双卡和通话中断后文件完整性，再接入转写和总结。
+每台手机在本机设置独立开启 phone.recording（默认关，须先开电话插件）。开启前告知双方并取得同意。OFFHOOK（外拨可能含等待接通）至 IDLE，须有可显示的持续通知，通知说明录音及在线处理，不会给对方播放提示。参考 [BCR](https://github.com/chenxiaolong/BCR) 用 VOICE_CALL 录本机混音；远程接管先释放它，改取实际 Rx 和写入 Tx 的 PCM，结束接管仍通话则恢复本机。切换可能短暂缺音。实测需双方交替报数，另测蓝牙、双卡、中断及杀进程，非空不能证明双向。
+
+手机 noBackupFilesDir 按配对暂存裸 PCM16 LE 48 kHz 单声道，杀进程后取完整样本，可能丢队尾。结束后按系统记录时间匹配唯一通话，无法确定留空。分块确认后删除，离线最多留 24 小时（运行时清扫），关闭录音、插件或解绑清除待传。Brain 私有库保存音频、关联、转写及总结 30 天，按开始时间过期，支持整条删除，系统通话记录独立。已提交的第三方处理无法撤回，上游留存策略须在启用前确认。
+
+在线 ASR 走 Hub，见 ADR-0049。总结暂由 Brain 注入无工具的任务链文本调用，ADR-0046 model 落地后在注入点替换并接入逐项授权和额度。
+
+### 接口与限制
+
+- 设置走现有节点 settings，提交 `{"item":"phone.recording","value":true}`。节点令牌只准上传，读取、重试和删除用登录会话。网页封装在 api.ts，显式 GET 跳过网页持久缓存。
+- `GET /api/phone/recordings?nodeId=…&callId=…` 两个过滤条件均可选，按开始时间倒序。callId 对应 phone_calls 的 id，歧义或无权限为 null。应用重启可能将一通电话分成多条。每条含 id、nodeId、callId、start（Unix 毫秒）、bytes（PCM 字节数）、status。状态为 uploading、processing、asr_failed、summary_failed、ready。
+- 以 `/api/phone/recordings/:id` 为前缀。GET 详情另有 transcript、summary、processed（已转写分块数），GET /audio 返回当前已提交部分的 WAV。POST /retry 仅重试失败任务，DELETE 整条删除并中止处理，二者发送 JSON 空对象。保留随机 ID 墓碑两天阻止重传复活。已上传但不完整的片段一天后清除。Brain 运行时每小时清扫，启动也清扫。既有备份不联动。
+- 原始 PCM 每分钟 5.76 MB，手机上传每块最多 6 秒，Base64 传输额外约三分之一。单文件最多 12 小时，手机剩余空间低于 128 MiB 停写。文件写入队列约两秒，过载丢帧。远程以 Rx 为时钟，每 20 ms 混入两帧 10 ms Tx，Tx 最多缓冲 100 ms。Rx 断流会影响混音，单声道无法可靠区分说话人。
+- 2026-12-14 T508N 用独立 dalvikvm 加载 debug APK 的 RecordingPcm，950 Hz 与 550 Hz 各 500/500 个 20 ms 窗口幅值超过 14000（输入峰值 30000）。未覆盖通话采集或死进程。HTTP 集成测试使用模拟节点、在线 ASR 替身和任务模型替身。重传、失败恢复、删除由插件测试覆盖。真实通话和服务商仍需验收。
 
 ## 远程接听
 
-远程接听与原来的手机免提接听分开。网页、桌面和 WebView 使用同源登录 cookie，连接 `wss://alter.raymor.top/api/nodes/:id/streams/phone/audio`（本地 HTTP 用 `ws:`）。节点收到启动请求时自行判断，响铃时接听，已接通时接管。网关检查会话和 Origin，按用户选择 Brain，经 `proxyUpgrade` 透传。Mac 上的 Brain 主动连接 `/gateway/brain/connect`，Hub 在该连接中复用双向字节流。Brain 验证网关身份或直连会话。无需 WebRTC 或 coturn，不落盘音频。
-
-- Brain 在现有节点 WebSocket 上发 `{type:"stream.start",streamId,pluginId:"phone",stream:"audio",codec:"pcmu/8000"}`。节点回 `{type:"stream.started",streamId,ok,error?,codec}`。启动期间也独占此流，第二个客户端收到 `stream.ended` 和关闭码 4409「流已被占用」。
-- 成功后 Brain 撤销该节点的响铃通知，先给客户端发送文本 `{type:"stream.ready",streamId,codec}`。之后每个二进制消息是 20 ms 的 G.711 μ-law，8 kHz、单声道，共 160 字节，单向 8 KB/s。节点侧两个方向都在音频前加 `0x53` 和 36 字节 ASCII UUID。节点发来对方声音，客户端发来上行声音。当前只接受 `pcmu/8000`。最初用 16 kHz PCM16（640 字节、32 KB/s），实测经 Hub 与 Cloudflare 只到达约两成：转发窗口 20 帧小于约 1 s 往返，且四次进出 SM 超过其约 100 KB/s 回源带宽；改为 μ-law 并把窗口放到 100 帧。之后可换 Opus 恢复宽带音质。
-- 每方向最多 20 帧在途，另保留最近 30 帧，积压丢旧帧，超过一秒的排队帧不再发送。使用标准 WebSocket Ping/Pong 检测隧道背压和断线。启动超时 15 秒。
-- 客户端断开时 Brain 发 `{type:"stream.stop",streamId}`。节点在停止、挂断或错误时发 `{type:"stream.ended",streamId,reason}`。Brain 向仍在线的客户端发送文本 `{type:"stream.ended",reason}` 后关闭，节点通知结束用 1000，启动失败、节点断线或超时用 1011，客户端帧格式错误用 1003（超过消息上限由 WebSocket 层用 1009 拒绝）。关闭音频不保证挂断，挂断仍调用 `phone_hangup`。启动失败时先检查手机通话状态，避免重复接听。
-- T508N（展锐 ums9620）的策略声明了 Telephony Rx 和 Telephony Tx（voice_tx）。远程模式不开免提，尽量隔离本机麦克风、降低听筒音量。策略声明不能证明实际可采集或注入，需设备端另行验证。
+实时媒体、信令、路由与设备验证以 [ADR-0047](0047-realtime-media-webrtc.md) 为准。[模块安装步骤](../../packages/android/magisk/README.md)。
 
 ## 第三阶段 · AI 代接与跨端接听
 
 音频适配参考 MIT 许可的 [pulpoff/gsm2sip](https://github.com/pulpoff/gsm2sip)。其公开适配涵盖高通、Exynos、联发科、Tensor 的部分机型。后续可按芯片补充探测、上下行读写、路由恢复和双向音频测试。
-
-### 远程接听
-
-T508N（Android 13、展锐 ums9620）由已配对的安卓节点负责接听和蜂窝音频，Brain 中转双向音频，不依赖 WebRTC 或 coturn。原有 phone_answer 仍是手机免提接听。远程流与电话短信插件开关联动，每个节点仅一路。以下是两端共同约定，客户端和 Brain 由各自实现。
-
-- 客户端使用登录 cookie 连接 WebSocket `GET /api/nodes/:id/streams/phone/audio`，网关模式经 hub 转到对应用户的 Brain。第二个客户端返回 409 或 4409「流已被占用」。
-- Brain 通过已有节点 WebSocket 发 `{type:"stream.start",streamId,pluginId:"phone",stream:"audio",codec:"pcmu/8000"}`。节点在响铃时调用 acceptRingingCall 并等待 OFFHOOK，或直接接管 OFFHOOK。先接听再启动音频，启动失败可能已接通，保留本机通话。返回 `{type:"stream.started",streamId,ok,error?,codec}`。接听后由 Brain 撤销各端来电通知，可注明接听设备。电话状态变化仍通过原有电话事件同步。
-- 成功后 Brain 发客户端 `{type:"stream.ready",streamId,codec}`。G.711 μ-law、单声道、8000 Hz，每个二进制消息 20 ms（160 字节）；节点内部仍以 PCM16 采集和播放，在收发时编解码。客户端双向裸 μ-law，节点双向增加 0x53 和 36 字节 ASCII UUID 前缀。节点发下行、收上行。暂不协商 Opus。
-- 客户端断开时 Brain 发 `{type:"stream.stop",streamId}`，仅停止音频。挂断仍用 phone_hangup。停止、挂断或错误时节点回 `{type:"stream.ended",streamId,reason}`，Brain 向客户端发 `{type:"stream.ended",reason}` 后关闭。节点连接丢失时本地立即清理，Brain 根据断线结束客户端，不跨会话续传。
-
-#### Android 13 路由与权限
-
-[模块安装和实测步骤](../../packages/android/magisk/README.md)。按 [AOSP 权限定义](https://android.googlesource.com/platform/frameworks/base/+/android-13.0.0_r1/core/res/AndroidManifest.xml)及 [AudioPolicyService 检查](https://android.googlesource.com/platform/frameworks/av/+/android-13.0.0_r1/services/audiopolicy/service/AudioPolicyInterfaceImpl.cpp)，普通 Telephony Rx 采集用 CAPTURE_AUDIO_OUTPUT、RECORD_AUDIO，Telephony Tx 用 MODIFY_PHONE_STATE。按部署约定同时列入 MODIFY_AUDIO_ROUTING（策略重路由场景使用），普通首选设备路径不单独要求它。未使用 CALL_REDIRECTION 标志，无需另授 CALL_AUDIO_INTERCEPTION。READ_PHONE_STATE 用于通话状态，ANSWER_PHONE_CALLS 用于接听，MODIFY_AUDIO_SETTINGS 用于本机音量和路由。运行时授权与 priv-app 白名单分开。
-
-AudioRecord 顺序尝试 VOICE_DOWNLINK、VOICE_CALL（可能含本地上行和回声）、DEFAULT 指定 Telephony Rx。AudioTrack 用 VOICE_COMMUNICATION 和线性 PCM，首选 Telephony Tx（voice_tx），先写静音再校验实际路由，参见 [AudioPolicyManager](https://android.googlesource.com/platform/frameworks/av/+/android-13.0.0_r1/services/audiopolicy/managerdefault/AudioPolicyManager.cpp)。端口声明、初始化成功或读到非空缓冲都不能证明对端听得到，需真机回环确认。
-
-本机优先听筒、降低通话音量，退出恢复。[setMicrophoneMute](https://developer.android.com/reference/android/media/AudioManager#setMicrophoneMute(boolean)) 控制全局麦克风静音，接口没有承诺独立保留 Tx 注入。展锐 HAL/基带的混音顺序待实测。默认关闭，可能混入环境音，私有文件开关可做对照测试。静音、全零 PCM、蓝牙、双卡和通话切换均需真机验证。
 
 ## 待定 · 第三方插件跨节点同步
 

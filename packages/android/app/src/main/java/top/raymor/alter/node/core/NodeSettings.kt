@@ -192,6 +192,10 @@ internal class SettingsText(private val locale: Locale = Locale.getDefault(), pr
         val phone = node.plugins.find { it.id == "phone" }
         return SettingGroup("plugin.phone", text("电话短信", "電話簡訊"), listOf(
             SettingItem("phone.enabled", text("启用插件", "啟用插件"), control = SettingControl.Toggle(phone?.enabled == true)),
+            SettingItem("phone.recording", text("通话录音与在线转写", "通話錄音與線上轉寫"),
+                detail = text("须先启用插件并取得双方同意。手机暂存最多一天，上传 Brain 保存 30 天，交在线服务转写、总结。关闭清空待传录音。",
+                    "須先啟用插件並取得雙方同意。手機暫存最多一天，上傳 Brain 保存 30 天，交線上服務轉寫、總結。關閉清空待傳錄音。"),
+                control = SettingControl.Toggle(phone?.recording == true)),
             SettingItem("phone.status", text("插件状态", "插件狀態"), detail = phone?.detail,
                 state = if (phone?.status == "ok") "ok" else if (phone?.enabled == true) "warn" else "unknown"),
             SettingItem("phone.permissions", text("电话短信权限", "電話簡訊權限"),

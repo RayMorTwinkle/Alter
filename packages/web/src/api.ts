@@ -1,6 +1,6 @@
 import { emptyPhoneAction, phoneActions, type PhoneOperation, type PhoneResource } from "@alter/plugin-phone/types";
 import type { PluginGrant, PluginGrants, PluginGrantLedger, StreamTarget } from "./types.ts";
-import type { PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneReceipt, PhoneSendSms, PhonePage, PhoneQuery, SmsQuery } from "./types.ts";
+import type { PhoneRecording, PhoneRecordingInfo, PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneReceipt, PhoneSendSms, PhonePage, PhoneQuery, SmsQuery } from "./types.ts";
 import type { GatewayAdminUser, GatewayInfo, GatewayInvite, GatewayMode, GatewayPlan, GatewaySettings, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage, BrowserDetection, BrowserPatch } from "./types.ts";
 import type { Node, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery, SettingsChange } from "./types.ts";
 import type { Action } from "./store.ts";
@@ -85,6 +85,12 @@ export const gatewayApi = {
 };
 
 export const api = {
+  phoneRecordings: (nodeId: string, callId?: string) => request<PhoneRecordingInfo[]>(
+    "/api/phone/recordings?" + new URLSearchParams({ nodeId, ...(callId && { callId }) }), { method: "GET" }),
+  phoneRecording: (id: string) => request<PhoneRecording>(`/api/phone/recordings/${encodeURIComponent(id)}`, { method: "GET" }),
+  phoneRecordingAudio: (id: string) => `/api/phone/recordings/${encodeURIComponent(id)}/audio`,
+  retryPhoneRecording: (id: string) => request<{ ok: true }>(`/api/phone/recordings/${encodeURIComponent(id)}/retry`, { body: {} }),
+  deletePhoneRecording: (id: string) => request<{ ok: true }>(`/api/phone/recordings/${encodeURIComponent(id)}`, { method: "DELETE", body: {} }),
   phoneSms: (id: string, query: SmsQuery = {}) => phonePage<PhoneSms>(id, "sms", query),
   phoneContacts: (id: string, query: ContactQuery = {}) => phonePage<PhoneContact>(id, "contacts", query),
   phoneCalls: (id: string, query: PhoneQuery = {}) => phonePage<PhoneCall>(id, "calls", query),

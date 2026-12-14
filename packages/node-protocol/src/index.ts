@@ -241,3 +241,5 @@ export function parseNodeToken(token: string): { userId: string; secret: string 
 export const nodeStreamRoute = /^\/api\/nodes\/([\w-]+)\/streams\/([a-z0-9-]{1,48})\/([a-z0-9-]{1,48})$/;
 
 export const nodeToolRoute = /^\/api\/nodes\/([^/]+)\/plugins\/([^/]+)\/tools\/([^/]+)$/;
+
+export const nodePluginUpload = /^\/api\/node\/plugins\/([a-z0-9_-]+)\/upload$/;
