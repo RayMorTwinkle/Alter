@@ -232,8 +232,14 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
   async function* attempts(
     send: ProviderStreams["stream"], route: Model<Api>, ctx: TranscriptContext, options: ChainOptions = {},
   ): AsyncGenerator<AssistantMessageEvent> {
+    const automatic = route.id === (nodeChainId ?? "chain");
     const direct = catalog.get(route.id);
-    const selected = route.id === (nodeChainId ?? "chain") ? candidates : direct ? [direct] : [];
+    let selected = automatic ? candidates : direct ? [direct] : [];
+    if (selected.some(target => target.thinkingLocked)) {
+      await pool.refreshAliases();
+      const fresh = candidateModels(route.provider, pool.candidates(conversation, !automatic && nodeChainId !== undefined));
+      selected = automatic ? fresh.candidates : fresh.candidates.filter(t => t.model.id === route.id).slice(0, 1);
+    }
     if (!selected.length) throw new Error(noModel);
     const triage = options.metadata?.alterConversation === "triage";
     const role = options.metadata?.alterRole ?? options.metadata?.alterConversation;
@@ -252,7 +258,7 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
       const id = model.id;
       const requested = nodeChainId !== undefined ? ref.thinking ?? config.thinking.task : fromDefault ? ref.thinking ?? attribution.defaultThinking :
         options.reasoningEffort ?? options.reasoning ?? (!attribution && !role ? ref.thinking : undefined);
-      const thinking = requested === undefined ? "off" : clampThinkingLevel(model, requested);
+      const thinking = target.thinkingLocked || requested === undefined ? "off" : clampThinkingLevel(model, requested);
       const reasoning = thinking === "off" ? undefined : thinking;
       const inputSource = sources.input;
       const input = imageRetry || inputSource === "learned" ? withoutImages(ctx) : ctx;
@@ -325,7 +331,8 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
             }
           },
         };
-        const stream = send(model, input, attemptOptions);
+        // The alias may still route images to a later member when its current first choice is text-only.
+        const stream = send(target.thinkingLocked ? { ...model, input: ["text", "image"] } : model, input, attemptOptions);
         for await (const event of stream) {
           if (event.type === "start") {
             start = event;
@@ -353,7 +360,7 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
               message.errorMessage = `No model output within ${config.firstTokenMs} ms`;
             } else {
               kind = modelFailureKind(status, networkError, id, message.errorMessage);
-              retryWithoutImages = firstTokenMs === undefined && sentImage && isUnsupportedImageError(status, message.errorMessage);
+              retryWithoutImages = !target.thinkingLocked && firstTokenMs === undefined && sentImage && isUnsupportedImageError(status, message.errorMessage);
               // Record the rejection before retrying, even if the retry fails or is cancelled.
               if (retryWithoutImages) pool.learnTextOnly(ref, target.baseUrl);
             }

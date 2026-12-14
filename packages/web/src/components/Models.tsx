@@ -72,7 +72,7 @@ function Chain({ title, hint, entries, pool, fallback, onChange }: {
                   {model && <span className="list-meta">{caps(model.capabilities)}<Cooldown model={model} /></span>}
                 </span>
                 <span className="list-trail">
-                  {model?.capabilities.reasoning && (
+                  {model?.capabilities.reasoning && !model.thinkingLocked && (
                     <select className="compact" aria-label={t.thinking} title={t.thinking} value={entry.thinking ?? ""} onChange={e => setThinking(i, e.target.value)}>
                       <option value="">{t.thinking} · {t.thinkingDefault(t.levels[fallback] ?? fallback)}</option>
                       {levelsOf(model.capabilities).map(level => <option key={level} value={level}>{t.thinking} · {t.levels[level] ?? level}</option>)}

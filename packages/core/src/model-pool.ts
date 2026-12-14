@@ -38,7 +38,7 @@ type StoredModel = Static<typeof storedModel>;
 type Environment = ReturnType<ReturnType<typeof gatewayConfig>["environmentModels"]>;
 export type ModelPoolProvider = {
   id: string; name: string; baseUrl: string; readonly: boolean; opaque?: true; key: { set: boolean; last4?: string };
-  models: { id: string; enabled: boolean; capabilities: ModelCapabilities; cooldown?: ModelCooldown }[]; fetchedAt?: number; error?: string;
+  models: { id: string; enabled: boolean; thinkingLocked?: true; capabilities: ModelCapabilities; cooldown?: ModelCooldown }[]; fetchedAt?: number; error?: string;
 };
 export type ModelPoolView = { providers: ModelPoolProvider[]; chains: ModelPoolChains };
 export type ModelPoolOptions = { fetch?: typeof fetch; providerFetch?: ModelFetch; now?: () => number };
@@ -86,7 +86,25 @@ function modelHealth(now: () => number) {
   } };
 }
 
-export function prepareModelPool(dir: string, environment: Pick<Environment, "main" | "task" | "aliases">) {
+type EnvironmentModels = Pick<Environment, "main" | "task" | "aliases">;
+
+function isAlias(env: EnvironmentModels, provider: string, model: string) {
+  return provider === "env" && !!env.aliases &&
+    (Object.hasOwn(env.aliases, model) || env.main.includes(model) || env.task.includes(model));
+}
+
+function clearAliasThinking(env: EnvironmentModels, chains: ModelPoolChains) {
+  let changed = false;
+  for (const ref of [...chains.main, ...chains.task]) {
+    if (ref.thinking !== undefined && isAlias(env, ref.provider, ref.model)) {
+      delete ref.thinking;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+export function prepareModelPool(dir: string, environment: EnvironmentModels) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, "models.json");
   let state: PoolFile = { providers: [] };
@@ -112,6 +130,8 @@ export function prepareModelPool(dir: string, environment: Pick<Environment, "ma
     }
     if (opaque) state.opaque = true;
     else delete state.opaque;
+    writeModelJson(path, state);
+  } else if (state.chains && clearAliasThinking(environment, state.chains)) {
     writeModelJson(path, state);
   }
   return { path, state };
@@ -184,6 +204,7 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
     main: environment.main.map(model => ({ provider: "env", model })), task: environment.task.map(model => ({ provider: "env", model })),
   }, ref => !!resolveModel(ref));
   function capabilities(provider: string, model: StoredModel) {
+    if (isAlias(environment, provider, model.id)) return resolveCapabilities(model.id, {}, false, upstreamCapabilities(model.raw));
     const previous = provider === "env" ? legacy.get(model.id) : undefined;
     return resolveCapabilities(model.id, model.overrides ?? previous, model.learnedTextOnly ?? previous?.learnedTextOnly,
       upstreamCapabilities(model.raw), catalog.get(model.id));
@@ -216,6 +237,7 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
       models: provider.models.filter(model => !containsKey(model.id, apiKey)).map(model => modelView(provider, model)) };
   }
   const modelView = (provider: StoredProvider, model: StoredModel) => ({ id: model.id, enabled: model.enabled,
+    ...(isAlias(environment, provider.id, model.id) && { thinkingLocked: true as const }),
     capabilities: capabilities(provider.id, model), ...cooldownField(provider.id, model.id) });
   function save(next: PoolFile, secret?: { id: string; value: string | null }) {
     const previous = secret && key(secret.id);
@@ -294,10 +316,11 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
       input: source(caps.sources.input), reasoning: source(caps.sources.reasoning), thinkingLevelMap: source(caps.sources.thinkingLevelMap) } };
   }
 
+  let refreshing: Promise<void> | undefined;
   return {
     syncEnvironment, loadCatalog,
     refreshAliases() {
-      if (environment.aliases && environment.baseUrl) return refreshEnvironment();
+      if (environment.aliases && environment.baseUrl) return refreshing ??= refreshEnvironment().finally(() => { refreshing = undefined; });
     },
     async reachable(mainModel: string, taskModel: string) {
       const chains = effectiveChains();
@@ -335,7 +358,7 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
       }
       return refs.map(ref => {
         const { target, item } = resolveModel(ref)!;
-        return { ref, ...connected(target), capabilities: capabilities(ref.provider, item), health: trackedModel(ref),
+        return { ref, thinkingLocked: isAlias(environment, ref.provider, ref.model), ...connected(target), capabilities: capabilities(ref.provider, item), health: trackedModel(ref),
           fetch: ref.provider === "env" ? undefined : send };
       });
     },
@@ -360,7 +383,7 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
       },
       replace(id: string, values: ModelOverrides) {
         const ref = legacyRefs().get(id);
-        if (!ref) return;
+        if (!ref || isAlias(environment, ref.provider, id)) return;
         if (ref.provider === "env") {
           legacy.save(id, { ...values, ...(legacy.get(id)?.learnedTextOnly && { learnedTextOnly: true }) });
           changed();
@@ -481,7 +504,9 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
           if (new Set(ids).size !== ids.length) throw new ModelPoolError(400, "服务端模型不能重复添加");
         }
       }
-      save({ ...state, chains: input });
+      const chains = structuredClone(input);
+      clearAliasThinking(environment, chains);
+      save({ ...state, chains });
       return effectiveChains();
     },
     async test(id: string, input: unknown) {
