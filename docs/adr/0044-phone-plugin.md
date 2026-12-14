@@ -1,6 +1,6 @@
 # ADR-0044 安卓节点「电话短信」插件
 
-- 状态为第一阶段已接受，T508N 已完成首轮试测，本轮修复与新增操作待真机复验。第二阶段已设计，待真机验收，第三阶段为设计方向。
+- 状态为第一阶段已接受，T508N 已完成首轮试测，本轮修复与新增操作待真机复验。第二阶段已设计，待真机验收，第三阶段已通过合成音回环，待蜂窝验收。
 - 日期为 2026-12-12。关联 [ADR-0035](0035-plugins-by-placement-and-registration.md)、[ADR-0041](0041-android-node.md)、[ADR-0042](0042-node-settings.md)。
 
 ## 第一阶段
@@ -57,6 +57,8 @@ WebView 使用页面的 device-width 和初始比例，关闭全页缩小，文�
 实时媒体、信令、路由与设备验证以 [ADR-0047](0047-realtime-media-webrtc.md) 为准。[模块安装步骤](../../packages/android/magisk/README.md)。
 
 ## 第三阶段 · AI 代接与跨端接听
+
+见 [ADR-0050](0050-ai-answer.md)。按设备启用，来电动作与响铃超时复用同一接听流程，通话中可本机或 WebRTC 接管。文字记录与可选的整通录音分开，接口见 [web-api](../architecture/web-api.md#电话-ai-代接adr-0050)。
 
 音频适配参考 MIT 许可的 [pulpoff/gsm2sip](https://github.com/pulpoff/gsm2sip)。其公开适配涵盖高通、Exynos、联发科、Tensor 的部分机型。后续可按芯片补充探测、上下行读写、路由恢复和双向音频测试。
 

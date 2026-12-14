@@ -19,7 +19,7 @@ class PhoneAudioTest {
             assertEquals(tool.getString("effect") == "irreversible", tool.getBoolean("explicitApproval"))
             val callers = tool.getJSONArray("directCallers")
             assertEquals("adapter", callers.getString(0))
-            assertEquals(name in setOf("phone_answer", "phone_hangup", "phone_silence"), callers.optString(1) == "user")
+            assertEquals(name in setOf("phone_ai_answer", "phone_takeover", "phone_answer", "phone_hangup", "phone_silence"), callers.optString(1) == "user")
             val schema = tool.getJSONObject("inputSchema")
             assertFalse(schema.getBoolean("additionalProperties"))
             if (name == "phone_send_sms") {

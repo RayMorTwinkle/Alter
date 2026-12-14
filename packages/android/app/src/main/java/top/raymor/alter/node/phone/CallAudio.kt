@@ -131,7 +131,7 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
     }
 
     // Only undo changes owned by this session.
-    private suspend fun remoteMode(block: suspend () -> Unit) {
+    private suspend fun remoteMode(privateMic: Boolean, block: suspend () -> Unit) {
         val stream = AudioManager.STREAM_VOICE_CALL
         val volume = audio.getStreamVolume(stream)
         val low = minOf(volume, maxOf(1, audio.getStreamMinVolume(stream)))
@@ -147,7 +147,7 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
                 selected = true
             }
             if (low != volume) audio.setStreamVolume(stream, low, 0)
-            if (File(app.filesDir, "call-audio-mute").exists() && !audio.isMicrophoneMute) {
+            if ((privateMic || File(app.filesDir, "call-audio-mute").exists()) && !audio.isMicrophoneMute) {
                 audio.isMicrophoneMute = true
                 muted = true
                 if (!audio.isMicrophoneMute) throw Failure("mute_failed")
@@ -167,6 +167,8 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
 
     suspend fun run(acceptRinging: Boolean, input: ReceiveChannel<ByteArray>, ready: suspend () -> Unit,
                     counts: () -> String = { "" },
+                    privateMic: Boolean = false,
+                    beforeAnswer: (suspend () -> Unit)? = null, accepted: () -> Unit = {},
                     downlink: (ByteArray) -> Unit) = exclusive {
         val start = elapsedRealtime()
         fun mark(stage: String) = Log.i(TAG, "phone $stage ms=${elapsedRealtime() - start}")
@@ -174,9 +176,13 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
             if (!PhonePermissions.has(app, "android.permission.$name")) throw Failure("missing_$name")
         }
         if (telephony(AudioManager.GET_DEVICES_OUTPUTS) == null) throw Failure("tx_missing")
-        if (acceptRinging && call.state == CALL_STATE_RINGING) answerCall() else requireCall()
+        beforeAnswer?.invoke()
+        if (acceptRinging && (beforeAnswer != null || call.state == CALL_STATE_RINGING)) {
+            answerCall()
+            accepted()
+        } else requireCall()
         mark("offhook")
-        remoteMode {
+        remoteMode(privateMic) {
             mark("mode")
             val (record, source) = capture()
             mark("capture")
@@ -200,6 +206,12 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
                         launch {
                             for (frame in input) {
                                 if (output.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY) throw Failure("tx_route_lost")
+                                if (frame.isEmpty()) {
+                                    output.pause()
+                                    output.flush()
+                                    output.play()
+                                    continue
+                                }
                                 write(output, frame)
                                 recording?.tx(frame)
                                 txWrites.incrementAndGet()
@@ -222,6 +234,7 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
                             val now = elapsedRealtime()
                             if (now >= checkAt) {
                                 requireCall()
+                                if (privateMic && !audio.isMicrophoneMute) throw Failure("mute_lost")
                                 if (call.onSpeaker) throw Failure("speaker_active")
                                 if (output.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY) throw Failure("tx_route_lost")
                                 if (record.activeRecordingConfiguration?.isClientSilenced == true) throw Failure("capture_silenced")

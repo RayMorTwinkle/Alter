@@ -12,7 +12,7 @@ export function validHostDeclarations(value: unknown): value is HostDeclaration[
 }
 
 export type ModelInput = { chain: "main" | "task"; prompt: string; instructions?: string };
-export type AgentInput = { brief: string };
+export type AgentInput = { brief: string; tools?: "none" };
 export type AgentResult = { taskId: string; summary: string };
 export type HostCall = { type: "host.call"; callId: string; pluginId: string } & (
   | { capability: "model"; input: ModelInput }
@@ -32,5 +32,6 @@ export function validModelInput(value: unknown): value is ModelInput {
     "chain" in value && (value.chain === "main" || value.chain === "task") && "prompt" in value && text(value.prompt);
 }
 export function validAgentInput(value: unknown): value is AgentInput {
-  return !!value && typeof value === "object" && Object.keys(value).length === 1 && "brief" in value && text(value.brief);
+  return !!value && typeof value === "object" && Object.keys(value).every(k => k === "brief" || k === "tools") &&
+    (!("tools" in value) || value.tools === "none") && "brief" in value && text(value.brief);
 }

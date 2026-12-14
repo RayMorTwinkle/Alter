@@ -181,7 +181,7 @@ internal class CallRecording(private val app: Context, private val scope: Corout
     fun tx(frame: ByteArray) { if (sink != null) mixer.offer(frame) }
     fun rx(frame: ByteArray) { if (sink != null) append(mixer.mix(frame)) }
 
-    private fun callId(start: Long, end: Long): String? = runCatching {
+    fun callId(start: Long, end: Long): String? = runCatching {
         app.contentResolver.query(CallLog.Calls.CONTENT_URI, arrayOf("_id", "date", "duration"),
             "type IN (1,2) AND date BETWEEN ? AND ?", arrayOf((start - 300000).toString(), (start + 3000).toString()), null)?.use { c ->
             buildList {

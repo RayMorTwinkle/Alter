@@ -37,12 +37,17 @@ internal class PhoneTools(private val app: Context) {
     private val device = AndroidCallDevice(app)
     fun releaseSpeaker() { runCatching { device.release() } }
 
-    suspend fun execute(call: HubFrame.Call, source: PhoneSource, enabled: () -> Boolean): ToolOutput = withContext(Dispatchers.IO) {
+    suspend fun execute(call: HubFrame.Call, source: PhoneSource, ai: AiAnswer, enabled: () -> Boolean): ToolOutput = withContext(Dispatchers.IO) {
         try {
             require(enabled()) { "电话短信插件已关闭。" }
             val args = call.args as? JSONObject ?: json()
             val effect = if (call.tool in listOf("phone_sms", "phone_calls", "phone_contacts")) "read" else "irreversible"
             require(call.effect == effect) { "操作效果与审批不一致，请重新审批。" }
+            if (call.tool == "phone_ai_answer" || call.tool == "phone_takeover")
+                return@withContext withContext(Dispatchers.Main.immediate) {
+                    require(enabled())
+                    ai.tool(call)
+                }
             val result = when (call.tool) {
                 "phone_sms" -> { permission(Manifest.permission.READ_SMS); listSms(args) }
                 "phone_calls" -> { permission(Manifest.permission.READ_CALL_LOG); listCalls(args) }
@@ -79,6 +84,9 @@ internal class PhoneTools(private val app: Context) {
                     permission(Manifest.permission.READ_PHONE_STATE)
                     val answer = call.tool == "phone_answer"
                     if (answer) permission(Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.MODIFY_AUDIO_SETTINGS)
+                    if (answer && withContext(Dispatchers.Main.immediate) { ai.take() } &&
+                        device.state == android.telephony.TelephonyManager.CALL_STATE_OFFHOOK)
+                        return@withContext ToolOutput("AI 已停止，请在手机上通话。")
                     val ring = source.ringId()
                     return@withContext IncomingCall(device).run(answer,
                         current = { enabled() && (ring == null || source.ringId() == ring) },

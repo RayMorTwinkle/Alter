@@ -20,7 +20,7 @@ import { buildNodesPrompt, buildNodesStatus, findNode, selectNodeRunner, unavail
 import { NodeRpcError, NodeSessionsRpc, NodeSettingsHub } from "./node-sessions-hub.ts";
 import { acceptSourceEvent, nodeSources, offlineMessage, type NodeSourceState } from "./node-sources.ts";
 import { harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
-import { expireOngoingNotifications, finishOngoingNotifications, selectNativeNotifications, type Notification } from "./notifications.ts";
+import { pluginNotifications, expireOngoingNotifications, finishOngoingNotifications, selectNativeNotifications, type Notification } from "./notifications.ts";
 import { context, conversationDoc, defineTask, defineTool, reply, type Conversation, type JsonObject, type Tx } from "./runtime.ts";
 import type { openSettings } from "./settings.ts";
 import { Tasks, type TaskRecord } from "./state.ts";
@@ -153,6 +153,11 @@ export class NodeHub {
   // Brain-side processors bind to the authenticated device stored with the source event.
   pluginAI(nodeId: string, pluginId: string) {
     return this.services.ai().bind(pluginId, nodeId);
+  }
+
+  pluginNotifications(nodeId: string, pluginId: string) {
+    return pluginNotifications(pluginId, () => this.now(), work => this.main().commit(work, context),
+      async tx => (await this.applicants(tx, false)).find(p => p.nodeId === nodeId && p.id === pluginId), nodeId);
   }
 
   get runSpeech() { return this.services.ai().runSpeech; }

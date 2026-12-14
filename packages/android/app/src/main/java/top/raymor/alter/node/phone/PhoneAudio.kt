@@ -33,7 +33,7 @@ internal class AudioSlot {
 }
 
 internal class PhoneAudio(private val scope: CoroutineScope, private val device: CallAudio,
-    private val enabled: () -> Boolean) : NodeStream {
+    private val ai: AiAnswer, private val enabled: () -> Boolean) : NodeStream {
     private val slot = AudioSlot()
     override val activeId get() = slot.id
     private var job: Job? = null
@@ -55,6 +55,7 @@ internal class PhoneAudio(private val scope: CoroutineScope, private val device:
             var started = false
             var failure = "stopped"
             try {
+                ai.take()
                 device.recording?.route(true)
                 withContext(Dispatchers.IO) {
                     val audio = CallPcm()

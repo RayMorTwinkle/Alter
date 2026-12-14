@@ -3,7 +3,7 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 export type HttpRequest = { url: string; method: string; headers?: Record<string,string>; body?: string; secretHeaders?: Record<string,string> };
 export type Context = {
   model(input: { chain: "main" | "task"; prompt: string; instructions?: string }): Promise<string>;
-  agent(input: { brief: string }): Promise<{ taskId: string; summary: string }>;
+  agent(input: { brief: string; tools?: "none" }): Promise<{ taskId: string; summary: string }>;
   notifications: {
     publish(item: { id: string; title: string; body?: string; ongoing?: boolean; expiresAt?: number; level?: "now" | "digest" | "silent" }): Promise<void>;
     end(id: string): Promise<void>;

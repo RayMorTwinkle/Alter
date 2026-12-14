@@ -91,6 +91,8 @@ internal class Controller(private val app: Context) : NodeController {
     @Volatile private var pairing = storage.pairing()
     @Volatile private var enabled = storage.hitEnabled
     private val recording = top.raymor.alter.node.phone.CallRecording(app, scope)
+    private val callAudio = top.raymor.alter.node.phone.CallAudio(app, phoneTools::releaseSpeaker, recording)
+    private val ai = top.raymor.alter.node.phone.AiAnswer(scope, callAudio, phoneSource) { pairing.takeIf { storage.phoneEnabled } }
     private val mutable = MutableStateFlow(NodeState(pairing != null, pairing?.server, pairing?.name,
         plugins = listOf(plugin(), phonePlugin()), nodeId = pairing?.brainId, locale = storage.locale.tag))
     override val state: StateFlow<NodeState> = mutable.asStateFlow()
@@ -103,7 +105,7 @@ internal class Controller(private val app: Context) : NodeController {
     private var keepAliveChecks: List<KeepAliveCheck>? = null
     private var connectionError: ConnectionFailure? = null
     private var recentOutages: List<RecordedOutage> = emptyList()
-    private val phoneAudio = PhoneAudio(scope, top.raymor.alter.node.phone.CallAudio(app, phoneTools::releaseSpeaker, recording)) { storage.phoneEnabled }
+    private val phoneAudio = PhoneAudio(scope, callAudio, ai) { storage.phoneEnabled }
     private val socket: NodeSocket = NodeSocket(scope, storage, {
         val link = HitConnection.state.value
         HitInventory.report(enabled, link, plugin(link = link).detail).put(
@@ -112,7 +114,7 @@ internal class Controller(private val app: Context) : NodeController {
         ::connection, ::settings, ::applySettings, ::learnBrainId, ::hasValidatedInternet, notices,
         mapOf((PhoneInventory.ID to PhoneInventory.AUDIO) to phoneAudio)) { call, pair ->
         try {
-            if (call.adapter == "phone") phoneTools.execute(call, phoneSource) { storage.phoneEnabled && pairing?.token == pair.token }
+            if (call.adapter == PhoneInventory.ID) phoneTools.execute(call, phoneSource, ai) { storage.phoneEnabled && pairing?.token == pair.token }
             else tools.execute(call, pair) { enabled }
         } finally {
             if (call.adapter == "phone") {
@@ -203,6 +205,7 @@ internal class Controller(private val app: Context) : NodeController {
 
     fun stop() {
         phoneTools.releaseSpeaker()
+        ai.cancel()
         phoneSource.stop()
         scope.launch { recording.shutdown() }
         lifecycle?.cancel()
@@ -284,7 +287,8 @@ internal class Controller(private val app: Context) : NodeController {
         val missing = PhonePermissions.missing(app)
         return PluginState("phone", "电话短信", storage.phoneEnabled,
             if (!storage.phoneEnabled) "off" else if (missing.isEmpty()) "ok" else "needs_setup",
-            PhoneInventory.detail(storage.phoneEnabled, missing), recording = recording.enabled(pairing))
+            PhoneInventory.detail(storage.phoneEnabled, missing), recording = recording.enabled(pairing),
+            aiAnswer = ai.enabled(), greeting = ai.greeting(), instructions = ai.instructions(), autoSeconds = ai.seconds())
     }
 
     private var lastPhonePermissions = PhonePermissions.missing(app)
@@ -300,6 +304,7 @@ internal class Controller(private val app: Context) : NodeController {
         try {
             if (intent.action == android.telephony.TelephonyManager.ACTION_PHONE_STATE_CHANGED &&
                 intent.getStringExtra(android.telephony.TelephonyManager.EXTRA_STATE) == android.telephony.TelephonyManager.EXTRA_STATE_IDLE) {
+                ai.cancel()
                 phoneAudio.stop("call_ended")
                 phoneTools.releaseSpeaker()
             }
@@ -309,7 +314,8 @@ internal class Controller(private val app: Context) : NodeController {
             if (intent.action == android.telephony.TelephonyManager.ACTION_PHONE_STATE_CHANGED) {
                 recording.reconcile()
                 phoneSource.state(intent.getStringExtra(android.telephony.TelephonyManager.EXTRA_STATE).orEmpty(),
-                    intent.getStringExtra(android.telephony.TelephonyManager.EXTRA_INCOMING_NUMBER))
+                    intent.getStringExtra(android.telephony.TelephonyManager.EXTRA_INCOMING_NUMBER), ai.enabled())
+                phoneSource.ringId()?.let { ai.ring(it) }
             } else phoneSource.schedule()
         } catch (e: CancellationException) {
             throw e
@@ -353,6 +359,7 @@ internal class Controller(private val app: Context) : NodeController {
             withContext(Dispatchers.IO) { storage.save(paired) }
             socket.configure(null)
             notices.sync(JSONArray())
+            ai.reset()
             recording.configure(null, false)
             pairing = paired
             phoneSource.configure(storage.phoneEnabled, hitHash(paired.token))
@@ -381,6 +388,7 @@ internal class Controller(private val app: Context) : NodeController {
                 withContext(Dispatchers.IO) { storage.save(null) }
                 socket.configure(null)
                 notices.sync(JSONArray())
+                ai.reset()
                 recording.configure(null, false)
                 pairing = null
                 phoneSource.configure(false, null)
@@ -491,8 +499,12 @@ internal class Controller(private val app: Context) : NodeController {
                         }
                         "phone.enabled" -> setPluginEnabled("phone", on)
                         HIT_ENABLED -> setPluginEnabled(HitInventory.ID, on)
-                        else -> storage.setVivoConfirmed(item, on)
+                        else -> if (ai.toggle(item, on)) refreshPlugin() else storage.setVivoConfirmed(item, on)
                     }
+                },
+                setText = { key, value ->
+                    ai.change(key, value)
+                    refreshPlugin()
                 },
                 rename = { name ->
                     if (name == current.name) null else current.withMetadata(name = name).also {
@@ -526,6 +538,7 @@ internal class Controller(private val app: Context) : NodeController {
                 withContext(Dispatchers.IO) { storage.phoneEnabled = enabled }
                 if (!enabled) {
                     phoneAudio.stop("phone_disabled")
+                    ai.reset()
                     recording.configure(null, false)
                     socket.cancelTools()
                 }

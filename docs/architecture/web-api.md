@@ -515,8 +515,10 @@ GET 和 Brain 调用别名前刷新 Hub 目录，失败沿用最近快照。`cap
   {"capability":"notify","purpose":"推送短信、验证码和未接来电","granted":true},
   {"capability":"notify.live","purpose":"显示来电和接听、静音、挂断操作","granted":false},
   {"capability":"stream","purpose":"远程接听时双向传输通话音频","granted":true},
-  {"capability":"speech.asr","purpose":"将已开启录音的通话送往在线语音识别服务","granted":true},
-  {"capability":"model","purpose":"用任务模型总结通话转写，提取约定和待办","granted":true}
+  {"capability":"speech.asr","purpose":"在线转写录音及 AI 代接来电语音","granted":true},
+  {"capability":"model","purpose":"生成代接回答和通话总结，提取待办","granted":true},
+  {"capability":"speech.tts","purpose":"合成 AI 代接开场白及逐轮回答","granted":true},
+  {"capability":"agent","purpose":"派发无工具任务整理代接要点和待办。此授权允许插件自主使用工具，后果由安装者承担。","granted":false}
 ]}]
 ```
 
@@ -1093,3 +1095,19 @@ WebSocket 消息结构以 `packages/node-protocol/src/index.ts` 为准。任务�
 ## 节点插件状态
 
 `GET /api/nodes` 返回原生插件的 `plugins` 快照，每个条目含 [节点插件摘要](node-protocol.md#节点插件)和 Brain 派生的 `capabilityId`。断线时保留上次报告，可结合节点的 `online` 判断是否能调用工具。临时接入的 MCP、CLI 和 OpenAPI 仍使用 Brain 的 `/api/adapters`。
+
+### 电话 AI 代接（ADR-0050）
+
+通过 `GET /api/nodes` 或 nodes SSE 读取设备 settings 的 plugin.phone 组。逐项 `POST /api/nodes/:id/settings`，例如 `{"item":"phone.autoSeconds","value":"15"}`，以回报快照为准。关闭电话插件或更换配对会清空这些配置。
+
+| item | value | 默认或约束 |
+|---|---|---|
+| phone.aiAnswer | boolean | false，先开 phone.enabled。开启前告知双方在线处理、文字留存和断线风险 |
+| phone.greeting | string | 1–100，固定 AI 声明之后，默认「机主现在不方便接听，请问有什么事需要转达？」 |
+| phone.instructions | string | 0–500，默认空。仅写必要信息及披露、承诺边界，模型无法保证保密 |
+| phone.autoSeconds | string | "0" 关闭（默认），"5"–"60" 响铃到触发，另加开场合成时间 |
+
+- 依赖 notify.live、speech.asr、speech.tts、model。普通报告用 notify，远程接管用 stream。agent 显式授权后以 `{brief,tools:"none"}` 整理，只剩 finish。开场扣一次，正常每轮扣三次，整理另计。75 秒无新切句或代接异常会尝试挂断。
+- 来电动作 `phone_ai_answer` 和持续通知的 `phone_takeover` 均按声明用 `POST /api/nodes/:id/plugins/phone/tools/:tool`，参数 `{ref}` 原样取自 invoke.args，禁止自动重试。持续通知 title 为 AI 代接中，body 更新最近来电语句，远程接管用现有 audio stream。
+- 退出后 `GET /api/phone/recordings?nodeId=…&callId=…`，可省略 callId。bytes 为 0 表示代接文字记录，隐藏时长与播放器，audio 返回 404。系统通话记录可能稍后关联，无法唯一匹配时 callId 为 null。详情 transcript 含来电转写与可能被打断的 AI 生成稿，summary 含要点和待办。沿用 processing、ready、summary_failed、重试与删除。另开录音时同一 callId 可能有两条。文本保留 30 天，通知与任务报告独立。
+- 仅节点插件使用 `POST /api/node/plugins/phone/upload/answer`。以配对令牌认证，JSON 携带 id（本次响铃 UUID）、op。prepare 和 start 传 greeting，先预合成，30 秒内接起并登记。turn 传 instructions、pcm（16 kHz 单声道 PCM16 LE Base64，最多 20 秒）。prepare 和 turn 响应为 24 kHz 单声道 PCM16 LE 流，无转写返回 204。finish 收尾，link 用字符串 callId 关联。控制操作成功返回 `{"ok":true}`。详见 [ADR-0050](../adr/0050-ai-answer.md)。
