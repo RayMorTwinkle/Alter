@@ -124,13 +124,13 @@ export class NodeHub {
     if (peer?.open() && declaration) return { peer, declaration };
   }
 
-  async invokePluginTool(id: string, pluginId: string, toolName: string, args: unknown) {
+  async invokePluginTool(id: string, pluginId: string, toolName: string, args: unknown, caller?: "user") {
     const node = (await this.all()).find(node => node.id === id);
     if (!node) throw new NodeRpcError(404, "找不到此节点");
     if (!node.online) throw new NodeRpcError(409, "状态：节点离线，请等设备上线后重试。");
     const adapter = nodeSourceHandlers.get(pluginId)?.toolAdapter?.(toolName);
     try {
-      const result = await this.plugins.invokeTool(id, pluginId, toolName, args, adapter ?? { caller: "user" });
+      const result = await this.plugins.invokeTool(id, pluginId, toolName, args, { ...adapter, caller: caller ?? adapter?.caller ?? "user" });
       if (result.isError) {
         let message = result.content ?? "状态：读取失败";
         try { message = JSON.parse(message).message ?? message; } catch { /* Plain text receipt. */ }

@@ -4,7 +4,7 @@ import { posix, win32 } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { parseNodeStreamRoute } from "./node-routes.ts";
 import { nodeStreams, type StreamAccess } from "./streams.ts";
-import { decodeStreamFrame, validStreamId, browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeAuthenticatedHeader, nodeBearer, protocolMismatch,
+import { validRtcSignal, validStreamId, browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeAuthenticatedHeader, nodeBearer, protocolMismatch,
   validBrowserToolName, protocolVersion, validNodePluginTool, validNodePluginId, validNodeAttachmentId, validNodeId, validSettingsResult, validSettingsState,
   type HubMessage, type NodeMessage, type NodePluginReport } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
@@ -26,9 +26,9 @@ function validPlugins(value: unknown): value is NodePluginReport[] {
   return Array.isArray(value) && value.every(plugin => record(plugin) &&
     only(plugin, ["id", "name", "enabled", "state", "detail", "tools", "streams"]) &&
     (plugin.streams === undefined || Array.isArray(plugin.streams) && plugin.streams.length <= 16 &&
-      plugin.streams.every(s => record(s) && only(s, ["id", "codec", "direction", "frameBytes"]) &&
-        validNodePluginId(s.id) && string(s.codec) && !!s.codec.trim() && s.codec.length <= 64 &&
-        oneOf(s.direction, "send", "receive", "duplex") && integer(s.frameBytes) && s.frameBytes > 0 && s.frameBytes <= 4096) &&
+      plugin.streams.every(s => record(s) && only(s, ["id", "kind", "direction"]) &&
+        validNodePluginId(s.id) && s.kind === "audio" &&
+        oneOf(s.direction, "send", "receive", "duplex")) &&
       new Set(plugin.streams.map(s => s.id)).size === plugin.streams.length) &&
     validNodePluginId(plugin.id) && id(plugin.name) && !!plugin.name.trim() && typeof plugin.enabled === "boolean" &&
     oneOf(plugin.state, "off", "connecting", "ok", "error") && (plugin.detail === undefined || string(plugin.detail)) &&
@@ -58,7 +58,8 @@ function validBrowser(value: unknown) {
 function valid(m: unknown): m is NodeMessage {
   if (!record(m)) return false;
   if (m.type === "stream.started") return validStreamId(m.streamId) && typeof m.ok === "boolean" &&
-    string(m.codec) && m.codec.length <= 64 && bounded(m.error, 1024);
+    only(m, ["type", "streamId", "ok", "error"]) && bounded(m.error, 1024);
+  if (m.type === "rtc.signal") return validStreamId(m.streamId) && only(m, ["type", "streamId", "signal"]) && validRtcSignal(m.signal);
   if (m.type === "stream.ended") return validStreamId(m.streamId) && string(m.reason) && m.reason.length <= 1024;
   if (m.type === "hello") return m.protocol === protocolVersion && validNodeId(m.nodeId) && id(m.name) && (m.plugins === undefined || validPlugins(m.plugins)) &&
     (m.browser === undefined || validBrowser(m.browser)) &&
@@ -122,9 +123,9 @@ function valid(m: unknown): m is NodeMessage {
 }
 
 export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"],
-  session: (req: IncomingMessage) => string | number, allowed?: StreamAccess) {
+  session: (req: IncomingMessage) => Promise<string | number>, allowed?: StreamAccess) {
   const streams = nodeStreams(nodes, allowed);
-  const clients = new WebSocketServer({ noServer: true, maxPayload: 4096 });
+  const clients = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 });
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false });
   const online = new Set<WebSocket>();
   const draining = new Set<Promise<void>>();
@@ -149,12 +150,7 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"],
     let queued = 0;
     ws.on("message", (raw, binary) => {
       idle.refresh();
-      if (binary) {
-        const frame = ready && Buffer.isBuffer(raw) && decodeStreamFrame(raw);
-        if (!frame) ws.close(1003);
-        else streams.frame(ws, frame.streamId, frame.payload);
-        return;
-      }
+      if (binary) return ws.close(1003);
       if (++queued === 32) ws.pause();
       pending = pending.then(async () => {
         if (!node) return;
@@ -175,7 +171,7 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"],
           await nodes.hello(node, peer, msg);
           ready = true;
           if (peer.open()) online.add(ws);
-        } else if (msg.type === "stream.started" || msg.type === "stream.ended") {
+        } else if (msg.type === "stream.started" || msg.type === "stream.ended" || msg.type === "rtc.signal") {
           if (!ready) throw new Error("Expected hello");
           streams.event(ws, msg);
         } else if (ready && msg.type !== "hello") {
@@ -199,11 +195,12 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"],
     draining.add(closed);
     void closed.then(() => draining.delete(closed));
   }
-  const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+  const upgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     socket.on("error", () => socket.destroy());
     if (req.url?.split("?")[0] !== connectPath) {
       const match = parseNodeStreamRoute(req.url);
-      const owner = match ? session(req) : 400;
+      const owner = match ? await session(req) : 400;
+      if (socket.destroyed) return;
       if (!match || typeof owner === "number") {
         socket.end(`HTTP/1.1 ${owner} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
         return;
@@ -212,15 +209,17 @@ export function attachNodeSockets(server: Server, nodes: AlterApp["nodes"],
       return;
     }
     const token = nodeBearer(req.headers.authorization);
-    void (async () => {
+    try {
       const node = token ? await nodes.authenticate(token) : undefined;
       if (socket.destroyed) return;
       if (node) authenticated.add(req);
       wss.handleUpgrade(req, socket, head, ws => connected(ws, node));
-    })().catch(() => { if (!socket.destroyed) socket.end("HTTP/1.1 500 Pairing unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); });
+    } catch { if (!socket.destroyed) socket.end("HTTP/1.1 500 Pairing unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); }
   };
   server.on("upgrade", upgrade);
   const timer = setInterval(() => {
+    // Once ICE settles the signaling socket can be silent for the entire call.
+    for (const ws of clients.clients) if (ws.readyState === WebSocket.OPEN) ws.ping();
     for (const ws of online) {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping", at: Date.now() } satisfies HubMessage));
     }

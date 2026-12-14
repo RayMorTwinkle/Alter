@@ -1610,7 +1610,7 @@ it("keeps OTP out of triage, updates a live ring across nodes, and reads only th
   await expect.poll(async () => (await web.post(path + "sms", {})).status).toBe(409);
 });
 
-it("keeps phone actions session-only, checks effects and separates direct requests from model approvals", async () => {
+it("limits paired clients to user actions, checks effects and separates direct requests from model approvals", async () => {
   const web = await fixture();
   const phone = await socket(web, web.created.token);
   const plugin: NodePluginReport = { id: "phone", name: "电话短信", enabled: true, state: "ok", tools: [
@@ -1633,13 +1633,17 @@ it("keeps phone actions session-only, checks effects and separates direct reques
     expect(action?.explicitApproval?.({ number })).toBeDefined();
   }
   expect((await fetch(web.base + path + "send_sms", { method: "POST", headers: { "Content-Type": "application/json",
-    Authorization: "Bearer " + web.created.token }, body: JSON.stringify({ number, text: "hello" }) })).status).toBe(401);
+    Authorization: "Bearer " + web.created.token }, body: JSON.stringify({ number, text: "hello" }) })).status).toBe(403);
   expect((await web.post(path + "send_sms", { number, text: " " })).status).toBe(400);
   expect((await web.post(path + "send_sms", { number, text: "hi", subscriptionId: 0.1 })).status).toBe(400);
   expect((await web.post(path + "dial", { number: "*123#" })).status).toBe(400);
   for (const op of ["hangup", "answer", "silence"]) {
-    expect((await fetch(web.base + path + op, { method: "POST", headers: {
-      Authorization: "Bearer " + web.created.token } })).status).toBe(401);
+    const invoked = fetch(web.base + path + op, { method: "POST", headers: {
+      Authorization: "Bearer " + web.created.token } });
+    const action = await phone.take("tool.call");
+    expect(action.toolName).toBe("phone_" + op);
+    phone.send({ type: "tool.result", callId: action.callId, ok: true, content: "done" });
+    expect((await invoked).status).toBe(200);
     expect((await web.post(path + op, { number })).status).toBe(400);
     expect((await fetch(web.base + path + op, { method: "POST", headers: {
       cookie: web.sessionCookie(), origin: "https://other.example" } })).status).toBe(403);
@@ -1692,7 +1696,7 @@ it("relays a single remote call, clears ringing, and releases both ends on disco
   const web = await fixture();
   const phone = await socket(web, web.created.token);
   await phone.hello([], { ...android, capabilities: ["notifications.sync"],
-    plugins: [{ id: "phone", name: "电话短信", enabled: true, state: "ok", streams: [{ id: "audio", codec: "pcmu/8000", direction: "duplex", frameBytes: 160 }], tools: [] }],
+    plugins: [{ id: "phone", name: "电话短信", enabled: true, state: "ok", streams: [{ id: "audio", kind: "audio", direction: "duplex" }], tools: [] }],
     sources: [{ id: "phone-messages", adapterId: "phone", name: "来电" }] });
   await phone.take("notifications.sync");
   phone.send({ type: "source.event", sourceId: "phone-messages", seq: 1, at: web.app.now(),
@@ -1711,31 +1715,41 @@ it("relays a single remote call, clears ringing, and releases both ends on disco
   function connect() {
     const client = new WebSocket(url, { headers });
     cleanup.push(() => client.terminate());
+    client.once("open", () => client.send(JSON.stringify({ type: "stream.start", iceServers })));
     return client;
   }
+  const iceServers = [{ urls: "stun:example.org" }];
   const client = connect();
   const start = await phone.take("stream.start");
-  const { streamId, codec } = start;
-  expect(start).toMatchObject({ codec: "pcmu/8000", pluginId: "phone", stream: "audio" });
+  const { streamId } = start;
+  expect(start).toMatchObject({ iceServers, pluginId: "phone", stream: "audio" });
   const busy = connect();
   const [code, reason] = await once(busy, "close");
   expect([code, reason.toString()]).toEqual([4409, "流已被占用"]);
   const ready = once(client, "message");
-  phone.send({ type: "stream.started", ok: true, streamId, codec });
-  expect(JSON.parse((await ready)[0])).toEqual({ type: "stream.ready", streamId, codec });
+  phone.send({ type: "stream.started", ok: true, streamId });
+  expect(JSON.parse((await ready)[0])).toEqual({ type: "stream.ready", streamId });
   expect((await phone.take("notifications.sync")).items).toEqual([]);
-  const pcm = Buffer.alloc(160, 123);
-  const framed = Buffer.concat([Buffer.from("S" + streamId), pcm]);
-  const up = once(phone.ws, "message");
-  client.send(pcm);
-  expect(await up).toEqual([framed, true]);
+  const offer = { type: "rtc.signal", signal: { type: "offer", sdp: "offer" } };
+  client.send(JSON.stringify(offer));
+  expect(await phone.take("rtc.signal")).toEqual({ ...offer, streamId });
+  const other = await socket(web, (await web.app.nodes.create("other"))!.token);
+  await other.hello([], { nodeId: randomUUID(), name: "other" });
   const down = once(client, "message");
-  phone.ws.send(Buffer.concat([Buffer.from("S" + randomUUID()), Buffer.alloc(160)]));
-  phone.ws.send(framed);
-  expect(await down).toEqual([pcm, true]);
+  other.send({ type: "rtc.signal", streamId, signal: { type: "answer", sdp: "foreign" } });
+  phone.send({ type: "rtc.signal", streamId, signal: { type: "answer", sdp: "answer" } });
+  expect(JSON.parse((await down)[0])).toEqual({ type: "rtc.signal", signal: { type: "answer", sdp: "answer" } });
+  const candidate = { type: "rtc.signal", signal: { type: "candidate", candidate: null } } as const;
+  client.send(JSON.stringify(candidate));
+  expect(await phone.take("rtc.signal")).toEqual({ ...candidate, streamId });
+  const ice = once(client, "message");
+  phone.send({ ...candidate, streamId });
+  expect(JSON.parse((await ice)[0])).toEqual(candidate);
   client.terminate();
   expect(await phone.take("stream.stop")).toEqual({ type: "stream.stop", streamId });
-  const next = connect();
+  const next = new WebSocket(url, { headers: { Authorization: "Bearer " + web.created.token } });
+  cleanup.push(() => next.terminate());
+  next.once("open", () => next.send(JSON.stringify({ type: "stream.start", iceServers })));
   const takeover = await phone.take("stream.start");
   expect(takeover.streamId).not.toBe(streamId);
   const closed = once(next, "close"), ended = once(next, "message");
@@ -1792,11 +1806,11 @@ it("applies approval and direct caller policy on hello and state updates", async
   expect((await peer.closed)[0]).toBe(1002);
 });
 
-it("rejects undeclared streams and stops a live sensor when its plugin is disabled", async () => {
+it("rejects undeclared streams and stops a live audio stream when its plugin is disabled", async () => {
   const web = await fixture();
   const node = await socket(web, web.created.token);
   const plugin: NodePluginReport = { id: "meter", name: "Meter", enabled: true, state: "ok", tools: [],
-    streams: [{ id: "temperature", codec: "i16", direction: "send", frameBytes: 2 }] };
+    streams: [{ id: "audio", kind: "audio", direction: "send" }] };
   await node.hello([], { plugins: [plugin] });
   function connect(stream: string) {
     const ws = new WebSocket(web.base.replace("http:", "ws:") + "/api/nodes/" + web.created.id + "/streams/meter/" + stream,
@@ -1806,11 +1820,17 @@ it("rejects undeclared streams and stops a live sensor when its plugin is disabl
   }
   expect((await once(connect("missing"), "close"))[0]).toBe(1011);
   expect(node.frames.some(f => f.type === "stream.start")).toBe(false);
-  const client = connect("temperature");
+  for (const message of [Buffer.alloc(1), "bad", JSON.stringify({ type: "rtc.signal", signal: { type: "offer", sdp: "early" } })]) {
+    const invalid = connect("audio");
+    invalid.once("open", () => invalid.send(message));
+    expect([1003, 1007, 1008]).toContain((await once(invalid, "close"))[0]);
+  }
+  const client = connect("audio");
+  client.once("open", () => client.send(JSON.stringify({ type: "stream.start", iceServers: [] })));
   const start = await node.take("stream.start");
-  expect(start).toMatchObject({ pluginId: "meter", stream: "temperature", codec: "i16" });
+  expect(start).toMatchObject({ pluginId: "meter", stream: "audio", iceServers: [] });
   const ready = once(client, "message");
-  node.send({ type: "stream.started", streamId: start.streamId, codec: start.codec, ok: true });
+  node.send({ type: "stream.started", streamId: start.streamId, ok: true });
   expect(JSON.parse((await ready)[0]).type).toBe("stream.ready");
   const closed = once(client, "close");
   node.send({ type: "plugins.state", plugins: [{ ...plugin, enabled: false, state: "off" }] });

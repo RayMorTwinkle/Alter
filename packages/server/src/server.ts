@@ -1,4 +1,4 @@
-import { attachmentUploadPath, isNodeModelPath, nodeBearer } from "@alter/node-protocol";
+import { nodeToolRoute, attachmentUploadPath, isNodeModelPath, nodeBearer } from "@alter/node-protocol";
 import type { PluginRegistry } from "./plugin-registry.ts";
 export { createPluginRegistry } from "./plugin-registry.ts";
 import { capabilityTools, catalog } from "./catalog.ts";
@@ -138,7 +138,10 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     const token = readCookie(req, cookieName);
     const login = method === "POST" && path === "/api/login";
     const logout = method === "POST" && path === "/api/logout";
-    if (!login && !logout && !trusted && !(token && sessions?.has(token))) throw new HttpError(401, "Login required");
+    if (!login && !logout && !trusted && !(token && sessions?.has(token))) {
+      const bearer = method === "POST" && nodeToolRoute.test(path) && nodeBearer(req.headers.authorization);
+      if (!bearer || !await app.nodes.authenticate(bearer)) throw new HttpError(401, "Login required");
+    }
     if (!login && !logout) {
       const origin = alterOriginFromRedirect(requestOrigin(req));
       if (origin) await rememberOrigin(origin);
@@ -470,12 +473,14 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       else json(res, 500, { error: "Internal server error" });
     });
   });
-  const sockets = attachNodeSockets(server, app.nodes, req => {
+  const sockets = attachNodeSockets(server, app.nodes, async req => {
     try {
       if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin) return 403;
       if (trustedGateway(req)) return "";
       const token = readCookie(req, cookieFor(req));
-      return token && sessions?.has(token) ? token : 401;
+      if (token && sessions?.has(token)) return token;
+      const bearer = !gatewayMode && nodeBearer(req.headers.authorization);
+      return bearer && await app.nodes.authenticate(bearer) ? "" : 401;
     } catch { return 400; }
   }, options.streamAccess);
   function dispose() {
