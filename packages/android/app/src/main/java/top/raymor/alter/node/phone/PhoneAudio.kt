@@ -71,7 +71,7 @@ internal class PhoneAudio(private val scope: CoroutineScope, private val device:
                                 }
                             }
                         }
-                    }, downlink = audio::enqueue)
+                    }, counts = audio::counts, downlink = audio::enqueue)
                 }
             } catch (e: CallAudio.Failure) {
                 failure = e.message!!

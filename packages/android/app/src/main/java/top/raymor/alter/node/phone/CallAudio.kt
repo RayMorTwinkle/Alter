@@ -13,13 +13,11 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.sync.Mutex
 import java.io.File
-
-internal const val SIZE = 320 // 20 ms of mono PCM16 at 8 kHz
+import java.util.concurrent.atomic.AtomicLong
 
 internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Unit = {}) {
     companion object {
         const val TAG = "AlterCallAudio"
-        private const val RATE = 8000
         private val hardware = Mutex()
         private val required = listOf("CAPTURE_AUDIO_OUTPUT", "MODIFY_PHONE_STATE", "RECORD_AUDIO",
             "READ_PHONE_STATE", "MODIFY_AUDIO_SETTINGS")
@@ -168,6 +166,7 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
     }
 
     suspend fun run(acceptRinging: Boolean, input: ReceiveChannel<ByteArray>, ready: suspend () -> Unit,
+                    counts: () -> String = { "" },
                     downlink: (ByteArray) -> Unit) = exclusive {
         for (name in required) {
             if (!PhonePermissions.has(app, "android.permission.$name")) throw Failure("missing_$name")
@@ -191,13 +190,21 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
                     if (call.onSpeaker) throw Failure("speaker_active")
                     ready()
                     coroutineScope {
+                        val txWrites = AtomicLong()
                         launch {
-                            var next = elapsedRealtime()
-                            while (isActive) {
+                            for (frame in input) {
                                 if (output.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY) throw Failure("tx_route_lost")
-                                write(output, input.tryReceive().getOrNull() ?: silence)
-                                next = maxOf(next + 20, elapsedRealtime())
-                                delay(maxOf(1, next - elapsedRealtime()))
+                                write(output, frame)
+                                txWrites.incrementAndGet()
+                            }
+                        }
+                        launch {
+                            fun route(device: AudioDeviceInfo?) = device?.let { "${it.type}/${it.id}" } ?: "none"
+                            while (isActive) {
+                                delay(5000)
+                                Log.i(TAG, "PCM ${counts()} txWrites=$txWrites txUnderruns=${output.underrunCount} " +
+                                    "recordHz=${record.sampleRate} txHz=${output.sampleRate} source=$source " +
+                                    "rx=${route(record.routedDevice)} tx=${route(output.routedDevice)}")
                             }
                         }
                         val frame = ByteArray(SIZE)
@@ -209,6 +216,7 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
                             if (now >= checkAt) {
                                 requireCall()
                                 if (call.onSpeaker) throw Failure("speaker_active")
+                                if (output.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY) throw Failure("tx_route_lost")
                                 if (record.activeRecordingConfiguration?.isClientSilenced == true) throw Failure("capture_silenced")
                                 checkAt = now + 200
                             }
@@ -234,9 +242,9 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
     private suspend fun write(output: AudioTrack, frame: ByteArray) {
         var offset = 0
         val deadline = elapsedRealtime() + 1000
-        while (offset < SIZE) {
+        while (offset < frame.size) {
             currentCoroutineContext().ensureActive()
-            val n = output.write(frame, offset, SIZE - offset, AudioTrack.WRITE_NON_BLOCKING)
+            val n = output.write(frame, offset, frame.size - offset, AudioTrack.WRITE_NON_BLOCKING)
             if (n < 0 || elapsedRealtime() > deadline) throw Failure("tx_stalled")
             if (n == 0) delay(4)
             offset += n
