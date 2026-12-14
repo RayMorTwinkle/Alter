@@ -238,6 +238,12 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
   const recordings = openRecordings(join(dataDir, "recordings.sqlite"), {
     host: nodeId => app.nodes.pluginAI(nodeId, phoneSource.id),
     transcribe: speech.transcribe,
+    answer: {
+      notices: nodeId => app.nodes.pluginNotifications(nodeId, phoneSource.id),
+      grants: async () => (await app.nodes.grants()).find(p => p.pluginId === phoneSource.id)
+        ?.hostCapabilities.filter(c => c.granted).map(c => c.capability) ?? [],
+      streamPcm: speech.streamPcm,
+    },
   });
   const registry = createPluginRegistry([builtinProvider, sourcesProvider, adaptersProvider, extProvider, nodeProvider]);
 

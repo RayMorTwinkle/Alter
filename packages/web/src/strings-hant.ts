@@ -426,7 +426,7 @@ export const hant = {
     mute: "靜麥", unmute: "取消靜麥", leave: "不在這裡聽", collapse: "收起", expand: "展開", leaveHint: "只停止這台設備的聲音，對方那邊不受影響",
   },
   nodePhone: {
-    recordings: "錄音", noRecordings: "還沒有通話錄音", recordingsHint: "在節點設置裡打開這台手機的通話錄音後，通話會錄下並轉寫、總結。",
+    aiAnswered: "AI 代接", recordings: "錄音", noRecordings: "還沒有通話錄音", recordingsHint: "在節點設置裡打開通話錄音或 AI 代接後，通話的轉寫和總結會出現在這裡。",
     recordingStatus: { uploading: "上傳中", processing: "轉寫中", asr_failed: "轉寫失敗", summary_failed: "總結失敗", ready: "已總結" },
     transcript: "轉寫全文", retryProcess: "重新處理", deleteRecording: "刪除", confirmDeleteRecording: "刪除這段錄音和轉寫、總結？",
     title: "電話短信", entry: "短信、通話記錄、聯繫人", entryHint: "在這台手機上看短信、回短信、撥號", open: "打開",

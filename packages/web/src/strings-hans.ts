@@ -417,7 +417,7 @@ export const hans: Strings = {
     mute: "静麦", unmute: "取消静麦", leave: "不在这里听", collapse: "收起", expand: "展开", leaveHint: "只停止这台设备的声音，对方那边不受影响",
   },
   nodePhone: {
-    recordings: "录音", noRecordings: "还没有通话录音", recordingsHint: "在节点设置里打开这台手机的通话录音后，通话会录下并转写、总结。",
+    aiAnswered: "AI 代接", recordings: "录音", noRecordings: "还没有通话录音", recordingsHint: "在节点设置里打开通话录音或 AI 代接后，通话的转写和总结会出现在这里。",
     recordingStatus: { uploading: "上传中", processing: "转写中", asr_failed: "转写失败", summary_failed: "总结失败", ready: "已总结" },
     transcript: "转写全文", retryProcess: "重新处理", deleteRecording: "删除", confirmDeleteRecording: "删除这段录音和转写、总结？",
     title: "电话短信", entry: "短信、通话记录、联系人", entryHint: "在这台手机上看短信、回短信、拨号", open: "打开",

@@ -67,7 +67,7 @@ ADR-0013 和 ADR-0035 说的「能力」，是插件**注册给 Alter 用**的�
 - 首次迁移不批量授予 model、agent 或语音能力。仅随 Brain 发布的第一方来源处理器可通过 defaultGrants 指定 model 和语音能力的默认授权，已有决定优先。agent 始终需要显式授权。清单 purpose 说明用途。`model({chain, prompt, instructions?})` 只选 main/task 链，沿用 ADR-0048 的别名、自有模型排序和回退。指令和外部文本分开，只发本次输入，只返回文本，错误不透传上游。agent({brief}) 派 fresh、auto 的 pi 任务，返回 taskId 和 summary，保留任务列表和报告账本，不自动唤醒主会话。任务上下文不允许转成普通任务续跑。
 - model、agent、speech.asr 和 speech.tts 按插件、Brain 本地自然日共用调用次数，默认 100，可设为 0。每个转写片段或合成请求扣一次，Hub 内部重试及 PCM 分块不重复扣。任务派发事务预扣第一轮，后续每轮重新检查和扣额，失败也占用，池内回退不重复扣。次数可在发送前精确限制，token 只能在供应商返回用量后统计，不保证费用上限。额度独立于最近 2000 条账本。
 - 用户逐插件设置额外工具全名，与插件自己的任务工具取并集（节点限发起设备），另保留 finish。限定 pi 工具并在 Broker 复核，包括嵌套调用，副作用仍走原审批。撤权中止在途模型或取消任务，收窄工具权限取消旧任务。已发生的副作用不能撤回。
-- 电话录音总结已迁移。第一方处理器在 `phoneSource.hostCapabilities` 声明 speech.asr 和 model 的用途，并加入 `defaultGrants`。服务端向 openRecordings 注入按设备绑定的 `app.nodes.pluginAI(nodeId, phoneSource.id)`。录音处理器用上传记录的 nodeId 调用 `host.model({chain:"task", instructions, prompt:text}, signal)`，重试也重新校验授权和额度。授权与扣额记在 phone 名下，撤销 model 不影响单独授权的 ASR。第三阶段 AI 代接仍需另行申请 agent 和 speech.tts。
+- 电话录音总结已迁移。第一方处理器在 `phoneSource.hostCapabilities` 声明 speech.asr 和 model 的用途，并加入 `defaultGrants`。服务端向 openRecordings 注入按设备绑定的 `app.nodes.pluginAI(nodeId, phoneSource.id)`。录音处理器用上传记录的 nodeId 调用 `host.model({chain:"task", instructions, prompt:text}, signal)`，重试也重新校验授权和额度。授权与扣额记在 phone 名下，撤销 model 不影响单独授权的 ASR。[第三阶段](0050-ai-answer.md) 声明并默认授权 speech.tts，agent 仍须显式授权。agent 输入可指定 tools 为 none，派发时移除本插件与额外工具，只保留 finish。节点处理器可由宿主按认证设备绑定 pluginNotifications，发布时在事务中重新检查该设备的声明和授权。
 - 生成前的 pi 钩子只绑定调用身份。在本地双轮实验中，钩子抛错后仍有一轮到达测试上游，因此在 metered stream 打开供应商之前执行准入。设置只剩一轮，首轮调用工具后第二轮到达上游的请求数由 1 降至 0。测试使用本地模拟模型、真实 pi、worker 子进程和节点 WebSocket，不覆盖公网供应商、真实电话或人工审批交互。
 
 ## 备选方案

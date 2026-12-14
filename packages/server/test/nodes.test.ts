@@ -1879,7 +1879,7 @@ it("revokes live notices across restarts, audits refusal and allows the next rin
   await phone.hello([], hello);
   const path = "/api/plugin-grants";
   const change = { pluginId: "phone", capability: "notify.live", granted: false };
-  expect((await web.post(path, { ...change, capability: "agent" })).status).toBe(404);
+  expect((await web.post(path, { ...change, capability: "sync" })).status).toBe(404);
   const ring = (seq: number) => ({ type: "source.event" as const, seq, sourceId, at: Date.now(),
     item: { id: String(seq), ref: String(seq), title: "来电：张三", type: "phone.ringing" } });
   phone.send(ring(1));
@@ -1894,6 +1894,7 @@ it("revokes live notices across restarts, audits refusal and allows the next rin
   expect(await (await next.read(path)).json()).toMatchObject([{ pluginId: "phone", hostCapabilities: [
     { capability: "notify", granted: true }, { capability: "notify.live", granted: false }, { capability: "stream", granted: true },
     { capability: "speech.asr", granted: true }, { capability: "model", granted: true },
+    { capability: "speech.tts", granted: true }, { capability: "agent", granted: false },
   ] }]);
   const peer = await socket(next, web.created.token);
   await peer.hello([], hello);
@@ -2053,3 +2054,94 @@ it("requires a distinct speech grant and cancels the PCM request on revocation",
   }));
   expect(calls).toBe(2);
 });
+
+it("answers a ring through metered speech, streams the first PCM before EOF and files a tool-free agent report", async () => {
+  const { installedPlugins } = await import("../src/plugins.ts");
+  const { createServer } = await import("node:http");
+  const spoken: string[] = [];
+  const tone = Buffer.alloc(9600);
+  for (let i = 0; i < tone.length / 2; i++) tone.writeInt16LE(Math.round(8000 * Math.sin(i * Math.PI / 12)), 2 * i);
+  let release: (() => void) | undefined;
+  const hub = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const part of req) chunks.push(part);
+    const body = Buffer.concat(chunks);
+    if (req.url?.endsWith("transcriptions")) {
+      if (body.readUInt32LE(24) !== 16000 || !body.subarray(44).equals(tone)) return res.writeHead(400).end();
+      return res.end(JSON.stringify({ text: "请明天回电" }));
+    }
+    const { text, stream } = JSON.parse(body.toString());
+    if (!stream) return res.writeHead(400).end();
+    spoken.push(text);
+    res.write(tone.subarray(0, 961));
+    if (spoken.length === 2) await new Promise<void>(resolve => { release = resolve; });
+    res.end(tone.subarray(961));
+  });
+  hub.listen(0, "127.0.0.1");
+  await once(hub, "listening");
+  cleanup.push(() => { release?.(); hub.close(); });
+  const address = hub.address();
+  if (!address || typeof address === "string") throw Error();
+  const toolsSeen: string[][] = [];
+  const web = await setup(({ messages, tools }, res) => {
+    if (tools?.length) {
+      toolsSeen.push(tools.map(t => t.function.name));
+      return toolCall(res, "finish", { summary: "要点：请求回电。待办：明天回电。", refs: [] });
+    }
+    say(res, JSON.stringify(messages).includes("请明天回电") ? "好的，我会转达。" : "unexpected");
+  }, false, undefined, Date.now, (app, dir) => installedPlugins(app, dir, {
+    ALTER_LLM_BASE_URL: "http://127.0.0.1:" + address.port + "/gateway/llm/v1", ALTER_LLM_API_KEY: "brain.test",
+  }));
+  await web.login();
+  const node = (await web.app.nodes.create("answer"))!;
+  const client = await socket(web, node.token);
+  const sourceId = "phone-messages", id = randomUUID();
+  await client.hello([], { ...android, sources: [{ id: sourceId, name: "电话", adapterId: "phone" }],
+    plugins: [{ ...native, id: "phone", tools: ["phone_ai_answer", "phone_takeover"].map(name => ({
+      name, directCallers: ["user"], effect: "irreversible", explicitApproval: true,
+      inputSchema: { type: "object", properties: { ref: { type: "string" } }, required: ["ref"] },
+    })) }] });
+  client.send({ type: "source.event", seq: 1, sourceId, at: Date.now(),
+    item: { id, ref: id, title: "来电：测试", type: "phone.ringing", body: "ai" } });
+  await client.take("source.ack");
+  expect((await web.state()).notifications.find(n => n.ongoing)?.actions).toContainEqual(expect.objectContaining({
+    id: "ai", invoke: { nodeId: node.id, pluginId: "phone", tool: "phone_ai_answer", args: { ref: id } },
+  }));
+  async function invoke(tool: string) {
+    const result = web.post("/api/nodes/" + node.id + "/plugins/phone/tools/" + tool, { ref: id });
+    const request = await client.take("tool.call");
+    expect(request).toMatchObject({ toolName: tool, args: { ref: id }, expectedEffect: "irreversible" });
+    client.send({ type: "tool.result", callId: request.callId, ok: true, content: "ok" });
+    expect((await result).ok).toBe(true);
+  }
+  await invoke("phone_ai_answer");
+  const upload = (op: string) => fetch(web.base + "/api/node/plugins/phone/upload/answer", { method: "POST",
+    headers: { authorization: "Bearer " + node.token, "Content-Type": "application/json" },
+    body: JSON.stringify({ op, id, greeting: "请留言。", instructions: "只代为记录", pcm: tone.toString("base64"), callId: "7" }) });
+  expect(Buffer.from(await (await upload("prepare")).arrayBuffer())).toEqual(tone);
+  expect(spoken[0]).toMatch(/^你好，我是机主的 AI 助理.*请留言。$/);
+  expect((await upload("start")).status).toBe(200);
+  const response = await upload("turn");
+  const reader = response.body!.getReader();
+  const head = await reader.read();
+  expect(response.headers.get("server-timing")).toMatch(/asr;dur=\d+, model;dur=\d+, tts;dur=\d+/);
+  release!();
+  expect(head.value?.byteLength).toBe(960);
+  const parts = [head.value!];
+  for (;;) { const part = await reader.read(); if (part.done) break; parts.push(part.value); }
+  expect(Buffer.concat(parts)).toEqual(tone);
+  expect(spoken[1]).toBe("好的，我会转达。");
+  expect((await web.state()).notifications.find(n => n.title === "AI 代接中")).toMatchObject({ ongoing: true, body: "请明天回电" });
+  await web.app.nodes.setGrant("phone", "agent", true);
+  await invoke("phone_takeover");
+  expect((await upload("finish")).ok).toBe(true);
+  expect((await upload("link")).ok).toBe(true);
+  await expect.poll(async () => (await web.read("/api/phone/recordings/" + id)).json()).toMatchObject({
+    status: "ready", callId: "7", bytes: 0, transcript: expect.stringContaining("来电：请明天回电"), summary: expect.stringContaining("待办"),
+  });
+  expect(toolsSeen).toEqual([["finish"]]);
+  await expect.poll(async () => (await web.state()).notifications.some(n => !n.ongoing && n.body?.includes("待办"))).toBe(true);
+  expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", used: 5 }));
+  await web.app.nodes.setGrant("phone", "speech.tts", false);
+  expect((await upload("prepare")).status).toBe(403);
+}, 15000);

@@ -136,7 +136,7 @@ export function createHostAI(deps: {
           const permit = await admit(tx, pluginId, nodeId, "agent", taskId);
           if (!permit.extraTools) return { error: permit.error };
           const own = nodeId ? nodeCapability(nodeId, pluginId) : pluginId;
-          const tools = deps.tools().filter(t => t.capability === own || permit.extraTools.includes(t.tool.name)).map(t => t.tool);
+          const tools = input.tools === "none" ? [] : deps.tools().filter(t => t.capability === own || permit.extraTools.includes(t.tool.name)).map(t => t.tool);
           await deps.dispatch(tx, main().id, taskId, { brief, context: "fresh", permission: "auto", exactUserMessage: true,
             triggerSource: "plugin", agent: { pluginId, nodeId, tools } });
           return { worker: (await tx.doc(Tasks, main().id)).byId[taskId]!.worker };

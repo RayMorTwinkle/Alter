@@ -12,7 +12,7 @@ internal object PhoneInventory {
     private fun tool(name: String, description: String, effect: String, properties: JSONObject, vararg required: String) = json(
         "name" to name, "description" to description, "effect" to effect, "defaultEffect" to effect,
         "explicitApproval" to (effect == "irreversible"),
-        "directCallers" to JSONArray(if (name in setOf("phone_answer", "phone_silence", "phone_hangup"))
+        "directCallers" to JSONArray(if (name in setOf("phone_ai_answer", "phone_takeover", "phone_answer", "phone_silence", "phone_hangup"))
             listOf("adapter", "user") else listOf("adapter")),
         "inputSchema" to json("type" to "object", "properties" to properties, "additionalProperties" to false,
             "required" to JSONArray(required.toList())))
@@ -41,6 +41,10 @@ internal object PhoneInventory {
             tool("phone_dial", "Place a call directly on this Android phone. Requires approval for this number. Audio stays on the phone. Never retry automatically.", "irreversible",
                 json("number" to destination()), "number"),
             tool("phone_calls", "List/search call history on this Android device, newest first. Includes incoming/outgoing/missed/rejected categories and duration in seconds.", "read", filters()),
+            tool("phone_ai_answer", "Let the AI assistant answer this ring. Requires approval.", "irreversible",
+                json("ref" to filter("Current ring ID.")), "ref"),
+            tool("phone_takeover", "Stop AI and return this call to the phone. Requires approval.", "irreversible",
+                json("ref" to filter("Active session ID.")), "ref"),
             tool("phone_answer", "Answer the ringing call on this phone and enable speakerphone. Audio stays on the phone. Requires approval. Never retry automatically.", "irreversible", json()),
             tool("phone_silence", "Silence only the current ringtone without rejecting the call. May use a root volume key fallback. Requires approval.", "irreversible", json()),
             tool("phone_hangup", "Reject the ringing call or hang up the current call on this Android device. Requires approval. Returns an explicit unsupported/error result if the system disallows it.", "irreversible", json()),

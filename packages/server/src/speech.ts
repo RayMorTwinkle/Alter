@@ -21,9 +21,9 @@ export function pluginSpeech(nodes: AlterApp["nodes"], env: NodeJS.ProcessEnv, p
   let nextTranscription = 0;
 
   async function request<T>(nodeId: string | null, capability: "speech.asr" | "speech.tts", body: string | Buffer,
-    signal: AbortSignal, consume: (reply: IncomingMessage) => Promise<T>) {
+    signal: AbortSignal, consume: (reply: IncomingMessage) => Promise<T>, realtime = false) {
     const asr = capability === "speech.asr";
-    if (asr) {
+    if (asr && !realtime) {
       const slot = Math.max(Date.now(), nextTranscription);
       nextTranscription = slot + 6100;
       if (slot > Date.now()) await delay(slot - Date.now(), undefined, { signal });
@@ -55,12 +55,12 @@ export function pluginSpeech(nodes: AlterApp["nodes"], env: NodeJS.ProcessEnv, p
   }
 
   return {
-    transcribe(audio: Buffer, signal: AbortSignal, nodeId: string | null) {
+    transcribe(audio: Buffer, signal: AbortSignal, nodeId: string | null, realtime = false) {
       return request(nodeId, "speech.asr", audio, signal, async response => {
         const result = await json(response) as { text: string };
         if (typeof result.text !== "string") throw new Error("Invalid transcription");
         return result.text;
-      });
+      }, realtime);
     },
     synthesize(nodeId: string | null, input: { text: string; style?: string }, signal: AbortSignal) {
       return request(nodeId, "speech.tts", JSON.stringify({ ...input, stream: false }), signal, buffer);

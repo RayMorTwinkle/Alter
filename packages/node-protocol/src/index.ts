@@ -242,4 +242,4 @@ export const nodeStreamRoute = /^\/api\/nodes\/([\w-]+)\/streams\/([a-z0-9-]{1,4
 
 export const nodeToolRoute = /^\/api\/nodes\/([^/]+)\/plugins\/([^/]+)\/tools\/([^/]+)$/;
 
-export const nodePluginUpload = /^\/api\/node\/plugins\/([a-z0-9_-]+)\/upload$/;
+export const nodePluginUpload = /^\/api\/node\/plugins\/([a-z0-9_-]+)\/upload(?:\/[a-z0-9_-]+)?$/;

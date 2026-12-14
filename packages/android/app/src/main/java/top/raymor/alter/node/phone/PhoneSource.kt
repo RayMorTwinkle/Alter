@@ -137,7 +137,7 @@ internal class PhoneSource(private val app: Context, private val scope: Coroutin
         }
     } }
     private fun label(number: String): String = listOfNotNull(tools.contact(number)?.take(160), maskPhone(number)).joinToString(" ")
-    suspend fun state(state: String, number: String?) {
+    suspend fun state(state: String, number: String?, ai: Boolean) {
         lock.withLock { withContext(Dispatchers.IO) {
             if (!active || !PhonePermissions.has(app, Manifest.permission.READ_PHONE_STATE)) return@withContext
             val id = get("ring.id")
@@ -147,7 +147,7 @@ internal class PhoneSource(private val app: Context, private val scope: Coroutin
                 if (id == null || known != get("ring.number")) {
                     put("ring.id", current); put("ring.number", known)
                     stage(System.currentTimeMillis(), json("id" to "ring:$current:${if (known.isEmpty()) "unknown" else "known"}",
-                        "ref" to current, "type" to "phone.ringing", "title" to "来电：${label(known)}"))
+                        "ref" to current, "type" to "phone.ringing", "body" to "ai".takeIf { ai }, "title" to "来电：${label(known)}"))
                 }
             } else if (id != null && state in listOf(TelephonyManager.EXTRA_STATE_IDLE, TelephonyManager.EXTRA_STATE_OFFHOOK)) {
                 endRing(id)

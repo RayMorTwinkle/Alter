@@ -36,7 +36,7 @@ export type PluginNotifications = {
 
 // Use the source event's transaction on nodes and a fresh commit for Brain plugins.
 export function pluginNotifications(pluginId: string, now: () => number,
-  commit: <T>(work: (tx: Tx) => Promise<T>) => Promise<T>, applicant: () => Applicant | undefined,
+  commit: <T>(work: (tx: Tx) => Promise<T>) => Promise<T>, applicant: (tx: Tx) => Applicant | undefined | Promise<Applicant | undefined>,
   nodeId?: string, onDenied?: (reason: string) => void): PluginNotifications {
   const source = nodeId ? `node-${pluginId}-${nodeId}` : `plugin-${pluginId}`;
   const key = (id: string) => "notice-" + createHash("sha256").update(JSON.stringify([pluginId, nodeId, id])).digest("base64url");
@@ -55,7 +55,7 @@ export function pluginNotifications(pluginId: string, now: () => number,
         const id = key(item.id);
         const prior = (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries.find(n => n.id === id);
         const live = item.ongoing || item.actions?.length || prior?.ongoing;
-        const reason = await checkGrant(tx, pluginId, live ? "notify.live" : "notify", nodeId ?? null, now(), applicant());
+        const reason = await checkGrant(tx, pluginId, live ? "notify.live" : "notify", nodeId ?? null, now(), await applicant(tx));
         if (reason) return reason;
         if (prior) {
           if (prior.ongoing && !prior.dismissed) {
