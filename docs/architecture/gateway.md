@@ -196,7 +196,7 @@ type HubSettings = { registration: "open" | "invite"; defaultPlanId: string };
 
 模型目录缺少能力时，默认上下文窗口为 1,000,000 token，最大输出为 131,072 token，输入支持文字和图片。Brain 的主会话和内置任务收到上游明确拒绝图片的 HTTP 400 或 422 时，若该模型的输入能力来自默认值，会用文字占位并重试一次，同时将识别结果写入 Brain 数据目录的 `model-capabilities.json`。模型页的手动设置优先。
 
-`accounts.sqlite` 按账号、自然月、模型标识和调用来源（`node`、`instance` 或 `brain`）累计请求数与输入、输出 token。取不到 `usage` 时只记请求数。有限套餐的流式请求会要求上游返回 `usage`。用量归到请求开始转发时的自然月及套餐窗口。达到额度时，网关返回 OpenAI 格式的 `429 quota_exceeded`，说明重置时间并提示「设置 → 模型」。没有自动重置时间的阶段会直接说明。已放行的请求仍可能把账面用量推过额度。
+`accounts.sqlite` 按账号、自然月、模型标识和调用来源（`node`、`instance` 或 `brain`）累计请求数与输入、输出 token。聊天取不到 `usage` 时只记请求数。有限套餐的流式请求会要求上游返回 `usage`。用量归到请求开始转发时的自然月及套餐窗口。达到额度时，网关返回 OpenAI 格式的 `429 quota_exceeded`，说明重置时间并提示「设置 → 模型」。没有自动重置时间的阶段会直接说明。已放行的请求仍可能把账面用量推过额度。
 
 - `stage` 按账号和阶段起点累计该阶段的 hub 套餐调用。阶段切换时开始另一阶段的计量。
 - `day` 按账号及 hub 本地日期累计每日窗口内的 hub 套餐调用，本地午夜重置。两段每日窗口在同一天交接时，当天已用量继续计入新上限。
@@ -214,13 +214,35 @@ type HubSettings = { registration: "open" | "invite"; defaultPlanId: string };
 | `DELETE /gateway/me/model` | 已登录 | 删除托管模型，返回与读取相同的结构 |
 | `GET /gateway/admin/usage` | 管理员 | `{ month, users: [{ id, username, role, mode, quota, inputTokens, outputTokens, requests, allowance }] }` |
 
-`mode` 为 `plan` 或 `own`，表示是否配置了托管密钥。普通账号的请求由所选模型决定。套餐用量按 `hub/main` 和 `hub/task` 归集，未标明来源的旧记录合并为 `hub/other`。`own` 为 `{ baseUrl, model, keyHint }` 或 `null`，`keyHint` 显示密钥末四位，四位及以下完全遮盖。数据库使用由网关密钥派生的 AES-256-GCM 密钥加密供应商密钥。托管地址支持公网 HTTP(S)，保存时优先请求 `/models`，供应商不支持时用一次小型对话验证。`usage` 包含 `{ month, inputTokens, outputTokens, requests, byModel }`，其中 `month` 形如 `2026-12`，`byModel` 的每项包含 `model, inputTokens, outputTokens, requests`。外层 `quota` 等同于当前的 `allowance.limit`。
+`mode` 为 `plan` 或 `own`，表示是否配置了托管密钥。普通账号的请求由所选模型决定。套餐用量按 `hub/main`、`hub/task`、`hub/asr` 和 `hub/tts` 归集，未标明来源的旧记录合并为 `hub/other`。`own` 为 `{ baseUrl, model, keyHint }` 或 `null`，`keyHint` 显示密钥末四位，四位及以下完全遮盖。数据库使用由网关密钥派生的 AES-256-GCM 密钥加密供应商密钥。托管地址支持公网 HTTP(S)，保存时优先请求 `/models`，供应商不支持时用一次小型对话验证。`usage` 包含 `{ month, inputTokens, outputTokens, requests, byModel }`，其中 `month` 形如 `2026-12`，`byModel` 的每项包含 `model, inputTokens, outputTokens, requests`。外层 `quota` 等同于当前的 `allowance.limit`。
 
 `allowance` 与 `/gateway/quota` 结构相同。`plan` 兼容 H1 的 `trial-first-day`、`trial-daily`、`daily`、`monthly` 和 `unlimited`，通用阶段窗口使用 `stage`。`planId` 和 `planName` 指向实际生效的套餐，管理员显示 `planId: null` 和 `planName: "不限量"`。`stageLabel` 是当前阶段的展示文案，例如「试用首日」「每月额度」「第 2 阶段」。
 
 `limit`、`used`、`remaining` 的单位是 token，有限额度的 `remaining` 最小为 0。`resetsAt` 是下一次窗口重置或阶段切换的 Unix 毫秒时间戳，取先到者。`timeZone` 是显示该时间所用的 IANA 时区。有限且无限期的 `stage` 窗口返回 `resetsAt: null`。不限量时 `limit`、`remaining`、`resetsAt` 均为 `null`，`used` 显示当月用量。
 
 恢复托管配置须同时恢复网关主密钥和账号库。部署决策见 [ADR-0032](../adr/0032-model-proxy-in-gateway.md)。
+
+### 托管语音
+
+[ADR-0049](../adr/0049-online-asr.md) 的两路配置独立生效。只给 Hub 注入，URL 是 HTTPS 基址，Hub 追加 `/chat/completions`，禁止重定向。容器监督进程和网关派生实例时移除语音变量。
+
+| 变量 | 示例或用途 |
+| --- | --- |
+| ALTER_ASR_URL | https://dashscope.aliyuncs.com/compatible-mode/v1 |
+| ALTER_ASR_API_KEY | 千问 Bearer 密钥 |
+| ALTER_ASR_MODEL | qwen3-asr-flash |
+| ALTER_TTS_URL | https://api.xiaomimimo.com/v1 |
+| ALTER_TTS_API_KEY | MiMo api-key 请求头 |
+| ALTER_TTS_MODEL | mimo-v2.5-tts |
+| ALTER_TTS_VOICE | 默认冰糖 |
+
+使用实例或已配对 Brain 的 Bearer 令牌。与 Hub 同机且直连文字模型的正式 Brain 用共享密钥派生只适用于回环语音请求的令牌，访问本机 ALTER_GATEWAY_PORT（默认 4300）。语音始终走套餐，无自有密钥回退。每个账号每种能力每分钟最多 10 次。仅输出业务结果，忽略上游注释及模型信息。
+
+- `POST /gateway/llm/v1/audio/transcriptions` 接收 `audio/wav`，标准 44 字节头的 16 kHz 单声道 PCM16 LE，最长 180 秒。返回 `{"text":"…"}`。长录音由 Brain 分段，Hub 对每段的网络故障、408、429 或 5xx 最多重试两次，每次超时 30 秒。
+- `POST /gateway/llm/v1/audio/speech` 接收 `application/json`，例如 `{"text":"明天见","style":"轻声","stream":true}`。text 必填，上限 2000 个 UTF-16 码元，style 可选，上限 256。默认返回 `audio/wav` 二进制。stream 为 true 时边接收边返回 `audio/pcm; rate=24000; channels=1`，PCM16 LE，无 WAV 头，HTTP 分块与音频帧无关。出声后失败断开连接，不重放。
+- 输入无效返回 400、413 或 415，节点凭据返回 403，超频或套餐耗尽返回 429，未配置返回 503，上游失败返回 502。代理需允许至少 6 MB 上传和 100 秒读取超时，并关闭流式响应缓冲。
+- Brain 请求附带 `TE: trailers`。Hub 在非流式响应头或 PCM 结束时的 HTTP 尾部字段 `x-alter-speech-usage` 返回两个逗号分隔的整数，依次为套餐输入和输出 token。代理须转发尾部字段。断流或代理移除尾部字段时，Brain 仍记调用次数，插件 token 可能少计，Hub 账本独立结算。
+- 通过准入后记一次请求，内部重试不重复记账。成功或已输出部分音频时按上游 token 结算。缺失或用量为零时，转写按音频秒数向上取整，合成按正文与风格的 Unicode 码点数计输入 token。用量见 `GET /gateway/me/model`。在独立环境导出上表变量后，执行 `node packages/gateway/test/manual-speech.ts --live` 进行付费验证。脚本用临时内存账号、本机随机端口和固定测试语句，检查 WAV、PCM 首音、回转识别与计量，不连接部署中的 Hub。
 
 ### Mac App 分发
 

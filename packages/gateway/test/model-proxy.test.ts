@@ -1,11 +1,12 @@
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { createServer, type IncomingHttpHeaders, type RequestListener, type Server, type ServerResponse } from "node:http";
+import { createServer, request, type IncomingMessage, type IncomingHttpHeaders, type RequestListener, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, test, vi } from "vitest";
+import { localSpeechToken } from "@alter/server/gateway-trust";
 import { day, openAccounts } from "../src/accounts.ts";
 import { manageInstances } from "../src/instances.ts";
 import { instanceModelToken } from "../src/model-credentials.ts";
@@ -99,7 +100,7 @@ async function fixture(options: {
     return fetch(base + url, { method, headers: { Cookie: cookie(token), ...(input !== undefined && { "Content-Type": "application/json" }) },
       body: input === undefined ? undefined : JSON.stringify(input) });
   }
-  return { accounts, account, admin, member, instance, chat, models, path, base, calls, upstream, validNodes,
+  return { env, accounts, account, admin, member, instance, chat, models, path, base, calls, upstream, validNodes,
     checks: () => checks, advance: (ms: number) => { now += ms; }, travelTo: (date: string) => { now = Date.parse(date); } };
 }
 
@@ -658,4 +659,87 @@ test("ASR accepts only Brain credentials and fails closed without Hub configurat
     { method: "POST", headers: { authorization: "Bearer " + token, "Content-Type": "audio/wav" }, body: "test" });
   expect((await post("admin.valid")).status).toBe(403);
   expect((await post(instance)).status).toBe(503);
+});
+
+async function speechFixture(handler: (res: ServerResponse, raw: string) => void) {
+  const f = await fixture({ quota: 7, upstream: handler });
+  Object.assign(f.env, {
+    ALTER_ASR_URL: "https://fake.invalid/compatible-mode/v1/", ALTER_ASR_MODEL: "asr-private", ALTER_ASR_API_KEY: "recognize",
+    ALTER_TTS_URL: "https://fake.invalid/v1", ALTER_TTS_MODEL: "tts-private", ALTER_TTS_API_KEY: "synthesize", ALTER_TTS_VOICE: "冰糖",
+  });
+  const original = fetch;
+  const spy = vi.spyOn(globalThis, "fetch").mockImplementation((url, init) =>
+    original(url instanceof URL && url.hostname === "fake.invalid" ? f.upstream + url.pathname : url, init));
+  cleanups.push(() => spy.mockRestore());
+  const post = (body: string | Uint8Array<ArrayBuffer>, token = f.instance) => {
+    const tts = typeof body === "string";
+    return fetch(f.base + "/gateway/llm/v1/audio/" + (tts ? "speech" : "transcriptions"), { method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": tts ? "application/json" : "audio/wav" }, body });
+  };
+  return { ...f, post };
+}
+
+const wav = Buffer.from("524946462600000057415645666d74201000000001000100803e0000007d00000200100064617461020000000100", "hex");
+
+test("speech ASR retries a transient failure, hides annotations and charges the plan once", async () => {
+  let attempts = 0;
+  const f = await speechFixture(res => {
+    if (++attempts === 1) return res.writeHead(503).end("private failure");
+    res.end(JSON.stringify({ choices: [{ message: { content: "你好", annotations: ["private"] } }],
+      usage: { prompt_tokens: 6, completion_tokens: 1 } }));
+  });
+  const answer = await f.post(wav);
+  expect(answer.headers.get("x-alter-speech-usage")).toBe("6,1");
+  expect(await answer.json()).toEqual({ text: "你好" });
+  expect(f.calls).toHaveLength(2);
+  expect(f.calls[1]).toMatchObject({ url: "/compatible-mode/v1/chat/completions", headers: { authorization: "Bearer recognize" } });
+  expect(JSON.parse(f.calls[1]!.raw)).toEqual({ model: "asr-private", stream: false, messages: [
+    { role: "user", content: [{ type: "input_audio", input_audio: { data: "data:audio/wav;base64," + wav.toString("base64") } }] },
+  ] });
+  expect(await (await f.account()).json()).toMatchObject({ allowance: { remaining: 0 }, usage: { byModel: [
+    { model: "hub/asr", requests: 1, inputTokens: 6, outputTokens: 1 },
+  ] } });
+  expect((await f.post(wav)).status).toBe(429);
+  expect((await f.post('{"text":"你好"}')).status).toBe(429);
+  expect(f.calls).toHaveLength(2);
+});
+
+test("speech TTS returns WAV and streams PCM before completion with independent credentials", async () => {
+  let finish!: () => void;
+  const f = await speechFixture((res, raw) => {
+    if (!JSON.parse(raw).stream) return res.end(JSON.stringify({ choices: [{ message: { audio: { data: wav.toString("base64") } } }] }));
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    const event = (data: string) => 'data: {"choices":[{"delta":{"audio":{"data":"' + data + '"}}}]}\r\n\r\n';
+    res.write(event("AQI=") + "dat");
+    finish = () => res.end(event("AwQ=").slice(3) + 'data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2}}\n\ndata: [DONE]\n\n');
+  });
+  const local = localSpeechToken(secret);
+  expect((await f.models(local)).status).toBe(401);
+  expect((await f.post('{"text":"你好"}', "admin.valid")).status).toBe(403);
+  const reply = await f.post('{"text":"你好","style":"轻声"}', local);
+  expect(reply.headers.get("content-type")).toBe("audio/wav");
+  expect(Buffer.from(await reply.arrayBuffer())).toEqual(wav);
+  expect(f.calls[0]).toMatchObject({ url: "/v1/chat/completions", headers: { "api-key": "synthesize" } });
+  expect(f.calls[0]!.headers.authorization).toBeUndefined();
+  expect(await (await f.account(settingsPath, f.admin.token)).json()).toMatchObject({ usage: { byModel: [
+    { model: "hub/tts", requests: 1, inputTokens: 4, outputTokens: 0 },
+  ] } });
+  expect(JSON.parse(f.calls[0]!.raw)).toEqual({ model: "tts-private", stream: false, audio: { voice: "冰糖", format: "wav" },
+    messages: [{ role: "user", content: "轻声" }, { role: "assistant", content: "你好" }] });
+  const stream = await new Promise<IncomingMessage>((resolve, reject) => {
+    request(f.base + "/gateway/llm/v1/audio/speech", { method: "POST", headers: {
+      authorization: "Bearer " + f.instance, "content-type": "application/json", te: "trailers", connection: "TE, close",
+    } }, resolve).on("error", reject).end('{"text":"你好","stream":true}');
+  });
+  expect(stream.headers["content-type"]).toContain("audio/pcm");
+  expect(JSON.parse(f.calls[1]!.raw).audio.format).toBe("pcm16");
+  const reader = stream.iterator();
+  expect((await reader.next()).value).toEqual(Buffer.from([1, 2]));
+  finish();
+  expect((await reader.next()).value).toEqual(Buffer.from([3, 4]));
+  expect((await reader.next()).done).toBe(true);
+  expect(stream.trailers["x-alter-speech-usage"]).toBe("1,2");
+  expect(await (await f.account()).json()).toMatchObject({ usage: { byModel: [
+    { model: "hub/tts", requests: 1, inputTokens: 1, outputTokens: 2 },
+  ] } });
 });

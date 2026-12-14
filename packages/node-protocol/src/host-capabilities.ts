@@ -1,4 +1,5 @@
-export const hostCapabilities = ["notify", "notify.live", "stream", "model", "agent", "sync"] as const;
+export const speechUsageHeader = "x-alter-speech-usage";
+export const hostCapabilities = ["notify", "notify.live", "stream", "speech.asr", "speech.tts", "model", "agent", "sync"] as const;
 export type HostCapability = typeof hostCapabilities[number];
 export type HostDeclaration = { capability: HostCapability; purpose: string };
 

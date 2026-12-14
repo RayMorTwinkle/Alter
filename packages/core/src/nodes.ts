@@ -135,7 +135,7 @@ export class NodeHub {
         await finishOngoingNotifications(tx, n => n.source === (n.nodeId ? `node-${id}-${n.nodeId}` : `plugin-${id}`));
       return true;
     }, context);
-    if (found && !granted && capability === "model") this.services.ai().abortModels(id);
+    if (found && !granted) this.services.ai().abortModels(id, capability);
     if (found && !granted && capability === "stream") for (const stop of this.streamRevocations) stop(id);
     return found;
   }
@@ -154,6 +154,8 @@ export class NodeHub {
   pluginAI(nodeId: string, pluginId: string) {
     return this.services.ai().bind(pluginId, nodeId);
   }
+
+  get runSpeech() { return this.services.ai().runSpeech; }
 
   authorizeStream(nodeId: string, pluginId: string, unavailable?: string) {
     return this.main().commit(async tx => {

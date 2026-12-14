@@ -4,14 +4,14 @@ import type { Models } from "@earendil-works/pi-ai/models";
 import { validAgentInput, validModelInput, type AgentInput, type AgentResult, type ModelInput } from "@alter/node-protocol";
 import type { inputClock } from "./clock.ts";
 import type { calendarTime } from "./calendar-time.ts";
-import { checkGrant, type Applicant } from "./host-grants.ts";
+import { checkGrant, meteredCapabilities, type Applicant, type SpeechCapability } from "./host-grants.ts";
 import { tagRequest } from "./models.ts";
 import { nodeCapability } from "./node-plugins.ts";
 import { context, conversationDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId,
   type Harness, type ModelThinkingLevel, type ModelRef, type ToolRegistration, type Tx } from "./runtime.ts";
 import { Ledger, TaskIdentity, Tasks } from "./state.ts";
 import type { createDispatcher, createTaskCancellation } from "./tasks.ts";
-import { totalInput, usageLines } from "./usage.ts";
+import { appendUsage, totalInput, usageLines } from "./usage.ts";
 
 export type PluginAI = {
   model(input: ModelInput, signal?: AbortSignal): Promise<string>;
@@ -36,7 +36,7 @@ export function createHostAI(deps: {
   dispatch: ReturnType<typeof createDispatcher>; cancel: ReturnType<typeof createTaskCancellation>["cancel"];
 }) {
   const { clock, main, time, dir } = deps;
-  const pending = new Map<AbortController, string>();
+  const pending = new Map<AbortController, { pluginId: string; capability: "model" | SpeechCapability }>();
 
   async function policy(tx: Tx, pluginId: string, date: string) {
     const { rows } = await policies(tx);
@@ -46,12 +46,12 @@ export function createHostAI(deps: {
     return row;
   }
 
-  async function admit(tx: Tx, pluginId: string, nodeId: string | null, taskId?: string) {
+  async function admit(tx: Tx, pluginId: string, nodeId: string | null, capability: "model" | "agent" | SpeechCapability, taskId?: string) {
     const { date, at } = clock();
     const applicant = (await deps.applicants(tx)).find(p => p.id === pluginId && p.nodeId === nodeId);
     const row = applicant && await policy(tx, pluginId, date);
     const usage = row && { date, used: row.used, dailyLimit: row.dailyLimit, ...(taskId && { taskId }) };
-    const error = await checkGrant(tx, pluginId, taskId ? "agent" : "model", nodeId, at, applicant,
+    const error = await checkGrant(tx, pluginId, capability, nodeId, at, applicant,
       row && row.used >= row.dailyLimit ? "quota_exceeded" : undefined, usage);
     if (error || !row) return { error: error ?? "plugin_disabled" } as const;
     row.used++;
@@ -63,7 +63,7 @@ export function createHostAI(deps: {
       const { taskId, agent } = await tx.doc(TaskIdentity, id);
       if (!agent || (await tx.doc(Tasks, main().id)).byId[taskId]?.status !== "running") return "cancelled";
       if (agent.prepaid) { delete agent.prepaid; return; }
-      const result = await admit(tx, agent.pluginId, agent.nodeId, taskId);
+      const result = await admit(tx, agent.pluginId, agent.nodeId, "agent", taskId);
       if (result.error) {
         await deps.cancel(tx, taskId, clock().at);
         (await tx.doc(Tasks, main().id)).byId[taskId]!.failure = result.error;
@@ -73,19 +73,47 @@ export function createHostAI(deps: {
     if (error) throw new HostAIError(error);
   }
 
+  async function run<T>(pluginId: string, nodeId: string | null, capability: "model" | SpeechCapability,
+    caller: AbortSignal | undefined, invoke: (signal: AbortSignal) => Promise<T>) {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000), ...(caller ? [caller] : [])]);
+    pending.set(controller, { pluginId, capability });
+    try {
+      signal.throwIfAborted();
+      const permit = await main().commit(tx => admit(tx, pluginId, nodeId, capability), context);
+      if (permit.error) throw new HostAIError(permit.error);
+      signal.throwIfAborted();
+      const result = await invoke(signal);
+      signal.throwIfAborted();
+      return result;
+    } catch (error) {
+      throw new HostAIError(signal.aborted ? "cancelled" : publicAIError(error));
+    } finally { pending.delete(controller); }
+  }
+
+  function runSpeech<T>(pluginId: string, nodeId: string | null, capability: SpeechCapability, caller: AbortSignal,
+    invoke: (signal: AbortSignal, report: (inputTokens: number, outputTokens: number) => void) => Promise<T>) {
+    return run(pluginId, nodeId, capability, caller, async signal => {
+      const start = clock().at;
+      let tokens: { inputTokens: number; outputTokens: number } | undefined, ok = false;
+      try {
+        const result = await invoke(signal, (inputTokens, outputTokens) => { tokens = { inputTokens, outputTokens }; });
+        ok = true;
+        return result;
+      } finally {
+        if (dir) await appendUsage(dir, { at: new Date(start).toISOString(), pluginId, role: "plugin",
+          model: capability === "speech.asr" ? "hub/asr" : "hub/tts", attempt: 1, outcome: ok ? "ok" : "error",
+          latencyMs: clock().at - start, ...tokens });
+      }
+    });
+  }
+
   function bind(pluginId: string, nodeId: string | null = null): PluginAI {
     return {
       async model(input, caller) {
         if (!validModelInput(input)) throw new HostAIError("invalid_input");
         const { chain, prompt, instructions } = input;
-        const controller = new AbortController();
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000), ...(caller ? [caller] : [])]);
-        pending.set(controller, pluginId);
-        try {
-          signal.throwIfAborted();
-          const permit = await main().commit(tx => admit(tx, pluginId, nodeId), context);
-          if (permit.error) throw new HostAIError(permit.error);
-          signal.throwIfAborted();
+        return run(pluginId, nodeId, "model", caller, async signal => {
           const ref = chain === "main" ? deps.mainModel : deps.taskModel;
           const client = deps.models();
           const model = client.getModel(ref.provider, ref.modelId);
@@ -97,9 +125,7 @@ export function createHostAI(deps: {
           signal.throwIfAborted();
           if (answer.stopReason !== "stop" || !contentText(answer.content).trim()) throw new HostAIError("model_failed");
           return contentText(answer.content);
-        } catch (error) {
-          throw new HostAIError(signal.aborted ? "cancelled" : publicAIError(error));
-        } finally { pending.delete(controller); }
+        });
       },
       async agent(input, signal) {
         if (!validAgentInput(input)) throw new HostAIError("invalid_input");
@@ -107,7 +133,7 @@ export function createHostAI(deps: {
         const taskId = "task-" + randomUUID();
         const result = await main().commit(async tx => {
           signal?.throwIfAborted();
-          const permit = await admit(tx, pluginId, nodeId, taskId);
+          const permit = await admit(tx, pluginId, nodeId, "agent", taskId);
           if (!permit.extraTools) return { error: permit.error };
           const own = nodeId ? nodeCapability(nodeId, pluginId) : pluginId;
           const tools = deps.tools().filter(t => t.capability === own || permit.extraTools.includes(t.tool.name)).map(t => t.tool);
@@ -137,8 +163,10 @@ export function createHostAI(deps: {
     for (const [id, task] of Object.entries((await tx.doc(Tasks, main().id)).byId))
       if (task.pluginId === pluginId && task.status === "running") await deps.cancel(tx, id, clock().at);
   }
-  function abortModels(pluginId?: string) {
-    for (const [controller, owner] of pending) if (!pluginId || owner === pluginId) controller.abort();
+  function abortModels(pluginId?: string, capability?: string) {
+    for (const [controller, owner] of pending) {
+      if ((!pluginId || owner.pluginId === pluginId) && (!capability || owner.capability === capability)) controller.abort();
+    }
   }
   async function forget(tx: Tx, pluginId: string) {
     await cancelTasks(tx, pluginId);
@@ -148,7 +176,7 @@ export function createHostAI(deps: {
   function configure(pluginId: string, dailyLimit: number, extraTools: string[]) {
     return main().commit(async tx => {
       const grants = (await deps.applicants(tx)).filter(p => p.id === pluginId).flatMap(p => p.declarations);
-      if (!grants.some(g => g.capability === "agent" || g.capability === "model")) return "unknown";
+      if (!grants.some(g => meteredCapabilities.has(g.capability))) return "unknown";
       const available = new Set(deps.tools().map(t => t.tool.name));
       if (extraTools.length && (!grants.some(g => g.capability === "agent") || extraTools.some(t => !available.has(t)))) return "invalid";
       const row = await policy(tx, pluginId, clock().date);
@@ -161,7 +189,7 @@ export function createHostAI(deps: {
     const { date, at } = clock();
     const plugins = await main().commit(async tx => {
       const ids = new Set((await deps.applicants(tx)).filter(p =>
-        p.declarations.some(d => d.capability === "agent" || d.capability === "model")).map(p => p.id));
+        p.declarations.some(d => meteredCapabilities.has(d.capability))).map(p => p.id));
       const { rows } = await policies(tx);
       return [...ids].map(id => {
         const row = rows.find(r => r.pluginId === id) ?? defaults(id, date);
@@ -175,5 +203,5 @@ export function createHostAI(deps: {
     }
     return { plugins, availableTools: deps.tools().map(t => t.tool.name) };
   }
-  return { bind, nextTurn, usage, configure, cancelTasks, abortModels, forget };
+  return { bind, runSpeech, nextTurn, usage, configure, cancelTasks, abortModels, forget };
 }

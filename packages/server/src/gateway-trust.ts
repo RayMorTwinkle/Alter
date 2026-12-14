@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { join, resolve } from "node:path";
@@ -19,4 +19,9 @@ export function trustedGateway(req: IncomingMessage, env = process.env) {
   const secret = readGatewaySecret(env);
   const digest = (s: string) => createHash("sha256").update(s).digest();
   return !!secret && timingSafeEqual(digest(secret), digest(header));
+}
+
+// The co-located instance uses its own text provider and has no instance model token.
+export function localSpeechToken(secret: string) {
+  return "speech." + createHmac("sha256", secret).update("local-speech").digest("base64url");
 }

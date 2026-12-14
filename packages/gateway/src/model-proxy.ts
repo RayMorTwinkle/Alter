@@ -6,11 +6,13 @@ import { defaultTimeZone } from "@alter/core/clock";
 import { resolveCapabilities } from "@alter/core/model-capabilities";
 import { modelEndpointReachable } from "@alter/core/model-upstream";
 import { body, json, jsonObject, readBody } from "@alter/server/http";
+import { localSpeechToken } from "@alter/server/gateway-trust";
 import { HttpError } from "@alter/server/static";
 import { loginLimiter, type Accounts, type ModelSource, type TokenUsage, type User } from "./accounts.ts";
 import type { Instances } from "./instances.ts";
 import { instanceModelToken, modelProxyPath, ownModelKeys } from "./model-credentials.ts";
 import { modelChains, chainHealth, hasImages } from "./model-chains.ts";
+import { serveSpeech } from "./speech.ts";
 import { serveChain } from "./model-reply.ts";
 import { modelQuotas } from "./model-quota.ts";
 import { fetchPublicModel, modelEndpoint, validateOwnModel, type ModelFetch } from "./model-upstream.ts";
@@ -19,7 +21,7 @@ import { nodeUser, verifyNode } from "./proxy.ts";
 export type ModelOptions = { secret: string; env: NodeJS.ProcessEnv; ownFetch?: ModelFetch; now?: () => number };
 const cacheLifetime = 60_000;
 const maxCache = 4096;
-const publicUsageModels = new Set(["hub/own", "hub/main", "hub/task"]);
+const publicUsageModels = new Set(["hub/own", "hub/main", "hub/task", "hub/asr", "hub/tts"]);
 const maxJson = 32 * 1024 * 1024;
 const maxEvent = 1024 * 1024;
 const { rawJSON } = JSON as typeof JSON & { rawJSON(text: string): unknown };
@@ -116,10 +118,16 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
   const limit = loginLimiter(now);
   const speechLimit = loginLimiter(now);
 
-  async function authenticate(req: IncomingMessage, ip: string): Promise<{ user: User; source: ModelSource }> {
+  async function authenticate(req: IncomingMessage, ip: string, speech: boolean): Promise<{ user: User; source: ModelSource }> {
     const unauthorized = new HttpError(401, "Invalid model proxy token");
     const token = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization ?? "")?.[1];
     if (!token) throw unauthorized;
+    if (speech && /^speech\.[\w-]{43}$/.test(token) && ["127.0.0.1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "") &&
+        timingSafeEqual(Buffer.from(token), Buffer.from(localSpeechToken(secret)))) {
+      const user = accounts.primaryAdmin();
+      if (!user || user.disabled || user.brain !== "cloud") throw unauthorized;
+      return { user, source: "instance" };
+    }
     if (token.startsWith("brain.")) {
       const brain = accounts.brainUser(token);
       if (!brain) throw unauthorized;
@@ -219,7 +227,7 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
       if (typeof model !== "string" || !model.trim()) throw new HttpError(400, "请填写模型 ID");
       if (typeof apiKey !== "string" || !/^[\x21-\x7E]+$/.test(apiKey.trim())) throw new HttpError(400, "请填写有效的 API key");
       const key = apiKey.trim(), id = model.trim();
-      if (user.role !== "admin" && ["hub/main", "hub/task"].includes(id)) throw new HttpError(400, "该模型 ID 由服务端保留");
+      if (user.role !== "admin" && ["hub/main", "hub/task", "hub/asr", "hub/tts"].includes(id)) throw new HttpError(400, "该模型 ID 由服务端保留");
       const url = endpoint.origin + endpoint.pathname.replace(/\/+$/, "") + endpoint.search;
       if (key === id || (key.length > 4 && (url.includes(key) || [...endpoint.searchParams.values()].some(value => value.includes(key))))) {
         throw new HttpError(400, "请只在 API key 字段填写密钥");
@@ -239,34 +247,23 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
       res.once("close", () => close.abort());
       const signal = close.signal;
       try {
-        const { user, source } = await authenticate(req, ip);
+        const speech = path === modelProxyPath + "/audio/transcriptions" ? "asr" :
+          path === modelProxyPath + "/audio/speech" ? "tts" : undefined;
+        const { user, source } = await authenticate(req, ip, !!speech);
         if (signal.aborted || res.destroyed) return;
         track(user);
-        if (path === modelProxyPath + "/audio/transcriptions" && req.method === "POST") {
+        if (speech && req.method === "POST") {
           if (source === "node") throw new HttpError(403, "Brain required");
-          speechLimit(undefined, user.id, "Speech rate exceeded");
-          const url = URL.parse(env.ALTER_ASR_URL ?? "");
-          const key = env.ALTER_ASR_API_KEY, model = env.ALTER_ASR_MODEL;
-          if (!url || url.protocol !== "https:" || !key || !model) throw new HttpError(503, "ASR unavailable");
-          const chunks: Buffer[] = [];
-          let size = 0;
-          for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-            size += chunk.length;
-            if (size > 6_000_000) { req.resume(); throw new HttpError(413, "Audio too large"); }
-            chunks.push(chunk);
-          }
-          const wav = Buffer.concat(chunks);
-          if (size <= 44 || wav.toString("ascii", 0, 4) !== "RIFF" || wav.toString("ascii", 8, 12) !== "WAVE")
-            throw new HttpError(400, "Expected WAV");
-          const form = new FormData();
-          form.set("model", model);
-          form.set("file", new Blob([wav], { type: "audio/wav" }), "audio.wav");
-          const reply = await fetch(url, { method: "POST", headers: { authorization: "Bearer " + key }, body: form,
-            redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]) });
-          if (!reply.ok) { await reply.body?.cancel(); throw new HttpError(502, "ASR failed"); }
-          const { text } = await reply.json() as { text?: unknown };
-          if (typeof text !== "string" || text.length > 32000) throw new HttpError(502, "Invalid ASR reply");
-          return json(res, 200, { text });
+          speechLimit(undefined, speech + ":" + user.id, "Speech rate exceeded");
+          return await serveSpeech(req, res, speech, env, signal, tokenUsage, () => {
+            const latest = accounts.find(user.id);
+            if (!latest || latest.disabled) throw new HttpError(401, "Invalid model proxy token");
+            const at = now(), month = quotas.month(at), period = quotas.period(latest, at);
+            if (quotas.exhausted(quotas.allowance(latest, month, period))) throw new HttpError(429, "Speech quota exhausted");
+            const alias = "hub/" + speech;
+            accounts.addModelUsage(user.id, month, alias, source, 1);
+            return tokens => accounts.addModelUsage(user.id, month, alias, source, 0, tokens, period.key);
+          });
         }
         const planOnly = req.headers[hubPlanModelHeader] === "plan";
         if (path === modelProxyPath + "/health" && req.method === "GET") {
