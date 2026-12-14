@@ -7,6 +7,7 @@ import { Models } from "./Models.tsx";
 import { androidBridge, LocalSettingsPanel } from "./NodeSettings.tsx";
 import { desktop } from "../desktop.ts";
 import { AlwaysAllowed } from "./AlwaysAllowed.tsx";
+import { PluginGrants } from "./PluginGrants.tsx";
 import { Service } from "./Service.tsx";
 import { StatsPanel } from "./Stats.tsx";
 import { clock, compactNumber } from "../format.ts";
@@ -66,6 +67,7 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
               </Section>
             )}
             <AlwaysAllowed />
+            <PluginGrants />
             {settings && <WorkspaceRoot value={settings.workspaceRoot} onSave={workspaceRoot => patch({ workspaceRoot })} />}
           </>}
           {section === "proactive" && <>
