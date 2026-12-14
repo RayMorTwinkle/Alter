@@ -1,4 +1,5 @@
-import { BellRinging, Microphone, MicrophoneSlash, Waveform } from "@phosphor-icons/react";
+import { BellRinging, CaretUp, Microphone, MicrophoneSlash, Waveform } from "@phosphor-icons/react";
+import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api.ts";
 import { dismissCall, joinCall, leaveCall, setMuted, useCall, type CallState } from "../call-audio.ts";
@@ -11,10 +12,14 @@ import type { NativeNotificationAction, Node, Notification } from "../types.ts";
 type LiveInput = Pick<Notification, "id" | "title" | "body" | "ongoing" | "dismissed" | "expiresAt" | "nodeId" | "actions">;
 type Live = { id: string; title: string; body?: string; nodeId?: string; actions: NativeNotificationAction[] };
 
-export function liveNotice(notices: LiveInput[], id?: string): Live | undefined {
+export function liveNotices(notices: LiveInput[]): Live[] {
   const now = Date.now();
-  const n = notices.find(n => n.ongoing && !n.dismissed && (n.expiresAt ?? Infinity) > now && n.actions?.length && (!id || n.id === id));
-  return n && { id: n.id, title: n.title, body: n.body, nodeId: n.nodeId, actions: n.actions! };
+  return notices.filter(n => n.ongoing && !n.dismissed && (n.expiresAt ?? Infinity) > now && n.actions?.length)
+    .map(n => ({ id: n.id, title: n.title, body: n.body, nodeId: n.nodeId, actions: n.actions! }));
+}
+
+export function liveNotice(notices: LiveInput[], id?: string): Live | undefined {
+  return liveNotices(notices).find(n => !id || n.id === id);
 }
 
 const actionClass = (a: NativeNotificationAction) =>
@@ -95,8 +100,8 @@ function InStream({ call }: { call: CallState }) {
 }
 
 // The card shared by the in-app banner and the desktop popup. A finished stream gives way to a newer notice.
-function LiveCard({ notice, call, nodes, onClose, onDone }: {
-  notice?: Live; call: CallState | null; nodes: Node[]; onClose?: () => void; onDone?: () => void;
+function LiveCard({ notice, call, nodes, onClose, onCollapse, onDone }: {
+  notice?: Live; call: CallState | null; nodes: Node[]; onClose?: () => void; onCollapse?: () => void; onDone?: () => void;
 }) {
   const t = useT().liveNotice;
   const stream = call && (call.phase !== "ended" || !notice) ? call : null;
@@ -107,19 +112,50 @@ function LiveCard({ notice, call, nodes, onClose, onDone }: {
     <div className="call-popup-head">
       <span className={`call-pulse${stream ? " live" : ""}`}>{stream ? <Waveform weight="bold" /> : <BellRinging weight="fill" />}</span>
       <span className="call-who">{meta && <small>{meta}</small>}<b>{stream?.title ?? notice!.title}</b></span>
-      {onClose && <button className="icon-btn ghost" onClick={onClose} aria-label={t.dismiss}>×</button>}
+      {onClose ? <button className="icon-btn ghost" onClick={onClose} aria-label={t.dismiss}>×</button>
+        : onCollapse && <button className="icon-btn ghost" onClick={onCollapse} aria-label={t.collapse} title={t.collapse}><CaretUp /></button>}
     </div>
     {stream ? <InStream call={stream} /> : <NoticeActions notice={notice!} onDone={onDone} />}
   </>;
 }
 
-export function NoticeBanner({ notices, nodes }: { notices: LiveInput[]; nodes: Node[] }) {
+const collapsedKey = "alter.notice.collapsed";
+function readCollapsed(): string[] {
+  try { return JSON.parse(sessionStorage.getItem(collapsedKey) ?? "[]"); } catch { return []; }
+}
+
+// The in-app notice layer: above every page and dialog, untouched by navigation. A live notice leaves only when it
+// ends, is handled on any device, or the user collapses it, and collapsing keeps a pill that brings it back.
+export function NoticeLayer({ notices, nodes }: { notices: LiveInput[]; nodes: Node[] }) {
+  const t = useT().liveNotice;
   const call = useCall();
-  const notice = liveNotice(notices);
-  if (!call && !notice) return null;
-  return <div className="call-banner" role="alertdialog" aria-label={call?.title ?? notice!.title}>
-    <LiveCard notice={notice} call={call} nodes={nodes} onClose={call?.phase === "ended" ? dismissCall : undefined} />
-  </div>;
+  const lives = liveNotices(notices);
+  const [collapsed, setCollapsed] = useState<string[]>(readCollapsed);
+  const toggle = (key: string, value: boolean) => setCollapsed(list => {
+    const next = value ? [...new Set([...list, key])] : list.filter(k => k !== key);
+    try { sessionStorage.setItem(collapsedKey, JSON.stringify(next)); } catch { /* per-tab convenience only */ }
+    return next;
+  });
+  // The stream running here rides on the newest notice's card; other live notices stack underneath.
+  const cards = [
+    ...call || lives[0] ? [{ key: lives[0]?.id ?? "stream", notice: lives[0], call }] : [],
+    ...lives.slice(1).map(notice => ({ key: notice.id, notice, call: null })),
+  ];
+  if (!cards.length) return null;
+  const open = cards.filter(c => !collapsed.includes(c.key));
+  const folded = cards.filter(c => collapsed.includes(c.key));
+  return createPortal(<div className="notice-layer">
+    {open.map(c => <div key={c.key} className="call-banner" role="alertdialog" aria-label={c.call?.title ?? c.notice!.title}>
+      <LiveCard notice={c.notice} call={c.call} nodes={nodes}
+        onClose={c.call?.phase === "ended" ? dismissCall : undefined} onCollapse={() => toggle(c.key, true)} />
+    </div>)}
+    {folded.length > 0 && <div className="notice-pills">
+      {folded.map(c => <button key={c.key} className="notice-pill" onClick={() => toggle(c.key, false)} title={t.expand}>
+        <span className={`call-pulse${c.call ? " live" : ""}`}>{c.call ? <Waveform weight="bold" /> : <BellRinging weight="fill" />}</span>
+        <span>{c.call?.title ?? c.notice!.title}</span>
+      </button>)}
+    </div>}
+  </div>, document.body);
 }
 
 type PopupBridge = { callPopup?: { close(): void; focusMain(): void; hold?(active: boolean): void } };

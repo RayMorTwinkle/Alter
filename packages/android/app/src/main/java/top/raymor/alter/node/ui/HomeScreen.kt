@@ -59,7 +59,7 @@ import top.raymor.alter.node.core.installNodeBridge
 import top.raymor.alter.node.core.nodeWebOrigin
 
 /**
- * Paired home: a slim native bar over the web app. The pill opens the web 設置 → 節點 card for this device;
+ * Paired home: a slim native bar over the web app. The pill switches the web app to 設置 → 節點 (no reload);
  * the native diagnostics page only appears when the web app can't be reached (or on demand while offline).
  */
 @Composable
@@ -113,8 +113,10 @@ fun HomeScreen(node: NodeController, s: Strings) {
                 Row(
                     Modifier.clip(RoundedCornerShape(Dims.radiusS)).background(if (attention) t.accentSoft else t.fill)
                         .clickable {
-                            val url = node.webNodeSettingsUrl()
-                            if (online && loadError == null && url != null) web?.loadUrl(url) else manual = true
+                            // Navigate inside the page: a reload would drop live notices and any call running in it.
+                            if (online && loadError == null && web != null) web?.evaluateJavascript(
+                                "dispatchEvent(new CustomEvent('alter-open',{detail:{view:'settings',section:'nodes'}}))", null)
+                            else manual = true
                         }.padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

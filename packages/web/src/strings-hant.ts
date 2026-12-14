@@ -422,7 +422,7 @@ export const hant = {
   liveNotice: {
     working: "處理中…", dismiss: "關閉", over: "已結束", live: "正在這台設備收發聲音", left: "本機已停止收發聲音",
     connecting: "正在接通…", weak: "網絡不穩，聲音可能斷續", busy: "已有設備在接", failed: "沒接通", unreachable: "連不上設備",
-    mute: "靜麥", unmute: "取消靜麥", leave: "不在這裡聽", leaveHint: "只停止這台設備的聲音，對方那邊不受影響",
+    mute: "靜麥", unmute: "取消靜麥", leave: "不在這裡聽", collapse: "收起", expand: "展開", leaveHint: "只停止這台設備的聲音，對方那邊不受影響",
   },
   nodePhone: {
     title: "電話短信", entry: "短信、通話記錄、聯繫人", entryHint: "在這台手機上看短信、回短信、撥號", open: "打開",

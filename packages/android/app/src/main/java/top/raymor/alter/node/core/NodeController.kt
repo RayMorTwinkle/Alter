@@ -14,8 +14,6 @@ interface NodeController {
 
     /** Cookie for the embedded web app (from pairing), applied to the WebView before loading [NodeState.server]. */
     fun webSession(): String?
-    fun webNodeSettingsUrl(): String?
-
     suspend fun setLocale(sourceOrigin: String, nodeId: String, tag: String)
     suspend fun runLocalSetting(sourceOrigin: String, nodeId: String, item: String, action: String): String?
 

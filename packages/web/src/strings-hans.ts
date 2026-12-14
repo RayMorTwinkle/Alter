@@ -413,7 +413,7 @@ export const hans: Strings = {
   liveNotice: {
     working: "处理中…", dismiss: "关闭", over: "已结束", live: "正在这台设备收发声音", left: "本机已停止收发声音",
     connecting: "正在接通…", weak: "网络不稳，声音可能断续", busy: "已有设备在接", failed: "没接通", unreachable: "连不上设备",
-    mute: "静麦", unmute: "取消静麦", leave: "不在这里听", leaveHint: "只停止这台设备的声音，对方那边不受影响",
+    mute: "静麦", unmute: "取消静麦", leave: "不在这里听", collapse: "收起", expand: "展开", leaveHint: "只停止这台设备的声音，对方那边不受影响",
   },
   nodePhone: {
     title: "电话短信", entry: "短信、通话记录、联系人", entryHint: "在这台手机上看短信、回短信、拨号", open: "打开",
