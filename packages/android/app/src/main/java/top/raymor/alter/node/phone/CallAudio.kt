@@ -30,7 +30,6 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
     private val call = AndroidCallDevice(app)
     enum class Source(val value: Int) {
         DOWNLINK(MediaRecorder.AudioSource.VOICE_DOWNLINK),
-        CALL(MediaRecorder.AudioSource.VOICE_CALL),
         RX(MediaRecorder.AudioSource.DEFAULT)
     }
 
@@ -80,7 +79,7 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
         }
     }
 
-    private suspend fun capture(): AudioRecord {
+    private suspend fun capture(): Pair<AudioRecord, Source> {
         for (source in Source.entries) {
             val record = try { recorder(source) } catch (e: Exception) {
                 Log.w(TAG, "$source init: ${e.javaClass.simpleName}")
@@ -105,7 +104,7 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
                 }
                 if (keep) {
                     Log.i(TAG, "capture=$source")
-                    return record
+                    return record to source
                 }
                 Log.w(TAG, "$source no usable capture")
             } catch (e: CancellationException) {
@@ -176,7 +175,7 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
         if (telephony(AudioManager.GET_DEVICES_OUTPUTS) == null) throw Failure("tx_missing")
         if (acceptRinging && call.state == CALL_STATE_RINGING) answerCall() else requireCall()
         remoteMode {
-            val record = capture()
+            val (record, source) = capture()
             try {
                 val output = track()
                 try {
@@ -211,8 +210,6 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
                                 requireCall()
                                 if (call.onSpeaker) throw Failure("speaker_active")
                                 if (record.activeRecordingConfiguration?.isClientSilenced == true) throw Failure("capture_silenced")
-                                if (record.preferredDevice != null && record.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY)
-                                    throw Failure("rx_route_lost")
                                 checkAt = now + 200
                             }
                             val n = record.read(frame, offset, SIZE - offset, AudioRecord.READ_NON_BLOCKING)
@@ -220,6 +217,9 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
                             if (n == 0) { delay(4); continue }
                             offset += n
                             if (offset == SIZE) {
+                                // DEFAULT is safe only while routed to Telephony Rx.
+                                if (source == Source.RX && record.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY)
+                                    throw Failure("rx_route_lost")
                                 downlink(frame)
                                 offset = 0
                                 last = now

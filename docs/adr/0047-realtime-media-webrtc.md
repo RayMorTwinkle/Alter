@@ -84,4 +84,6 @@
 
 检查 Maven Central 的 `io.github.webrtc-sdk:android:150.7871.10` AAR（`classes.jar`，`javap -p -c`）。`JavaAudioDeviceModule` 支持指定采集源和首选输入，但没有对应的输出设备选择或实际路由查询。播放线程先处理 speakerMute，再写系统 AudioTrack，最后才回调 PlaybackSamplesReadyCallback，静音后该回调只剩零。直接用它可能在手机本地放出远端声音。
 
-主机保留 CallAudio 的 8 kHz 单声道 PCM16 采集、Telephony Tx 播放及路由检查。ADM 用 `setAudioRecordEnabled(false)` 关闭内部录音，录音线程仍按 10 ms 给 `setAudioBufferCallback` 可写缓冲，随后送入 native。默认播放静音以保留解码时钟，远端 AudioTrack 挂 `AudioTrackSink` 在播放静音前取 PCM。客户端用 VOICE_COMMUNICATION 和回声消除。双方用音频收发器选择 Opus。真机合成音回环只能证明编解码和回调链，蜂窝路由仍需真人通话验证。
+主机保留 CallAudio 的 8 kHz 单声道 PCM16 采集、Telephony Tx 播放及路由检查。ADM 用 `setAudioRecordEnabled(false)` 关闭内部录音，每次 `setAudioBufferCallback` 需要 10 ms 的 PCM，但没有阻塞读取时线程会连续回调（WebRtcAudioRecord$AudioRecordThread 字节码 656 → 741 → 787 → 888 → 103）。每个 ADM 用单调时钟按 10 ms 节拍填充，落后时跳过错过的节拍，缺数据补零。只采集 VOICE_DOWNLINK 或实际路由为 Telephony Rx 的输入，不用可能混入本机上行的 VOICE_CALL。默认播放静音以保留解码时钟，远端 AudioTrack 挂 `AudioTrackSink` 在播放静音前取 PCM。客户端用 VOICE_COMMUNICATION 和回声消除。双方用音频收发器选择 Opus。真机合成音回环只能证明编解码和回调链，蜂窝路由仍需真人通话验证。
+
+2026-12-14 在 T508N 上跑 DEBUG_RTC_LOOP。未限速时两端采集回调每秒 9482 / 9722 次，解码 sink 已收到 405 / 388 次回调，但双向目标音均为 0/150。限速后每秒 99～100 次，同一进程连续五轮，主机发 1 kHz 检出 145～148/150，客户端发 500 Hz 检出 144～147/150。连接后预热 500 ms，从首次入队到对端 20 ms 帧目标频率幅值超过 1000，两个方向延迟中位数分别为 79 / 91 ms。每轮从入队开始统计 150 帧，包含起音等待时间，不代表网络丢包率；不包含蜂窝硬件和公网链路。
