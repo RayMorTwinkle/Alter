@@ -362,7 +362,7 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 动作共有 `id`、`label` 和可选的 `style`、`disabled`、`keepOpen`。按 [通知类型定义](../../packages/node-protocol/src/notifications.ts) 的 `type` 分派。
 
 - `invoke` 的 `invoke` 字段提供 `nodeId`、`pluginId`、`tool` 和可选 `args`。用 JSON 请求体调用 `POST /api/nodes/:id/plugins/:plugin/tools/:tool`，成功得到 `{output: string, attachmentIds: string[]}`。服务端按注册的适配器和工具声明校验来源、参数与附件归属，客户端不能选择调用身份。
-- `stream` 的 `stream` 字段提供 `nodeId`、`pluginId`、`streamId`（声明的流名）和 `codec`。以登录会话连接同源 WebSocket `/api/nodes/:id/streams/:plugin/:stream`，收到 `{type:"stream.ready", streamId, codec}` 后按声明方向传输裸帧。此处返回的 `streamId` 是会话 UUID。结束消息为 `{type:"stream.ended", reason}`，占用时关闭码为 4409。
+- `stream` 的 `stream` 字段提供 `nodeId`、`pluginId`、`streamId`（声明的流名）。以登录会话连接同源 WebSocket `/api/nodes/:id/streams/:plugin/:stream`，发送 `{type:"stream.start", iceServers}` 后立即用 `{type:"rtc.signal", signal}` 发送 offer 和候选。节点启动成功后客户端收到 `{type:"stream.ready", streamId}`，随后收到 answer 和候选。音频走 WebRTC。此处返回的 `streamId` 是会话 UUID。结束消息为 `{type:"stream.ended", reason}`，占用时关闭码为 4409。
 
 ## SSE 事件（`/api/events`）
 

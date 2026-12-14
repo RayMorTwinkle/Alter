@@ -76,24 +76,44 @@ function teardown(reason?: string, error?: string) {
 }
 
 async function connect(s: Session, target: StreamTarget) {
+  const start = performance.now();
+  function mark(stage: string) {
+    if (session === s) console.debug("[call]", stage, Math.round(performance.now() - start));
+  }
   const mic = await navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
   });
   if (session !== s) { mic.getTracks().forEach(t => t.stop()); return; }
+  mark("mic");
   s.mic = mic;
-  const servers = await iceServers();
-  if (session !== s) return;
-  const pc = s.pc = new RTCPeerConnection({ iceServers: servers });
-  for (const track of mic.getAudioTracks()) {
-    track.enabled = !state?.muted;
-    pc.addTrack(track, mic);
-  }
   const ws = s.ws = new WebSocket(nodeStreamUrl(target));
   function send(message: StreamRequest) {
     if (session === s && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
   }
   function fail() { if (session === s) teardown(undefined, "unreachable"); }
   s.timer = window.setTimeout(fail, 45000);
+  // Opening the socket reserves the stream. Wait for mic permission, then overlap ICE credentials and upgrade.
+  const opened = new Promise<void>((resolve, reject) => {
+    ws.onopen = () => { mark("open"); resolve(); };
+    ws.onclose = event => {
+      reject(new Error("unreachable"));
+      if (session !== s) return;
+      teardown(undefined, event.code === 4409 ? "busy" : event.code !== 1000 ? "unreachable" : undefined);
+    };
+  });
+  let queue = Promise.resolve();
+  ws.onmessage = event => {
+    queue = queue.then(() => receive(JSON.parse(event.data))).catch(fail);
+  };
+  const [servers] = await Promise.all([
+    iceServers().then(value => { mark("servers"); return value; }), opened,
+  ]);
+  if (session !== s) return;
+  const pc = s.pc = new RTCPeerConnection({ iceServers: servers });
+  for (const track of mic.getAudioTracks()) {
+    track.enabled = !state?.muted;
+    pc.addTrack(track, mic);
+  }
   pc.onconnectionstatechange = () => {
     if (session !== s) return;
     if (pc.connectionState === "failed" || pc.connectionState === "closed") return fail();
@@ -103,6 +123,7 @@ async function connect(s: Session, target: StreamTarget) {
       s.timer = window.setTimeout(fail, 15000);
     } else if (pc.connectionState === "connected") {
       clearTimeout(s.timer);
+      mark("connected");
       patch({ phase: "live", startedAt: state?.startedAt ?? Date.now(), weak: false });
       s.statsTimer ??= window.setInterval(() => {
         void pc.getStats().then(report => {
@@ -111,14 +132,31 @@ async function connect(s: Session, target: StreamTarget) {
       }, 2000);
     }
   };
-  pc.ontrack = ({ track }) => {
+  // Track unmute can precede actual audio. Bound diagnostic polling, including when the caller is silent.
+  async function measureAudio(receiver: RTCRtpReceiver) {
+    for (let i = 0; i < 60 && session === s; i++) {
+      const report = await receiver.getStats();
+      if (Array.from(report.values()).some(row => row.type === "inbound-rtp" && row.totalAudioEnergy > 0)) {
+        mark("audio");
+        return;
+      }
+      await new Promise(resolve => window.setTimeout(resolve, 50));
+    }
+  }
+  pc.ontrack = ({ track, receiver }) => {
     if (session !== s || track.kind !== "audio") return;
+    track.addEventListener("unmute", () => mark("unmute"), { once: true });
+    void measureAudio(receiver).catch(() => {}); // Optional stats can race teardown.
     s.audio.srcObject = new MediaStream([track]);
     void s.audio.play().catch(() => { if (session === s) teardown(undefined, "无法播放通话音频"); });
   };
+  const local: StreamRequest[] = [];
+  let offered = false;
   pc.onicecandidate = ({ candidate: c }) => {
     const candidate = c && { candidate: c.candidate, sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex };
-    send({ type: "rtc.signal", signal: { type: "candidate", candidate } });
+    const message: StreamRequest = { type: "rtc.signal", signal: { type: "candidate", candidate } };
+    if (offered) send(message);
+    else local.push(message);
   };
   const pending: (RTCIceCandidateInit | null)[] = [];
   async function receive(msg: StreamMessage) {
@@ -128,13 +166,12 @@ async function connect(s: Session, target: StreamTarget) {
       return teardown(msg.reason, state?.phase === "connecting" ? error : undefined);
     }
     if (msg.type === "stream.ready") {
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      send({ type: "rtc.signal", signal: { type: "offer", sdp: pc.localDescription!.sdp } });
+      mark("ready");
       return;
     }
     const signal: RtcSignal = msg.signal;
     if (signal.type === "answer") {
+      mark("answer");
       await pc.setRemoteDescription(signal);
       for (const candidate of pending.splice(0)) await pc.addIceCandidate(candidate ?? undefined);
     } else if (signal.type === "candidate") {
@@ -142,15 +179,15 @@ async function connect(s: Session, target: StreamTarget) {
       else await pc.addIceCandidate(signal.candidate ?? undefined);
     }
   }
-  ws.onopen = () => send({ type: "stream.start", iceServers: servers });
-  let queue = Promise.resolve();
-  ws.onmessage = event => {
-    queue = queue.then(() => receive(JSON.parse(event.data))).catch(fail);
-  };
-  ws.onclose = event => {
-    if (session !== s) return;
-    teardown(undefined, event.code === 4409 ? "busy" : event.code !== 1000 ? "unreachable" : undefined);
-  };
+  send({ type: "stream.start", iceServers: servers });
+  mark("start");
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  if (session !== s) return;
+  mark("offer");
+  send({ type: "rtc.signal", signal: { type: "offer", sdp: offer.sdp! } });
+  offered = true;
+  for (const message of local.splice(0)) send(message);
 }
 
 export function joinCall(target: StreamTarget, title: string, actions: NativeNotificationAction[] = []) {

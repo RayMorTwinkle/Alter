@@ -111,6 +111,7 @@ private suspend fun rtcLoop(app: Context) = coroutineScope {
             }
         }
         try {
+            var first = !stall
             var gaps = 0
             var jumps = 0
             var weak = 0
@@ -134,6 +135,10 @@ private suspend fun rtcLoop(app: Context) = coroutineScope {
                     y += value * cosine[it]
                 }
                 val audible = kotlin.math.hypot(x, y) * 2 / samples > 1000
+                if (first && audible) {
+                    first = false
+                    Log.i(TAG, "RTC hz=$hz firstToneMs=${elapsedRealtime() - onset}")
+                }
                 // Ignore setup silence and sink overflow before the consumer starts.
                 if (window == 99) {
                     underruns = source.underruns.get()

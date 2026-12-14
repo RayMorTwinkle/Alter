@@ -62,7 +62,11 @@ internal class AudioPeer(private val context: Context, private val external: Ext
     suspend fun run(offerer: Boolean, servers: JSONArray, signals: ReceiveChannel<JSONObject>,
                     ready: suspend () -> Unit = {}, connected: () -> Unit = {},
                     send: suspend (JSONObject) -> Unit) = coroutineScope {
+        val start = android.os.SystemClock.elapsedRealtime()
+        fun mark(stage: String) = android.util.Log.i("AlterCallAudio",
+            "RTC offerer=$offerer $stage ms=${android.os.SystemClock.elapsedRealtime() - start}")
         WebRtc.init(context)
+        mark("init")
         val outgoing = Channel<JSONObject>(64)
         val established = CompletableDeferred<Unit>()
         val failure = CompletableDeferred<Unit>()
@@ -135,6 +139,7 @@ internal class AudioPeer(private val context: Context, private val external: Ext
             }
             synchronized(this@AudioPeer) { module = adm; adm.setMicrophoneMute(muted) }
             factory = PeerConnectionFactory.builder().setAudioDeviceModule(adm).createPeerConnectionFactory()
+            mark("factory")
             val config = PeerConnection.RTCConfiguration(iceServers(servers)).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             }
@@ -151,21 +156,25 @@ internal class AudioPeer(private val context: Context, private val external: Ext
                 .codecs.filter { it.name.equals("opus", true) }
             check(opus.isNotEmpty())
             peer.transceivers.single().setCodecPreferences(opus).throwError()
+            mark("peer")
             coroutineScope {
                 launch { failure.await(); error("rtc_failed") }
                 launch {
                     if (withTimeoutOrNull(30000) { established.await() } == null) error("ice_timeout")
                     connected()
+                    mark("connected")
                 }
                 suspend fun publish(offer: Boolean) {
                     val description = checkNotNull(sdp {
                         if (offer) peer.createOffer(it, MediaConstraints()) else peer.createAnswer(it, MediaConstraints())
                     })
                     sdp { peer.setLocalDescription(it, description) }
+                    mark("local")
                     send(json("type" to description.type.canonicalForm(), "sdp" to description.description))
                     launch { for (candidate in outgoing) send(candidate) }
                 }
                 ready()
+                mark("ready")
                 if (offerer) publish(true)
                 val pending = mutableListOf<IceCandidate>()
                 var remote = false
@@ -181,8 +190,10 @@ internal class AudioPeer(private val context: Context, private val external: Ext
                         }
                         "offer", "answer" -> {
                             check(!remote && (type == "answer") == offerer)
+                            mark("received_$type")
                             val desc = SessionDescription(SessionDescription.Type.fromCanonicalForm(type), signal.getString("sdp"))
                             sdp { peer.setRemoteDescription(it, desc) }
+                            mark("remote")
                             remote = true
                             if (external != null) {
                                 val track = peer.receivers.single().track() as AudioTrack
