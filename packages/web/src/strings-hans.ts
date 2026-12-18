@@ -563,7 +563,7 @@ export const hans: Strings = {
     ledgerHint: "插件每次使用、被拒或权限变更都记在这里，保留最近 2000 条。",
     ledgerEmpty: "还没有记录。",
     results: { grant: "授权", revoke: "收回", allow: "已用", deny: "被拒" },
-    reasons: { not_granted: "未授权", plugin_disabled: "插件已停用", undeclared: "未申请", default: "默认", manual: "手动", migration: "升级迁移", uninstall: "卸载" } as Record<string, string>,
+    reasons: { not_granted: "未授权", plugin_disabled: "插件已停用", undeclared: "未申请", default: "默认", manual: "手动", migration: "升级迁移", uninstall: "卸载", quota_exceeded: "超出每日次数", storage_exceeded: "同步数据超出上限", cancelled: "已取消" } as Record<string, string>,
     more: "更多",
   },
   service: {

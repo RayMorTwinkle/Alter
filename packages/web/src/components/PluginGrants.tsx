@@ -42,7 +42,7 @@ export function PluginGrants() {
                 <Switch checked={c.granted} label={t.names[c.capability] ?? c.capability} onChange={on => void set(p.pluginId, c.capability, on)} />
               </SettingRow>
             ))}
-            {p.hostCapabilities.some(c => ["model", "agent", "speech.asr", "speech.tts"].includes(c.capability)) && (() => {
+            {p.hostCapabilities.some(c => ["model", "agent", "sync", "speech.asr", "speech.tts"].includes(c.capability)) && (() => {
               const u = usage?.plugins.find(x => x.pluginId === p.pluginId);
               if (!u || !usage) return null;
               return <>

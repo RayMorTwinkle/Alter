@@ -572,7 +572,7 @@ export const hant = {
     ledgerHint: "插件每次使用、被拒或權限變更都記在這裡，保留最近 2000 條。",
     ledgerEmpty: "還沒有記錄。",
     results: { grant: "授權", revoke: "收回", allow: "已用", deny: "被拒" },
-    reasons: { not_granted: "未授權", plugin_disabled: "插件已停用", undeclared: "未申請", default: "默認", manual: "手動", migration: "升級遷移", uninstall: "卸載" } as Record<string, string>,
+    reasons: { not_granted: "未授權", plugin_disabled: "插件已停用", undeclared: "未申請", default: "默認", manual: "手動", migration: "升級遷移", uninstall: "卸載", quota_exceeded: "超出每日次數", storage_exceeded: "同步數據超出上限", cancelled: "已取消" } as Record<string, string>,
     more: "更多",
   },
   service: {
