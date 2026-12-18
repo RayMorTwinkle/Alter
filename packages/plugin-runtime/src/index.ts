@@ -1,4 +1,4 @@
-import { validAgentInput, validModelInput, externalEventTitle, type PluginAI, type ExternalEvent, type PluginNotifications } from "@alter/core";
+import { validSyncInput, validAgentInput, validModelInput, externalEventTitle, type PluginAI, type ExternalEvent, type PluginNotifications } from "@alter/core";
 import { runPollBatch, type PollerState } from "@alter/plugin-sdk/poller";
 import { createHash } from "node:crypto";
 import { openAudit } from "./audit.ts";
@@ -93,7 +93,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
     secrets: Record<string, string>, caller?: Caller): HostCall {
     const m = version.manifest, id = m.id, sha = version.sha;
     const values = Object.values(secrets), names = m.secrets.map(s => s.name);
-    async function request(method: string, p: unknown) {
+    async function request(method: string, p: unknown, rpcSignal: AbortSignal, emit?: (value: unknown) => void) {
       signal.throwIfAborted();
       if (method === "secrets.get") {
         fields(p, "name");
@@ -107,7 +107,12 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       if (method === "http.request") return proxy(m, p, { effect, secrets, signal });
       if (method === "model") {
         check(host.ai && validModelInput(p), "Invalid model request");
-        return host.ai(id).model(p, signal);
+        const model = host.ai(id).model;
+        return p.schema ? model({ ...p, schema: p.schema }, rpcSignal) : model(p, rpcSignal, p.stream ? emit : undefined);
+      }
+      if (method === "sync") {
+        check(host.ai && validSyncInput(p), "Invalid sync request");
+        return host.ai(id).sync(p, rpcSignal, p.op === "subscribe" ? emit : undefined);
       }
       if (method === "agent") {
         check(host.ai && validAgentInput(p), "Invalid agent request");
@@ -150,8 +155,8 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         else { v.kv[key] = p.value; check(Buffer.byteLength(JSON.stringify(v.kv)) <= m.resources.storageKB * 1024, "KV quota exceeded"); }
       });
     }
-    return async (method, params) => {
-      const result = await request(method, params);
+    return async (method, params, cancel, emit) => {
+      const result = await request(method, params, cancel ? AbortSignal.any([signal, cancel]) : signal, emit);
       signal.throwIfAborted();
       if (method !== "secrets.get") withholdCredentials(result, values);
       return result;

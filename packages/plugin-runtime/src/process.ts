@@ -1,3 +1,4 @@
+import { HostAIError } from "@alter/core";
 import { spawn } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
@@ -8,7 +9,7 @@ import { check, record, type Manifest } from "./manifest.ts";
 const worker = readFileSync(new URL("./worker.mjs", import.meta.url), "utf8");
 let sdk: string | undefined;
 export type Invoke = { kind: "sources" | "tools"; name: string; args: unknown };
-export type HostCall = (method: string, params: unknown) => Promise<unknown>;
+export type HostCall = (method: string, params: unknown, cancel?: AbortSignal, emit?: (value: unknown) => void) => Promise<unknown>;
 const limit = 4 * 1024 * 1024;
 function frame(msg: Record<string, unknown>) {
   const line = JSON.stringify({ jsonrpc: "2.0", ...msg });
@@ -17,7 +18,7 @@ function frame(msg: Record<string, unknown>) {
 }
 
 type Pending = {
-  host: HostCall; requests: number; cancelled: boolean;
+  active: Map<number, AbortController>; host: HostCall; requests: number; cancelled: boolean;
   finish(error?: Error, result?: unknown): void;
   timer: NodeJS.Timeout;
 };
@@ -42,6 +43,7 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
     const call = calls.get(id);
     if (!call) return;
     calls.delete(id);
+    for (const controller of call.active.values()) controller.abort();
     clearTimeout(call.timer);
     call.finish(error, result);
   }
@@ -75,20 +77,36 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
       }
       return;
     }
+    if (m.method === "host.cancel" && typeof m.id === "number") {
+      call.active.get(m.id)?.abort();
+      return;
+    }
     check(typeof m.method === "string" && m.id === ++call.requests && call.requests <= 512, "Invalid RPC request");
+    const controller = new AbortController();
+    call.active.set(call.requests, controller);
     let response: string;
     try {
       check(!call.cancelled, "Invocation stopped");
       if (m.method !== "secrets.get") withholdCredentials(m.params, secrets);
-      const result = (await call.host(m.method, m.params)) ?? null;
+      let text = "";
+      const result = (await call.host(m.method, m.params, controller.signal, event => {
+        if (call.cancelled || !available || controller.signal.aborted) return;
+        if (typeof event === "string" && secrets.length) {
+          text += event;
+          withholdCredentials(text, secrets);
+          text = text.slice(-Math.max(...secrets.map(s => s.length)));
+        } else withholdCredentials(event, secrets);
+        child.stdin.write(frame({ callId: m.callId, id: m.id, event }));
+      })) ?? null;
       if (m.method === "secrets.get") {
         check(record(m.params) && typeof m.params.name === "string" && secretNames.includes(m.params.name)
           && (result === null || typeof result === "string"), "Undeclared secret");
       } else withholdCredentials(result, secrets);
       response = frame({ callId: m.callId, id: m.id, result });
-    } catch {
-      response = frame({ callId: m.callId, id: m.id, error: { code: -32001, message: "Host request refused" } });
-    }
+    } catch (error) {
+      const message = error instanceof HostAIError ? error.message : "Host request refused";
+      response = frame({ callId: m.callId, id: m.id, error: { code: -32001, message } });
+    } finally { call.active.delete(m.id as number); }
     if (available && calls.has(m.callId)) child.stdin.write(response);
   }
   let bytes = 0, chunks: Buffer[] = [];
@@ -135,7 +153,7 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
         finish(callId, new Error("Plugin timeout"));
         kill(new WorkerReset("Plugin worker reset after invocation timeout"));
       }, resources.timeoutMs);
-      calls.set(callId, { host, requests: 0, timer, cancelled: false, finish(error, result) {
+      calls.set(callId, { active: new Map(), host, requests: 0, timer, cancelled: false, finish(error, result) {
         signal.removeEventListener("abort", abort);
         if (error) reject(error); else resolve(result);
       } });

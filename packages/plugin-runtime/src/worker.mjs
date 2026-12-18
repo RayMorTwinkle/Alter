@@ -32,19 +32,31 @@ function write(value) {
   if (Buffer.byteLength(line) > 4194304) throw new Error("Frame too large");
   process.stdout.write(line + "\n");
 }
-function rpc(method, params) {
+function rpc(method, params, signal, onEvent) {
   const call = current.getStore();
   if (!call || call.cancelled || !calls.has(call.callId)) return Promise.reject(new Error("Invocation stopped"));
-  const work = call.queue.then(() => new Promise((resolve, reject) => {
-    if (call.cancelled) return reject(new Error("Invocation stopped"));
-    call.waiter = { resolve, reject };
-    write({ callId: call.callId, id: ++call.seq, method, params });
-  }));
+  function start() {
+    return new Promise((resolve, reject) => {
+      if (call.cancelled || signal?.aborted) return reject(new Error("cancelled"));
+      const id = ++call.seq;
+      const abort = () => {
+        if (calls.has(call.callId)) write({ callId: call.callId, id, method: "host.cancel" });
+      };
+      call.waiters.set(id, { resolve, reject, abort, signal, onEvent, clear: () => signal?.removeEventListener("abort", abort) });
+      signal?.addEventListener("abort", abort, { once: true });
+      write({ callId: call.callId, id, method, params });
+    });
+  }
+  // A subscription must not block writes from its own invocation.
+  if (method === "sync" && params.op === "subscribe") return start();
+  const work = call.queue.then(start);
   call.queue = work.catch(() => {});
   return work;
 }
 const ctx = {
-  model: input => rpc("model", input), agent: input => rpc("agent", input),
+  model: (input, signal, chunk) => rpc("model", chunk ? { ...input, stream: true } : input, signal, chunk),
+  sync: (input, signal, snapshot) => rpc("sync", input, signal, snapshot),
+  agent: input => rpc("agent", input),
   notifications: { publish: item => rpc("notifications.publish", item), end: id => rpc("notifications.end", { id }) },
   secrets: { get: async name => (await rpc("secrets.get", { name })) ?? undefined, list: () => rpc("secrets.list", {}) },
   http: { request: request => rpc("http.request", request) },
@@ -56,7 +68,7 @@ const ctx = {
 };
 function cancel(call) {
   call.cancelled = true;
-  call.waiter?.reject(new Error("Invocation stopped"));
+  for (const waiter of call.waiters.values()) waiter.reject(new Error("Invocation stopped"));
 }
 async function close() {
   if (closing) return;
@@ -73,7 +85,7 @@ lines.on("line", async line => {
   if (closing) return;
   if (msg.method === "close") return close();
   if (msg.method === "invoke") {
-    const call = { callId: msg.callId, seq: 0, queue: Promise.resolve(), cancelled: false };
+    const call = { callId: msg.callId, seq: 0, waiters: new Map(), queue: Promise.resolve(), cancelled: false };
     calls.set(msg.callId, call);
     await current.run(call, async () => {
       try {
@@ -91,16 +103,28 @@ lines.on("line", async line => {
       } catch {
         await call.queue;
         write({ callId: msg.callId, error: { code: -32000, message: "Plugin invocation failed" } });
-      } finally { calls.delete(msg.callId); }
+      } finally {
+        for (const waiter of call.waiters.values()) waiter.clear();
+        calls.delete(msg.callId);
+      }
     });
   } else {
     const call = calls.get(msg.callId);
     if (!call) return;
     if (msg.method === "cancel") cancel(call);
-    else if (msg.id === call.seq && call.waiter) {
-      if (msg.error) call.waiter.reject(new Error(msg.error.message));
-      else call.waiter.resolve(msg.result);
-      call.waiter = undefined;
+    else {
+      const waiter = call.waiters.get(msg.id);
+      if (!waiter) return;
+      if ("event" in msg) {
+        if (waiter.signal?.aborted) return;
+        try { current.run(call, () => waiter.onEvent(msg.event)); }
+        catch (error) { waiter.abort(); waiter.reject(error); }
+        return;
+      }
+      waiter.clear();
+      call.waiters.delete(msg.id);
+      if (msg.error) waiter.reject(new Error(msg.error.message));
+      else waiter.resolve(msg.result);
     }
   }
 });

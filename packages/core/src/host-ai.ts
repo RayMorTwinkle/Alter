@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { Ajv } from "ajv";
 import { contentText } from "@earendil-works/pi-ai";
 import type { Models } from "@earendil-works/pi-ai/models";
-import { validAgentInput, validModelInput, type AgentInput, type AgentResult, type ModelInput } from "@alter/node-protocol";
+import { validAgentInput, validModelInput, validSyncInput, type AgentInput, type AgentResult, type HostJson,
+  type ModelInput, type StructuredInput, type SyncInput, type SyncSnapshot } from "@alter/node-protocol";
 import type { inputClock } from "./clock.ts";
 import type { calendarTime } from "./calendar-time.ts";
 import { checkGrant, meteredCapabilities, type Applicant, type SpeechCapability } from "./host-grants.ts";
+import { forgetDocuments, syncDocuments } from "./host-sync.ts";
 import { tagRequest } from "./models.ts";
 import { nodeCapability } from "./node-plugins.ts";
 import { context, conversationDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId,
@@ -14,7 +17,9 @@ import type { createDispatcher, createTaskCancellation } from "./tasks.ts";
 import { appendUsage, totalInput, usageLines } from "./usage.ts";
 
 export type PluginAI = {
-  model(input: ModelInput, signal?: AbortSignal): Promise<string>;
+  model(input: StructuredInput, signal?: AbortSignal): Promise<HostJson>;
+  model(input: ModelInput, signal?: AbortSignal, onChunk?: (chunk: string) => void): Promise<string>;
+  sync(input: SyncInput, signal?: AbortSignal, onSnapshot?: (snapshot: SyncSnapshot) => void): Promise<SyncSnapshot>;
   agent(input: AgentInput, signal?: AbortSignal): Promise<AgentResult>;
 };
 type Policy = { pluginId: string; dailyLimit: number; extraTools: string[]; date: string; used: number };
@@ -27,6 +32,17 @@ export function publicAIError(error: unknown) {
   return error instanceof HostAIError ? error.message : "host_failed";
 }
 
+function outputValidator(schema: Record<string, unknown>) {
+  try {
+    const json = JSON.stringify(schema);
+    if (Buffer.byteLength(json) > 16384) throw Error();
+    // No asynchronous validation, remote resolution, coercion or ignored keywords.
+    const validate = new Ajv({ strict: true, strictRequired: false, ownProperties: true, logger: false }).compile(JSON.parse(json));
+    if ("$async" in validate) throw Error();
+    return { json, validate };
+  } catch { throw new HostAIError("invalid_schema"); }
+}
+
 export function createHostAI(deps: {
   main(): Conversation; harness(): Harness; models(): Models; mainModel: ModelRef; taskModel: ModelRef;
   clock: ReturnType<typeof inputClock>; time: ReturnType<typeof calendarTime>; dir?: string;
@@ -36,7 +52,20 @@ export function createHostAI(deps: {
   dispatch: ReturnType<typeof createDispatcher>; cancel: ReturnType<typeof createTaskCancellation>["cancel"];
 }) {
   const { clock, main, time, dir } = deps;
-  const pending = new Map<AbortController, { pluginId: string; capability: "model" | SpeechCapability }>();
+  type ActiveCall = { pluginId: string; nodeId: string | null } & (
+    | { capability: "model" | SpeechCapability }
+    | { capability: "sync"; send(snapshot: SyncSnapshot): void }
+  );
+  const pending = new Map<AbortController, ActiveCall>();
+
+  function abortCalls(pluginId?: string, capability?: string, nodeId?: string | null) {
+    for (const [controller, owner] of pending) {
+      if (pluginId !== undefined && owner.pluginId !== pluginId) continue;
+      if (capability !== undefined && owner.capability !== capability) continue;
+      if (nodeId !== undefined && owner.nodeId !== nodeId) continue;
+      controller.abort();
+    }
+  }
 
   async function policy(tx: Tx, pluginId: string, date: string) {
     const { rows } = await policies(tx);
@@ -46,13 +75,13 @@ export function createHostAI(deps: {
     return row;
   }
 
-  async function admit(tx: Tx, pluginId: string, nodeId: string | null, capability: "model" | "agent" | SpeechCapability, taskId?: string) {
+  async function admit(tx: Tx, pluginId: string, nodeId: string | null, capability: "model" | "sync" | "agent" | SpeechCapability, taskId?: string, unavailable?: string) {
     const { date, at } = clock();
     const applicant = (await deps.applicants(tx)).find(p => p.id === pluginId && p.nodeId === nodeId);
     const row = applicant && await policy(tx, pluginId, date);
     const usage = row && { date, used: row.used, dailyLimit: row.dailyLimit, ...(taskId && { taskId }) };
     const error = await checkGrant(tx, pluginId, capability, nodeId, at, applicant,
-      row && row.used >= row.dailyLimit ? "quota_exceeded" : undefined, usage);
+      row && row.used >= row.dailyLimit ? "quota_exceeded" : unavailable, usage);
     if (error || !row) return { error: error ?? "plugin_disabled" } as const;
     row.used++;
     return { extraTools: [...row.extraTools] } as const;
@@ -77,7 +106,7 @@ export function createHostAI(deps: {
     caller: AbortSignal | undefined, invoke: (signal: AbortSignal) => Promise<T>) {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000), ...(caller ? [caller] : [])]);
-    pending.set(controller, { pluginId, capability });
+    pending.set(controller, { pluginId, nodeId, capability });
     try {
       signal.throwIfAborted();
       const permit = await main().commit(tx => admit(tx, pluginId, nodeId, capability), context);
@@ -87,7 +116,9 @@ export function createHostAI(deps: {
       signal.throwIfAborted();
       return result;
     } catch (error) {
-      throw new HostAIError(signal.aborted ? "cancelled" : publicAIError(error));
+      const reason = signal.aborted ? "cancelled" : publicAIError(error);
+      controller.abort();
+      throw new HostAIError(reason);
     } finally { pending.delete(controller); }
   }
 
@@ -109,23 +140,74 @@ export function createHostAI(deps: {
   }
 
   function bind(pluginId: string, nodeId: string | null = null): PluginAI {
+    function model(input: StructuredInput, caller?: AbortSignal): Promise<HostJson>;
+    function model(input: ModelInput, caller?: AbortSignal, onChunk?: (chunk: string) => void): Promise<string>;
+    async function model(input: ModelInput, caller?: AbortSignal, onChunk?: (chunk: string) => void): Promise<HostJson> {
+      if (!validModelInput(input) || input.stream && !onChunk || input.schema && onChunk)
+        throw new HostAIError("invalid_input");
+      const { chain, prompt, instructions, schema } = input;
+      return run(pluginId, nodeId, "model", caller, async signal => {
+        const output = schema && outputValidator(schema);
+        const systemPrompt = output ? [instructions, "Return only JSON matching this JSON Schema: " + output.json].filter(Boolean).join("\n") : instructions;
+        const ref = chain === "main" ? deps.mainModel : deps.taskModel;
+        const client = deps.models();
+        const selected = client.getModel(ref.provider, ref.modelId);
+        if (!selected) throw new HostAIError("model_unavailable");
+        const request = tagRequest([{ role: "user", content: prompt, timestamp: clock().at }],
+          { conversation: chain, conversationId: randomUUID(), pluginId, role: "plugin", defaultThinking: deps.thinking[chain] ?? "off" });
+        const events = client.streamSimple(selected, { ...request, systemPrompt }, { signal, maxRetries: 0, disableContinuation: true });
+        let text = "";
+        for await (const event of events) {
+          if (event.type === "text_delta" && !signal.aborted) onChunk?.(event.delta);
+          if (event.type === "done" && event.reason === "stop") text = contentText(event.message.content);
+          if (event.type === "error") throw new HostAIError("model_failed");
+        }
+        if (!text.trim()) throw new HostAIError("model_failed");
+        if (!output) return text;
+        let value: HostJson;
+        try { value = JSON.parse(text); } catch { throw new HostAIError("structured_invalid_json"); }
+        if (!output.validate(value)) throw new HostAIError("structured_schema_mismatch");
+        return value;
+      });
+    }
+
     return {
-      async model(input, caller) {
-        if (!validModelInput(input)) throw new HostAIError("invalid_input");
-        const { chain, prompt, instructions } = input;
-        return run(pluginId, nodeId, "model", caller, async signal => {
-          const ref = chain === "main" ? deps.mainModel : deps.taskModel;
-          const client = deps.models();
-          const model = client.getModel(ref.provider, ref.modelId);
-          if (!model) throw new HostAIError("model_unavailable");
-          const request = tagRequest([{ role: "user", content: prompt, timestamp: clock().at }],
-            { conversation: chain, conversationId: randomUUID(), pluginId, role: "plugin", defaultThinking: deps.thinking[chain] ?? "off" });
-          const answer = await client.completeSimple(model, { ...request, systemPrompt: instructions },
-            { signal, maxRetries: 0, disableContinuation: true });
-          signal.throwIfAborted();
-          if (answer.stopReason !== "stop" || !contentText(answer.content).trim()) throw new HostAIError("model_failed");
-          return contentText(answer.content);
-        });
+      model,
+      async sync(request, caller, onSnapshot) {
+        if (!validSyncInput(request) || (request.op === "subscribe") !== !!onSnapshot) throw new HostAIError("invalid_input");
+        const input: SyncInput = JSON.parse(JSON.stringify(request));
+        if (!validSyncInput(input)) throw new HostAIError("invalid_input");
+        const controller = new AbortController();
+        const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal;
+        let latest: SyncSnapshot | undefined;
+        let ready = false;
+        function send(snapshot: SyncSnapshot) {
+          if (signal.aborted || latest && latest.version >= snapshot.version) return;
+          latest = snapshot;
+          if (ready) {
+            try { onSnapshot!(structuredClone(snapshot)); } catch { controller.abort(); }
+          }
+        }
+        // Register before reading, but never deliver before admission commits.
+        if (onSnapshot) pending.set(controller, { pluginId, nodeId, capability: "sync", send });
+        try {
+          const result = await main().commit(async tx => {
+            signal.throwIfAborted();
+            return syncDocuments(tx, pluginId, input, async error =>
+              (await admit(tx, pluginId, nodeId, "sync", undefined, error)).error);
+          }, context);
+          if (!result.snapshot) throw new HostAIError(result.error);
+          if (result.changed) for (const sub of pending.values())
+            if (sub.capability === "sync" && sub.pluginId === pluginId) sub.send(result.snapshot);
+          if (!onSnapshot) return result.snapshot;
+          send(result.snapshot);
+          ready = true;
+          if (!signal.aborted) onSnapshot(structuredClone(latest!));
+          if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+          throw new HostAIError("cancelled");
+        } catch (error) {
+          throw new HostAIError(signal.aborted ? "cancelled" : publicAIError(error));
+        } finally { pending.delete(controller); }
       },
       async agent(input, signal) {
         if (!validAgentInput(input)) throw new HostAIError("invalid_input");
@@ -163,13 +245,9 @@ export function createHostAI(deps: {
     for (const [id, task] of Object.entries((await tx.doc(Tasks, main().id)).byId))
       if (task.pluginId === pluginId && task.status === "running") await deps.cancel(tx, id, clock().at);
   }
-  function abortModels(pluginId?: string, capability?: string) {
-    for (const [controller, owner] of pending) {
-      if ((!pluginId || owner.pluginId === pluginId) && (!capability || owner.capability === capability)) controller.abort();
-    }
-  }
   async function forget(tx: Tx, pluginId: string) {
     await cancelTasks(tx, pluginId);
+    await forgetDocuments(tx, pluginId);
     const doc = await policies(tx);
     doc.rows = doc.rows.filter(row => row.pluginId !== pluginId);
   }
@@ -203,5 +281,5 @@ export function createHostAI(deps: {
     }
     return { plugins, availableTools: deps.tools().map(t => t.tool.name) };
   }
-  return { bind, runSpeech, nextTurn, usage, configure, cancelTasks, abortModels, forget };
+  return { bind, runSpeech, nextTurn, usage, configure, cancelTasks, abortCalls, forget };
 }
