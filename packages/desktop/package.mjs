@@ -1,7 +1,7 @@
 // Builds Alter.app, signs it with the fixed self-signed identity, and produces the DMG, pkg and update zip.
 // One-time setup: scripts/signing-identity.sh. Output: release/.
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { realpathSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +21,10 @@ execFileSync(process.execPath, [join(here, "build.mjs")], { stdio: "inherit" });
 // walk the pnpm workspace for dependencies that are already inlined.
 const electronDir = dirname(createRequire(import.meta.url).resolve("electron/package.json"));
 let uvBinary;
-try { uvBinary = process.env.ALTER_UV_PATH || execFileSync("which", ["uv"], { encoding: "utf8" }).trim(); } catch { /* uv is optional during source-only builds */ }
+try { uvBinary = process.env.ALTER_UV_PATH || execFileSync("which", ["uv"], { encoding: "utf8" }).trim(); } catch { /* checked below */ }
+if (!uvBinary || !existsSync(uvBinary)) throw new Error("打包 Alter 必须提供 uv 二进制。请安装 uv 或设置 ALTER_UV_PATH。节点运行时仍支持自动下载兜底。");
+execFileSync(uvBinary, ["--version"]);
+execFileSync("/usr/bin/lipo", [uvBinary, "-verify_arch", process.env.ALTER_DESKTOP_ARCH === "x64" ? "x86_64" : "arm64"]);
 const { version } = JSON.parse(readFileSync(join(here, "package.json"), "utf8"));
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage);
@@ -54,7 +57,7 @@ await build({
     productName: "Alter",
     directories: { output: join(here, "release"), buildResources: join(here, "build") },
     extraResources: [{ from: join(dist, "alter-node.mjs"), to: "alter-node.mjs" },
-      ...(uvBinary && existsSync(uvBinary) ? [{ from: uvBinary, to: "uv" }] : []),
+      { from: realpathSync(uvBinary), to: "uv" },
       ...["trayTemplate.png", "trayTemplate@2x.png"].map(file => ({ from: join(here, "build", file), to: file }))],
     // Reuse the Electron already installed for development instead of downloading it again.
     electronDist: join(electronDir, "dist"),
