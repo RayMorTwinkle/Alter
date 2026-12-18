@@ -6,20 +6,24 @@
 
 ## 背景
 
-ADR-0040 的脚本编排依赖 Python。直接探测并调用系统 Python 会在 macOS 缺少命令行工具时触发 Xcode 安装对话框，也会在 Windows 触发微软商店空壳。节点任务和本机 Brain 还需要共享同一份可预测的解释器。
+本机 Brain 和 pi 需要共享解释器。开发版从设置安装时只传了镜像参数，丢失了节点的 PATH 和显式 uv 路径。即使保留环境，launchd 也未必能找到 Homebrew。
 
 ## 决策
 
-节点把 Python 3.12 venv 放在自己的工具目录下，通过 uv 创建和删除。节点设置协议上报运行环境组，网页使用通用设置描述显示状态、安装、移除和可选下载镜像。安装失败返回下一步明确的错误。Brain Shell 和任务进程只把这个 venv 的 bin 目录放到 PATH，未安装时由守卫命令返回设置入口提示。系统 Python 不参与探测和回退。
+用户通过本机设置显式安装。Mac 发布构建必须提供可运行、符合目标架构的 uv，缺少时构建失败。helper 直接引用 App 资源，随后依次检查 ALTER_UV_PATH、PATH、Homebrew 或 Windows 常用目录、用户本地目录和节点缓存。
 
-uv 通过 App 工具目录或受控 PATH 查找。镜像使用 `UV_PYTHON_INSTALL_MIRROR`，也可在运行环境设置中保存 URL。运行时路径由节点传给 Brain，安装或移除不要求改写系统环境变量。
+找不到时异步下载 [uv 0.9.26](https://github.com/astral-sh/uv/releases/tag/0.9.26) 到节点 tools/uv/0.9.26。设置中的 python.uvMirror 可切换到 gh-proxy.com。两种来源均按源码固定的官方发行包 SHA-256 校验，再解压并原子发布。升级时同步更新版本和各平台摘要。python.mirror 单独控制 Python 发行包镜像。
 
-## 取舍与局限
+节点用 uv 的 --managed-python 和 --no-config 在节点 python/ 下安装解释器并创建 Python 3.12 venv。settings.state 报告下载、安装、成功或失败。失败保留镜像配置，允许重试。Brain 启动时预留 venv 路径，移除后仍保留防弹窗守卫。pi 启动时选择环境。系统 Python 可用时允许回退。
 
-打包流程会把构建机提供的 uv 放入 App 资源并首次启动复制到工具目录，源码开发和未打包节点可使用 PATH 中的 uv。发行构建若没有 uv 会保留清楚的安装错误。首次安装需要下载约几十 MB 的 Python，离线时只能显示错误和重试提示。
+## 备选方案
+
+仅依赖 PATH 会漏掉图形应用环境。仅依赖下载会让发布版额外受 GitHub 可用性影响。
+
+## 后果
+
+发布包增大。镜像服务能看到下载请求，但无法替换通过摘要校验的 uv。移除 Python 会删除 venv 和其中的包，保留独立 uv 缓存。
 
 ## 如何验证
 
-- 临时目录中用假 uv 验证缺失提示、安装、`python3 -c "print(1)"` 和移除状态。
-- 使用真实 uv 在临时目录创建 venv 并运行同一命令，验证目录可删除。
-- `pnpm typecheck` 通过，Python 探测单元测试确保不会探测 `/usr/bin/python3` 或 Windows 商店空壳。
+用隔离 PATH 验证常用目录查找、模拟下载和阶段切换。篡改发行包必须被拒绝，失败设置显示一次错误并可重试。在运行中的本机 Brain 安装后用 brain_bash 检查 sys.executable，移除并重装。

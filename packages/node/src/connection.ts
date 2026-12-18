@@ -9,7 +9,6 @@ import { readBrowserOutput } from "./browser-files.ts";
 import { loadBrain } from "./brain.ts";
 import { atomicWrite, loadRunConfig, lock, Unpaired, type Config, type NodeFailure, type Platform } from "./config.ts";
 import { applySetting, describeSettings, inventorySettingChanged, sameSettingsPeer, settingsKey } from "./settings.ts";
-import { installPython, pythonMirror } from "./python.ts";
 import { overrideValue, type Detected, type ExecutorRegistry } from "./executor-plugin.ts";
 import { executors } from "./executors.ts";
 import { readSession } from "./session-read.ts";
@@ -55,6 +54,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
   const cloud = process.env.ALTER_NODE_CLOUD === "1";
   let tasks: Tasks;
   let checkPairing: NodeJS.Timeout | undefined;
+  let refreshSettings: (() => void) | undefined;
   let observeSettings: ((config: Config) => void) | undefined;
   async function stop(error?: Error, unpaired = false) {
     if (closing) return done.promise;
@@ -180,6 +180,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
         online = true; delay = initial; lastFailure = undefined; status("在线"); tasks.replay(m.ackSeq);
         browserRpc = m.browserRpc === true;
         if (browserRpc && browser) browserPoll = setInterval(() => void refreshBrowser().catch(() => {}), 10_000).unref();
+        refreshSettings = reportCurrentSettings;
         observeSettings = queueSettings;
         reportCurrentSettings();
         return;
@@ -192,7 +193,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
           let current: Config;
           try {
             if (!browser && !m.item.startsWith("python.")) throw new Error("此节点不提供桌面设置");
-            current = applySetting(dir, config, m, browserIds, secureManagement, registry);
+            current = applySetting(dir, config, m, browserIds, secureManagement, registry, () => refreshSettings?.());
           } catch (error) {
             send({ ...reply, ok: false, error: error instanceof Error ? error.message.slice(0, 500) : "无法应用设置" });
             if (browser) reportCurrentSettings();
@@ -200,9 +201,6 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
           }
           send({ ...reply, ok: true });
           reportSettings(current);
-          if (m.item === "python.runtime" && m.action === "install") {
-            void installPython(dir, { ALTER_UV_PYTHON_MIRROR: pythonMirror(dir) }).then(reportCurrentSettings, reportCurrentSettings);
-          }
           if (m.item === "browser.selection" && browser) void browser.refresh().catch(() => {});
           // Reannounce inventory for settings writes. Local config edits keep their existing restart semantics.
           if (m.item.startsWith("workspace.") && knownRoots !== JSON.stringify(current.roots) ||
@@ -306,7 +304,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     });
     ws.on("close", (code, reason) => {
       disconnected.abort(); online = false; clearTimeout(idle); clearInterval(browserPoll);
-      clearTimeout(settingsTimer); observeSettings = undefined;
+      clearTimeout(settingsTimer); observeSettings = undefined; refreshSettings = undefined;
       const closingBrowser = browser?.close();
       if (closingBrowser) {
         requests.add(closingBrowser);

@@ -1,15 +1,15 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { resolveCommand } from "./spawn.ts";
+import { downloadUvBinary, findUv } from "./uv.ts";
 
 export const pythonRoot = (dir: string) => path.join(dir, "python");
 export const pythonVenv = (dir: string) => path.join(pythonRoot(dir), "venv");
 export const pythonMirrorFile = (dir: string) => path.join(pythonRoot(dir), "mirror.txt");
 export const pythonExecutable = (dir: string) => path.join(pythonVenv(dir), process.platform === "win32" ? "Scripts" : "bin", process.platform === "win32" ? "python.exe" : "python3");
 
-export type PythonStatus = { installed: boolean; installing: boolean; executable: string | null; detail: string };
-type PythonOperation = { promise: Promise<PythonStatus> };
+export type PythonStatus = { installed: boolean; installing: boolean; error: boolean; executable: string | null; detail: string };
+type PythonOperation = { promise: Promise<PythonStatus>; phase: "下载 uv" | "安装 Python" };
 const operations = new Map<string, PythonOperation>();
 const failures = new Map<string, string>();
 
@@ -25,22 +25,17 @@ function probe(file: string) {
 }
 
 export function pythonStatus(dir: string): PythonStatus {
-  if (operations.has(dir)) return { installed: false, installing: true, executable: null, detail: "正在安装 Alter 管理的 Python，请稍候。" };
+  const operation = operations.get(dir);
+  if (operation) return { installed: false, installing: true, error: false, executable: null, detail: `正在${operation.phase}，请稍候。` };
   const failure = failures.get(dir);
-  if (failure) return { installed: false, installing: false, executable: null, detail: failure };
+  if (failure) return { installed: false, installing: false, error: true, executable: null, detail: failure };
   const executable = pythonExecutable(dir);
-  if (existsSync(executable) && probe(executable)) return { installed: true, installing: false, executable, detail: "Alter 管理的 Python 3.12 已安装" };
-  return { installed: false, installing: false, executable: null, detail: "尚未安装。点击“安装 Python”后，Alter 会用 uv 下载到本机工具目录，不会调用系统 Python。" };
-}
-
-function uvCommand(env: NodeJS.ProcessEnv) {
-  const candidate = env.ALTER_UV_PATH?.trim() || resolveCommand("uv", env);
-  if (!candidate) throw new Error("找不到 uv。请重新安装 Alter，或把 uv 放入 App 工具目录后重试。");
-  return candidate;
+  if (existsSync(executable) && probe(executable)) return { installed: true, installing: false, error: false, executable, detail: "Alter 管理的 Python 3.12 已安装" };
+  return { installed: false, installing: false, error: false, executable: null, detail: "尚未安装。点击“安装 Python”后，Alter 会用 uv 下载到本机工具目录，不会调用系统 Python。" };
 }
 
 function guardDirectory(dir: string) {
-  const guard = path.join(pythonRoot(dir), "guard");
+  const guard = path.join(dir, "python-guard");
   mkdirSync(guard, { recursive: true, mode: 0o700 });
   const script = "#!/bin/sh\necho 'Alter 管理的 Python 尚未安装。请在设置 → 本机 → 运行环境中点击“安装 Python”，然后重试。' >&2\nexit 127\n";
   for (const name of process.platform === "win32" ? ["python.cmd", "python3.cmd"] : ["python", "python3"]) {
@@ -51,7 +46,7 @@ function guardDirectory(dir: string) {
 }
 
 function hasCommandLineTools() {
-  try { execFileSync("xcode-select", ["-p"], { stdio: "ignore", timeout: 3000 }); return true; }
+  try { execFileSync("/usr/bin/xcode-select", ["-p"], { stdio: "ignore", timeout: 3000 }); return true; }
   catch { return false; }
 }
 
@@ -73,6 +68,16 @@ export function pythonEnv(dir: string, env: NodeJS.ProcessEnv = process.env): No
     const bin = path.dirname(status.executable!);
     return { ...env, ALTER_PYTHON_PATH: bin, PATH: [bin, env.PATH].filter(Boolean).join(path.delimiter) };
   }
+  return systemPythonEnv(dir, env);
+}
+
+// A long-lived Brain must see installs and removals without inheriting the host PATH.
+export function brainPythonPath(dir: string, env: NodeJS.ProcessEnv) {
+  const fallback = systemPythonEnv(dir, env).ALTER_PYTHON_PATH;
+  return [path.dirname(pythonExecutable(dir)), fallback].filter(Boolean).join(path.delimiter);
+}
+
+function systemPythonEnv(dir: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   if (process.platform === "win32") {
     const real = hasWindowsPython(env), filtered = filteredWindowsPath(env);
     if (real) return { ...env, PATH: filtered };
@@ -95,36 +100,43 @@ function runUv(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv
   });
 }
 
-async function installPythonNow(dir: string, env: NodeJS.ProcessEnv) {
-  const root = pythonRoot(dir), venv = pythonVenv(dir);
-  if (pythonStatus(dir).installed) return pythonStatus(dir);
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  const mirror = env.ALTER_UV_PYTHON_MIRROR?.trim() || pythonMirror(dir);
-  try {
-    await runUv(uvCommand(env), ["venv", "--python", "3.12", venv], root, { ...env, UV_CACHE_DIR: path.join(root, "cache"), UV_PYTHON_INSTALL_DIR: path.join(root, "interpreters"),
-        ...(mirror && { UV_PYTHON_INSTALL_MIRROR: mirror }) },
-      );
-  } catch (error) {
-    rmSync(root, { recursive: true, force: true });
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`Python 安装失败。请检查网络或设置 ALTER_UV_PYTHON_MIRROR 后重试。${detail}`);
-  }
-  const executable = pythonExecutable(dir);
-  if (!existsSync(executable) || !probe(executable)) throw new Error("uv 已结束，但 Alter 管理的 Python 无法启动，请重试或检查安装输出。");
-  rmSync(path.join(root, "guard"), { recursive: true, force: true });
-  return { installed: true, installing: false, executable, detail: "Alter 管理的 Python 3.12 已安装" };
-}
+type InstallOptions = {
+  common?: string[];
+  download?: typeof downloadUvBinary;
+  notify?: () => void;
+};
 
-export function installPython(dir: string, env: NodeJS.ProcessEnv = process.env) {
+export function installPython(dir: string, env: NodeJS.ProcessEnv = process.env, options: InstallOptions = {}) {
   const current = operations.get(dir);
   if (current) return current.promise;
   failures.delete(dir);
-  const promise = installPythonNow(dir, env).catch(error => {
-    const message = `Python 安装失败。请检查网络或设置 ALTER_UV_PYTHON_MIRROR 后重试。${error instanceof Error ? error.message : String(error)}`;
+  const status = pythonStatus(dir);
+  if (status.installed) return Promise.resolve(status);
+  const local = findUv(dir, env, options.common);
+  const root = pythonRoot(dir), venv = pythonVenv(dir);
+  const mirror = env.ALTER_UV_PYTHON_MIRROR?.trim() || pythonMirror(dir);
+  const promise = Promise.resolve().then(async () => {
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const uv = local ?? await (options.download ?? downloadUvBinary)(dir);
+    if (!local) {
+      operation.phase = "安装 Python";
+      options.notify?.();
+    }
+    await runUv(uv, ["venv", "--python", "3.12", venv, "--managed-python", "--no-config"], root, {
+      ...env, UV_CACHE_DIR: path.join(root, "cache"), UV_PYTHON_INSTALL_DIR: path.join(root, "interpreters"),
+      ...(mirror && { UV_PYTHON_INSTALL_MIRROR: mirror }),
+    });
+    const executable = pythonExecutable(dir);
+    if (!existsSync(executable) || !probe(executable)) throw new Error("uv 已结束，但 Python 无法启动");
+    return { installed: true, installing: false, error: false, executable, detail: "Alter 管理的 Python 3.12 已安装" };
+  }).catch(error => {
+    const detail = error instanceof Error ? error.message : String(error);
+    const message = "Python 安装失败。" + detail.replace(/https?:\/\/\S+/gi, "[URL]").slice(0, 450) + "。请检查网络或切换镜像后重试。";
     failures.set(dir, message);
     throw new Error(message);
   }).finally(() => operations.delete(dir));
-  operations.set(dir, { promise });
+  const operation: PythonOperation = { promise, phase: local ? "安装 Python" : "下载 uv" };
+  operations.set(dir, operation);
   return promise;
 }
 
@@ -138,6 +150,8 @@ export function setPythonMirror(dir: string, value: string) {
 }
 
 export function removePython(dir: string) {
+  if (operations.has(dir)) throw new Error("正在安装 Python，请稍后重试");
+  failures.delete(dir);
   rmSync(pythonRoot(dir), { recursive: true, force: true });
   return pythonStatus(dir);
 }

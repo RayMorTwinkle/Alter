@@ -73,6 +73,7 @@ pnpm -C packages/desktop package               # 产出 release/ 下的 dmg、pk
 
 - **签名**：不做 Apple 公证。所有构建都用同一张自签名证书（`~/.alter-signing`，独立钥匙串，不进仓库）签名。指定要求是 `identifier "top.raymor.alter" and certificate leaf = H"…"`，不含 cdhash，所以更新后 TCC 仍视为同一个 App，已授予的权限保留。证书丢失后，用户需要在下次更新后重新授权一次，记得备份该目录。
 - **首次打开**：在 macOS 14 或 15 上，先双击打开 Alter。如果 Gatekeeper 提示无法验证开发者，前往「系统设置」→「隐私与安全性」，向下滚动并点按「仍要打开」，再点按「打开」确认。DMG 背景和随附的 `安装说明.txt` 都有步骤，后者也提供 `xattr -dr com.apple.quarantine` 兜底命令。
+- 打包前需要提供目标架构的 uv，默认从 PATH 查找，也可以用 `ALTER_UV_PATH` 指定绝对路径。打包时会验证架构并把二进制放进 Resources。开发节点的下载和镜像策略见 [ADR-0052](../../docs/adr/0052-managed-python-runtime.md)。
 - **打包内容**：electron-builder 只从 `stage/`（打包好的 `main.cjs`、`preload.cjs`）打包，不扫描工作区依赖。`alter-node.mjs` 和两张菜单栏 PNG 作为 extraResources 放入 `Resources/`。npm 在 `afterPack` 里复制，因为 electron-builder 会丢掉 extraResources 里的 `node_modules`。复制完成后再签名。
 - **图标与背景**：源文件在 `build/art/`。在 `packages/desktop` 运行 `./node_modules/.bin/electron build/art/render.cjs`，用 Electron 渲染出 App 图标、DMG 背景和菜单栏模板图标（`build/trayTemplate.png`、`@2x`），生成结果提交到仓库。
 

@@ -12,7 +12,7 @@ const xml = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").re
 export const defaultLabel = "org.alter.node";
 
 export type Options = { autostart: boolean; keepAlive: boolean; onboarded: boolean };
-export type Helper = { label: string; program: string; script: string; nodeHome?: string; searchPath: string; pathPrefix?: string; npmCli?: string; serviceDir?: string;
+export type Helper = { bundledUv?: string; uvPath?: string; label: string; program: string; script: string; nodeHome?: string; searchPath: string; pathPrefix?: string; npmCli?: string; serviceDir?: string;
   runtimeEnv?: { ALTER_RUNTIME?: string; ALTER_DEV_BRAIN_RUNTIME?: string } };
 export type NodeState = Pick<NodeConnectionStatus, "upgrade" | "failure"> & { loaded: boolean; pid: number | null; state: string | null };
 
@@ -83,6 +83,8 @@ const logFile = (helper: Helper) => path.join(helper.serviceDir ?? path.join(hom
 
 export function launchAgent(helper: Helper, options: Options) {
   const env: Record<string, string> = { ELECTRON_RUN_AS_NODE: "1", PATH: helper.searchPath };
+  if (helper.bundledUv) env.ALTER_UV_BUNDLED_PATH = helper.bundledUv;
+  if (helper.uvPath) env.ALTER_UV_PATH = helper.uvPath;
   if (helper.nodeHome) env.ALTER_NODE_HOME = helper.nodeHome;
   if (helper.pathPrefix) env.ALTER_NODE_PATH_PREFIX = helper.pathPrefix;
   if (helper.npmCli) env.ALTER_NODE_NPM_CLI = helper.npmCli;
