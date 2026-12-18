@@ -1,3 +1,4 @@
+import type { ModelInput } from "@alter/node-protocol";
 import { monoPcm16Header } from "@alter/core/audio";
 import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
@@ -8,7 +9,7 @@ import { answers, type AnswerHost } from "./answer.ts";
 export type Processing = {
   answer?: AnswerHost;
   transcribe(audio: Buffer, signal: AbortSignal, nodeId: string, realtime?: boolean): Promise<string>;
-  host(nodeId: string): Pick<PluginAI, "model"> & Partial<Pick<PluginAI, "agent">>;
+  host(nodeId: string): { model(input: ModelInput, signal?: AbortSignal): Promise<string> } & Partial<Pick<PluginAI, "agent" | "sync">>;
 };
 const day = 86400000;
 const chunk = 576000;
@@ -118,6 +119,14 @@ export function openRecordings(path: string, processing: Processing) {
     } catch {
       if (!signal.aborted) db.prepare("UPDATE calls SET status=? WHERE id=?").run(stage, id);
     } finally {
+      if (!signal.aborted && processing.answer) {
+        const status = String(get.get(id)?.status);
+        // A quota or grant failure must not change the local recording outcome.
+        void processing.answer.grants().then(grants => {
+          if (grants.includes("sync") && !closed && !signal.aborted)
+            return processing.host(String(row.nodeId)).sync?.({ op: "set", key: "latestRecording", value: { id, status } });
+        }).catch(() => {});
+      }
       if (!row.bytes && !signal.aborted && processing.answer) {
         const result = get.get(id);
         void processing.answer.notices(String(row.nodeId)).publish({ id: "report-" + id,

@@ -1,6 +1,6 @@
 # ADR-0044 安卓节点「电话短信」插件
 
-- 状态：已接受；三个阶段均已在 T508N 真机验收（2026-12-18）。音频路由已接入 [ADR-0051](0051-phone-audio-adapters.md)，其他机型未验证。
+- 状态：已接受；三个阶段均已在 T508N 真机验收（2026-12-18）。音频路由已接入 [ADR-0051](0051-phone-audio-adapters.md)，其他机型未验证。第四阶段已接入录音状态同步，设计见 [ADR-0053](0053-host-sync-model.md)。
 - 日期为 2026-12-12。关联 [ADR-0035](0035-plugins-by-placement-and-registration.md)、[ADR-0041](0041-android-node.md)、[ADR-0042](0042-node-settings.md)。
 
 ## 第一阶段
@@ -62,6 +62,6 @@ WebView 使用页面的 device-width 和初始比例，关闭全页缩小，文�
 
 芯片选择、录音降级和各平台来源见 [ADR-0051](0051-phone-audio-adapters.md)。
 
-## 待定 · 第三方插件跨节点同步
+## 第四阶段 · 插件跨节点同步
 
-考虑由服务器提供同账号、按插件隔离的实时事件与非实时增量同步接口。需先确定隐私边界与撤销删除、存储和带宽配额、滥用防护与循环转发限制。此阶段不开放通用接口。后续见 [ADR-0046](0046-plugin-host-capabilities.md) 的 `sync` 宿主能力。
+见 [ADR-0053](0053-host-sync-model.md)。电话插件显式授权 sync 后，处理结束时尽力写入 latestRecording，供同插件节点订阅。状态是最后一次处理事件，删除录音不会删除该事件。读取详情仍以录音接口为准。

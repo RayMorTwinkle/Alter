@@ -50,6 +50,9 @@ importers:
       '@earendil-works/pi-schema':
         specifier: 1.6.0
         version: 1.6.0
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
       diff:
         specifier: 8.0.4
         version: 8.0.4
@@ -252,7 +255,11 @@ importers:
         specifier: workspace:*
         version: link:../plugin-sdk
 
-  packages/plugin-sdk: {}
+  packages/plugin-sdk:
+    dependencies:
+      '@alter/node-protocol':
+        specifier: workspace:*
+        version: link:../node-protocol
 
   packages/plugin-sources:
     dependencies:

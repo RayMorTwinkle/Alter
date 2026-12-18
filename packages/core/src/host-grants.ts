@@ -3,7 +3,7 @@ import { nodeSourceHandlers } from "./node-source-handlers.ts";
 import { conversationDoc, ROOT_CONVERSATION_ID, type Tx } from "./runtime.ts";
 
 export type SpeechCapability = Extract<HostCapability, `speech.${string}`>;
-export const meteredCapabilities = new Set<HostCapability>(["model", "agent", "speech.asr", "speech.tts"]);
+export const meteredCapabilities = new Set<HostCapability>(["model", "agent", "sync", "speech.asr", "speech.tts"]);
 
 type Decision = { pluginId: string; capability: HostCapability; granted: boolean };
 type Entry = {
@@ -43,7 +43,7 @@ export async function initializeGrants(tx: Tx, applicants: Applicant[], at: numb
     const defaults = p.nodeId ? nodeSourceHandlers.get(p.id)?.defaultGrants : undefined;
     for (const { capability } of p.declarations) {
       const byMigration = migrate && !meteredCapabilities.has(capability);
-      if (capability === "agent" || decision(doc, p.id, capability)) continue;
+      if (capability === "agent" || capability === "sync" || decision(doc, p.id, capability)) continue;
       if (!byMigration && !defaults?.includes(capability)) continue;
       doc.decisions.push({ pluginId: p.id, capability, granted: true });
       record(doc, at, p.id, capability, p.nodeId, "grant", byMigration ? "migration" : "default");

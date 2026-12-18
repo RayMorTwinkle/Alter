@@ -434,7 +434,7 @@ export async function openAlter(
   });
   let replacing = Promise.resolve();
   const lifecycle = createLifecycle();
-  lifecycle.beforeShutdown(async () => { ai.abortModels(); await syncingSettings; await replacing; });
+  lifecycle.beforeShutdown(async () => { ai.abortCalls(); await syncingSettings; await replacing; });
   let consolidation: Awaited<ReturnType<typeof startConsolidation>>;
   let closing: Promise<void> | undefined;
   let traceObserver: ReturnType<DebugTraces["observe"]> | undefined;
@@ -509,6 +509,7 @@ export async function openAlter(
     const updated = createCapabilityRegistry([...next, scheduler], options.demos ?? true);
     const rebindEvents = !!(eventSource(previous) || eventSource(plugin));
     if (rebindEvents) await lifecycle.stopNamed("schedules");
+    if (previous) ai.abortCalls(id, undefined, null);
     plugins = next;
     if (rebindEvents) sources = eventSources(plugins);
     Object.assign(capabilities, updated);

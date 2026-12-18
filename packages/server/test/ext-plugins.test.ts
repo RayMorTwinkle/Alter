@@ -1,4 +1,4 @@
-import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
+import { delta, say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -227,4 +227,72 @@ it("bounds built-in host AI across concurrent calls and multi-turn tool use, and
   await expect.poll(() => calls, { timeout: 10000 }).toBe(6);
   for (const cap of ["model", "agent"]) await web.app.nodes.setGrant(id, cap, false);
   expect((await running).map(r => r.status === "rejected" && r.reason.message)).toEqual(["cancelled", "cancelled"]);
+}, 25000);
+
+it("validates built-in JSON, meters a cancelled first delta and isolates sync namespaces", async () => {
+  const web = await setup(({ messages }, res) => {
+    if (messages.at(-1)?.content === "wait") return delta(res, { content: "first" });
+    say(res, messages[0]?.content.includes('"required"') ? '{"n":2}' : "plain");
+  });
+  for (const id of ["first", "second"]) {
+    await web.app.replacePlugin(id, { capability: { id, actions: [] }, tools: [], hostCapabilities: [
+      { capability: "model", purpose: "test" }, { capability: "sync", purpose: "test" },
+    ] });
+    for (const cap of ["sync", "model"]) await web.app.nodes.setGrant(id, cap, true);
+  }
+  const host = web.app.pluginHost("first");
+  await host.sync({ op: "set", key: "x", value: 1 });
+  expect(await web.app.pluginHost("second").sync({ op: "read" })).toEqual({ version: 0, documents: {} });
+  await expect(host.sync({ op: "set", key: "x", value: "a".repeat(32768) })).rejects.toThrow("storage_exceeded");
+  const input = { chain: "task", prompt: "extract" } as const;
+  const schema = { type: "object", properties: { n: { type: "integer" } }, required: ["n"] };
+  expect(await host.model({ ...input, schema })).toEqual({ n: 2 });
+  await expect(host.model({ ...input, schema: { ...schema, properties: { n: { type: "string" } } } })).rejects.toThrow("structured_schema_mismatch");
+  await expect(host.model({ ...input, schema: { type: "object" } })).rejects.toThrow("structured_invalid_json");
+  await expect(host.model({ ...input, schema: { bogus: true } })).rejects.toThrow("invalid_schema");
+  const abort = new AbortController(), chunks: string[] = [];
+  await expect(host.model({ ...input, prompt: "wait" }, abort.signal, chunk => { chunks.push(chunk); abort.abort(); })).rejects.toThrow("cancelled");
+  expect(chunks).toEqual(["first"]);
+  await web.app.nodes.setGrant("first", "model", false);
+  await expect(host.model(input)).rejects.toThrow("not_granted");
+  expect((await web.app.nodes.grantLedger(100, 1)).items[0]).toMatchObject({ result: "deny", usage: { used: 6 } });
+}, 20000);
+
+it("streams to a real worker before completion and delivers validated JSON and snapshots", async () => {
+  const web = await setup(({ messages }, res) => {
+    if (messages.at(-1)?.content === "wait") return delta(res, { content: "first" });
+    say(res, '{"ok":true}');
+  }, false, undefined, Date.now, (app, dir) => installedPlugins(app, dir, { ALTER_BROWSER: "off" }));
+  await web.login();
+  const path = join(web.dir, "consumer");
+  mkdirSync(path);
+  writeFileSync(join(path, "index.mjs"), `export default {tools:{run: async (_, ctx) => {
+    const input = {chain:"main",prompt:"wait"};
+    const stop = new AbortController();
+    let text = "";
+    const error = await ctx.model(input, stop.signal, chunk => { text += chunk; stop.abort(); }).catch(e => e.message);
+    if (error === "not_granted") return error;
+    const result = await ctx.model({...input,prompt:"json",schema:{type:"object",properties:{ok:{type:"boolean"}},required:["ok"]}});
+    await ctx.sync({op:"set", key:"x", value:result.ok});
+    const end = new AbortController();
+    let seen;
+    await ctx.sync({op:"subscribe"}, end.signal, s => { seen=s.documents.x; end.abort(); }).catch(() => {});
+    return ctx.notifications.publish({id:"done",title:JSON.stringify([text,error,seen])});
+  }}}`);
+  const caps = ["model", "sync", "notify"];
+  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ schemaVersion: 1, id: "consumer", version: "1",
+    displayName: "Consumer", description: "test", hostCapabilities: caps.map(capability => ({ capability, purpose: "test" })),
+    tools: [{ name: "run", description: "run", effect: "read", inputSchema: { type: "object" } }], sources: [], borrows: [],
+    secrets: [], resources: { memoryMB: 256, storageKB: 10, timeoutMs: 15000 } }));
+  const { sha } = await (await web.post("/api/ext-plugins/install", { path })).json();
+  expect((await web.post("/api/ext-plugins/consumer/approve", { sha })).status).toBe(204);
+  for (const cap of caps) await web.app.nodes.setGrant("ext-consumer", cap, true);
+  const invoke = () => web.app.borrowSource("example", "ext-consumer_run", {}, AbortSignal.timeout(15000));
+  await invoke();
+  expect((await web.state()).notifications).toContainEqual(expect.objectContaining({ title: '["first","cancelled",true]' }));
+  await web.app.nodes.setGrant("ext-consumer", "model", false);
+  await invoke();
+  expect((await web.app.nodes.grantLedger(100, 1)).items[0]).toMatchObject({
+    pluginId: "ext-consumer", capability: "model", result: "deny", reason: "not_granted", usage: { used: 4 },
+  });
 }, 25000);

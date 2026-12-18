@@ -9,7 +9,7 @@ import { attachmentUploadPath, connectPath, protocolVersion, type Hello, type Hu
 import { AllowedCapabilities, approvalStats, context, Events, maxAttachmentBytes, nodeCapability, Notifications, Tasks } from "@alter/core";
 import { defaultWorkspaceRoot } from "@alter/task-workspace";
 import { ScopeDoc } from "../../core/src/state.ts";
-import { say, toolCall } from "../../core/test/fixtures/gateway.ts";
+import { delta, say, toolCall } from "../../core/test/fixtures/gateway.ts";
 import { cleanup, setup, stream } from "./web-fixture.ts";
 
 type Web = Awaited<ReturnType<typeof setup>>;
@@ -1879,7 +1879,7 @@ it("revokes live notices across restarts, audits refusal and allows the next rin
   await phone.hello([], hello);
   const path = "/api/plugin-grants";
   const change = { pluginId: "phone", capability: "notify.live", granted: false };
-  expect((await web.post(path, { ...change, capability: "sync" })).status).toBe(404);
+  expect((await web.post(path, { ...change, capability: "sync" })).status).toBe(200);
   const ring = (seq: number) => ({ type: "source.event" as const, seq, sourceId, at: Date.now(),
     item: { id: String(seq), ref: String(seq), title: "来电：张三", type: "phone.ringing" } });
   phone.send(ring(1));
@@ -1894,7 +1894,7 @@ it("revokes live notices across restarts, audits refusal and allows the next rin
   expect(await (await next.read(path)).json()).toMatchObject([{ pluginId: "phone", hostCapabilities: [
     { capability: "notify", granted: true }, { capability: "notify.live", granted: false }, { capability: "stream", granted: true },
     { capability: "speech.asr", granted: true }, { capability: "model", granted: true },
-    { capability: "speech.tts", granted: true }, { capability: "agent", granted: false },
+    { capability: "speech.tts", granted: true }, { capability: "agent", granted: false }, { capability: "sync", granted: false },
   ] }]);
   const peer = await socket(next, web.created.token);
   await peer.hello([], hello);
@@ -1965,9 +1965,14 @@ it("links an authenticated recording upload to its device and runs online ASR an
     { ...owner, result: "deny", reason: "not_granted", usage: { used: 3 } },
   ]);
   await web.app.nodes.setGrant("phone", "model", true);
+  await web.app.nodes.setGrant("phone", "sync", true);
   expect((await web.post(retry + "/retry", {})).status).toBe(202);
   await expect.poll(async () => (await web.read(retry)).json()).toMatchObject({ status: "ready", summary: "约定明天见面" });
-  expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", used: 4 }));
+  await expect.poll(async () => (await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", used: 5 }));
+  expect(client.frames.some(frame => frame.type === "host.snapshot")).toBe(false);
+  expect(await web.app.nodes.pluginAI(node.id, "phone").sync({ op: "read" })).toEqual({
+    version: 1, documents: { latestRecording: { id: second, status: "ready" } },
+  });
 }, 15000);
 
 it("binds host AI calls to the sending device and enforces grants on each call", async () => {
@@ -2145,3 +2150,67 @@ it("answers a ring through metered speech, streams the first PCM before EOF and 
   await web.app.nodes.setGrant("phone", "speech.tts", false);
   expect((await upload("prepare")).status).toBe(403);
 }, 15000);
+
+it("syncs two subscribed nodes, replaces offline state and enforces revocation", async () => {
+  const web = await setup(({ messages }, res) => {
+    if (messages.at(-1)?.content === "wait") return delta(res, { content: "first" });
+    if (messages[0]?.content.includes("JSON Schema")) return say(res, '{"inScope":true}');
+    delta(res, { content: "收" });
+    say(res, "到");
+  });
+  const first = (await web.app.nodes.create("first"))!;
+  const other = (await web.app.nodes.create("second"))!;
+  const a = await socket(web, first.token);
+  let b = await socket(web, other.token);
+  const pluginId = native.id;
+  const plugins = [{ ...native, hostCapabilities: (["sync", "model"] as const).map(capability => ({ capability, purpose: "test" })) }];
+  const second = { nodeId: randomUUID(), plugins };
+  await a.hello([], { plugins });
+  await b.hello([], second);
+  for (const capability of ["sync", "model"]) await web.app.nodes.setGrant(pluginId, capability, true);
+  const call = { type: "host.call", pluginId, capability: "sync" } as const;
+  const subscribe = { ...call, callId: "watch", input: { op: "subscribe" } } as const;
+  for (const node of [a, b]) {
+    node.send(subscribe);
+    expect((await node.take("host.snapshot")).snapshot).toEqual({ version: 0, documents: {} });
+  }
+  for (const [i, writer] of [a, b].entries()) {
+    writer.send({ ...call, callId: "write", input: { op: "set", key: "x", value: i } });
+    expect(await writer.take("host.result")).toMatchObject({ ok: true });
+    for (const node of [a, b]) expect((await node.take("host.snapshot")).snapshot)
+      .toEqual({ version: i + 1, documents: { x: i } });
+  }
+  await b.close();
+  a.send({ ...call, callId: "remove", input: { op: "delete", key: "x" } });
+  expect(await a.take("host.result")).toMatchObject({ ok: true });
+  b = await socket(web, other.token);
+  await b.hello([], second);
+  b.send(subscribe);
+  expect((await b.take("host.snapshot")).snapshot).toEqual({ version: 3, documents: {} });
+  await web.app.nodes.setGrant(pluginId, "sync", false);
+  for (const node of [a, b]) expect(await node.take("host.result")).toMatchObject({ error: "cancelled", callId: "watch" });
+  b.send(subscribe);
+  expect(await b.take("host.result")).toMatchObject({ error: "not_granted" });
+  expect((await web.app.nodes.grantLedger(100, 1)).items[0]).toMatchObject({ result: "deny", nodeId: other.id, usage: { used: 6 } });
+  const model = { ...call, capability: "model", callId: "text" } as const;
+  a.send({ ...model, input: { chain: "main", prompt: "hi", stream: true } });
+  expect(await a.take("host.chunk")).toMatchObject({ chunk: "收" });
+  expect(await a.take("host.chunk")).toMatchObject({ chunk: "到" });
+  expect(await a.take("host.result")).toMatchObject({ result: "收到" });
+  expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({
+    pluginId, used: 7, inputTokens: 8, outputTokens: 3,
+  }));
+  a.send({ ...model, input: { chain: "main", prompt: "wait", stream: true } });
+  expect(await a.take("host.chunk")).toMatchObject({ chunk: "first" });
+  a.send({ type: "host.cancel", callId: model.callId });
+  expect(await a.take("host.result")).toMatchObject({ error: "cancelled" });
+  a.send({ ...model, input: { chain: "task", prompt: "hi", schema: { type: "object", required: ["inScope"], properties: { inScope: { type: "boolean" } } } } });
+  expect(await a.take("host.result")).toMatchObject({ result: { inScope: true } });
+  await web.app.nodes.setGrant(pluginId, "sync", true);
+  b.send(subscribe);
+  expect((await b.take("host.snapshot")).snapshot.version).toBe(3);
+  b.send({ type: "plugins.state", plugins: plugins.map(p => ({ ...p, enabled: false })) });
+  expect(await b.take("host.result")).toMatchObject({ error: "cancelled", callId: "watch" });
+  b.send(subscribe);
+  expect(await b.take("host.result")).toMatchObject({ error: "plugin_disabled" });
+}, 30000);

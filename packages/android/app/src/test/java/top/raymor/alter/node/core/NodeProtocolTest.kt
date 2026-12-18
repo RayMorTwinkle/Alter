@@ -71,6 +71,8 @@ class NodeProtocolTest {
             NodeProtocol.decode("""{"type":"welcome","protocol":1,"userId":"u","ackSeq":[]}""")
         }
         assertEquals(HubFrame.Ignored, NodeProtocol.decode("""{"type":"task.start"}"""))
+        // Android does not advertise or consume host sync. New Brain frames are safely ignored.
+        assertEquals(HubFrame.Ignored, NodeProtocol.decode("""{"type":"host.snapshot","callId":"sync-1","snapshot":{"version":1,"documents":{}}}"""))
         assertEquals(0, NodeProtocol.hello("n", "test", "1", JSONArray()).getJSONArray("plugins").length())
     }
 

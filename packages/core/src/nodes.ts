@@ -53,6 +53,7 @@ type NodeServices = {
 export class NodeHub {
   readonly userId = process.env.ALTER_USER_ID?.trim() || "admin";
   readonly plugins: NodePlugins;
+  private hostCalls = new WeakMap<NodePeer, Map<string, AbortController>>();
   private peers = new Map<string, NodePeer>();
   private readonly nativePeers = new WeakSet<NodePeer>();
   private nativeNotices: NativeNotification[] = [];
@@ -135,7 +136,7 @@ export class NodeHub {
         await finishOngoingNotifications(tx, n => n.source === (n.nodeId ? `node-${id}-${n.nodeId}` : `plugin-${id}`));
       return true;
     }, context);
-    if (found && !granted) this.services.ai().abortModels(id, capability);
+    if (found && !granted) this.services.ai().abortCalls(id, capability);
     if (found && !granted && capability === "stream") for (const stop of this.streamRevocations) stop(id);
     return found;
   }
@@ -146,7 +147,7 @@ export class NodeHub {
       await this.services.ai().forget(tx, id);
       await finishOngoingNotifications(tx, n => n.source === "plugin-" + id);
     }, context);
-    this.services.ai().abortModels(id);
+    this.services.ai().abortCalls(id);
     for (const stop of this.streamRevocations) stop(id);
   }
 
@@ -397,6 +398,8 @@ export class NodeHub {
   }
 
   private disconnectPeer(peer: NodePeer) {
+    for (const call of this.hostCalls.get(peer)?.values() ?? []) call.abort();
+    this.hostCalls.delete(peer);
     this.plugins.disconnect(peer);
     this.browserHub.disconnect(peer);
     this.sessionsRpc.disconnect(peer);
@@ -555,27 +558,53 @@ export class NodeHub {
   receive(id: string, peer: NodePeer, msg: Exclude<NodeMessage, Hello | StreamEvent>) {
     return this.serial(async () => {
       if (this.peers.get(id) !== peer) throw new Error("Stale connection");
+      if (msg.type === "host.cancel") {
+        this.hostCalls.get(peer)?.get(msg.callId)?.abort();
+        return;
+      }
       if (msg.type === "host.call") {
-        // Release the socket queue immediately so this task can call tools on the same node.
-        const host = this.pluginAI(id, msg.pluginId);
-        const work = msg.capability === "model" ? host.model(msg.input) : host.agent(msg.input);
-        const reply = { type: "host.result", callId: msg.callId } as const;
-        void work.then(result => ({ ...reply, ok: true as const, result }),
-          error => ({ ...reply, ok: false as const, error: publicAIError(error) })).then(message => {
-          if (this.peers.get(id) === peer && peer.open()) peer.send(message);
-        }).catch(() => peer.close());
+        const { callId, pluginId } = msg;
+        const calls = this.hostCalls.get(peer) ?? new Map<string, AbortController>();
+        if (calls.has(callId) || calls.size >= 64) return peer.close();
+        this.hostCalls.set(peer, calls);
+        const controller = new AbortController();
+        calls.set(callId, controller);
+        const { signal } = controller;
+        const host = this.pluginAI(id, pluginId);
+        const send = (frame: HubMessage) => {
+          if (this.peers.get(id) === peer && peer.open()) peer.send(frame);
+        };
+        // Never block the socket queue on a subscription, model or task.
+        const work = msg.capability === "sync" ? host.sync(msg.input, signal, msg.input.op === "subscribe"
+          ? snapshot => send({ type: "host.snapshot", callId, snapshot }) : undefined)
+          : msg.capability === "agent" ? host.agent(msg.input, signal)
+          : msg.input.schema ? host.model({ ...msg.input, schema: msg.input.schema }, signal)
+          : host.model(msg.input, signal, msg.input.stream ? chunk => send({ type: "host.chunk", callId, chunk }) : undefined);
+        void work.then(result => send({ type: "host.result", callId, ok: true, result }),
+          error => send({ type: "host.result", callId, ok: false, error: publicAIError(error) }))
+          .finally(() => calls.delete(callId)).catch(() => peer.close());
         return;
       }
       if (msg.type === "settings.state") return this.settingsHub.onState(id, msg.settings, this.now());
       if (msg.type === "settings.result") return this.settingsHub.onResult(peer, msg);
       const main = this.main();
       if (msg.type === "plugins.state") {
-        await main.commit(async tx => {
+        const previous = await main.commit(async tx => {
           const node = (await tx.doc(Nodes, main.id)).records.find(node => node.id === id)!;
+          const previous = (node.plugins ?? []).map(plugin => ({
+            id: plugin.id, capabilities: nodeApplicant(id, plugin).declarations.map(d => d.capability),
+          }));
           node.plugins = msg.plugins as StoredPlugin[];
           await initializeGrants(tx, node.plugins.map(p => nodeApplicant(id, p)), this.now());
           node.lastSeen = this.now();
+          return previous;
         }, context);
+        for (const plugin of previous) {
+          const next = msg.plugins.find(p => p.id === plugin.id);
+          const allowed = next?.enabled ? nodeApplicant(id, next).declarations : [];
+          for (const capability of plugin.capabilities)
+            if (!allowed.some(d => d.capability === capability)) this.services.ai().abortCalls(plugin.id, capability, id);
+        }
         return this.plugins.update(id, this.labels.get(id)!, peer, msg.plugins);
       }
       if (msg.type === "tool.result") return this.plugins.receive(peer, msg);

@@ -504,7 +504,7 @@ GET 和 Brain 调用别名前刷新 Hub 目录，失败沿用最近快照。`cap
 
 以下接口沿用登录会话。节点令牌不能管理授权。授权按 Brain 上的插件 ID 共用，节点使用原始插件 ID，外部插件使用 `ext-<id>`。各设备的启用开关仍独立生效。
 
-- `GET /api/plugin-grants` 返回有宿主能力声明的注册插件数组，含离线节点最后的声明。同一插件合并，`enabled` 表示至少一处启用，不表示在线。能力名为 `notify | notify.live | stream | speech.asr | speech.tts | model | agent | sync`，其中 sync 暂时只保存授权。授权 agent 前提示「该插件可在你的 Alter 里自主执行操作，后果由安装者自负」。
+- `GET /api/plugin-grants` 返回有宿主能力声明的注册插件数组，含离线节点最后的声明。同一插件合并，`enabled` 表示至少一处启用，不表示在线。能力名为 `notify | notify.live | stream | speech.asr | speech.tts | model | agent | sync`，sync 默认关闭，撤权停止订阅并保留数据。授权 agent 前提示「该插件可在你的 Alter 里自主执行操作，后果由安装者自负」。
 - `POST /api/plugin-grants` 使用 JSON，提交 `{"pluginId":"phone","capability":"notify.live","granted":false}`。设为 true 授予，false 收回，成功返回 200 和相同对象。重复设置幂等。参数格式错误返回 400，跨源写入返回 403，插件不存在或未声明返回 404。收回实时通知会收起该插件持续通知，收回流会停止已有连接。被拒的来源发布返回 `source.ack`，错误码 `capability_denied`；流授权失败关闭码 1008。
 - `GET /api/plugin-grants/ledger?limit=50&before=42` 按序号从大到小返回最近 2000 条内的记录。首屏省略 before，后续使用上一页的 nextBefore（不含该序号），null 表示没有下一页。limit 默认 50，范围 1–100，非法参数返回 400。
 
@@ -518,7 +518,8 @@ GET 和 Brain 调用别名前刷新 Hub 目录，失败沿用最近快照。`cap
   {"capability":"speech.asr","purpose":"在线转写录音及 AI 代接来电语音","granted":true},
   {"capability":"model","purpose":"生成代接回答和通话总结，提取待办","granted":true},
   {"capability":"speech.tts","purpose":"合成 AI 代接开场白及逐轮回答","granted":true},
-  {"capability":"agent","purpose":"派发无工具任务整理代接要点和待办。此授权允许插件自主使用工具，后果由安装者承担。","granted":false}
+  {"capability":"agent","purpose":"派发无工具任务整理代接要点和待办。此授权允许插件自主使用工具，后果由安装者承担。","granted":false},
+  {"capability":"sync","purpose":"同步最近一条录音的记录 ID 和处理状态，不含号码、音频、转写或总结","granted":false}
 ]}]
 ```
 
@@ -528,24 +529,30 @@ GET 和 Brain 调用别名前刷新 Hub 目录，失败沿用最近快照。`cap
 {"items":[{"id":41,"at":1797206400000,"pluginId":"phone","capability":"notify.live","nodeId":"node-1","result":"deny","reason":"not_granted"}],"nextBefore":41}
 ```
 
-`at` 为 Brain 的 Unix 毫秒，`nodeId` 为插件所在节点，Brain 插件和手动更改为 null。`result` 为 grant / revoke（原因 manual、default、migration 或 uninstall）、allow（原因 null）、deny（原因 not_granted、undeclared、plugin_disabled、busy、unavailable 或 quota_exceeded）。记录通知发布、流连接、语音调用和模型生成的授权判定，不记录消息正文、信令和后续投递结果。前端调用见 `api.pluginGrants()`、`api.setPluginGrant(body)`、`api.pluginGrantLedger(before?, limit?)`。
+`at` 为 Brain 的 Unix 毫秒，`nodeId` 为插件所在节点，Brain 插件和手动更改为 null。`result` 为 grant / revoke（原因 manual、default、migration 或 uninstall）、allow（原因 null）、deny（原因 not_granted、undeclared、plugin_disabled、busy、unavailable、storage_exceeded 或 quota_exceeded）。记录文档同步、通知发布、流连接、语音调用和模型生成的授权判定，不记录消息正文、信令和后续投递结果。前端调用见 `api.pluginGrants()`、`api.setPluginGrant(body)`、`api.pluginGrantLedger(before?, limit?)`。
 
 ### 插件 AI 额度和工具
 
 沿用上述鉴权和同源写入规则。设置页按 pluginId 与授权列表合并。转写、合成、模型和任务分别授权，修改额度或工具不会授予能力。
 
-- `GET /api/plugin-grants/usage`（`api.pluginAIUsage()`）返回声明过 speech.asr、speech.tts、model 或 agent 的插件和可授予的任务工具全名。availableTools 不含仅主会话可用的工具。示例为单个插件。
-- `POST /api/plugin-grants/usage`（`api.setPluginAIPolicy(body)`）完整替换 `{"pluginId":"ext-example","dailyLimit":100,"extraTools":["notes_read"]}`，200 回显。dailyLimit 为非负安全整数，0 停用，默认 100。extraTools 默认空数组，非空须声明 agent，工具名须在 availableTools 中且不能重复。格式或工具错误 400，跨源 403，未声明四项中的任意一项或未知插件 404。收窄工具会取消在途任务。调额不清零，下一次扣额生效。
+- `GET /api/plugin-grants/usage`（`api.pluginAIUsage()`）返回声明过 sync、speech.asr、speech.tts、model 或 agent 的插件和可授予的任务工具全名。availableTools 不含仅主会话可用的工具。示例为单个插件。
+- `POST /api/plugin-grants/usage`（`api.setPluginAIPolicy(body)`）完整替换 `{"pluginId":"ext-example","dailyLimit":100,"extraTools":["notes_read"]}`，200 回显。dailyLimit 为非负安全整数，0 停用，默认 100。extraTools 默认空数组，非空须声明 agent，工具名须在 availableTools 中且不能重复。格式或工具错误 400，跨源 403，未声明五项中的任意一项或未知插件 404。收窄工具会取消在途任务。调额不清零，下一次扣额生效。
 
 ```json
 {"plugins":[{"pluginId":"ext-example","date":"2026-12-14","dailyLimit":100,"used":3,"inputTokens":240,"outputTokens":60,"extraTools":["notes_read"]}],"availableTools":["ext-example_run","notes_read"]}
 ```
 
-date 是 Brain 时区的自然日。used 合计已准入的转写分段数、合成请求数以及 model 和 agent 的生成轮数，任务派发预扣第一轮，每轮最多扣一次，失败不退。token 汇总当日模型报告的用量（输入含缓存）和 Hub 回传的语音结算量。语音流中断或中间代理丢弃尾部字段时，插件统计可能缺少本次 token。账本的调用记录可带 `usage: {date, used, dailyLimit, taskId?}`，数值为本次判定后的快照，agent 带任务关联 ID。超额或未授权不会创建任务。撤销 model 中止在途模型调用，撤销 agent 取消在途任务。任务列表和会话概览用 `source: "plugin"`、`pluginId` 标识来源，标题带插件 ID。任务结束后不能按普通任务续接。
+date 是 Brain 时区的自然日。used 合计已准入的同步请求（含订阅，推送免费）、转写分段数、合成请求数以及 model 和 agent 的生成轮数，任务派发预扣第一轮，每轮最多扣一次，失败不退。token 汇总当日模型报告的用量（输入含缓存）和 Hub 回传的语音结算量。语音流中断或中间代理丢弃尾部字段时，插件统计可能缺少本次 token。账本的调用记录可带 `usage: {date, used, dailyLimit, taskId?}`，数值为本次判定后的快照，agent 带任务关联 ID。超额或未授权不会创建任务。撤销 model 中止在途模型调用，撤销 agent 取消在途任务。任务列表和会话概览用 `source: "plugin"`、`pluginId` 标识来源，标题带插件 ID。任务结束后不能按普通任务续接。
 
 ### 插件侧调用
 
-内置插件用 start 收到的 host，外部 worker 用 ctx。两者均提供 `await ctx.model({chain:"task", prompt})` 返回文本，`await ctx.agent({brief})` 返回 `{taskId, summary}`。chain 只接受 main 或 task，prompt 和 brief 非空且最多 128000 个 UTF-16 码元。model 可另传非空 instructions（上限 4096），作为独立系统指令，调用超时 120 秒。模型调用不接受密钥、模型 ID、工具或历史记录。worker 仍受清单 timeoutMs 限制，RPC 拒绝时只收到通用错误，详情查宿主账本。
+同步和模型输出见 [ADR-0053](../adr/0053-host-sync-model.md)。只有显式订阅的连接会收到同步快照。
+
+内置插件用 start 收到的 host，外部 worker 用 ctx。两者均提供 `await ctx.model({chain:"task", prompt})` 返回文本，`await ctx.agent({brief})` 返回 `{taskId, summary}`。chain 只接受 main 或 task，prompt 和 brief 非空且最多 128000 个 UTF-16 码元。model 可另传非空 instructions（上限 4096），作为独立系统指令，调用超时 120 秒。模型调用不接受密钥、模型 ID、工具或历史记录。worker 仍受清单 timeoutMs 限制，模型与同步返回宿主错误码，隐藏上游详情。
+
+- `ctx.model(input, signal, onChunk)` 逐块回调文本并返回全文。传入 AbortSignal 取消。结构化调用 `ctx.model({...input, schema}, signal)` 直接返回 JSON 值，不能同时流式输出。schema 使用 Ajv 严格模式的 JSON Schema draft-07 对象，上限 16 KiB。错误码为 invalid_schema、structured_invalid_json、structured_schema_mismatch。已准入失败也扣额。
+- `ctx.sync({op:"set",key,value})`、`ctx.sync({op:"delete",key})`、`ctx.sync({op:"read"})` 返回 `{version,documents}`。键为 1 至 128 个英数字、点、下划线或短横线。值可为 null。每插件最多 64 个键，documents 的 JSON 最多 32 KiB。Brain 按提交顺序覆盖。
+- `ctx.sync({op:"subscribe"}, signal, onSnapshot)` 先回调当前完整快照，变更时整份替换。订阅保持到取消或撤权，Promise 以 cancelled 拒绝。worker 返回后订阅结束。电话插件 latestRecording 为 `{id,status}`，status 为 ready、asr_failed 或 summary_failed。
 
 节点在已认证连接的 hello 或 plugins.state 声明 hostCapabilities，按 callId 匹配异步响应。等待期间继续处理 tool.call。示例帧如下。
 
@@ -556,6 +563,8 @@ date 是 Brain 时区的自然日。used 合计已准入的转写分段数、合
 {"type":"host.result","callId":"a1","ok":true,"result":{"taskId":"task-…","summary":"已整理"}}
 {"type":"host.result","callId":"a2","ok":false,"error":"quota_exceeded"}
 ```
+
+模型 input 增加 `stream:true` 时先收多帧 `{type:"host.chunk",callId,chunk}`，最终 host.result 携带全文。input 增加 schema 时仅返回已校验 JSON。sync 的 input 同上，订阅收 `{type:"host.snapshot",callId,snapshot}`，重连重新订阅。用 `{type:"host.cancel",callId}` 取消。每连接最多 64 个在途调用，重复使用在途 ID 或超出上限断开连接。
 
 响应只发回原连接。callId 用于关联，断线不自动重放，重发会产生新的调用。插件身份信任已配对节点的上报。
 
