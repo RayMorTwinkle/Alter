@@ -551,9 +551,12 @@ export const hans: Strings = {
   },
   pluginGrants: {
     quota: "每日次数上限",
-    used: (n: number, tokens: number) => `今天已用 ${n} 次 · ${tokens.toLocaleString()} token。模型、任务和语音共用，每轮生成、每段转写或每次合成算一次。`,
+    used: (n: number, tokens: number) => `今天已用 ${n} 次 · ${tokens.toLocaleString()} token。模型、任务、语音和同步共用，每轮生成、每段转写、每次合成或每次同步写入算一次。`,
     extraTools: "任务可额外使用的工具",
     extraToolsHint: "插件派的 AI 任务默认只能用插件自己的工具；这里选的也能用，照常走审批。",
+    extraToolsCount: (n: number) => n ? `已选 ${n} 个。` : "目前没有选。",
+    choose: "选择",
+    collapse: "收起",
     title: "插件权限",
     hint: "插件申请的系统能力。关掉后立即生效，所有设备一起收回。",
     empty: "目前没有插件申请系统能力。",

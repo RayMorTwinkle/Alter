@@ -5,11 +5,24 @@ import { clock } from "../format.ts";
 import type { PluginAIPolicy, PluginAIUsage, PluginGrantLedger, PluginGrants as Grants } from "../types.ts";
 import { Empty, Section, SettingRow, Switch } from "./Ui.tsx";
 
+// Node tools are registered as node-<plugin>-<node hash>_<tool>; the hash means nothing to people.
+const toolLabel = (tool: string) => tool.replace(/^node-[a-z0-9-]+?-[0-9a-f]{8,}_/, "");
+
+function toolGroups(tools: string[]) {
+  const groups = new Map<string, string[]>();
+  for (const tool of tools) {
+    const group = toolLabel(tool).split("_")[0]!;
+    groups.set(group, [...groups.get(group) ?? [], tool]);
+  }
+  return [...groups];
+}
+
 export function PluginGrants() {
   const t = useT().pluginGrants;
   const [plugins, setPlugins] = useState<Grants[] | null>(null);
   const [usage, setUsage] = useState<PluginAIUsage | null>(null);
   const [error, setError] = useState("");
+  const [open, setOpen] = useState<string | null>(null);
   useEffect(() => { api.pluginGrants().then(setPlugins, () => {}); api.pluginAIUsage().then(setUsage, () => {}); }, []);
   if (!plugins) return null;
   const declared = plugins.filter(p => p.hostCapabilities.length);
@@ -50,17 +63,26 @@ export function PluginGrants() {
                   <input className="input grant-limit" type="number" min={0} defaultValue={u.dailyLimit} aria-label={t.quota}
                     onBlur={e => { const n = Math.max(0, Math.floor(Number(e.target.value))); if (n !== u.dailyLimit) void setPolicy({ pluginId: u.pluginId, dailyLimit: n, extraTools: u.extraTools }); }} />
                 </SettingRow>
-                {p.hostCapabilities.some(c => c.capability === "agent") && usage.availableTools.length > 0 && (
-                  <SettingRow title={t.extraTools} hint={t.extraToolsHint}>
-                    <span className="grant-tools">
-                      {usage.availableTools.map(tool => {
-                        const on = u.extraTools.includes(tool);
-                        return <button key={tool} className={`chip${on ? " on" : ""}`} aria-pressed={on}
-                          onClick={() => void setPolicy({ pluginId: u.pluginId, dailyLimit: u.dailyLimit, extraTools: on ? u.extraTools.filter(x => x !== tool) : [...u.extraTools, tool] })}>{tool}</button>;
-                      })}
-                    </span>
+                {p.hostCapabilities.some(c => c.capability === "agent" && c.granted) && usage.availableTools.length > 0 && <>
+                  <SettingRow title={t.extraTools} hint={t.extraToolsHint + t.extraToolsCount(u.extraTools.length)}>
+                    <button className="text-btn" aria-expanded={open === p.pluginId}
+                      onClick={() => setOpen(o => o === p.pluginId ? null : p.pluginId)}>{open === p.pluginId ? t.collapse : t.choose}</button>
                   </SettingRow>
-                )}
+                  {open === p.pluginId && <li className="list-row grant-tools-panel">
+                    {toolGroups(usage.availableTools).map(([group, tools]) => (
+                      <div key={group} className="grant-tool-group">
+                        <span className="grant-tool-label">{group}</span>
+                        <span className="grant-tools">
+                          {tools.map(tool => {
+                            const on = u.extraTools.includes(tool);
+                            return <button key={tool} className={`chip${on ? " on" : ""}`} aria-pressed={on} title={tool}
+                              onClick={() => void setPolicy({ pluginId: u.pluginId, dailyLimit: u.dailyLimit, extraTools: on ? u.extraTools.filter(x => x !== tool) : [...u.extraTools, tool] })}>{toolLabel(tool).slice(group.length + 1) || toolLabel(tool)}</button>;
+                          })}
+                        </span>
+                      </div>
+                    ))}
+                  </li>}
+                </>}
               </>;
             })()}
           </ul>

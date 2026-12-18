@@ -560,9 +560,12 @@ export const hant = {
   },
   pluginGrants: {
     quota: "每日次數上限",
-    used: (n: number, tokens: number) => `今天已用 ${n} 次 · ${tokens.toLocaleString()} token。模型、任務和語音共用，每輪生成、每段轉寫或每次合成算一次。`,
+    used: (n: number, tokens: number) => `今天已用 ${n} 次 · ${tokens.toLocaleString()} token。模型、任務、語音和同步共用，每輪生成、每段轉寫、每次合成或每次同步寫入算一次。`,
     extraTools: "任務可額外使用的工具",
     extraToolsHint: "插件派的 AI 任務默認只能用插件自己的工具；這裡選的也能用，照常走審批。",
+    extraToolsCount: (n: number) => n ? `已選 ${n} 個。` : "目前沒有選。",
+    choose: "選擇",
+    collapse: "收起",
     title: "插件權限",
     hint: "插件申請的系統能力。關掉後立即生效，所有設備一起收回。",
     empty: "目前沒有插件申請系統能力。",
