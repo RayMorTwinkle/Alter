@@ -1,6 +1,6 @@
 # ADR-0040 能力改为命令行，主会话 bash 默认开启
 
-- 状态：已接受，第一期实施中
+- 状态：已接受，第二期收尾完成
 - 日期：2026-12-09
 - 关联：[ADR-0002](0002-main-session-control-plane-and-leases.md)、[ADR-0021](0021-permission-loosening.md)、[ADR-0036](0036-instance-configuration.md)
 
@@ -71,7 +71,7 @@
 - 使用窗口涵盖普通命令、管道和脚本。脚本调用能力时，每次调用都进入 Broker。`config/user.yaml` 编辑独立审批精确 diff。Python 使用环境中已有的 `python3`。
 - `GET /api/stats` 的 `mainSession` 统计进入 Broker 的 Shell、能力命令和派任务调用次数。巡检记录使用命令实际执行成功的工具名和工具返回的动作 ID，不从 Shell 文本推断。
 
-第二期已加入记忆、定时、日历、邮件和飞书命令。后续实现桌面端通过 uv 安装 Python 和 pi 任务环境注入。
+第二期已加入记忆、定时、日历、邮件和飞书命令。桌面节点通过 uv 按需安装隔离的 Python，主会话 Shell 与 pi 任务注入同一运行环境。
 
 ## 后果
 

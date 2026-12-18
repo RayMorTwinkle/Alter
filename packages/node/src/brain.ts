@@ -14,6 +14,7 @@ import { relayClient, relayMaxPayload } from "@alter/node-protocol/relay";
 import WebSocket from "ws";
 import { atomicWrite, loadConfig, lock, pair, serverOrigin, unpair, Unpaired } from "./config.ts";
 import { networkErrorCode, upgradeProtocolError } from "./protocol.ts";
+import { pythonEnv } from "./python.ts";
 
 type Claim = { userId: string; token: string; trustSecret: string; env: Record<string, string> };
 type Brain = Claim & { server: string; port: number; runtimeVersion: string };
@@ -170,6 +171,9 @@ function startBrain(dir: string, brain: Brain, runAsElectron = false) {
   for (const key of ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP", "USERPROFILE", "SystemRoot", "ComSpec", "APPDATA", "LOCALAPPDATA", "ELECTRON_RUN_AS_NODE"]) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
+  // Select the managed interpreter when present, or install a platform-specific
+  // guard before known system shims. Linux keeps its working system Python.
+  Object.assign(env, pythonEnv(dir, env));
   if (runAsElectron) env.ELECTRON_RUN_AS_NODE = "1";
   Object.assign(env, brain.env, { ALTER_DATA_DIR: dataDir(dir), ALTER_WEB_HOST: "127.0.0.1",
     ALTER_WEB_PORT: String(brain.port), ALTER_GATEWAY_SECRET: brain.trustSecret, ALTER_LLM_API_KEY: brain.token });

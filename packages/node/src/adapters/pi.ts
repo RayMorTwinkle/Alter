@@ -5,6 +5,7 @@ import path from "node:path";
 import { hubPlanModelHeader, nodeModelPath, type NativeSession, type Usage } from "@alter/node-protocol";
 import { atomicWrite, inside, serverOrigin, taskDirectory, type Config } from "../config.ts";
 import { killTree, spawnTree } from "../spawn.ts";
+import { pythonEnv } from "../python.ts";
 import type { Input, Outcome, RunningTask, Sink } from "./types.ts";
 
 const tokenEnv = "ALTER_PI_NODE_TOKEN";
@@ -153,7 +154,7 @@ function skillArguments(config: Config) {
   return ["--no-skills"];
 }
 
-export function startPi(task: Input, sink: Sink, dir: string, config: Config): RunningTask {
+export function startPi(task: Input, sink: Sink, dir: string, config: Config, env: NodeJS.ProcessEnv = process.env): RunningTask {
   const shutdown = new AbortController();
   const pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
   let child: ReturnType<typeof spawnTree> | undefined;
@@ -259,7 +260,7 @@ export function startPi(task: Input, sink: Sink, dir: string, config: Config): R
     const args = ["--mode", "rpc", "--offline", "--no-approve", "--no-extensions", "--no-mcp", ...skillArguments(config), "--no-prompt-templates",
       "--session-dir", sessions, "--tools", tools, ...(resumeFile ? ["--session", resumeFile] : ["--provider", "alter", "--model", modelId])];
     const running = child = spawnTree(task.executable, args, task.cwd,
-      { ...process.env, PI_CODING_AGENT_DIR: agent, [tokenEnv]: token });
+      { ...pythonEnv(dir, env), PI_CODING_AGENT_DIR: agent, [tokenEnv]: token });
     running.stderr.setEncoding("utf8").on("data", text => { stderr = (stderr + text).slice(-2000); });
     let remaining = "";
     // Pi frames are delimited by LF only. readline also splits at Unicode separators.

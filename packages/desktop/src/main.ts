@@ -1,7 +1,7 @@
 import { configureMicrophone } from "./microphone.ts";
 import { createNoticePopup } from "./call-popup.ts";
 import { listenNativeNotifications } from "./phone.ts";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -62,6 +62,20 @@ function rememberHub(origin: string) {
   phoneFeed?.reconnect();
 }
 const resource = (...parts: string[]) => path.join(app.isPackaged ? process.resourcesPath : __dirname, ...parts);
+
+function installBundledUv() {
+  const bundled = resource("uv");
+  if (!existsSync(bundled)) return;
+  const target = path.join(tools, "bin", process.platform === "win32" ? "uv.exe" : "uv");
+  try {
+    mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    if (!existsSync(target)) {
+      copyFileSync(bundled, target);
+      if (process.platform !== "win32") chmodSync(target, 0o700);
+    }
+  } catch (error) { console.error("无法准备 App 内置 uv", error); }
+}
+installBundledUv();
 
 function helper(): Helper {
   const pathPrefix = path.join(tools, "bin");

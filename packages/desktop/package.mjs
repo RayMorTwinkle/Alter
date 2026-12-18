@@ -20,6 +20,8 @@ execFileSync(process.execPath, [join(here, "build.mjs")], { stdio: "inherit" });
 // Package from a staging directory holding only the bundled scripts, so electron-builder does not
 // walk the pnpm workspace for dependencies that are already inlined.
 const electronDir = dirname(createRequire(import.meta.url).resolve("electron/package.json"));
+let uvBinary;
+try { uvBinary = process.env.ALTER_UV_PATH || execFileSync("which", ["uv"], { encoding: "utf8" }).trim(); } catch { /* uv is optional during source-only builds */ }
 const { version } = JSON.parse(readFileSync(join(here, "package.json"), "utf8"));
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage);
@@ -52,6 +54,7 @@ await build({
     productName: "Alter",
     directories: { output: join(here, "release"), buildResources: join(here, "build") },
     extraResources: [{ from: join(dist, "alter-node.mjs"), to: "alter-node.mjs" },
+      ...(uvBinary && existsSync(uvBinary) ? [{ from: uvBinary, to: "uv" }] : []),
       ...["trayTemplate.png", "trayTemplate@2x.png"].map(file => ({ from: join(here, "build", file), to: file }))],
     // Reuse the Electron already installed for development instead of downloading it again.
     electronDist: join(electronDir, "dist"),
