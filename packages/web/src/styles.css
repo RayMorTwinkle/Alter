@@ -1552,6 +1552,10 @@ input[type=search].phone-search { width: 100%; }
 @media (max-width: 640px) { .recording-detail { padding-left: 14px; } }
 .recording-actions .danger { color: var(--accent); }
 .grant-limit { width: 80px; text-align: right; }
-.grant-tools { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 320px; }
-.grant-tools .chip { border: 0; cursor: pointer; font-family: var(--mono); padding: 3px 10px; }
+.grant-tools-panel { display: grid; gap: 10px; }
+.grant-tool-group { display: grid; grid-template-columns: 88px 1fr; gap: 8px; align-items: start; min-width: 0; }
+.grant-tool-label { font-size: 12px; color: var(--muted); padding-top: 4px; font-family: var(--mono); }
+@media (max-width: 640px) { .grant-tool-group { grid-template-columns: 1fr; gap: 4px; } .grant-tool-label { padding-top: 0; } }
+.grant-tools { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.grant-tools .chip { border: 0; cursor: pointer; font-family: var(--mono); padding: 3px 10px; max-width: 100%; overflow-wrap: anywhere; }
 .grant-tools .chip.on { background: var(--ink); color: var(--on-ink); }
