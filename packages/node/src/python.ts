@@ -71,14 +71,17 @@ export function pythonEnv(dir: string, env: NodeJS.ProcessEnv = process.env): No
   const status = pythonStatus(dir);
   if (status.installed) {
     const bin = path.dirname(status.executable!);
-    return { ...env, ALTER_PYTHON_HOME: pythonVenv(dir), PATH: [bin, env.PATH].filter(Boolean).join(path.delimiter) };
+    return { ...env, ALTER_PYTHON_PATH: bin, PATH: [bin, env.PATH].filter(Boolean).join(path.delimiter) };
   }
   if (process.platform === "win32") {
     const real = hasWindowsPython(env), filtered = filteredWindowsPath(env);
-    return real ? { ...env, PATH: filtered } : { ...env, PATH: [guardDirectory(dir), filtered].filter(Boolean).join(path.delimiter) };
+    if (real) return { ...env, PATH: filtered };
+    const guard = guardDirectory(dir);
+    return { ...env, ALTER_PYTHON_PATH: guard, PATH: [guard, filtered].filter(Boolean).join(path.delimiter) };
   }
   if (!shouldGuardSystemPython(process.platform, process.platform === "darwin" && hasCommandLineTools())) return env;
-  return { ...env, PATH: [guardDirectory(dir), env.PATH].filter(Boolean).join(path.delimiter) };
+  const guard = guardDirectory(dir);
+  return { ...env, ALTER_PYTHON_PATH: guard, PATH: [guard, env.PATH].filter(Boolean).join(path.delimiter) };
 }
 
 function runUv(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {

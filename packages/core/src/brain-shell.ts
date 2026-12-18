@@ -145,7 +145,7 @@ function runShell(command: string, cwd: string, skillsDir: string, timeZone: str
   return new Promise<{ exitCode: number | null; stdout: string; stderr: string; truncated: boolean; timedOut: boolean; signal: string | null }>((resolve, reject) => {
     // Login-shell syntax without loading host or instance profile scripts.
     const child = spawn("/bin/bash", ["--noprofile", "--norc", "-lc", command], {
-      cwd, env: { PATH: [(process.env.ALTER_PYTHON_HOME && join(process.env.ALTER_PYTHON_HOME, process.platform === "win32" ? "Scripts" : "bin")), process.env.PATH, bin, "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/opt/homebrew/bin"].filter(Boolean).join(":"), HOME: cwd,
+      cwd, env: { PATH: [bin, process.env.ALTER_PYTHON_PATH, "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/opt/homebrew/bin"].filter(Boolean).join(":"), HOME: cwd,
         LANG: process.env.LANG ?? "C.UTF-8", TZ: timeZone, ALTER_SKILLS_DIR: skillsDir, ...commandEnv },
       detached: true, stdio: ["ignore", "pipe", "pipe"],
     });
