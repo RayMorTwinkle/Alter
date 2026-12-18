@@ -1,6 +1,6 @@
 # ADR-0047 实时媒体走 WebRTC 点对点：Opus、Hub 发 TURN 凭据、各端一致
 
-- 状态：已接受
+- 状态：已接受。音频路由已接入 [ADR-0051](0051-phone-audio-adapters.md)，其他机型未验证。
 - 日期：2026-12-14
 - 关联：[ADR-0044](0044-phone-plugin.md)、[ADR-0045](0045-architecture-convergence.md)、[ADR-0046](0046-plugin-host-capabilities.md)
 

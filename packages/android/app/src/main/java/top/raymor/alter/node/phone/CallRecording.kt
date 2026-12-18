@@ -149,12 +149,8 @@ internal class CallRecording(private val app: Context, private val scope: Corout
         }
         if (!remote && local == null) local = scope.launch(Dispatchers.IO) {
             try {
-                val record = AudioRecord(MediaRecorder.AudioSource.VOICE_CALL, RATE, AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT, maxOf(SIZE * 8, AudioRecord.getMinBufferSize(RATE,
-                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)))
+                val record = startLocal()
                 try {
-                    record.startRecording()
-                    check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING)
                     var last = android.os.SystemClock.elapsedRealtime()
                     while (isActive) {
                         val frame = ByteArray(SIZE)
@@ -170,9 +166,36 @@ internal class CallRecording(private val app: Context, private val scope: Corout
                     }
                 } finally { record.release() }
             } catch (e: Exception) {
-                if (isActive) withContext(Dispatchers.Main) { show("本机录音失败，请检查音源和权限") }
+                if (isActive) withContext(Dispatchers.Main) { show(if (AudioAdapters.current.verified) "本机录音失败，请检查音源和权限" else "此设备未验证，本机录音失败") }
             }
         }
+    }
+
+    private suspend fun startLocal(): AudioRecord {
+        val adapter = AudioAdapters.current
+        for (source in adapter.localSources) {
+            currentCoroutineContext().ensureActive()
+            var candidate: AudioRecord? = null
+            try {
+                val record = AudioRecord(source, RATE, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, maxOf(SIZE * 8, AudioRecord.getMinBufferSize(RATE,
+                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)))
+                candidate = record
+                record.startRecording()
+                check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+                if (source == MediaRecorder.AudioSource.VOICE_DOWNLINK) {
+                    check(show("此设备未验证，仅录制通话下行"))
+                }
+                candidate = null
+                return record
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (source == adapter.localSources.last()) throw e
+                Log.w("AlterRecording", "${adapter.name} local mix unavailable: ${e.javaClass.simpleName}")
+            } finally { candidate?.release() }
+        }
+        error("no recording source")
     }
 
     private fun append(frame: ByteArray) {

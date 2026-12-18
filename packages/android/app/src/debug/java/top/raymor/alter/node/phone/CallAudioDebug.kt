@@ -22,7 +22,9 @@ internal fun debugCallAudio(app: Context, scope: CoroutineScope, intent: Intent?
     if (intent?.action == "${app.packageName}.DEBUG_RTC_LOOP") {
         scope.launch(Dispatchers.IO) {
             try {
-                CallAudio(app).exclusive { rtcLoop(app) }
+                val device = CallAudio(app)
+                Log.i(TAG, "adapter=${device.adapter.name} verified=${device.adapter.verified}")
+                device.exclusive { rtcLoop(app) }
             } catch (e: Exception) {
                 Log.e(TAG, "RTC failed ${e.javaClass.simpleName} ${e.stackTrace.firstOrNull()}")
             }
@@ -55,8 +57,8 @@ private fun probe(app: Context, device: CallAudio) {
         val result = runCatching(block).exceptionOrNull()
         Log.i(TAG, "$label init=${result?.javaClass?.simpleName ?: "ok"}")
     }
-    for (source in CallAudio.Source.entries) test(source.name) { device.recorder(source).release() }
-    test("Telephony Tx preferred") { device.track().release() }
+    for (source in device.adapter.rx) test(source.name) { device.recorder(source).release() }
+    for (format in device.adapter.tx) test("Telephony Tx $format") { device.track(format).release() }
 }
 
 private class Finished : RuntimeException()
