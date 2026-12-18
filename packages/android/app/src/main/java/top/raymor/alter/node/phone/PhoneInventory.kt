@@ -28,7 +28,9 @@ internal object PhoneInventory {
     fun report(enabled: Boolean, missing: List<String>) = json(
         "id" to ID, "name" to "电话短信", "enabled" to enabled,
         // Keep reads available with partial permissions; each operation checks exactly what it needs.
-        "state" to when { !enabled -> "off"; missing.isNotEmpty() -> "error"; else -> "ok" }, "detail" to detail(enabled, missing),
+        "state" to when { !enabled -> "off"; missing.isNotEmpty() -> "error"; else -> "ok" }, "detail" to detail(enabled, missing) + AudioAdapters.current.run {
+            " 音频适配器 $name（" + (if (verified) "已验证远程接听" else "此设备未验证") + "）。"
+        },
         "streams" to JSONArray().put(json("id" to AUDIO, "kind" to "audio", "direction" to "duplex")),
         "tools" to JSONArray(listOf(
             tool("phone_sms", "List/search this Android device's SMS, newest first. Categories: verification (with extracted code), marketing, other. Filters and nextCursor apply to the device SMS store.", "read",

@@ -24,6 +24,7 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
         val permissions = required + listOf("MODIFY_AUDIO_ROUTING", "ANSWER_PHONE_CALLS")
     }
     class Failure(reason: String) : Exception(reason)
+    val adapter = AudioAdapters.current
     private val audio = app.getSystemService(AudioManager::class.java)
     private val call = AndroidCallDevice(app)
     enum class Source(val value: Int) {
@@ -57,15 +58,17 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
         }
     }
 
-    fun track(): AudioTrack {
+    fun track(formatTx: TxFormat): AudioTrack {
         val tx = telephony(AudioManager.GET_DEVICES_OUTPUTS) ?: throw Failure("tx_missing")
-        val channel = AudioFormat.CHANNEL_OUT_MONO
+        val stereo = formatTx == TxFormat.MEDIA_STEREO
+        val channel = if (stereo) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+        val usage = if (stereo) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION
         val format = AudioFormat.ENCODING_PCM_16BIT
         val output = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(usage)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(channel).setEncoding(format).build())
-            .setBufferSizeInBytes(maxOf(SIZE * 4, AudioTrack.getMinBufferSize(RATE, channel, format)))
+            .setBufferSizeInBytes(maxOf(SIZE * (if (stereo) 8 else 4), AudioTrack.getMinBufferSize(RATE, channel, format)))
             .setTransferMode(AudioTrack.MODE_STREAM).build()
         try {
             if (output.state != AudioTrack.STATE_INITIALIZED || !output.setPreferredDevice(tx))
@@ -77,8 +80,37 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
         }
     }
 
+    // Probe only with silence. Release a rejected track before trying another policy port.
+    private suspend fun routedTrack(): Pair<AudioTrack, TxFormat> {
+        for (format in adapter.tx) {
+            var candidate: AudioTrack? = null
+            try {
+                requireCall()
+                val output = track(format)
+                candidate = output
+                output.play()
+                val silence = format.encode(ByteArray(SIZE))
+                withTimeoutOrNull(1200) {
+                    do {
+                        write(output, silence)
+                        delay(20)
+                    } while (output.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY)
+                } ?: throw Failure("tx_not_routed")
+                Log.i(TAG, "adapter=${adapter.name} tx=$format")
+                candidate = null
+                return output to format
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (format == adapter.tx.last() || e.message == "call_ended") throw e
+                Log.w(TAG, "$format rejected: ${e.javaClass.simpleName}")
+            } finally { candidate?.release() }
+        }
+        throw Failure("tx_missing")
+    }
+
     private suspend fun capture(): Pair<AudioRecord, Source> {
-        for (source in Source.entries) {
+        for (source in adapter.rx) {
             val record = try { recorder(source) } catch (e: Exception) {
                 Log.w(TAG, "$source init: ${e.javaClass.simpleName}")
                 continue
@@ -182,21 +214,14 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
             accepted()
         } else requireCall()
         mark("offhook")
-        remoteMode(privateMic) {
+        val isolate = privateMic || adapter.isolateMic
+        remoteMode(isolate) {
             mark("mode")
             val (record, source) = capture()
             mark("capture")
             try {
-                val output = track()
+                val (output, format) = routedTrack()
                 try {
-                    output.play()
-                    val silence = ByteArray(SIZE)
-                    withTimeoutOrNull(1200) {
-                        do {
-                            write(output, silence)
-                            delay(20)
-                        } while (output.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY)
-                    } ?: throw Failure("tx_not_routed")
                     requireCall()
                     if (call.onSpeaker) throw Failure("speaker_active")
                     mark("tx")
@@ -212,7 +237,7 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
                                     output.play()
                                     continue
                                 }
-                                write(output, frame)
+                                write(output, format.encode(frame))
                                 recording?.tx(frame)
                                 txWrites.incrementAndGet()
                             }
@@ -234,7 +259,7 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
                             val now = elapsedRealtime()
                             if (now >= checkAt) {
                                 requireCall()
-                                if (privateMic && !audio.isMicrophoneMute) throw Failure("mute_lost")
+                                if (isolate && !audio.isMicrophoneMute) throw Failure("mute_lost")
                                 if (call.onSpeaker) throw Failure("speaker_active")
                                 if (output.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY) throw Failure("tx_route_lost")
                                 if (record.activeRecordingConfiguration?.isClientSilenced == true) throw Failure("capture_silenced")
