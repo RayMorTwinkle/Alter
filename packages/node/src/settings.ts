@@ -5,6 +5,7 @@ import { parseBrowserSelection, type HarnessId, type NodeSettings, type SettingG
 import { loadRunConfig, lock, saveConfig, type Config } from "./config.ts";
 import { overrideValue, settingMap, type ExecutorPlugin, type ExecutorRegistry, type ExecutorSetting } from "./executor-plugin.ts";
 import { executors } from "./executors.ts";
+import { installPython, pythonMirror, pythonStatus, removePython, setPythonMirror } from "./python.ts";
 
 const rootId = (root: string) => "workspace.root." + createHash("sha256").update(root).digest("hex");
 const clip = (value: string, limit = 500) => value.length > limit ? value.slice(0, limit - 1) + "…" : value;
@@ -34,7 +35,7 @@ export function inventorySettingChanged(registry: ExecutorRegistry, item: string
   return inventoryKey(before) !== inventoryKey(after);
 }
 
-export function describeSettings(config: Config, installed: HarnessId[], secure: boolean, registry = executors): NodeSettings {
+export function describeSettings(config: Config, installed: HarnessId[], secure: boolean, registry = executors, pythonDir?: string): NodeSettings {
   const roots: SettingItem[] = [];
   const uniqueRoots = new Set(config.roots);
   // Reserve two protocol groups and leave room in the socket frame for the other settings.
@@ -72,6 +73,17 @@ export function describeSettings(config: Config, installed: HarnessId[], secure:
     }
   }
   if (items.length) groups.push({ id: "harness", title: "编程代理", scope: "anywhere", ...(!secure && { hint: "可执行路径需通过 HTTPS 或本机回环连接修改。" }), items });
+  if (pythonDir) {
+    const python = pythonStatus(pythonDir);
+    groups.push({ id: "runtime", title: "运行环境", scope: "device", hint: "供本机 Brain Shell 和节点任务使用。系统 Python 不会被修改。", items: [
+      { id: "python.runtime", title: "Python", state: python.installed ? "ok" : python.installing ? "unknown" : "warn", detail: python.detail,
+        actions: python.installed
+          ? [{ id: "remove", label: "移除", style: "danger", confirm: "移除后，Brain Shell 和任务中的 Python 将不可用。继续吗？" }]
+          : python.installing ? [] : [{ id: "install", label: "安装 Python", style: "primary" }] },
+      { id: "python.mirror", title: "Python 下载镜像", detail: "可选。用于网络受限地区下载 Python。留空使用 uv 默认源。",
+        control: { type: "text", value: pythonMirror(pythonDir), placeholder: "https://…" } },
+    ] });
+  }
   return { groups };
 }
 
@@ -84,7 +96,14 @@ export function applySetting(dir: string, peer: Config, change: SettingsChange,
     const value = typeof change.value === "string" ? change.value.trim() : undefined;
     if (value?.includes("\0")) throw new Error("设置值包含无效字符");
 
-    if (change.item.startsWith("workspace.root.") && change.action === "remove") {
+    if (change.item === "python.runtime" && (change.action === "install" || change.action === "remove")) {
+      if (change.action === "install") void installPython(dir, { ALTER_UV_PYTHON_MIRROR: pythonMirror(dir) }).catch(() => {});
+      else removePython(dir);
+      return config;
+    } else if (change.item === "python.mirror" && typeof change.value === "string") {
+      setPythonMirror(dir, change.value);
+      return config;
+    } else if (change.item.startsWith("workspace.root.") && change.action === "remove") {
       const roots = config.roots.filter(root => rootId(root) !== change.item);
       if (roots.length === config.roots.length) throw new Error("找不到此目录");
       config.roots = roots;

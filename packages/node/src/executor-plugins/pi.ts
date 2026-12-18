@@ -48,7 +48,7 @@ export const pi: ExecutorPlugin = {
     if (model && !models.includes(model)) return { ...setup("固定模型不在可用模型列表中"), models };
     return { ...ready, models };
   }, { setupError: failure => "没有可用模型（模型列表" + failure + "）" }),
-  start: (task, sink, { dir, config }) => startPi(task, sink, dir, config),
+  start: (task, sink, { dir, config, env }) => startPi(task, sink, dir, config, env),
   sessions: {
     async list({ dir, signal, add, results }) {
       for await (const row of piSessions(dir, signal)) await add(row);
