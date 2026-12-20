@@ -40,7 +40,7 @@
 | A2 | 首次引导：服务端（管理员 → 启用 Brain → 单人或多人）；客户端（选 hub → 登录 → 推荐本机启用 Brain）；连非官方 hub 时提醒 | ADR-0037 | ✅ #246、#288 | M | A1 |
 | A3 | 协议版本不兼容时界面提示「请升级 X」；断网时巡检不跑；设置页提示「一个飞书应用只配一个 Brain」 | ADR-0037 | ✅ 本 PR | S | — |
 | A4 | 能力改为命令行，主会话 bash 默认开启，批准一次 10 分钟有效；验收用主会话试用全部命令 | ADR-0040 | ✅ 第二期收尾：记忆、定时、日历、邮件、飞书命令；节点 uv Python 运行环境与 pi 注入 | L | — |
-| A5 | 执行器（Claude Code / Codex / dsh / pi）做成节点插件 | ADR-0037 | ✅ 本 PR（`packages/node/src/executor-plugins/`，插件 API v1） | M | A4 |
+| A5 | 执行器（Claude Code / Codex / dsh / pi）做成节点插件 | ADR-0037 | ✅ 本 PR（`apps/node/src/executor-plugins/`，插件 API v1） | M | A4 |
 | A6 | 插件开发规范 `skills/alter/plugins.md`：两类插件、可注册的能力、外部推送协议、API 版本 | ADR-0037 | ✅ 本 PR | S | A4、A5 |
 
 ### 第三批：M5 渠道
@@ -81,7 +81,7 @@
 | C1 | 桌面发布收尾：Gatekeeper 首次打开说明、PKG 安装后的更新授权、GitHub Releases（暂缓） | #210 | 已更新 macOS 14/15 首次打开说明；PKG 安装后将 App 交给当前控制台用户，父目录可写时应用内更新免管理员授权；自动更新已完成（#222） |
 | C2 | 小红书插件（借用浏览器、只读） | #88 | 等插件规范成熟后，由主会话自己写（作为自写插件案例） |
 | C3 | 回访闭环重做 | ADR-0017 | 暂停 |
-| C4 | `feishu-setup` 技能真机跑一遍 | `packages/plugin-feishu/skills/feishu-setup` | 等用户的室友实测 |
+| C4 | `feishu-setup` 技能真机跑一遍 | `plugins/feishu/skills/feishu-setup` | 等用户的室友实测 |
 | D1 | 零散验证：回复指定消息的保真度（ADR-0002）；M4 真实转化率 | [保真度](evals/2026-12-11-reply-fidelity.md)、[转化率](evals/2026-12-11-m4-conversion.md) | ✅ 本 PR（保真度两种模式均 12/12；转化率因埋点缺口测不出，已补网页回复，两周后重读） |
 | D2 | 长期运行的增长与对账，覆盖任务与审批历史、外部操作回执、IMAP 游标和强杀后的模型用量 | [数据保留与增长估算](architecture/overview.md#数据保留与增长) | 进行中（Brain 归档、邮件对账及游标、用量恢复已实现。继续验证真实服务和底层会话增长。） |
 

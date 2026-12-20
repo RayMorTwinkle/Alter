@@ -5,7 +5,7 @@
 ## 角色
 
 - **hub**：某个用户自己的 Alter 实例（大脑）。管理员的 hub 是正式实例。普通账号可使用网关拉起的受管实例，或迁移到自己的电脑。
-- **节点（node）**：运行 `packages/node` 的电脑或云端容器，或运行原生 Alter 节点 App 的安卓设备。
+- **节点（node）**：运行 `apps/node` 的电脑或云端容器，或运行原生 Alter 节点 App 的安卓设备。
 - **网关**：对外入口。节点连接经网关按 token 中的 `userId` 转发到该用户的 hub。
 
 ## 配对与连接
@@ -16,7 +16,7 @@
 - **使用配对码。** 先在已登录的网关网页生成配对码，再运行 `alter-node pair --server https://<域名> --code ABCD-EFGH`。配对码有效期 10 分钟，只能兑换一次。
 - **使用节点令牌。** 从网页「设置 → 我的电脑」创建节点并取得令牌，执行 `alter-node pair --server https://<域名> --token <token>`，或使用页面提供的安装命令。`--token` 与 `--code` 互斥。
 
-三种方式都支持 `--name <电脑名>` 和一个或多个 `--root <目录>`。账号密码与配对码方式默认使用去掉 `.local` 后缀的主机名，并额外取得网页会话。App 可以直接导入 `@alter/node/pairing` 的 `loginDevice` 和 `pairDevice`，传入 `{ server, username, password, name?, roots?, dir? }` 或 `{ server, code, name?, roots?, dir? }`。函数保存本地配置，返回网关的设备凭证、`config` 和 `setCookie`，供 App 设置内嵌网页的会话。见[网关设备接口](gateway.md#设备配对)。
+三种方式都支持 `--name <电脑名>` 和一个或多个 `--root <目录>`。账号密码与配对码方式默认使用去掉 `.local` 后缀的主机名，并额外取得网页会话。App 可以直接导入 `@alter/node/pairing` 的 `loginDevice` 和 `pairDevice`，传入 `{ server, username, password, name?, roots?, dir? }` 或 `{ server, code, name?, roots?, dir? }`。函数保存本地配置，返回网关的设备凭证、`config` 和 `setCookie`，供 App 设置内嵌网页的会话。见[网关设备接口](hub.md#设备配对)。
 
 配置目录在 macOS 为 `~/Library/Application Support/alter-node/`，Windows 为 `%APPDATA%\alter-node\`，Linux 为 `~/.config/alter-node/`。`config.json` 保存节点令牌和稳定的本机 UUID，用作 `hello.nodeId`。网关返回的 `nodeId` 标识 Brain 的节点记录。网页会话令牌单独写入同目录的 `session`，POSIX 权限为 `0600`。
 
@@ -43,7 +43,7 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 
 `brain.json` 存在节点配置目录，权限为 `0600`。运行包按版本存入 `brain/runtime/`，迁入数据存入 `brain/data/`。本地 Brain 子进程用 `ALTER_DATA_DIR`、`ALTER_WEB_HOST`、`ALTER_WEB_PORT`、`ALTER_GATEWAY_SECRET` 与 `ALTER_LLM_API_KEY` 接收运行路径和凭据，Mac App 使用 `ELECTRON_RUN_AS_NODE=1` 启动同一运行包。
 
-网关分配非零流 ID，在一条 WebSocket 上复用多个 TCP 字节流。二进制帧是 `[type:u8][streamId:u32 BE][payload]`，类型值依次为 `1 OPEN`、`2 DATA`、`3 END`、`4 RESET`。网关发出 OPEN 后，节点连接本地回环端口。DATA 每帧最多 64 KiB。END 只关闭发送方向，RESET 结束整条流。WebSocket 缓冲超过 4 MiB 时各流暂停发送，低于阈值后恢复。WebSocket 断开时销毁其所有流。节点和网页沿用原有接口，见[网关接口](gateway.md#本地-brain)。
+网关分配非零流 ID，在一条 WebSocket 上复用多个 TCP 字节流。二进制帧是 `[type:u8][streamId:u32 BE][payload]`，类型值依次为 `1 OPEN`、`2 DATA`、`3 END`、`4 RESET`。网关发出 OPEN 后，节点连接本地回环端口。DATA 每帧最多 64 KiB。END 只关闭发送方向，RESET 结束整条流。WebSocket 缓冲超过 4 MiB 时各流暂停发送，低于阈值后恢复。WebSocket 断开时销毁其所有流。节点和网页沿用原有接口，见[网关接口](hub.md#本地-brain)。
 
 ## 任务
 

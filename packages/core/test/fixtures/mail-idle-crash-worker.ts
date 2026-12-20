@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { createMailPlugin } from "../../../plugin-mail/src/index.ts";
-import { config, fakeMail } from "../../../plugin-mail/test/fake.ts";
+import { createMailPlugin } from "../../../../plugins/mail/src/index.ts";
+import { config, fakeMail } from "../../../../plugins/mail/test/fake.ts";
 import { context, Events, openAlter, openNodeSqliteStorage } from "../../src/index.ts";
 
 const mail = fakeMail();

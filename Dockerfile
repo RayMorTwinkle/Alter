@@ -9,13 +9,13 @@ ARG ALTER_COMMIT
 ARG ALTER_BUILD_FROM
 ARG ALTER_BUILD_SUBJECTS
 COPY . .
-RUN pnpm --filter '@alter/gateway...' --filter '@alter/web...' --filter '@alter/node...' install --frozen-lockfile --offline \
-    && pnpm -C packages/web build \
+RUN pnpm --filter '@alter/hub...' --filter '@alter/web...' --filter '@alter/node...' install --frozen-lockfile --offline \
+    && pnpm -C apps/web build \
     && node scripts/build-brain-runtime.mjs \
     # The runtime needs only production dependencies of the gateway, Brain and node; the web app is already built.
-    && rm -rf node_modules packages/*/node_modules \
-    && pnpm --filter '@alter/gateway...' --filter '@alter/node...' install --frozen-lockfile --prod --offline \
-    && rm -rf packages/desktop packages/evals packages/*/test
+    && rm -rf node_modules apps/*/node_modules packages/*/node_modules plugins/*/node_modules evals/node_modules \
+    && pnpm --filter '@alter/hub...' --filter '@alter/node...' install --frozen-lockfile --prod --offline \
+    && rm -rf apps/desktop evals apps/*/test packages/*/test plugins/*/test
 
 FROM node:24-bookworm-slim
 RUN apt-get update \

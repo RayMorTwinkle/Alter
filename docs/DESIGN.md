@@ -1,6 +1,6 @@
 # Web 界面規範
 
-Alter 的網頁和 Mac App 共用 `packages/web`。新增或修改頁面時按這份規範寫，不要逐頁發明樣式。
+Alter 的網頁和 Mac App 共用 `apps/web`。新增或修改頁面時按這份規範寫，不要逐頁發明樣式。
 
 ## 基調
 

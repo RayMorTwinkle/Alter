@@ -44,7 +44,7 @@ healthy() {
 apply_checkout() {
   step '离线安装依赖' env CI=true pnpm install --offline --frozen-lockfile ||
     step '联网安装依赖' env CI=true pnpm install --frozen-lockfile || return 1
-  step '构建 Web' pnpm -C packages/web build || return 1
+  step '构建 Web' pnpm -C apps/web build || return 1
   local restarted=0
   step '重启 Brain' /bin/launchctl kickstart -k "gui/$UID/top.raymor.alter" || restarted=1
   step '重启网关' /bin/launchctl kickstart -k "gui/$UID/top.raymor.alter-gateway" || restarted=1

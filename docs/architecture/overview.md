@@ -19,7 +19,7 @@ flowchart LR
 | Brain | 运行主会话、保存对话和记忆、管理配置与技能、执行巡检、派单并处理审批 | SM 上的 Docker 服务，或在 Mac App 内运行 |
 | 节点 | 上报设备能力，接收工具调用或派给本机执行器的任务，回传结果 | Mac App、Windows 的 `alter-node`、原生 Android App；`alter-node` 也可运行在 Linux 容器中 |
 
-Brain 在本机时，主动连到 hub 建立中转，网页和其他设备仍使用 hub 地址访问它。一个账号在同一时间使用一个 Brain。当前新注册的普通账号不分配云端 Brain，未配对的 Mac App 首次登录时可启用本机 Brain。部署者可在 SM 上运行常开的 Brain。中转与迁移见 [ADR-0033](../adr/0033-local-brain-and-relay.md) 和[网关说明](gateway.md#本地-brain)，容器、端口和回滚见 [SM 部署手册](../../deploy/sm/README.md)。
+Brain 在本机时，主动连到 hub 建立中转，网页和其他设备仍使用 hub 地址访问它。一个账号在同一时间使用一个 Brain。当前新注册的普通账号不分配云端 Brain，未配对的 Mac App 首次登录时可启用本机 Brain。部署者可在 SM 上运行常开的 Brain。中转与迁移见 [ADR-0033](../adr/0033-local-brain-and-relay.md) 和[网关说明](hub.md#本地-brain)，容器、端口和回滚见 [SM 部署手册](../../deploy/sm/README.md)。
 
 默认单用户的部署引导和官方试用套餐按 [ADR-0037](../adr/0037-open-source-shape.md) 推进。当前 Brain 可在「设置 → 模型」添加供应商，分别设置主模型和任务模型的回退顺序。详见 [ADR-0038](../adr/0038-model-pool.md)。
 
@@ -31,7 +31,7 @@ Brain 在本机时，主动连到 hub 建立中转，网页和其他设备仍使
 
 ## 插件与设备
 
-插件按运行位置分为 Brain 插件和节点插件，统一通过 `PluginProvider` 注册表（[plugin-registry.ts](../../packages/server/src/plugin-registry.ts)）和节点能力总线接入。Brain 插件包括飞书、邮箱、日历、RSS、外部自写插件与 MCP/CLI/HTTP 适配器。节点插件提供浏览器、设备本机的外部工具、Android 上的电话短信与哈工大插件等，并通过通用节点工具 RPC（`invokePluginTool`）、通用来源处理器注册表（`NodeSourceHandlerRegistry`）和通用原生通知总线（`nativePush` / `ongoing`）与 Brain 协作。Brain 始终只服务单一主人，多账号与套餐隔离完全留在 hub 层。详见 [ADR-0035](../adr/0035-plugins-by-placement-and-registration.md)、[ADR-0037](../adr/0037-open-source-shape.md) 和 [ADR-0045](../adr/0045-architecture-convergence.md)，运行位置可在网页「能力」页的[统一插件目录](web-api.md#统一插件目录)查看。
+插件按运行位置分为 Brain 插件和节点插件，统一通过 `PluginProvider` 注册表（[plugin-registry.ts](../../apps/brain/src/plugin-registry.ts)）和节点能力总线接入。Brain 插件包括飞书、邮箱、日历、RSS、外部自写插件与 MCP/CLI/HTTP 适配器。节点插件提供浏览器、设备本机的外部工具、Android 上的电话短信与哈工大插件等，并通过通用节点工具 RPC（`invokePluginTool`）、通用来源处理器注册表（`NodeSourceHandlerRegistry`）和通用原生通知总线（`nativePush` / `ongoing`）与 Brain 协作。Brain 始终只服务单一主人，多账号与套餐隔离完全留在 hub 层。详见 [ADR-0035](../adr/0035-plugins-by-placement-and-registration.md)、[ADR-0037](../adr/0037-open-source-shape.md) 和 [ADR-0045](../adr/0045-architecture-convergence.md)，运行位置可在网页「能力」页的[统一插件目录](web-api.md#统一插件目录)查看。
 
 Mac 和 Windows 节点可以接收编码任务。Android 节点通过前台服务提供设备插件，以 WebView 显示对话页。节点管理入口在网页「设置 → 节点」。参见 [ADR-0031](../adr/0031-nodes-as-capability-hosts.md)、[ADR-0041](../adr/0041-android-node.md)和 [ADR-0042](../adr/0042-node-settings.md)。
 
@@ -67,23 +67,41 @@ Brain 启动时执行保留策略，常驻期间每 24 小时再执行一次。�
 
 ## 代码模块
 
+### 应用
+
 | 包 | 职责 |
 |---|---|
-| [gateway](../../packages/gateway) | hub 入口、账号、配对、Brain 中转和模型代理 |
-| [server](../../packages/server) | Brain 的 HTTP、SSE、节点连接与 Web API |
+| [hub](../../apps/hub) | Hub 入口、账号、配对、Brain 中转和模型代理 |
+| [brain](../../apps/brain) | Brain 的 HTTP、SSE、节点连接与 Web API |
+| [web](../../apps/web) | 对话、任务、能力、节点与设置页面 |
+| [desktop](../../apps/desktop) | Mac App、节点 helper、桌面更新与本机 Brain 入口 |
+| [node](../../apps/node) | 桌面及容器节点、执行器和浏览器 |
+| [android](../../apps/android) | Android 节点、后台连接、WebView 和内置设备插件 |
+
+### 基础库
+
+| 包 | 职责 |
+|---|---|
 | [core](../../packages/core) | pi-durable 集成、主会话、任务、审批、记忆、巡检和模型池 |
-| [web](../../packages/web) | 对话、任务、能力、节点与设置页面 |
-| [desktop](../../packages/desktop) | Mac App、节点 helper、桌面更新与本机 Brain 入口 |
-| [node](../../packages/node) | 桌面及容器节点、执行器和浏览器 |
-| [android](../../packages/android) | Android 节点、后台连接、WebView 和内置设备插件 |
 | [node-protocol](../../packages/node-protocol) | Brain 与节点之间的消息类型和协议 |
 | [adapters](../../packages/adapters) | MCP、CLI、OpenAPI 工具转接器 |
 | [task-workspace](../../packages/task-workspace) | Brain 与节点共用的任务工作区、产物清单和工作区提示 |
 | [plugin-sdk](../../packages/plugin-sdk) | 插件能力、工具、事件来源等契约 |
 | [plugin-runtime](../../packages/plugin-runtime) | 外部插件加载、执行与生命周期 |
-| [plugin-browser](../../packages/plugin-browser) | 浏览器能力及运行后端 |
-| [plugin-calendar](../../packages/plugin-calendar) | 本地日历与提醒 |
-| [plugin-feishu](../../packages/plugin-feishu) | 飞书对话渠道与用户账号连接 |
-| [plugin-mail](../../packages/plugin-mail) | 邮件读写与新邮件来源 |
-| [plugin-sources](../../packages/plugin-sources) | RSS 等模板化消息来源 |
-| [evals](../../packages/evals) | 离线演示及派单、审批与分诊评测 |
+
+### 插件
+
+| 包 | 职责 |
+|---|---|
+| [browser](../../plugins/browser) | 浏览器能力及运行后端 |
+| [calendar](../../plugins/calendar) | 本地日历与提醒 |
+| [feishu](../../plugins/feishu) | 飞书对话渠道与用户账号连接 |
+| [mail](../../plugins/mail) | 邮件读写与新邮件来源 |
+| [phone](../../plugins/phone) | Android 电话和短信能力 |
+| [sources](../../plugins/sources) | RSS 等模板化消息来源 |
+
+### 评测
+
+| 包 | 职责 |
+|---|---|
+| [evals](../../evals) | 离线演示及派单、审批与分诊评测 |

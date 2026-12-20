@@ -6,7 +6,7 @@ import { contentText } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage as say, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, expect, it, vi } from "vitest";
-import { createCalendarPlugin } from "../../plugin-calendar/src/index.ts";
+import { createCalendarPlugin } from "../../../plugins/calendar/src/index.ts";
 import { answerUserPermission, Requests } from "../src/broker.ts";
 import { ScheduledTasks } from "../src/scheduled-tasks.ts";
 import { Notifications } from "../src/notifications.ts";
