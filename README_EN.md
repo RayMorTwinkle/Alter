@@ -25,7 +25,7 @@ AI makes it possible, for the first time, to turn this around.
 
 An agent that truly knows you can live in one place, while every device around you becomes its senses and hands: the phone hears calls and receives texts, computers run coding agents, a server stays up all night. Every device is both an input and an output; what happens on one can be handled on another. You stop running between devices, and the intelligence comes to where you are.
 
-"Terminal" goes back to its original meaning: every device is a terminal of your own center.
+Today each device sees only a part of you: the phone knows who is trying to reach you, the computer knows what you are working on, the calendar knows where you need to be next. Connect those fragments to one center, and for the first time an agent can understand the whole of you, and know when to speak up and when to simply get it done.
 
 Alter is a step in that direction.
 
