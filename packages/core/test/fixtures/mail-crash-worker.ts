@@ -3,8 +3,8 @@
 import { contentText } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage as say, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { createMailPlugin } from "../../../plugin-mail/src/index.ts";
-import { config, fakeMail, outgoing } from "../../../plugin-mail/test/fake.ts";
+import { createMailPlugin } from "../../../../plugins/mail/src/index.ts";
+import { config, fakeMail, outgoing } from "../../../../plugins/mail/test/fake.ts";
 import { answerUserPermission, observeSurface, context, openAlter, openNodeSqliteStorage } from "../../src/index.ts";
 
 const faux = fauxProvider();

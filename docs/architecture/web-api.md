@@ -1,6 +1,6 @@
 # Web API 契约（v1.30）
 
-Web 前端（`packages/web`）与服务端（`packages/server`）之间的接口。HTTP 服务使用 `node:http`，网页推送用 SSE，节点连接使用 WebSocket（`ws`）。
+Web 前端（`apps/web`）与服务端（`apps/brain`）之间的接口。HTTP 服务使用 `node:http`，网页推送用 SSE，节点连接使用 WebSocket（`ws`）。
 
 ## 运行
 
@@ -20,7 +20,7 @@ Web 前端（`packages/web`）与服务端（`packages/server`）之间的接口
 | `ALTER_FEISHU_REDIRECT_URI` | 当前 Web 访问地址下的 `/api/feishu/oauth/callback` | 与开放平台登记值完全一致 |
 | `ALTER_FEISHU_DOMAIN` | `feishu` | 国际版用 `lark` |
 
-服务端同时托管前端构建产物（`packages/web/dist`），开发时前端用 Vite 代理 `/api`。
+服务端同时托管前端构建产物（`apps/web/dist`），开发时前端用 Vite 代理 `/api`。
 
 飞书自建应用需启用机器人，并在开放平台为事件和回调选择长连接。订阅消息事件 `im.message.receive_v1` 和卡片回调 `card.action.trigger`。在机器人私聊中发送配对码即可绑定。
 
@@ -82,7 +82,7 @@ type DesktopHub = { server: string; official: boolean };
 - 管理员通过 `GET /gateway/admin/users` 查看账号与实例状态、实际端口、RSS 和上次登录时间。`PATCH /gateway/admin/users/:id` 接受 `disabled?`、`role?`、`password?`。`POST /gateway/admin/users/:id/restart` 重启受管实例。
 - `GET /gateway/admin/invites` 列出邀请码，`POST /gateway/admin/invites { days? }` 创建单次使用的邀请码，`DELETE /gateway/admin/invites/:code` 撤销邀请码。
 - 受管实例的 `GET /api/service` 额外返回 `restrictedCapabilities`。前端可据此隐藏 `browser`、`adapters`、`ext-plugins`、`cli`、`feishu` 和 `service` 的专属设置。受限接口返回 `403`。
-- 网页端请求函数见 `packages/web/src/api.ts` 导出的 `gatewayApi`。完整返回类型、状态码、节点升级路由和部署示例见[网关契约](gateway.md)。
+- 网页端请求函数见 `apps/web/src/api.ts` 导出的 `gatewayApi`。完整返回类型、状态码、节点升级路由和部署示例见[网关契约](hub.md)。
 
 Mac App 通过 `window.alterDesktop` 暴露 `hub(): Promise<DesktopHub>`、`setHub(url: string): Promise<DesktopHub>` 和 `signOut(): Promise<void>`。使用前检测方法是否存在。桌面端将选定的 origin 保存在本机配置目录的 `desktop-hub.json`，以 `https://alter.raymor.top` 为官方 origin。允许 HTTPS、本机回环 HTTP，去掉 URL 中的路径、参数和片段。切换成功后主窗口加载目标 hub 的 `/app`。启动时 `ALTER_DESKTOP_SERVER` 优先，其次是已有 Brain 或节点绑定，再读已保存选择。该环境变量固定目标时，切换到其他 origin 会报错。
 
@@ -305,7 +305,7 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 
 ## 调用、任务与唤醒统计
 
-完整 TypeScript 返回类型见 [Stats](../../packages/web/src/types.ts)。`at` 是服务端采样时的 Unix 毫秒时间。窗口按用户配置时区的本地日期计算，包含今天，截至 `at`。`daily` 由早到晚补齐空日。`all` 从最早有记录的本地日期开始，空库返回今天一行。
+完整 TypeScript 返回类型见 [Stats](../../apps/web/src/types.ts)。`at` 是服务端采样时的 Unix 毫秒时间。窗口按用户配置时区的本地日期计算，包含今天，截至 `at`。`daily` 由早到晚补齐空日。`all` 从最早有记录的本地日期开始，空库返回今天一行。
 
 | 字段 | 统计口径 |
 |---|---|
@@ -572,11 +572,11 @@ date 是 Brain 时区的自然日。used 合计已准入的同步请求（含订
 
 - 处理器在 `hostCapabilities` 中声明 `{capability: "speech.asr", purpose: "…"}` 或 `speech.tts`，逐项申请。撤销会中止该能力的在途请求，已送出的数据无法撤回。设备开关独立生效。电话默认取得转写和总结所需的模型授权，录音开关默认关闭。录音上传、删除、转写失败后的手动重试见 [ADR-0044](../adr/0044-phone-plugin.md)。
 - Brain 注册处用 `pluginSpeech(app.nodes, env, pluginId)` 绑定身份，只注入需要的方法。识别用 `transcribe(wav, signal, nodeId)`，合成用 `synthesize(nodeId, { text, style? }, signal)` 或 `streamPcm(nodeId, { text, style? }, signal, write)`。write 异步消费 24 kHz 单声道 PCM16 LE 字节，宿主等待消费完成再读取。来源节点使用认证后的设备 ID，Brain 本地插件传 null。外部 worker 暂无调用入口。
-- [Hub 语音接口](gateway.md#托管语音) 仅限 Brain 服务端凭据。网页会话和节点令牌不能直接合成或转写。
+- [Hub 语音接口](hub.md#托管语音) 仅限 Brain 服务端凭据。网页会话和节点令牌不能直接合成或转写。
 
 ## 设置与插件
 
-以下接口沿用会话鉴权和 JSON 写入规则。字段类型见 `packages/web/src/types.ts`。
+以下接口沿用会话鉴权和 JSON 写入规则。字段类型见 `apps/web/src/types.ts`。
 
 | 方法 | 路径 | 响应 |
 |---|---|---|

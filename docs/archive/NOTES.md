@@ -103,7 +103,7 @@ CLI 会先订阅主会话和审批记录，再调用 `resume()`。输入一行�
 
 ## Issue #2 · Web 后端
 
-- 使用仓库固定的 Node 版本运行 `pnpm -C packages/server start`。入口通过 `loadRepoEnv()` 加载配置，打开数据目录的 `main.sqlite`，挂好观察器后调用 `resume()`。默认监听 `127.0.0.1:4317`。可以通过 `ALTER_WEB_HOST` 和 `ALTER_WEB_PORT` 覆盖。缺少 `ALTER_WEB_PASSWORD` 时启动失败。
+- 使用仓库固定的 Node 版本运行 `pnpm -C apps/brain start`。入口通过 `loadRepoEnv()` 加载配置，打开数据目录的 `main.sqlite`，挂好观察器后调用 `resume()`。默认监听 `127.0.0.1:4317`。可以通过 `ALTER_WEB_HOST` 和 `ALTER_WEB_PORT` 覆盖。缺少 `ALTER_WEB_PASSWORD` 时启动失败。
 - 登录对配置密码与提交密码分别计算 SHA-256，以 `timingSafeEqual` 比较定长摘要。每次成功登录生成 32 字节随机令牌，浏览器通过带 `Path=/; HttpOnly; SameSite=Strict` 的会话 Cookie 携带。令牌仅存于当前服务进程，重启后需重新登录。登出立即撤销该令牌，并关闭使用它的 SSE 连接。写接口要求 JSON 媒体类型，接收参数的请求体上限为 1 MiB。
 - CLI 和 Web 共用 `observeSurface`。主会话的 `pi.live.generation.message` 由 pi-durable 节流更新，`observeDoc` 可以在进度写入 SQLite 前看到变化。每次只取正文块，组成累计全文。ID 由生成任务 ID 和该次模型请求的起始时间构成。主会话提交 assistant 条目时，通过条目的任务归属和消息时间重建同一 ID。快于首次进度更新的短回答会在最终 `timeline` 前发送一次完整正文的 `delta`。重新连接先发快照，若正在输出正文，紧接着补发当前全文。
 - 用户输入在接纳时获得稳定 ID，立即回显。任务报告也在进入收件箱时可见；放入正式会话记录时按提交记录去重。用户审批在快照中带解析后的工具参数，审批事件的时间可从审计记录恢复。网页只能答复用户受众，同一审批的并发答复只有首次成功。停止操作按主会话当前生成任务的 ID 中止，已排队的消息继续处理。
@@ -145,7 +145,7 @@ const app = await openAlter(storage, models, mainModel, taskModel, thinking, { p
 
 Brain 启动时的 Sent 对账和副本处理见[邮件 ADR](../adr/0007-mail-connector-on-libraries.md#长期运行与恢复)。模型重新发起一次工具调用会获得新的任务 ID，遇到投递状态未知须先核对原 Message-ID。
 
-真机验证由仓库根目录运行 `pnpm -C packages/plugin-mail live`。脚本加载根目录的 `.env`，列邮箱目录，查询最近五封并试读最新一封，存一份草稿，给本账号发送一封测试邮件，按 Message-ID 验证 Sent。出现 IDLE 提示后，在 30 秒内从另一个邮箱寄入一封新邮件，核对事件中的发件人、主题和 UID。脚本产生的草稿和邮件留在账号内供核对。
+真机验证由仓库根目录运行 `pnpm -C plugins/mail live`。脚本加载根目录的 `.env`，列邮箱目录，查询最近五封并试读最新一封，存一份草稿，给本账号发送一封测试邮件，按 Message-ID 验证 Sent。出现 IDLE 提示后，在 30 秒内从另一个邮箱寄入一封新邮件，核对事件中的发件人、主题和 UID。脚本产生的草稿和邮件留在账号内供核对。
 
 ### ego 浏览器插件（#5）
 
@@ -154,7 +154,7 @@ Web 服务默认注册 `browser`，设置 `ALTER_BROWSER=off` 可关闭。主会
 - `read` 动作包括 `browser_open`、`browser_snapshot`、`browser_scroll`、`browser_screenshot`、`browser_handoff`、`browser_close` 和 `browser_guide`。
 - `write` 动作包括 `browser_click`、`browser_fill`、`browser_press` 和 `browser_run`。多标签、文件传输或页面内 JS 等操作先读 `browser_guide`，再用 `browser_run` 编写脚本。脚本可直接使用 `task` 和 `page`，默认超时 120 秒，可通过 `timeoutMs` 调整至最多 600 秒。
 
-页面快照和错误消息均经过转义，默认保留前 12,000 个字符，带浏览器来源与不可信标记。`browser_close` 返回关闭前的最后一个视口。后台任务结束或中止时，宿主调用插件可选的 `onTaskEnd` 回收空间。进程正常停止时，插件也会尝试关闭仍在使用的空间。真机冒烟入口为 `pnpm -C packages/plugin-browser live`。
+页面快照和错误消息均经过转义，默认保留前 12,000 个字符，带浏览器来源与不可信标记。`browser_close` 返回关闭前的最后一个视口。后台任务结束或中止时，宿主调用插件可选的 `onTaskEnd` 回收空间。进程正常停止时，插件也会尝试关闭仍在使用的空间。真机冒烟入口为 `pnpm -C plugins/browser live`。
 
 ## Issue #20 · 内置日历与当前时间
 

@@ -106,7 +106,7 @@ flowchart LR
 2. 账号还没有 Brain 时，首次登录会在这台 Mac 上启用本机 Brain；已有 Brain 时，这台 Mac 作为节点连上去。
 3. 在「设置 → 模型」添加 OpenAI 兼容的供应商，分别给主模型和任务模型排好回退顺序，就可以开始对话。详见 [ADR-0038](docs/adr/0038-model-pool.md)。
 
-Windows 节点见 [packages/node](packages/node/README.md)，安卓节点见 [packages/android](packages/android/README.md)。
+Windows 节点见 [apps/node](apps/node/README.md)，安卓节点见 [apps/android](apps/android/README.md)。
 
 ### 自行部署
 
@@ -131,7 +131,7 @@ pnpm demo
 
 终端里会跑一次真实运行时的派单：主会话让任务会话读取本地笔记，再核对回执、任务状态和最终答复，不需要模型或任何账号。
 
-想用模拟数据看网页界面，在两个终端里分别运行 `pnpm -C packages/web mock` 和 `ALTER_API=http://127.0.0.1:4318 pnpm -C packages/web dev`，打开 `http://localhost:5173`，用密码 `alter` 登录。
+想用模拟数据看网页界面，在两个终端里分别运行 `pnpm -C apps/web mock` 和 `ALTER_API=http://127.0.0.1:4318 pnpm -C apps/web dev`，打开 `http://localhost:5173`，用密码 `alter` 登录。
 
 ## 接下来
 

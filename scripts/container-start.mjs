@@ -49,6 +49,6 @@ export function supervise(entries) {
 }
 
 if (import.meta.main) supervise({
-  gateway: "./packages/gateway/src/main.ts",
-  brain: "./packages/server/src/main.ts",
+  gateway: "./apps/hub/src/main.ts",
+  brain: "./apps/brain/src/main.ts",
 });

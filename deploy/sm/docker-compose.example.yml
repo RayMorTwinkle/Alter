@@ -39,7 +39,7 @@ services:
     profiles: [cloud]
     init: true
     restart: unless-stopped
-    command: ["node", "/app/packages/node/src/cli.ts", "run"]
+    command: ["node", "/app/apps/node/src/cli.ts", "run"]
     working_dir: /work
     environment:
       HOME: /node

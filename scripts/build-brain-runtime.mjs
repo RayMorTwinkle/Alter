@@ -7,11 +7,11 @@ import { parseArgs } from "node:util";
 import { packBrainDirectory } from "../packages/node-protocol/src/brain-archive.ts";
 
 const root = resolve(import.meta.dirname, "..");
-const entry = "packages/server/src/main.ts";
+const entry = "apps/brain/src/main.ts";
 const { values } = parseArgs({ options: { "web-dist": { type: "string" } } });
 const gateway = resolve(root, process.env.ALTER_GATEWAY_DATA || "data/gateway");
 const output = resolve(root, process.env.ALTER_BRAIN_RUNTIME || join(gateway, "brain-runtime"));
-const web = resolve(root, values["web-dist"] || "packages/web/dist");
+const web = resolve(root, values["web-dist"] || "apps/web/dist");
 await stat(join(web, "index.html"));
 await mkdir(output, { recursive: true });
 const temp = await mkdtemp(join(output, ".build-"));
@@ -36,7 +36,7 @@ async function copyPackage(source) {
   if (known) return known;
   const meta = await readJson(join(source, "package.json"));
   const location = relative(root, source);
-  const workspace = !isAbsolute(location) && /^packages[/\\][^/\\]+$/.test(location);
+  const workspace = !isAbsolute(location) && /^(?:apps|packages|plugins)[/\\][^/\\]+$/.test(location);
   const target = join(stage, workspace ? location : join("node_modules", ".brain", String(packages.size), "node_modules", meta.name));
   packages.set(source, target);
   await cp(source, target, { recursive: true, verbatimSymlinks: true, filter: file => {
@@ -63,10 +63,10 @@ async function copyPackage(source) {
 }
 
 try {
-  await copyPackage(join(root, "packages/server"));
+  await copyPackage(join(root, "apps/brain"));
   await cp(join(root, "skills"), join(stage, "skills"), { recursive: true,
     filter: file => !/^\.env(?:\.|$)/i.test(basename(file)) });
-  await cp(web, join(stage, "packages/web/dist"), { recursive: true,
+  await cp(web, join(stage, "apps/web/dist"), { recursive: true,
     filter: file => !/^\.env(?:\.|$)/i.test(basename(file)) });
   const archive = join(temp, "runtime.tgz");
   await packBrainDirectory(stage, archive);

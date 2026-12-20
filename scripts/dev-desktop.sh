@@ -10,7 +10,7 @@ origin=http://127.0.0.1:4390
 prod_origin=https://alter.raymor.top
 labels=(org.alter.node.devtest org.alter.node.devprod)
 electron="$state/Electron.app/Contents/MacOS/Electron"
-gateway="$repo/packages/gateway/src/main.ts"
+gateway="$repo/apps/hub/src/main.ts"
 user=devuser
 mode=local
 
@@ -255,8 +255,8 @@ done
 stage='构建 Web 和桌面端'
 cd -- "$repo"
 # The local Brain bundle includes the Web build. The production admin uses the hub's Brain.
-[[ $mode == prod && $user == admin ]] || pnpm -C packages/web build
-pnpm -C packages/desktop build
+[[ $mode == prod && $user == admin ]] || pnpm -C apps/web build
+pnpm -C apps/desktop build
 if [[ $mode == local ]]; then
   # The app downloads this bundle when it enables a Brain on this Mac, which a new account does at first sign-in.
   mkdir -p -- "$state/gateway/brain-runtime"
@@ -309,13 +309,13 @@ printf '网关已就绪，admin 和 devuser 均可登录。\n'
 fi
 
 stage='准备 Electron 和复制桌面资源'
-electron_source="$repo/packages/desktop/node_modules/electron"
+electron_source="$repo/apps/desktop/node_modules/electron"
 if [[ ! -x $electron_source/dist/Electron.app/Contents/MacOS/Electron ]]; then
   node "$electron_source/install.js"
 fi
 rsync -a --delete "$electron_source/dist/Electron.app/" "$state/Electron.app/"
 # The stock bundle carries Electron's icon; give the dev app Alter's so the Dock shows it.
-cp "$repo/packages/desktop/build/icon.icns" "$state/Electron.app/Contents/Resources/electron.icns"
+cp "$repo/apps/desktop/build/icon.icns" "$state/Electron.app/Contents/Resources/electron.icns"
 # usernoted validates the running bundle against Launch Services. Register it
 # explicitly so we can still exec Electron and track its PID and working directory.
 plist="$state/Electron.app/Contents/Info.plist"
@@ -326,10 +326,10 @@ plist="$state/Electron.app/Contents/Info.plist"
 /usr/bin/codesign --force --deep --sign - "$state/Electron.app"
 /usr/bin/codesign --verify --deep --strict "$state/Electron.app"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$state/Electron.app"
-rsync -a --delete "$repo/packages/desktop/dist/" "$state/dist/"
-rsync -a "$repo/packages/desktop/package.json" "$state/"
+rsync -a --delete "$repo/apps/desktop/dist/" "$state/dist/"
+rsync -a "$repo/apps/desktop/package.json" "$state/"
 mkdir -p -- "$state/build"
-rsync -a "$repo/packages/desktop/build"/trayTemplate*.png "$state/build/"
+rsync -a "$repo/apps/desktop/build"/trayTemplate*.png "$state/build/"
 printf '桌面资源已复制到 %s。\n' "$state"
 
 stage='启动开发 App'

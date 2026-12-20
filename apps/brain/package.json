@@ -1,0 +1,34 @@
+{
+  "name": "@alter/brain",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/server.ts",
+    "./adapter-types": "./src/adapters/types.ts",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "@alter/adapters": "workspace:*",
+    "@alter/core": "workspace:*",
+    "@alter/node-protocol": "workspace:*",
+    "@alter/plugin-phone": "workspace:*",
+    "@alter/task-workspace": "workspace:*",
+    "@alter/plugin-browser": "workspace:*",
+    "@alter/plugin-calendar": "workspace:*",
+    "@alter/plugin-feishu": "workspace:*",
+    "@alter/plugin-mail": "workspace:*",
+    "@alter/plugin-runtime": "workspace:*",
+    "@alter/plugin-sources": "workspace:*",
+    "ws": "8.23.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@types/ws": "8.18.1"
+  }
+}

@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { readGatewaySecret } from "../packages/server/src/gateway-trust.ts";
+import { readGatewaySecret } from "../packages/core/src/gateway-trust.ts";
 
 try {
   const { values } = parseArgs({ options: { user: { type: "string" }, help: { type: "boolean" } } });

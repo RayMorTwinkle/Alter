@@ -31,6 +31,9 @@
     "./model-capabilities": "./src/model-capabilities.ts",
     "./model-upstream": "./src/model-upstream.ts",
     "./net": "./src/net.ts",
-    "./tool-validation": "./src/tool-validation.ts"
+    "./tool-validation": "./src/tool-validation.ts",
+    "./http": "./src/http.ts",
+    "./static": "./src/static.ts",
+    "./gateway-trust": "./src/gateway-trust.ts"
   }
 }
