@@ -58,7 +58,7 @@ Web 前端（`apps/web`）与服务端（`apps/brain`）之间的接口。HTTP �
 - 节点通过 `POST /api/node/attachments` 上传原始字节，使用节点 Bearer 令牌、`X-Alter-Adapter-Id`、`X-Alter-Filename` 及可选的 MIME `Content-Type`。成功返回 `201 {id, name, type, size, sha256, source}`，上限同为 25 MiB。上传创建附件，工具回执通过 `attachmentIds` 把附件元数据交给主会话。字段编码和状态码见[节点附件上传](node-protocol.md#节点附件上传adr-0041)。
 - 上传后的消息通过和普通 `POST /api/messages` 相同的时间线与 SSE 发送。入站附件引用包含本机路径、名称、类型、字节数、SHA-256 和来源。文件保存在当前实例的 `workspaceRoot/inbox/YYYY-MM-DD/`，日期按实例时区，重名增加数字后缀。
 - 主会话通过 `send_file` 发往网页的文件在时间线上产生独立的 `kind: "message"` 条目，`attachments` 中提供 `url`。使用同一会话请求 `GET <url>` 或 `HEAD <url>`。下载由当前实例鉴权，链接使用不可猜测的 ID，下载响应强制保存为文件。网页可以直接使用引用里的 URL，不需要传递或解析服务器路径。
-- 受管实例默认使用其数据目录下的 `workspace/`，只允许将工作区设置为该目录或其子目录。飞书机器人的文件和图片收发需要开启租户权限 `im:resource`。
+- 开发模式（`ALTER_RUNTIME=development`）默认使用实例数据目录下的 `workspace/`，只允许将工作区设置为该目录或其子目录。飞书机器人的文件和图片收发需要开启租户权限 `im:resource`。
 
 ## 网关与首次设置
 
@@ -81,12 +81,11 @@ type DesktopHub = { server: string; official: boolean };
 - 多账号注册调用 `POST /gateway/register { username, password, invite }`，成功返回 `201` 和 `GatewayIdentity`。单用户注册和创建邀请码返回 `403`。调用 `POST /gateway/login { username, password }` 获得网关 Cookie，登录和 `GET /gateway/me` 返回 `GatewaySession`。`POST /gateway/logout` 返回 `204`。
 - 管理员通过 `GET /gateway/admin/users` 查看账号与实例状态、实际端口、RSS 和上次登录时间。`PATCH /gateway/admin/users/:id` 接受 `disabled?`、`role?`、`password?`。`POST /gateway/admin/users/:id/restart` 重启受管实例。
 - `GET /gateway/admin/invites` 列出邀请码，`POST /gateway/admin/invites { days? }` 创建单次使用的邀请码，`DELETE /gateway/admin/invites/:code` 撤销邀请码。
-- 受管实例的 `GET /api/service` 额外返回 `restrictedCapabilities`。前端可据此隐藏 `browser`、`adapters`、`ext-plugins`、`cli`、`feishu` 和 `service` 的专属设置。受限接口返回 `403`。
 - 网页端请求函数见 `apps/web/src/api.ts` 导出的 `gatewayApi`。完整返回类型、状态码、节点升级路由和部署示例见[网关契约](hub.md)。
 
-Mac App 通过 `window.alterDesktop` 暴露 `hub(): Promise<DesktopHub>`、`setHub(url: string): Promise<DesktopHub>` 和 `signOut(): Promise<void>`。使用前检测方法是否存在。桌面端将选定的 origin 保存在本机配置目录的 `desktop-hub.json`，以 `https://alter.raymor.top` 为官方 origin。允许 HTTPS、本机回环 HTTP，去掉 URL 中的路径、参数和片段。切换成功后主窗口加载目标 hub 的 `/app`。启动时 `ALTER_DESKTOP_SERVER` 优先，其次是已有 Brain 或节点绑定，再读已保存选择。该环境变量固定目标时，切换到其他 origin 会报错。
+Mac App 通过 `window.alterDesktop` 暴露 `hub(): Promise<DesktopHub>`、`setHub(url: string): Promise<DesktopHub>` 和 `signOut(): Promise<void>`。使用前检测方法是否存在。桌面端将选定的 origin 保存在本机配置目录的 `desktop-hub.json`，以 `https://alter.raymor.top` 为官方 origin。允许 HTTPS、本机回环 HTTP，去掉 URL 中的路径、参数和片段。切换成功后主窗口加载目标 Hub 的 `/app`。启动时 `ALTER_DESKTOP_SERVER` 优先，其次是已有 Brain 或节点绑定，再读已保存选择。该环境变量固定目标时，切换到其他 origin 会报错。
 
-切换 hub 与解除配对由主窗口调用。已有其他 hub 的 Brain 或未完成的 Brain 设置时，先停用或完成设置；已有其他 hub 的节点配对时，用 `signOut()` 退出并解除本机配对。后续登录可重新配对。方法失败时用 `desktopError(error)` 取中文提示。节点协议错误可从 `node.status().state` 读取；本地 Brain 中转协议错误可从 `brain.status().error` 读取。
+切换 Hub 与解除配对由主窗口调用。已有其他 Hub 的 Brain 或未完成的 Brain 设置时，先停用或完成设置；已有其他 Hub 的节点配对时，用 `signOut()` 退出并解除本机配对。后续登录可重新配对。方法失败时用 `desktopError(error)` 取中文提示。节点协议错误可从 `node.status().state` 读取；本地 Brain 中转协议错误可从 `brain.status().error` 读取。
 
 ## 数据类型
 
@@ -290,7 +289,7 @@ v1.7 的通知列表按写入顺序从新到旧保留 500 条。`at` 为实际�
 
 - `GET /api/service` 返回 `{ supported, autostart, keepAlive, preventSleep, managed }`，字段均为布尔值。`supported` 表示当前实例可管理 macOS 后台服务。`managed` 表示当前进程由 launchd 以 `top.raymor.alter` 标签启动。
 - `PUT /api/service` 接受 `autostart`（用户登录时启动）、`keepAlive`（异常退出后重启）、`preventSleep`（阻止系统因空闲而睡眠）的任意子集。三个开关默认关闭，保存在数据目录的 `service.json` 中。省略的字段保留原值。未知字段、非布尔字段或非对象请求体返回 `400`，在非 macOS 平台提交有效设置返回 `409`。
-- 容器管理员实例的 `GET /api/service` 增加 `runtime: "container"`，`supported` 表示监督进程可接收重启请求，`managed` 为 `true`。容器中的 `PUT` 返回 `409`。`POST /api/service/restart` 先返回 `204`，随后通知监督进程重启 Brain。
+- 容器内 Brain 的 `GET /api/service` 增加 `runtime: "container"`，`supported` 表示监督进程可接收重启请求，`managed` 为 `true`。容器中的 `PUT` 返回 `409`。`POST /api/service/restart` 先返回 `204`，随后通知监督进程重启 Brain。
 - 成功写入返回 `200`，响应结构与 GET 相同。`managed` 描述发出响应的进程。需要切换时，服务在响应发出后重启，客户端重连后可再次 GET 确认。关闭登录启动和异常重启两个开关会移除 LaunchAgent，切回普通进程。单独修改 `preventSleep` 会即时启停 `caffeinate`，无需重连。
 
 ## 定时任务
@@ -632,7 +631,7 @@ Shell 使用卡的 `title` 为「主会话正在使用额外能力」，正文�
 原生插件按声明接入宿主，见 [ADR-0027](../adr/0027-plugin-host-decoupling.md)。
 
 - 用户渠道由 `surface` 声明稳定的 `id` 和可选的 `label`。宿主在启动 Surface 前注册，在启动失败或停止后注销。网页和命令行内置，飞书插件注册 `feishu`，邮件插件只提供能力和消息来源，不注册用户输入渠道。用户输入写入时保存渠道身份和标签，不随插件停用而改变。`Notification.channel` 存渠道 ID，不限于内置渠道。
-- HTTP 由插件声明 `routes` 的方法、路径和处理器，`setupWeb` 可在缺少凭证或停用时提供配置入口。宿主统一执行网关、会话、受限角色和 JSON 写入检查。管理员实例的精确路径 `GET` 回调可声明 `publicCallback` 免会话 Cookie，网关模式下仍需通过网关认证。飞书插件自行验证一次性 OAuth state。
+- HTTP 由插件声明 `routes` 的方法、路径和处理器，`setupWeb` 可在缺少凭证或停用时提供配置入口。宿主统一执行网关、会话和 JSON 写入检查。精确路径 `GET` 回调可声明 `publicCallback` 免会话 Cookie，网关模式下仍需通过网关认证。飞书插件自行验证一次性 OAuth state。
 - SSE 由插件声明 `sse` 的事件名、快照和订阅函数。首连默认发送快照，也可关闭首连推送，由客户端先走 HTTP（如日历）。替换或卸载时解除旧订阅，并向已连接的客户端发送新快照或清空值，默认清空值为 `null`。`externalDelivery` 声明外发能力，用于确定通知漏斗是否等待外发回执。
 - `watchSource` 提供盯梢鉴权和补拉，`agenda(days)` 提供巡检日程（只读首个可用插件），`scheduleEvents.get/subscribe` 提供事件定时任务的查询和订阅。兼容旧的 `calendarEvents` 声明。
 - `NativePluginDescription.skills` 可声明插件包内各技能目录的绝对路径。插件启用即注册这些目录，缺少连接配置时仍可读取设置技能。停用插件会移除这些目录。
@@ -984,7 +983,7 @@ type NodeSourceView = {
 | WS | `/api/node/connect` | 使用 `Authorization: Bearer <userId>.<secret>`，校验通过后通过 hello / welcome 建立会话。无效 token 收到 rejected 后断开。 |
 | POST | `/api/node/attachments` | 使用同一个节点 Bearer 令牌。上传原始字节，返回 201 和附件 ID。 |
 
-安装、配对和启动命令在含节点程序的 Alter 源码根目录执行，使用 Node 24 和仓库的 pnpm。POSIX shell 使用 `pairCommand`，PowerShell 使用 `pairCommandPowerShell`。首次配对后，将 `rootCommand` 的路径占位符替换为允许代理操作的项目目录，执行后再运行 `runCommand`。网页创建配对时使用浏览器的 Origin 生成服务地址。hub 在实例的持久化数据库里保存 secret 的 SHA-256 哈希，首次 hello 绑定节点本地的设备 ID。节点管理接口和任务 runner 使用稳定的配对记录 ID，在首次上线前也可以排队。
+安装、配对和启动命令在含节点程序的 Alter 源码根目录执行，使用 Node 24 和仓库的 pnpm。POSIX shell 使用 `pairCommand`，PowerShell 使用 `pairCommandPowerShell`。首次配对后，将 `rootCommand` 的路径占位符替换为允许代理操作的项目目录，执行后再运行 `runCommand`。网页创建配对时使用浏览器的 Origin 生成服务地址。Brain 在实例的持久化数据库里保存 secret 的 SHA-256 哈希，首次 hello 绑定节点本地的设备 ID。节点管理接口和任务 runner 使用稳定的配对记录 ID，在首次上线前也可以排队。
 
 离线派单在 `/api/state`、SSE tasks 和 `task_status` 中显示为 `queued`。节点任务的 transcript 包含正文、思考、工具调用、工具结果及状态。报告沿用 Ledger 和主会话的报告唤醒；`interrupted` 表示中断。节点审批能力名为 `node:<harness>`。断线期间仍可处理审批，节点重连后收到已有决定。
 

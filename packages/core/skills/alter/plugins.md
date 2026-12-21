@@ -30,7 +30,7 @@
 ## 安装与热重载 Brain 自写包
 
 1. 按 `packages/plugin-runtime/examples/rss/` 写 `alter-plugin.json` 和 `index.mjs`。清单用 `schemaVersion: 1`，声明 `tools`、`sources`、`secrets`、`borrows`、`resources`，至少有一个工具或来源。`index.mjs` 从 `@alter/plugin-sdk` 导入 `definePlugin`，用 `export default definePlugin({...})` 导出插件对象。工具签名为 `(args, ctx)`，轮询来源为 `(ctx)`。有 npm 依赖时附 `package-lock.json`，宿主执行 `npm ci --ignore-scripts`。见 `packages/plugin-runtime/src/manifest.ts`、`packages/plugin-sdk/src/index.ts`、`packages/plugin-runtime/src/packages.ts`。
-2. 用已登录的 Brain Web API 提交 `POST /api/ext-plugins/install`，请求体为 `{"path":"/absolute/package"}`，路径必须在 Brain 所在机器可读。请用户在网页核对权限和结果并批准待审 SHA-256。插件以宿主进程的用户权限运行，子进程提供崩溃隔离。声明所需密钥，由用户在设置里填写。受限托管实例关闭自写插件。见 [自写插件 Web API](../../../../docs/architecture/web-api.md#自写插件) 和 [ADR-0016 修订](../../../../docs/adr/0016-self-written-plugins.md)。
+2. 用已登录的 Brain Web API 提交 `POST /api/ext-plugins/install`，请求体为 `{"path":"/absolute/package"}`，路径必须在 Brain 所在机器可读。请用户在网页核对权限和结果并批准待审 SHA-256。插件以宿主进程的用户权限运行，子进程提供崩溃隔离。声明所需密钥，由用户在设置里填写。见 [自写插件 Web API](../../../../docs/architecture/web-api.md#自写插件) 和 [ADR-0016 修订](../../../../docs/adr/0016-self-written-plugins.md)。
 3. Brain 从实例数据目录（`ALTER_DATA_DIR`）下的 `plugins/registry.json` 恢复已批准版本，代码存于 `plugins/packages/<sha>/`。批准新版本、启停或回滚后，宿主停止旧 worker 并重新注册，无需重启 Brain。改源目录后重新提交安装提案。见 `packages/core/src/config.ts`、`packages/plugin-runtime/src/store.ts`、`apps/brain/src/ext-plugins.ts`。
 
 Brain 自写包的兼容检查用清单 `schemaVersion`，SDK 和原生 `AlterPlugin` 当前均无独立的 `apiVersion`。清单的 `version` 记录插件自身版本。自写包的清单目前只注册工具和轮询来源，渠道、能力命令和通用设置描述走对应的原生入口。
@@ -49,9 +49,19 @@ Brain 自写包的兼容检查用清单 `schemaVersion`，SDK 和原生 `AlterPl
 
 ## 在 `brain_bash` 暴露能力命令
 
-为原生 `AlterPlugin.command` 取可执行名 `<name>`。`subcommands(tx, node?, name?)` 返回当前可用的子命令，每项声明 `name`、底层 `tool`、`description`、`parameters`、可选 `example` 和 `effect(args)`（`read` 或 `write`）。Brain 生成命令目录和 `--help`，每次执行都回调 Brain，经 Broker 校验实际效果并审批。照 `plugins/browser/src/index.ts` 的 `browserCommand` 和 `packages/core/src/commands.ts` 实现。
+为原生 `AlterPlugin.command` 取可执行名 `<name>`。`subcommands(tx, node?, name?)` 返回当前可用的子命令，每项声明 `name`、底层 `tool`、`description`、`parameters`、可选 `example` 和 `effect(args)`（`read`、`write` 或 `irreversible`）。主会话需先获准使用 `brain_bash`。Brain 生成命令目录和 `--help`，每次执行都回调 Brain，经 Broker 校验实际效果并审批。照 `plugins/browser/src/index.ts` 的 `browserCommand` 和 `packages/core/src/commands.ts` 实现。
 
-一期已接入 `browser`。在 `brain_bash` 里用 `browser --help` 或 `browser <子命令> --help` 看实参示例。默认简短回执，`--full` 输出完整纯文本，`--receipt json` 返回完整 JSON 回执，含 `status`、`exitCode` 和可用的 `message`、`nextStep`、`output`、`files`。[ADR-0040](../../../../docs/adr/0040-capabilities-as-commands.md) 中的其他命令迁移和 pi 任务环境注入仍在计划中。
+内置命令包括 `memory`、`schedule`，插件按启用情况提供 `browser`、`cal`、`mail` 和 `feishu`。固定工具集可用 `createPluginCommand` 生成命令，参考 `plugins/calendar/src/index.ts`。在 `brain_bash` 里用 `browser --help` 或 `browser <子命令> --help` 看实参示例。默认简短回执，`--full` 输出完整纯文本，`--receipt json` 返回完整 JSON 回执，含 `status`、`exitCode` 和可用的 `message`、`nextStep`、`output`、`files`。[ADR-0040](../../../../docs/adr/0040-capabilities-as-commands.md) 记录命令设计。
+
+## 宿主能力
+
+节点插件在 `hostCapabilities` 逐项声明 `capability` 和面向用户的 `purpose`。在 Brain 注册的来源处理器也可提供声明。执行前检查授权，未获授权时停用对应操作。见 [ADR-0046](../../../../docs/adr/0046-plugin-host-capabilities.md)。
+
+- `notify` 发送普通通知，`notify.live` 发布可持续更新、带操作的通知。
+- `stream` 传输实时媒体，`speech.asr` 转写语音，`speech.tts` 合成语音。
+- `model` 请求模型推理，`sync` 同步插件声明的状态。同步内容应只包含必要字段。
+
+完整示例见 [plugins/phone](../../../../plugins/phone/src/index.ts)。从 `phoneSource` 的用途声明和默认授权开始，再看 `answer.ts` 如何处理来电、`recordings.ts` 如何处理录音。
 
 ## 接收外部推送
 

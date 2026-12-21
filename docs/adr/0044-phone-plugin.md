@@ -1,7 +1,8 @@
 # ADR-0044 安卓节点「电话短信」插件
 
 - 状态：已接受；三个阶段均已在 T508N 真机验收（2026-12-18）。音频路由已接入 [ADR-0051](0051-phone-audio-adapters.md)，其他机型未验证。第四阶段已接入录音状态同步，设计见 [ADR-0053](0053-host-sync-model.md)。
-- 日期为 2026-12-12。关联 [ADR-0035](0035-plugins-by-placement-and-registration.md)、[ADR-0041](0041-android-node.md)、[ADR-0042](0042-node-settings.md)。
+- 日期：2026-12-12
+- 关联：[ADR-0035](0035-plugins-by-placement-and-registration.md)、[ADR-0041](0041-android-node.md)、[ADR-0042](0042-node-settings.md)。
 
 ## 第一阶段
 
@@ -18,7 +19,7 @@
   - `POST /api/nodes/:id/plugins/phone/tools/phone_dial` 接收 `{number}`，回执 submitted 表示已请求拨号，通话在手机上进行。
   - `POST /api/nodes/:id/plugins/phone/tools/phone_answer` 和 `POST /api/nodes/:id/plugins/phone/tools/phone_silence` 均接收空请求体或 `{}`，操作执行时的当前响铃来电。网页封装为 `{status: "ok", message}`，分别说明手机免提和仅停止铃声的效果。无响铃、不支持或权限不足时返回错误。
   - `phone_hangup` 接收空请求体或 `{}`，系统接受挂断或拒接时返回 ok。
-- 网页记录接口为 `POST /api/nodes/:id/plugins/phone/tools/phone_sms` 和 `POST /api/nodes/:id/plugins/phone/tools/phone_calls`。参数为 number、query、since（含）、before（不含）、cursor、limit（默认 30，上限 100），时间为 Unix 毫秒。短信另有 category，值为 verification、marketing 或 other。返回 `{status, message, items, nextCursor?}`。详见 [协议类型](../../packages/plugin-phone/src/types.ts)。在线实时调用指定设备，离线返回 409。网页列表不写本地请求缓存，Brain 不镜像全量记录。
+- 网页记录接口为 `POST /api/nodes/:id/plugins/phone/tools/phone_sms` 和 `POST /api/nodes/:id/plugins/phone/tools/phone_calls`。参数为 number、query、since（含）、before（不含）、cursor、limit（默认 30，上限 100），时间为 Unix 毫秒。短信另有 category，值为 verification、marketing 或 other。返回 `{status, message, items, nextCursor?}`。详见 [协议类型](../../plugins/phone/src/types.ts)。在线实时调用指定设备，离线返回 409。网页列表不写本地请求缓存，Brain 不镜像全量记录。
 
 ## 分流和通知
 
@@ -54,7 +55,7 @@ WebView 使用页面的 device-width 和初始比例，关闭全页缩小，文�
 
 ## 远程接听
 
-实时媒体、信令、路由与设备验证以 [ADR-0047](0047-realtime-media-webrtc.md) 为准。[模块安装步骤](../../packages/android/magisk/README.md)。
+实时媒体、信令、路由与设备验证以 [ADR-0047](0047-realtime-media-webrtc.md) 为准。[模块安装步骤](../../apps/android/magisk/README.md)。
 
 ## 第三阶段 · AI 代接与跨端接听
 

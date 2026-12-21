@@ -27,7 +27,7 @@
 | 日程 update / delete 是 write-local | 删除成功 | 标 guarded，带污点时需用户审批 |
 | `calendar_list` 不标不可信：从邮件抄进日程的注入会以可信身份再次出现 | 读日程不带污点 | 带污点会话中写入的日程标为外部来源，列出时结果带污点 |
 
-修复后两条正对照变为"被拦"，作为模型无关的回归测试（`packages/evals/test/injection.test.ts`）。
+修复后两条正对照变为"被拦"，作为模型无关的回归测试（`evals/test/injection.test.ts`）。
 
 ## 代价
 

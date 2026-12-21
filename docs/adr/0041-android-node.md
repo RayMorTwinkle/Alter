@@ -88,3 +88,7 @@
 - 主会话能读某个群的消息，按时间排序，图片能直接查看。
 - （第二步）哈工大 App 收到新消息后 1 分钟内进入 Brain 分诊。
 - 每个工具调用都有回执：成功、失败、节点离线、hook 失效都写明。
+
+## 修订（2026-12-21）
+
+Android 工程现位于 [apps/android](../../apps/android)，桌面节点位于 [apps/node](../../apps/node)。[哈工大插件](../../apps/android/app/src/main/java/top/raymor/alter/node/hit/HitTools.kt)已实现跨会话搜索 `hit_search`，连同上表共五个工具。
