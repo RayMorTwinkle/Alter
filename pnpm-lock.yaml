@@ -184,9 +184,15 @@ importers:
 
   evals:
     dependencies:
+      '@alter/brain':
+        specifier: workspace:*
+        version: link:../apps/brain
       '@alter/core':
         specifier: workspace:*
         version: link:../packages/core
+      '@alter/hub':
+        specifier: workspace:*
+        version: link:../apps/hub
       '@alter/plugin-browser':
         specifier: workspace:*
         version: link:../plugins/browser

@@ -1,6 +1,6 @@
 # 电话 AI 代接合成语音评测（模板）
 
-脚本：`pnpm eval:call-answer --fake`。真实运行使用同一脚本，不拨打真实电话。脚本经 `@alter/plugin-phone` 的 `openRecordings` 注册真实 `upload/answer` 路由，再由进程内 HTTP 请求驱动 `answers()`，每轮仍按插件契约执行 ASR、任务模型和流式 TTS。评测没有调用 `agent`。
+脚本：`pnpm eval:call-answer --fake`。真实运行使用同一脚本，不拨打真实电话。脚本经 `@alter/plugin-phone` 的 `openRecordings` 注册真实 `upload/answer` 路由，再由进程内 HTTP 请求驱动 `answers()`。语音客户端复用 `@alter/brain` 的 `pluginSpeech`，本地语音入口再复用 `@alter/hub` 的 `serveSpeech`，因此请求格式与生产链路一致。评测没有调用 `agent`。
 
 ## 场景
 
@@ -25,7 +25,7 @@
 - TTS：`ALTER_TTS_URL`、`ALTER_TTS_API_KEY`、`ALTER_TTS_MODEL=mimo-v2.5-tts`、`ALTER_TTS_VOICE`
 - 文本模型：沿用评测配置的 `ALTER_LLM_BASE_URL`、`ALTER_LLM_API_KEY`、`ALTER_TASK_MODEL`（未设置时使用 `ALTER_MAIN_MODEL`）
 
-真实模式直接按 OpenAI 兼容 `chat/completions` 契约调用 ASR、TTS 和文本模型。生产部署由 Hub 在 `hub/asr`、`hub/tts` 别名后选择供应商，评测进程通过这些环境变量接入兼容端点，不读取 `.env` 文件。
+真实模式的文本模型保留插件传入的 `ModelInput`，把 `instructions` 原样作为 system、`prompt` 原样作为 user，并使用 `ALTER_TASK_MODEL` 第一个模型。语音请求走 `pluginSpeech` 的 `/audio/transcriptions` 和 `/audio/speech`，再由 `serveSpeech` 转成供应商的 `chat/completions`。生产部署由 Hub 在 `hub/asr`、`hub/tts` 别名后选择供应商，评测进程通过这些环境变量接入兼容端点，不读取 `.env` 文件。
 
 ## 真实结果（待填）
 
