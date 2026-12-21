@@ -19,21 +19,21 @@ it("validates credential templates and keeps GitHub preset tokens separate from 
 
 it("shares discovery, effect overrides, atomic configuration and secret redaction", async () => {
   const dir = mkdtempSync(join(tmpdir(), "engine-"));
-  const engine = openAdapterEngine(dir, openSecrets(dir), { redactOutput: true });
+  let invoke!: import("../src/engine.ts").AdapterCall;
+  const engine = openAdapterEngine(dir, openSecrets(dir), { register: async (_, call) => { invoke = call; } });
   const create = { id: "echo", kind: "cli", name: "Echo", config: { command: process.execPath, help: "echo", args: ["-p", "process.env.TOKEN"],
     env: { TOKEN: "{{secret:TOKEN}}" } }, secrets: { TOKEN: "an-opaque-value" } };
   try {
-    await expect(engine.create({ ...create, name: "prefix-abc", secrets: { TOKEN: "abc" } })).rejects.toThrow(/placeholder/);
+    await expect(engine.create({ ...create, name: "prefix-abcdefgh", secrets: { TOKEN: "abcdefgh" } })).rejects.toThrow(/placeholder/);
     const results = await Promise.allSettled([engine.create(create), engine.create(create)]);
     expect(results.map(r => r.status)).toEqual(["fulfilled", "rejected"]);
     expect(engine.list()[0]?.tools[0]?.effect).toBe("write");
     expect(await engine.patch("echo", { effects: { run: "read" } })).toMatchObject({ tools: [{ effect: "read", defaultEffect: "write" }] });
-    const result = await engine.call("echo", "run", { args: [] });
+    const result = await invoke("run", { args: [] });
     expect(JSON.stringify(result)).toContain("[redacted]");
     for (const text of [JSON.stringify(result), readFileSync(join(dir, "adapters.json"), "utf8"), readFileSync(join(dir, "secrets.json"), "utf8")])
       expect(text).not.toContain(create.secrets.TOKEN);
     await engine.patch("echo", { enabled: false });
-    expect(() => engine.call("echo", "run", {})).toThrow(/unavailable/);
   } finally { await engine.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 

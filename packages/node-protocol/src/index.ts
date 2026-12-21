@@ -157,7 +157,6 @@ export type Hello = {
   plugins?: NodePluginReport[];
   sources?: NodeSource[];
   capabilities?: string[];
-  ghVersion?: string;
   cloud?: boolean;
   type: "hello"; protocol: number; nodeId: string; name: string;
   platform: "darwin" | "win32" | "linux" | "android"; nodeVersion: string; harnesses: Harness[];
@@ -178,6 +177,7 @@ export type TaskEvent = {
 };
 
 export type ApprovalRequest = {
+  reviewable?: true;
   type: "approval.request"; taskId: string; requestId: string; seq: number; at: number;
   /** Harness-native tool name, e.g. "Bash", "Edit", "exec_command". */
   tool: string; args: unknown; effect: Effect; summary: string;

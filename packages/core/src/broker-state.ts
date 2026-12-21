@@ -83,13 +83,6 @@ export const expiredConfig = JSON.stringify(
   configFailure("expired", "配置修改审批已过期，文件未改动", "如仍需要修改，重新提交提案并等待用户决定"),
 );
 
-export function isPlainCodexCommand(args: unknown) {
-  if (!args || typeof args !== "object") return false;
-  const { command, kind, networkApprovalContext, additionalPermissions } = args as Record<string, unknown>;
-  return typeof command === "string" && !!command.trim() && (kind == null || kind === "command") &&
-    networkApprovalContext == null && additionalPermissions == null;
-}
-
 export function shellPreview(args: unknown) {
   const command = (args as { command: string }).command.trim();
   return command.length > 500 ? command.slice(0, 499) + "…" : command;

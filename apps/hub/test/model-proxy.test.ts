@@ -10,7 +10,7 @@ import { localSpeechToken } from "@alter/core/gateway-trust";
 import { day, openAccounts } from "../src/accounts.ts";
 import { manageInstances } from "../src/instances.ts";
 import { instanceModelToken } from "../src/model-credentials.ts";
-import type { ModelFetch } from "../src/model-upstream.ts";
+import type { ModelFetch } from "@alter/core/model-upstream";
 import { gatewayServer } from "../src/server.ts";
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -46,7 +46,7 @@ async function fixture(options: {
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const path = join(dir, "accounts.sqlite");
   let now = options.createdAt ? Date.parse(options.createdAt) : registeredAt, checks = 0;
-  const validNodes = new Set(["admin.valid"]);
+  const validNodes = new Set<string>();
   const adminPort = await serve((req, res) => {
     if (req.url === "/api/gateway/instance") return res.end('{"rss":123}');
     checks++;
@@ -73,6 +73,7 @@ async function fixture(options: {
   const accounts = await openAccounts(path, 4700, "admin", "password", [], options.quota ?? null, !!options.official && !!options.trial);
   cleanups.push(accounts.close);
   const admin = await accounts.login("admin", "password");
+  validNodes.add(admin.user.id + ".valid");
   accounts.setMode(admin.token, { mode: "multi", acceptDisclaimer: true });
   await accounts.register({ username: "roommate", password: "password", invite: accounts.invite(admin.user.id).code });
   {
@@ -137,19 +138,19 @@ test("authenticates the external node, caches accepts and rejections for 60s, an
   expect((await f.models(instanceModelToken(secret, f.admin.user.id))).status).toBe(401);
   expect(await (await f.models(f.instance)).json()).toEqual(aliases);
   expect(f.checks()).toBe(0);
-  const concurrent = await Promise.all([f.models("admin.valid"), f.models("admin.valid")]);
+  const concurrent = await Promise.all([f.models(f.admin.user.id + ".valid"), f.models(f.admin.user.id + ".valid")]);
   for (const response of concurrent) expect(await response.json()).toEqual(planModels);
   expect(f.checks()).toBe(1);
-  expect((await f.models("admin.wrong")).status).toBe(401);
-  f.validNodes.delete("admin.valid");
-  f.validNodes.add("admin.wrong");
+  expect((await f.models(f.admin.user.id + ".wrong")).status).toBe(401);
+  f.validNodes.delete(f.admin.user.id + ".valid");
+  f.validNodes.add(f.admin.user.id + ".wrong");
   f.advance(59_999);
-  expect((await f.models("admin.wrong")).status).toBe(401);
-  expect((await f.models("admin.valid")).status).toBe(200);
+  expect((await f.models(f.admin.user.id + ".wrong")).status).toBe(401);
+  expect((await f.models(f.admin.user.id + ".valid")).status).toBe(200);
   expect(f.checks()).toBe(2);
   f.advance(1);
-  expect((await f.models("admin.valid")).status).toBe(401);
-  expect((await f.models("admin.wrong")).status).toBe(200);
+  expect((await f.models(f.admin.user.id + ".valid")).status).toBe(401);
+  expect((await f.models(f.admin.user.id + ".wrong")).status).toBe(200);
   expect(f.checks()).toBe(4);
 });
 
@@ -173,7 +174,7 @@ test("expands member aliases and forwards admin errors verbatim, attributes mont
   const adminPatch = "/gateway/admin/users/" + f.admin.user.id;
   const blocked = f.accounts.createPlan({ name: "暂停", stages: [{ hours: null, window: "month", limit: 0 }] });
   expect((await f.account(adminPatch, f.admin.token, "PATCH", { planId: blocked.id })).status).toBe(200);
-  const error = await f.chat("admin.valid", { ...payload, model: "plan/error" });
+  const error = await f.chat(f.admin.user.id + ".valid", { ...payload, model: "plan/error" });
   expect(error.status).toBe(418);
   expect(error.headers.get("content-type")).toBe("text/plain");
   expect(await error.text()).toBe("upstream error\n");
@@ -275,7 +276,7 @@ test("uses explicit plans ahead of the official trial and keeps admins unlimited
   expect((await f.chat()).status).toBe(429);
   expect((await update(f.admin.user.id, blocked)).status).toBe(200);
   expect(await get(f.admin.token)).toMatchObject({ plan: "unlimited", limit: null, resetsAt: null });
-  const admin = await f.chat("admin.valid");
+  const admin = await f.chat(f.admin.user.id + ".valid");
   expect(admin.status).toBe(200);
   await admin.text();
   expect((await update(f.member.user.id, "unlimited")).status).toBe(200);
@@ -649,15 +650,15 @@ test("refreshes live alias capabilities, skips text-only fallbacks and ignores t
   await invoke();
   expect(caps().input).toContain("image");
   expect(JSON.stringify(app.pool.view())).not.toContain("wbcn/");
-  await f.chat("admin.valid", { ...payload, model: "gpt-4o", reasoning_effort: "high" });
+  await f.chat(f.admin.user.id + ".valid", { ...payload, model: "gpt-4o", reasoning_effort: "high" });
   expect(JSON.parse(f.calls.at(-1)!.raw).reasoning_effort).toBe("high");
 });
 
 test("ASR accepts only Brain credentials and fails closed without Hub configuration", async () => {
-  const { base, instance } = await fixture();
+  const { base, instance, admin } = await fixture();
   const post = (token: string) => fetch(base + "/gateway/llm/v1/audio/transcriptions",
     { method: "POST", headers: { authorization: "Bearer " + token, "Content-Type": "audio/wav" }, body: "test" });
-  expect((await post("admin.valid")).status).toBe(403);
+  expect((await post(admin.user.id + ".valid")).status).toBe(403);
   expect((await post(instance)).status).toBe(503);
 });
 
@@ -715,7 +716,7 @@ test("speech TTS returns WAV and streams PCM before completion with independent 
   });
   const local = localSpeechToken(secret);
   expect((await f.models(local)).status).toBe(401);
-  expect((await f.post('{"text":"你好"}', "admin.valid")).status).toBe(403);
+  expect((await f.post('{"text":"你好"}', f.admin.user.id + ".valid")).status).toBe(403);
   const reply = await f.post('{"text":"你好","style":"轻声"}', local);
   expect(reply.headers.get("content-type")).toBe("audio/wav");
   expect(Buffer.from(await reply.arrayBuffer())).toEqual(wav);

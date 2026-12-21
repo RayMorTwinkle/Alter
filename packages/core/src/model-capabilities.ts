@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import type { Api, Model, ModelInputModality, ThinkingLevelMap } from "@earendil-works/pi-ai";
 import { hasApi } from "@earendil-works/pi-ai/models";
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
-import { arr, bool, compile, int, lit, map, nullable, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
+import { arr, bool, compile, int, nullable, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 
 const count = int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 const effort = opt(nullable(str({ minLength: 1 })));
@@ -14,12 +13,9 @@ const overrideFields = {
   thinkingLevelMap: opt(obj({ off: effort, minimal: effort, low: effort, medium: effort, high: effort, xhigh: effort, max: effort })),
 };
 const overrides = obj(overrideFields);
-const stored = obj({ ...overrideFields, learnedTextOnly: opt(lit(true)) });
-const validFile = compile(map(stored));
 export const modelOverrideSchema = overrides;
 export const validModelOverrides = compile(overrides);
 export type ModelOverrides = Static<typeof overrides>;
-export type StoredModelOverrides = Static<typeof stored>;
 const defaultInput: ModelInputModality[] = ["text", "image"];
 const textInput: ModelInputModality[] = ["text"];
 const aliases = new Map([["codex", "openai-codex"]]);
@@ -147,23 +143,4 @@ export function writeModelJson(path: string, value: unknown) {
     chmodSync(temp, 0o600);
     renameSync(temp, path);
   } finally { rmSync(temp, { force: true }); }
-}
-
-export function openLegacyModelCapabilities(dir: string) {
-  const path = join(dir, "model-capabilities.json");
-  let saved: Record<string, StoredModelOverrides> = {};
-  try {
-    const data: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (!validFile.check(data)) throw new Error("Invalid model-capabilities.json");
-    saved = data;
-  } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  return {
-    get: (id: string) => Object.hasOwn(saved, id) ? saved[id] : undefined,
-    save(id: string, values: StoredModelOverrides) {
-      const next = { ...saved, [id]: values };
-      if (!Object.keys(values).length) delete next[id];
-      writeModelJson(path, next);
-      saved = next;
-    },
-  };
 }

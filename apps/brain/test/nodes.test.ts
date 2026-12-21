@@ -99,9 +99,9 @@ it("automatically places computer tasks by eligible node and recent use while ke
   expect(await mac.take("task.start")).toMatchObject({ brief: "名称平手", harness: "pi" });
   expect(web.modelTools.at(-1)).toEqual(before);
   await dispatch("指定电脑", { node: "laptop" });
-  expect(await laptop.take("task.start")).toMatchObject({ brief: "指定电脑", harness: "pi" });
+  expect(await laptop.take("task.start")).toMatchObject({ brief: "指定电脑", harness: "codex" });
   await dispatch("平手取最近", {});
-  expect(await laptop.take("task.start")).toMatchObject({ brief: "平手取最近", harness: "pi" });
+  expect(await laptop.take("task.start")).toMatchObject({ brief: "平手取最近", harness: "codex" });
   await dispatch("仅指定代理", { harness: "opencode" });
   expect(await mac.take("task.start")).toMatchObject({ brief: "仅指定代理", harness: "opencode" });
   await dispatch("继续增加使用次数", { node: web.created.id, harness: "dsh" });
@@ -373,8 +373,8 @@ it("relays node settings, publishes fresh snapshots and surfaces node errors", a
   phone.send({ type: "settings.state", settings: { groups: [
     ...phoneSettings().groups,
     { id: "legacy", title: "Legacy", items: [
-      { id: "workspace.add", title: "Add", control: { type: "text", value: "" } },
-      { id: "hit.source", title: "Triage", control: { type: "toggle", value: true } },
+      { id: "workspace.add", local: true, title: "Add", control: { type: "text", value: "" } },
+      { id: "hit.source", local: true, title: "Triage", control: { type: "toggle", value: true } },
     ] },
   ] } });
   await feed.seen(e => e.event === "nodes" && e.data.some(node => node.id === pairing.id && node.settingsAt === now));
@@ -927,6 +927,7 @@ async function executorCommand(command: string, judge: (input: string) => boolea
     (await tx.doc(ScopeDoc, task.conversationId)).items = [];
   }, context);
   const request = { type: "approval.request" as const, taskId, requestId: "exec-approval", seq: 1, at: now,
+    ...(!networkApprovalContext && { reviewable: true as const }),
     tool: "exec_command", effect: "irreversible" as const, args: { command, cwd, ...(networkApprovalContext && { networkApprovalContext }) },
     summary: "请求执行命令 " + command };
   node.send(request);
@@ -1086,7 +1087,8 @@ it("reports invalid, offline and unsupported session queries directly, and propa
   const web = await fixture();
   const path = `/api/nodes/${web.created.id}/sessions`;
   expect((await fetch(web.base + path + "?harness=dsh")).status).toBe(401);
-  for (const query of ["", "?harness=typo"]) expect((await web.read(path + query)).status).toBe(400);
+  expect((await web.read(path)).status).toBe(400);
+  expect((await web.read(path + "?harness=typo")).status).toBe(503);
   expect((await web.read("/api/nodes/missing/sessions?harness=dsh")).status).toBe(404);
   const offline = await web.read(path + "?harness=dsh");
   expect(offline.status).toBe(503);
@@ -1894,7 +1896,7 @@ it("revokes live notices across restarts, audits refusal and allows the next rin
   expect(await (await next.read(path)).json()).toMatchObject([{ pluginId: "phone", hostCapabilities: [
     { capability: "notify", granted: true }, { capability: "notify.live", granted: false }, { capability: "stream", granted: true },
     { capability: "speech.asr", granted: true }, { capability: "model", granted: true },
-    { capability: "speech.tts", granted: true }, { capability: "agent", granted: false }, { capability: "sync", granted: false },
+    { capability: "speech.tts", granted: true }, { capability: "sync", granted: false },
   ] }]);
   const peer = await socket(next, web.created.token);
   await peer.hello([], hello);
@@ -1979,26 +1981,25 @@ it("binds host AI calls to the sending device and enforces grants on each call",
   const web = await fixture();
   const node = await socket(web, web.created.token);
   const plugin = { ...native, hostCapabilities: [
-    { capability: "model" as const, purpose: "摘要" }, { capability: "agent" as const, purpose: "处理" },
+    { capability: "model" as const, purpose: "摘要" },
   ] };
   await node.hello([], { plugins: [plugin] });
-  const call = async (capability: "model" | "agent") => {
+  const call = async (capability: "model") => {
     const frame = { type: "host.call" as const, pluginId: plugin.id, callId: randomUUID() };
-    node.send(capability === "model" ? { ...frame, capability, input: { chain: "main", prompt: "测试" } }
-      : { ...frame, capability, input: { brief: "整理" } });
+    node.send({ ...frame, capability, input: { chain: "main", prompt: "测试" } });
     await expect.poll(() => node.frames.some(m => m.type === "host.result" && m.callId === frame.callId), { timeout: 10000 }).toBe(true);
     const result = await node.take("host.result");
     expect(result.callId).toBe(frame.callId);
     return result;
   };
-  for (const capability of ["model", "agent"] as const) {
+  for (const capability of ["model"] as const) {
     expect(await call(capability)).toMatchObject({ ok: false, error: "not_granted" });
     await web.app.nodes.setGrant(plugin.id, capability, true);
-    expect(await call(capability)).toMatchObject({ ok: true, result: capability === "model" ? "收到" : { summary: "Alter 任务完成" } });
+    expect(await call(capability)).toMatchObject({ ok: true, result: "收到" });
     await web.app.nodes.setGrant(plugin.id, capability, false);
     expect(await call(capability)).toMatchObject({ ok: false, error: "not_granted" });
   }
-  expect((await web.app.nodes.grantLedger(100, 20)).items.filter(i => i.result === "deny")).toHaveLength(4);
+  expect((await web.app.nodes.grantLedger(100, 20)).items.filter(i => i.result === "deny")).toHaveLength(2);
   await web.app.nodes.setGrant(plugin.id, "model", true);
   const host = web.app.nodes.pluginAI(web.created.id, plugin.id);
   const summarize = () => host.model({ chain: "main", instructions: "只做摘要", prompt: "转写内容" });
@@ -2039,7 +2040,7 @@ it("requires a distinct speech grant and cancels the PCM request on revocation",
   const grant = (granted: boolean) => web.post("/api/plugin-grants", { pluginId: native.id, capability: "speech.tts", granted });
   await expect(speech.synthesize(web.created.id, { text: "你好" }, signal)).rejects.toThrow("not_granted");
   expect((await grant(true)).ok).toBe(true);
-  expect(await web.app.pluginAI.configure(native.id, 1, [])).toBe("ok");
+  expect(await web.app.pluginAI.configure(native.id, 1)).toBe("ok");
   const received: number[] = [];
   await expect(speech.streamPcm(web.created.id, { text: "你好" }, signal, async bytes => {
     received.push(...bytes);
@@ -2052,7 +2053,7 @@ it("requires a distinct speech grant and cancels the PCM request on revocation",
   expect((await web.app.nodes.grantLedger(100, 1)).items).toMatchObject([
     { capability: "speech.tts", result: "deny", reason: "quota_exceeded", usage: { dailyLimit: 1, used: 1 } },
   ]);
-  expect(await web.app.pluginAI.configure(native.id, 2, [])).toBe("ok");
+  expect(await web.app.pluginAI.configure(native.id, 2)).toBe("ok");
   await speech.streamPcm(web.created.id, { text: "你好" }, signal, async () => {});
   expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({
     pluginId: native.id, dailyLimit: 2, used: 2, inputTokens: 3, outputTokens: 7,
@@ -2060,7 +2061,7 @@ it("requires a distinct speech grant and cancels the PCM request on revocation",
   expect(calls).toBe(2);
 });
 
-it("answers a ring through metered speech, streams the first PCM before EOF and files a tool-free agent report", async () => {
+it("answers a ring through metered speech, streams the first PCM before EOF and files a tool-free model report", async () => {
   const { installedPlugins } = await import("../src/plugins.ts");
   const { createServer } = await import("node:http");
   const spoken: string[] = [];
@@ -2093,7 +2094,7 @@ it("answers a ring through metered speech, streams the first PCM before EOF and 
       toolsSeen.push(tools.map(t => t.function.name));
       return toolCall(res, "finish", { summary: "要点：请求回电。待办：明天回电。", refs: [] });
     }
-    say(res, JSON.stringify(messages).includes("请明天回电") ? "好的，我会转达。" : "unexpected");
+    say(res, JSON.stringify(messages).includes("只总结要点") ? "待办：明天回电" : JSON.stringify(messages).includes("请明天回电") ? "好的，我会转达。" : "unexpected");
   }, false, undefined, Date.now, (app, dir) => installedPlugins(app, dir, {
     ALTER_LLM_BASE_URL: "http://127.0.0.1:" + address.port + "/gateway/llm/v1", ALTER_LLM_API_KEY: "brain.test",
   }));
@@ -2137,14 +2138,13 @@ it("answers a ring through metered speech, streams the first PCM before EOF and 
   expect(Buffer.concat(parts)).toEqual(tone);
   expect(spoken[1]).toBe("好的，我会转达。");
   expect((await web.state()).notifications.find(n => n.title === "AI 代接中")).toMatchObject({ ongoing: true, body: "请明天回电" });
-  await web.app.nodes.setGrant("phone", "agent", true);
   await invoke("phone_takeover");
   expect((await upload("finish")).ok).toBe(true);
   expect((await upload("link")).ok).toBe(true);
   await expect.poll(async () => (await web.read("/api/phone/recordings/" + id)).json()).toMatchObject({
     status: "ready", callId: "7", bytes: 0, transcript: expect.stringContaining("来电：请明天回电"), summary: expect.stringContaining("待办"),
   });
-  expect(toolsSeen).toEqual([["finish"]]);
+  expect(toolsSeen).toEqual([]);
   await expect.poll(async () => (await web.state()).notifications.some(n => !n.ongoing && n.body?.includes("待办"))).toBe(true);
   expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", used: 5 }));
   await web.app.nodes.setGrant("phone", "speech.tts", false);

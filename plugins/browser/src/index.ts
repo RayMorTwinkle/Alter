@@ -244,7 +244,7 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
   }
 
   const base: AlterPlugin = {
-    capability: { id: "browser", summary: "浏览器 browser", runsOn: routing?.mode === "local" ? "server" : routing?.mode === "node" ? "node" : "both", actions: [
+    capability: { id: "browser", cloud: false, proactiveRead: true, summary: "浏览器 browser", runsOn: routing?.mode === "local" ? "server" : routing?.mode === "node" ? "node" : "both", actions: [
       { name: "open", effect: "read" }, { name: "snapshot", effect: "read" }, { name: "scroll", effect: "read" },
       { name: "click", effect: "write" }, { name: "fill", effect: "write" },
       { name: "press", effect: "write" }, { name: "close", effect: "read" },

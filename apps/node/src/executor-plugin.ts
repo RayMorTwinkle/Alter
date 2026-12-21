@@ -1,6 +1,5 @@
 import { harnessIdPattern, type Harness, type NativeSession, type TranscriptItem } from "@alter/node-protocol";
 import type { Input, RunningTask, Sink } from "./adapters/types.ts";
-import type { loadBrain } from "./brain.ts";
 import type { Config } from "./config.ts";
 import { probeExec, systemNodeEnv, type ProbeExec } from "./spawn.ts";
 
@@ -10,7 +9,7 @@ export type Detected = Harness & { executable?: string; nodeBin?: string };
 type Detection = Omit<Detected, "id" | "sessions" | "model">;
 export type DetectOptions = {
   platform?: NodeJS.Platform; exec?: ProbeExec;
-  config?: Config; brain?: ReturnType<typeof loadBrain>;
+  config?: Config;
   desktop?: (id: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform, signal: AbortSignal) => Promise<string[]>;
 };
 export type DetectContext = Omit<DetectOptions, "platform" | "exec"> & {
@@ -59,6 +58,7 @@ export function overrideValue(map: Config["models"], id: string) {
  * verified transcript location plus normalized items. The node handles wire frames and errors.
  */
 export type ExecutorPlugin = {
+  reviewable?(tool: string, args: unknown): boolean;
   apiVersion: typeof apiVersion;
   id: string;
   name: string;

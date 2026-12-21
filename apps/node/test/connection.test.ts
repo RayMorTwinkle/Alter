@@ -7,7 +7,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import { afterEach, expect, test, vi } from "vitest";
-import { protocolMismatch, protocolVersion, protocolVersionHeader, type ApprovalRequest, type HarnessId, type Hello, type HubMessage, type NodeMessage, type TaskEnd, type TaskStart } from "@alter/node-protocol";
+import { nodeModelPath, protocolMismatch, protocolVersion, protocolVersionHeader, type ApprovalRequest, type HarnessId, type Hello, type HubMessage, type NodeMessage, type TaskEnd, type TaskStart } from "@alter/node-protocol";
 import { brainCloseReason, brainOfflineCloseCode } from "@alter/node-protocol";
 import type { EgoRunner } from "@alter/plugin-browser/ego";
 import { runNode } from "../src/connection.ts";
@@ -187,7 +187,7 @@ test("rejects adding a root through settings and picks up local authorization on
   expect(hello.roots).toEqual(roots);
 });
 
-test.each([true, false])("reports and mentions gh only when detected (%s)", async available => {
+test.each([true, false])("mentions gh only when detected (%s)", async available => {
   const probe = workspace();
   try {
     const win = process.platform === "win32";
@@ -196,7 +196,6 @@ test.each([true, false])("reports and mentions gh only when detected (%s)", asyn
     const version = await detectGh({ ...process.env, PATH: probe.bin });
     expect(version).toBe(available ? "2.61.0" : undefined);
     const f = await setup(undefined, 30, undefined, undefined, noEgo, version);
-    expect(f.hello.ghVersion).toBe(version);
     f.start("gh-hint", "检查仓库", "opencode", { cwd: f.root });
     const result = await f.end("gh-hint");
     const hint = "环境里有 gh（GitHub CLI），需要时直接用；不熟悉的子命令先 `gh <命令> --help`。";
@@ -246,7 +245,7 @@ test("Codex bridges approval, replays the pending request with its original seq,
   const f = await setup();
   f.start("task", "ask", "codex", { resume: "previous" });
   const req = await f.approval("task");
-  expect(req).toMatchObject({ tool: "exec_command", effect: "irreversible", args: { command: "echo hi" } });
+  expect(req).toMatchObject({ tool: "exec_command", reviewable: true, effect: "irreversible", args: { command: "echo hi" } });
   f.send({ type: "ack", taskId: "task", seq: req.seq });
   f.reconnect({ task: req.seq });
   await until(() => f.messages.filter(m => m.type === "approval.request")[1]);
@@ -498,7 +497,7 @@ test("CLI run advertises detected shims, reports live status and drains on shutd
     Object.assign(env, { SHELL: shell, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" });
   }
   const server = createServer((req, res) => {
-    if (req.url !== "/gateway/llm/v1/models" || req.method !== "GET" || req.headers.authorization !== "Bearer user.fake-secret") {
+    if (req.url !== nodeModelPath + "/models" || req.method !== "GET" || req.headers.authorization !== "Bearer user.fake-secret") {
       res.writeHead(404).end(); return;
     }
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ id: "test/pi" }] }));
@@ -669,15 +668,4 @@ test("a timed out sessions.list replies with an error and releases its process",
   const pid = await until(() => existsSync(path.join(f.root, "listing.pid")) ? Number(readFileSync(path.join(f.root, "listing.pid"), "utf8")) : undefined);
   expect(await until(() => f.messages.find(m => m.type === "sessions.result"))).toMatchObject({ requestId: "slow", sessions: [], error: "列出会话超时" });
   await until(() => processExited(pid) || undefined);
-});
-
-test("ignores the adapters field in older configs and omits the legacy socket inventory", async () => {
-  const f = await setup(undefined, 30, undefined, dir => {
-    const file = path.join(dir, "config.json");
-    const config = JSON.parse(readFileSync(file, "utf8"));
-    writeFileSync(file, JSON.stringify({ ...config, adapters: { legacy: true } }));
-  });
-  expect(loadConfig(f.dir)).not.toHaveProperty("adapters");
-  expect(f.hello).not.toHaveProperty("adapters");
-  expect(f.hello).not.toHaveProperty("adapterCliEffects");
 });

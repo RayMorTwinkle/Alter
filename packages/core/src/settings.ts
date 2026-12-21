@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parseBrowserSelection, type BrowserSelection } from "@alter/node-protocol";
@@ -59,10 +59,6 @@ const userTemplate = `# 在下方取消注释以覆盖 Alter 的默认配置。�
 `;
 
 const isClock = (value: unknown): value is string => typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
-export function isHeartbeatSettings(value: unknown): value is HeartbeatSettings {
-  if (!isMapping(value) || Object.keys(value).length !== 3) return false;
-  return typeof value.enabled === "boolean" && isClock(value.start) && isClock(value.end) && value.start !== value.end;
-}
 function isMapping(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== "object") return false;
   const prototype = Object.getPrototypeOf(value);
@@ -207,8 +203,7 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
       : undefined,
     nodes: key => validNodeKey(key) ? { browser: { backend: true, browser: true } } : undefined,
   };
-  const approval = process.env.ALTER_APPROVAL_MODEL ?? "on";
-  const mode = approval === "shadow" || approval === "auto" ? "on" : approval;
+  const mode = process.env.ALTER_APPROVAL_MODEL ?? "on";
   if (!isApprovalMode(mode)) throw new Error("approvalModel must be on or off");
   const system = { approvalModel: mode, compactAtTokens: defaultCompactAtTokens, workspaceRoot: workspaceBoundary ?? defaultWorkspaceRoot };
   const allowsWorkspaceRoot = (value: string) => !workspaceBoundary || insideDirectory(workspaceBoundary, workspacePath(value));
@@ -319,7 +314,7 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
     return { next, user, digest, approval: { kind: "settings", path: configPaths.userPath,
       diff: settingsDiff(content, next), fromLastValid: !!configError } satisfies SettingsApproval };
   }
-  function write(patch: Overrides, source: SettingsSource = "api") {
+  function write(patch: Overrides) {
     const next = writableDocument();
     for (const [key, value] of Object.entries(patch)) {
       if (key !== "heartbeat" && key !== "skills") next.set(key, value);
@@ -339,7 +334,7 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
         if (next.hasIn(["heartbeat", key])) next.deleteIn(["heartbeat", key]);
       } else setOverride(next, ["heartbeat", key], value);
     }
-    commit(next.toString(), source);
+    commit(next.toString(), "api");
   }
   function patch(value: unknown) {
     write(overrides(value, true));
@@ -357,29 +352,6 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
   if (dir && userPath) {
     mkdirSync(join(dir, "config"), { recursive: true, mode: 0o700 });
     refresh();
-    const legacyPath = join(dir, "settings.json"), migrated = legacyPath + ".migrated";
-    if (!configError && !existsSync(migrated) && existsSync(legacyPath)) {
-      const legacy = JSON.parse(readFileSync(legacyPath, "utf8"));
-      if (!isMapping(legacy)) throw new SettingsError("Invalid saved settings");
-      if (legacy.approvalModel === "shadow" || legacy.approvalModel === "auto") legacy.approvalModel = "on";
-      const old = overrides(legacy, false, pluginFields);
-      const patch: Overrides = {};
-      if (old.approvalModel !== undefined && old.approvalModel !== system.approvalModel && !document.has("approvalModel")) patch.approvalModel = old.approvalModel;
-      if (old.compactAtTokens !== undefined && old.compactAtTokens !== system.compactAtTokens && !document.has("compactAtTokens")) patch.compactAtTokens = old.compactAtTokens;
-      if (old.workspaceRoot !== undefined && old.workspaceRoot !== system.workspaceRoot && allowsWorkspaceRoot(old.workspaceRoot) && !document.has("workspaceRoot")) patch.workspaceRoot = old.workspaceRoot;
-      for (const key of ["enabled", "start", "end"] as const) {
-        const value = old.heartbeat?.[key];
-        if (value !== undefined && value !== defaults[key] && !document.hasIn(["heartbeat", key])) {
-          Object.assign(patch.heartbeat ??= {}, { [key]: value });
-        }
-      }
-      if (patch.heartbeat && (patch.heartbeat.start ?? current.heartbeat.start) === (patch.heartbeat.end ?? current.heartbeat.end)) {
-        delete patch.heartbeat.start;
-        delete patch.heartbeat.end;
-      }
-      if (Object.keys(patch).length) write(patch, "migration");
-      renameSync(legacyPath, migrated);
-    }
     if (seen === null) {
       writeFileSync(userPath, userTemplate, { flag: "wx", mode: 0o600 });
       refresh();

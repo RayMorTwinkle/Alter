@@ -71,21 +71,6 @@ it("keeps local npm dependencies inside the reviewed package", async () => {
   expect(store.list()).toEqual([]);
 });
 
-it("requires fresh user approval for a hash previously approved under the old permissions", async () => {
-  const { data, pkg } = fixture(), store = openStore(data);
-  const { sha } = await store.propose(pkg);
-  await store.approve("sample", sha);
-  const registry = join(data, "plugins", "registry.json");
-  const old = JSON.parse(readFileSync(registry, "utf8"));
-  delete old.sample.versions[0].userApproved;
-  old.sample.versions[0].kv = { keep: true };
-  writeFileSync(registry, JSON.stringify(old));
-  const migrated = openStore(data);
-  expect(migrated.view("sample")).toMatchObject({ status: "disabled", pending: { sha } });
-  await migrated.approve("sample", sha);
-  expect(openStore(data).active("sample")).toMatchObject({ userApproved: true, status: "enabled", kv: { keep: true } });
-});
-
 it("validates host declarations without accepting self-grants", () => {
   const { pkg, write } = fixture();
   const declaration = { capability: "model" as const, purpose: "摘要" };

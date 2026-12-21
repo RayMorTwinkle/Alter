@@ -6,7 +6,7 @@ import { speechUsageHeader } from "@alter/node-protocol";
 import { json, jsonObject, readBody } from "@alter/core/http";
 import { HttpError } from "@alter/core/static";
 import type { TokenUsage } from "./accounts.ts";
-import { modelEndpoint } from "./model-upstream.ts";
+import { modelEndpoint } from "@alter/core/model-upstream";
 
 type Kind = "asr" | "tts";
 const invalid = () => new HttpError(502, "Invalid speech response");

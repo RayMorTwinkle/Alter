@@ -16,7 +16,7 @@ import { addNotification, Notifications, reportDigests, type Notification } from
 import { Ledger, Tasks } from "../src/state.ts";
 import { submitMessage } from "../src/timeline.ts";
 import { context, openNodeSqliteStorage, type TaskId } from "../src/runtime.ts";
-import { appendUsage, readUsage, usageSummary, usageTotals } from "../src/usage.ts";
+import { appendUsage, readUsage, usageSummary } from "../src/usage.ts";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -128,10 +128,9 @@ it("retains now at night and restores only today's triage usage on restart", asy
   await g.emit(event("day"));
   await g.wait("day");
   expect((await g.rows())[0]?.level).toBe("now");
-  const totals = usageTotals(await readUsage(f.dir));
-  expect(totals.triage.calls).toBe(2);
-  expect(totals.triage.tokens).toBeGreaterThan(0);
-  expect(totals.total.tokens).toBe(totals.triage.tokens + 100);
+  const rows = await readUsage(f.dir);
+  expect(rows.filter(line => line.role === "triage")).toMatchObject([{ proactive: true }, { proactive: true }]);
+  expect(rows.filter(line => !line.proactive && !line.statsOnly)).toMatchObject([{ inputTokens: 100 }]);
 });
 
 it("recovers the cursor and unprocessed evictions while an external call is in flight", async () => {

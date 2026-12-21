@@ -1,6 +1,6 @@
 import { withAbortSignal, actionEffect, permitsBorrow, defineTool, reply, type AlterApp, type AlterPlugin, type PluginView } from "@alter/core";
 import { openRuntime, PluginError, check, fields, record, type Version } from "@alter/plugin-runtime";
-import type { openSecrets } from "./secrets.ts";
+import type { openSecrets } from "@alter/adapters";
 
 const capability = (id: string) => "ext-" + id;
 const secretKey = (id: string, name: string) => "ext:" + id + ":" + name;
@@ -43,7 +43,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
   const { store } = runtime;
   function plugin(v: Version): AlterPlugin {
     const { id, tools } = v.manifest;
-    return { hostCapabilities: v.manifest.hostCapabilities, capability: { id: capability(id), mainLeasable: true, actions: tools.map(t => ({ name: t.name, effect: t.effect })) },
+    return { hostCapabilities: v.manifest.hostCapabilities, capability: { id: capability(id), actions: tools.map(t => ({ name: t.name, effect: t.effect })) },
       tools: tools.map(t => defineTool({ name: capability(id) + "_" + t.name, description: t.description, parameters: t.inputSchema,
         async execute(args, api, ctx) {
           let seq = 0;

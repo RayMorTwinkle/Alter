@@ -1,14 +1,12 @@
-import { existsSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { maintainUsage } from "./usage.ts";
 
-// Legacy entries have no provider identity. Keep conversations and accounting totals,
+// Entering opaque mode must remove private provider identifiers. Keep conversations and accounting totals,
 // but don't guess which historical IDs and error strings are safe to expose.
-export function migrateModelHistory(dir: string) {
-  // Overrides for the old environment provider are keyed by private IDs.
-  rmSync(join(dir, "model-capabilities.json"), { force: true });
-  if (existsSync(join(dir, "usage.sqlite")) || existsSync(join(dir, "usage.jsonl"))) {
+export function redactModelHistory(dir: string) {
+  if (existsSync(join(dir, "usage.sqlite"))) {
     maintainUsage(dir, Date.now(), true);
     using db = new DatabaseSync(join(dir, "usage.sqlite"));
     db.exec("PRAGMA secure_delete=ON; BEGIN IMMEDIATE");

@@ -13,7 +13,7 @@ import { openAlter } from "../src/main.ts";
 import { capabilitySnapshot, resolveCapabilities, upstreamCapabilities } from "../src/model-capabilities.ts";
 import { createGatewayModels, tagRequest, withUsage } from "../src/models.ts";
 import { context, MemoryStorage } from "../src/runtime.ts";
-import { createProactiveBudget, readUsage } from "../src/usage.ts";
+import { appendUsage, createProactiveBudget, readUsage } from "../src/usage.ts";
 import { fakeGateway, httpError, say, toolCall } from "./fixtures/gateway.ts";
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -131,10 +131,10 @@ it("stores the raw capabilities and overrides privately, preserves selections on
   expect(openSecrets(dir, "model-secrets.json").get(provider.id)).toBeUndefined();
 });
 
-it("starts empty, reflects env changes and keeps legacy overrides without saving env credentials", async () => {
+it("starts empty, reflects env changes and keeps environment overrides without saving env credentials", async () => {
   const dir = await directory();
   const env: NodeJS.ProcessEnv = { ALTER_DATA_DIR: dir };
-  await writeFile(join(dir, "model-capabilities.json"), JSON.stringify({ "fixture/main": { maxTokens: 8, learnedTextOnly: true } }));
+  await writeFile(join(dir, "models.json"), JSON.stringify({ providers: [], envModels: [{ id: "fixture/main", overrides: { maxTokens: 8 }, learnedTextOnly: true }] }));
   const { models, mainModel, taskModel, pool } = await createGatewayModels(gatewayConfig(env), { fetch: noCatalog });
   const app = await openAlter(new MemoryStorage(), models, mainModel, taskModel, {}, { demos: false });
   cleanup.push(app.close);
@@ -147,12 +147,11 @@ it("starts empty, reflects env changes and keeps legacy overrides without saving
     chains: { main: [ref], task: [] } });
   expect(() => pool.patch("env", { name: "different" })).toThrow(/环境变量/);
   expect(() => pool.remove("env")).toThrow(/环境变量/);
-  await expect(stat(join(dir, "models.json"))).rejects.toMatchObject({ code: "ENOENT" });
   await expect(stat(join(dir, "model-secrets.json"))).rejects.toMatchObject({ code: "ENOENT" });
   pool.setChains({ main: [], task: [] });
   env.ALTER_LLM_API_KEY = "fixture-key-9876"; // gitleaks:allow
   expect(pool.view()).toMatchObject({ providers: [{ key: { set: true, last4: "9876" } }], chains: { main: [], task: [] } });
-  expect(await readFile(join(dir, "models.json"), "utf8")).toBe('{"providers":[],"chains":{"main":[],"task":[]}}');
+  expect(await readFile(join(dir, "models.json"), "utf8")).not.toContain("fixture-key");
   await pool.loadCatalog();
 });
 
@@ -241,8 +240,8 @@ it("applies each main candidate's thinking and clamps it to the model's own capa
   const chains = { main: [{ ...envRef("main"), thinking: "max" }, envRef("backup"), { ...envRef("text"), thinking: "high" },
     { ...envRef("off"), thinking: "off" }], task: [] };
   pool.setChains(chains);
-  pool.legacy.replace("fixture/main", { thinkingLevelMap: { high: "provider-high" } });
-  pool.legacy.replace("fixture/text", { reasoning: false });
+  pool.chainModels.replace("fixture/main", { thinkingLevelMap: { high: "provider-high" } });
+  pool.chainModels.replace("fixture/text", { reasoning: false });
   const restored = await createGatewayModels(config, { fetch: noCatalog });
   expect(restored.pool.view().chains).toEqual(chains);
   const app = await openAlter(new MemoryStorage(), models, mainModel, taskModel, thinking, { demos: false, isolateWorkspace: true });
@@ -316,8 +315,8 @@ it("migrates legacy environment refs and history once and falls back in both dir
   const mine = { provider: provider.id, model: "mine/a" };
   const ref = (model: string) => ({ provider: "env", model });
   old.pool.setChains({ main: [mine, ref("private/backup"), ref("private/main")], task: [ref("private/task"), mine] });
-  await writeFile(join(dir, "usage.jsonl"), JSON.stringify({ at: new Date().toISOString(), model: "private/main",
-    fallbackFrom: "private/backup", outcome: "ok", inputTokens: 17 }));
+  await appendUsage(dir, { attempt: 1, latencyMs: 0, at: new Date().toISOString(), model: "private/main",
+    fallbackFrom: "private/backup", outcome: "ok", inputTokens: 17 });
   const { DatabaseSync } = await import("node:sqlite");
   using db = new DatabaseSync(join(dir, "main.sqlite"));
   db.exec("CREATE TABLE entries(record TEXT)");

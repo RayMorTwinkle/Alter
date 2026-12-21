@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import { isPrivatePluginField, pluginFieldValue, PluginConfigError, reply, startSurface, type PluginWebExtensions, type AlterApp, type AlterPlugin, type AlterSurface, type CapabilityTool, type NativePluginDescription, type PluginStatus, type PluginView } from "@alter/core";
-import { openSecrets } from "./secrets.ts";
+import { openSecrets } from "@alter/adapters";
 import { HttpError } from "@alter/core/static";
 import { pluginTools } from "./tools.ts";
 import type { ListedNode, PluginCatalogEntry } from "./plugin-registry.ts";

@@ -259,7 +259,7 @@ it("keeps event schedules bound to their provider across removal, a colliding ID
   const create = () => app.schedules.create({ type: "reminder", brief: "提醒",
     trigger: { kind: "event", eventId: meeting.id, anchor: "start", offsetMinutes: 0 } });
   const id = await create();
-  const other = { capability: { id: "other", actions: [] }, tools: [], calendarEvents: {
+  const other = { capability: { id: "other", actions: [] }, tools: [], scheduleEvents: {
     get: () => ({ start: initial + 2, end: initial + 3 }), subscribe: () => () => {},
   } };
   await app.replacePlugin("other", other);

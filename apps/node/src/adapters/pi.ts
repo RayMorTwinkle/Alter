@@ -1,15 +1,13 @@
-import { loadBrain } from "../brain.ts";
 import { chmodSync, lstatSync, mkdirSync, statSync } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import path from "node:path";
-import { hubPlanModelHeader, nodeModelPath, type NativeSession, type Usage } from "@alter/node-protocol";
+import { nodeModelPath, type NativeSession, type Usage } from "@alter/node-protocol";
 import { atomicWrite, inside, serverOrigin, taskDirectory, type Config } from "../config.ts";
 import { killTree, spawnTree } from "../spawn.ts";
 import { pythonEnv } from "../python.ts";
 import type { Input, Outcome, RunningTask, Sink } from "./types.ts";
 
 const tokenEnv = "ALTER_PI_NODE_TOKEN";
-const planHeaders = { [hubPlanModelHeader]: "plan" };
 const agentDirectory = (dir: string) => path.join(dir, "pi-agent");
 export const sessionDirectory = (dir: string) => path.join(agentDirectory(dir), "sessions");
 const activeSessions = new Set<string>();
@@ -78,32 +76,21 @@ function quotaReason(reason: string) {
   return reason;
 }
 
-class ModelListError extends Error {
-  readonly unavailable: boolean;
-  constructor(message: string, unavailable = false) {
-    super(message);
-    this.unavailable = unavailable;
-  }
-}
-
-async function fetchModelList(baseUrl: string, token: string, signal: AbortSignal, headers?: Record<string, string>) {
+async function fetchModelList(baseUrl: string, token: string, signal: AbortSignal) {
   let response: Response, payload: { data?: PiModel[]; error?: { message?: string } | string } | null;
   try {
-    response = await fetch(baseUrl + "/models", { headers: { ...headers, Authorization: "Bearer " + token }, redirect: "error",
+    response = await fetch(baseUrl + "/models", { headers: { Authorization: "Bearer " + token }, redirect: "error",
       signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
     payload = await response.json().catch(() => null);
-  } catch { throw new ModelListError("无法连接模型服务以获取内置 pi 的模型列表", true); }
+  } catch { throw new Error("无法连接模型服务以获取内置 pi 的模型列表"); }
   const error = payload?.error;
   if (response.status === 429 && typeof error === "object" && typeof error?.message === "string" && error.message) {
-    throw new ModelListError(error.message);
+    throw new Error(error.message);
   }
   if (!response.ok) {
-    // Old gateways forward ordinary API calls only with a browser session. Old local Brains require gateway trust.
-    const legacy = response.status === 401 && (error === "Login required" || error === "Gateway authentication required");
-    throw new ModelListError("获取内置 pi 模型列表失败（HTTP " + response.status + "）",
-      legacy || [404, 405, 501, 502, 503, 504].includes(response.status));
+    throw new Error("获取内置 pi 模型列表失败（HTTP " + response.status + "）");
   }
-  if (!Array.isArray(payload?.data)) throw new ModelListError("模型服务未返回有效的内置 pi 模型列表");
+  if (!Array.isArray(payload?.data)) throw new Error("模型服务未返回有效的内置 pi 模型列表");
   const models = new Map<string, PiModel>();
   for (const model of payload.data) {
     if (typeof model?.id !== "string" || !model.id.trim() || models.has(model.id)) continue;
@@ -113,21 +100,14 @@ async function fetchModelList(baseUrl: string, token: string, signal: AbortSigna
   return models;
 }
 
-async function piModelSource(config: Config, brain: ReturnType<typeof loadBrain>, signal: AbortSignal) {
+async function piModelSource(config: Config, signal: AbortSignal) {
   const origin = serverOrigin(config.server);
   const baseUrl = origin + nodeModelPath;
-  try { return { baseUrl, token: config.token, models: await fetchModelList(baseUrl, config.token, signal), hub: false }; }
-  catch (error) {
-    signal.throwIfAborted();
-    if (!(error instanceof ModelListError) || !error.unavailable) throw error;
-  }
-  const { server, token } = brain && origin === `http://127.0.0.1:${brain.port}` ? brain : config;
-  const hubUrl = serverOrigin(server) + "/gateway/llm/v1";
-  return { baseUrl: hubUrl, token, models: await fetchModelList(hubUrl, token, signal, planHeaders), hub: true };
+  return { baseUrl, token: config.token, models: await fetchModelList(baseUrl, config.token, signal) };
 }
 
-export async function piModelIds(config: Config, brain: ReturnType<typeof loadBrain>, signal: AbortSignal) {
-  return config.token ? [...(await piModelSource(config, brain, signal)).models.keys()] : [];
+export async function piModelIds(config: Config, signal: AbortSignal) {
+  return config.token ? [...(await piModelSource(config, signal)).models.keys()] : [];
 }
 
 function privateDirectory(dir: string) {
@@ -222,16 +202,13 @@ export function startPi(task: Input, sink: Sink, dir: string, config: Config, en
 
   void (async () => {
     const signal = shutdown.signal;
-    const { baseUrl, token, models, hub } = await piModelSource(config, loadBrain(dir), signal);
+    const { baseUrl, token, models } = await piModelSource(config, signal);
     signal.throwIfAborted();
     if (!models.size) throw new Error("没有可用的内置 pi 模型，请在 Brain 的模型池启用模型");
     const modelId = task.model ?? models.keys().next().value!;
     if (!models.has(modelId)) throw new Error("节点配置的内置 pi 模型不在可用列表中：" + modelId);
-    const root = agentDirectory(dir), sessions = sessionDirectory(dir);
-    // Concurrent launches can choose different endpoints. Keep their model files separate and reuse the session directory.
-    const agent = hub ? path.join(root, "hub") : root;
-    privateDirectory(root);
-    if (hub) privateDirectory(agent);
+    const agent = agentDirectory(dir), sessions = sessionDirectory(dir);
+    privateDirectory(agent);
     privateDirectory(sessions);
     let resumeFile: string | undefined;
     const claim = (id: string) => {
@@ -253,7 +230,7 @@ export function startPi(task: Input, sink: Sink, dir: string, config: Config, en
     }
     signal.throwIfAborted();
     atomicWrite(path.join(agent, "models.json"), JSON.stringify({ providers: { alter: {
-      baseUrl, api: "openai-completions", apiKey: "$" + tokenEnv, ...(hub && { headers: planHeaders }), models: [...models.values()],
+      baseUrl, api: "openai-completions", apiKey: "$" + tokenEnv, models: [...models.values()],
     } } }, null, 2) + "\n");
     // Pi RPC has no built-in tool approvals. --no-approve disables project trust.
     const tools = task.permission === "restricted" ? "read,grep,find,ls,edit,write" : "read,grep,find,ls,bash,edit,write";

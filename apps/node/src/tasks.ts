@@ -165,6 +165,7 @@ export class Tasks {
           };
           const command = typeof args === "object" && args !== null && "command" in args && typeof args.command === "string" ? args.command : "";
           const request = this.box.append(id, { type: "approval.request", tool, args, requestId, effect: nativeEffect ?? effect(tool),
+            ...(plugin?.reviewable?.(tool, args) && { reviewable: true }),
             summary: command ? "请求执行命令 " + command : "请求使用 " + tool }) as ApprovalRequest;
           this.approvals.set(requestId, { request, answer });
           signal?.addEventListener("abort", abort, { once: true });

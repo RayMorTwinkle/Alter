@@ -66,7 +66,7 @@ it("archives terminal tasks, ledger rows and audit with stable history offsets a
       approved: true, useWakeIds: [], calls: 0, succeeded: 0, failed: 0, dispatched: false };
   }, context);
   const oldUsage = { at: new Date(day0).toISOString(), model: "fixture", attempt: 1, latencyMs: 8, outcome: "ok" } as const;
-  await writeFile(join(dir, "usage.jsonl"), JSON.stringify(oldUsage) + "\n");
+  await appendUsage(dir, oldUsage);
   await appendUsage(dir, { ...oldUsage, at: new Date(day0 + 95 * day).toISOString() });
   await app.close();
   now += 100 * day;
@@ -170,15 +170,14 @@ it("catches up from an IMAP cursor across restarts and deduplicates the UIDVALID
   await expect.poll(() => events(app)).toEqual(["INBOX/11/3", "INBOX/11/4", "INBOX/12/13", "INBOX/12/15"]);
 }, 12_000);
 
-it("recovers known usage metadata and preserves unreadable legacy lines", async () => {
+it("recovers known usage metadata", async () => {
   const { dir, open } = await setup();
   const at = new Date().toISOString();
   const attempt = startUsage(dir, { at, model: "fixture", attempt: 1, role: "main" });
   attempt.progress({ firstTokenMs: 40, input: 20, cacheRead: 3, cacheWrite: 0, outputTokens: 2 });
-  await writeFile(join(dir, "usage.jsonl"), JSON.stringify({ at, model: "legacy", attempt: 1, outcome: "ok", latencyMs: 30 }) + "\n{");
   await open();
   expect(await readUsage(dir)).toMatchObject([{ model: "fixture", errorKind: "interrupted", firstTokenMs: 40,
-    input: 20, cacheRead: 3, outputTokens: 2, costUsd: null }, { model: "legacy", outcome: "ok" }]);
+    input: 20, cacheRead: 3, outputTokens: 2, costUsd: null }]);
 });
 
 it("archives superseded memory and retains old undo and search semantics", async () => {

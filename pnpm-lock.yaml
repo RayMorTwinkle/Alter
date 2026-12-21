@@ -164,9 +164,9 @@ importers:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
     devDependencies:
-      '@alter/brain':
+      '@alter/adapters':
         specifier: workspace:*
-        version: link:../brain
+        version: link:../../packages/adapters
       '@alter/core':
         specifier: workspace:*
         version: link:../../packages/core

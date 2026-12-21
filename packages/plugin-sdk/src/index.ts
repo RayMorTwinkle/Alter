@@ -6,7 +6,6 @@ export type Context = {
   model(input: StructuredInput, signal?: AbortSignal): Promise<Json>;
   model(input: ModelInput, signal?: AbortSignal, onChunk?: (chunk: string) => void): Promise<string>;
   sync(input: SyncInput, signal?: AbortSignal, onSnapshot?: (snapshot: SyncSnapshot) => void): Promise<SyncSnapshot>;
-  agent(input: { brief: string; tools?: "none" }): Promise<{ taskId: string; summary: string }>;
   notifications: {
     publish(item: { id: string; title: string; body?: string; ongoing?: boolean; expiresAt?: number; level?: "now" | "digest" | "silent" }): Promise<void>;
     end(id: string): Promise<void>;

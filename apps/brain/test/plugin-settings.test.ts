@@ -62,7 +62,7 @@ it("serializes reloads, checks and masks saved and environment credentials on ev
     { description: feishuDescription, setupWeb: feishuSetupWeb, open(env) {
       const secret = env.ALTER_FEISHU_APP_SECRET!;
       if (env.ALTER_FEISHU_APP_ID === "invalid") throw new Error("SDK included " + secret);
-      return { plugin: { capability: { id: "feishu", actions: [], mainLeasable: false }, tools: [], async start() {
+      return { plugin: { capability: { id: "feishu", actions: [] }, tools: [], async start() {
         starts.push(secret); return async () => { stops.push(secret); };
       } }, status() { checks++; return { state: "ok" }; } };
     } },
@@ -167,7 +167,7 @@ it.each(["mail", "feishu"] as const)("keeps an active %s watch polling with the 
     { description, open(config) {
       const credential = config[secretKey]!;
       return { status: () => ({ state: "ok" }), plugin: {
-        capability: { id: channel, mainLeasable: false, actions: [] }, tools: [],
+        capability: { id: channel, actions: [] }, tools: [],
         async start() { return async () => { stopped.push(credential); }; },
         watchSource: {
           async authorize() { authorized.push(credential); },

@@ -10,7 +10,7 @@ export function openAdapters(app: AlterApp, dir: string, secrets: ReturnType<typ
   const engine = openAdapterEngine(dir, secrets, {
     unregister: (id, preserve) => app.replacePlugin(id, undefined, preserve),
     register: (v, call, effectFor) => app.replacePlugin(v.capabilityId, {
-      capability: { id: v.capabilityId, mainLeasable: true, actions: v.tools.map(({ name, effect }) => ({ name, effect, effectFor: effectFor(name) })) },
+      capability: { id: v.capabilityId, actions: v.tools.map(({ name, effect }) => ({ name, effect, effectFor: effectFor(name) })) },
       tools: v.tools.map(t => defineTool({ name: v.capabilityId + "_" + t.name, description: t.description, parameters: t.inputSchema,
         async execute(args, api, ctx) {
           const cwd = v.kind === "cli" ? await taskWorkingDirectory(api, ctx) : undefined;

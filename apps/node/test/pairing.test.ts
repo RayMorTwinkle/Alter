@@ -17,7 +17,7 @@ async function fixture() {
   const f = workspace();
   cleanup.push(() => rmSync(f.base, { recursive: true, force: true }));
   const requests: [string | undefined, string | undefined, unknown][] = [];
-  const user = { id: "user", username: "owner", role: "user" };
+  const user = { id: "user", username: "owner" };
   const nodeToken = "user.test-node-token", sessionToken = "test-session-token", nodeId = "brain-node-id";
   const setCookie = "alter_gw_4300=" + sessionToken + "; Path=/; HttpOnly; SameSite=Lax";
   const web = createServer(async (req, res) => {

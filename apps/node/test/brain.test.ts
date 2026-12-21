@@ -38,7 +38,7 @@ async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
     const web = createServer((req, res) => {
       if (req.url === "/healthz") return res.writeHead(200).end();
       if (req.url === "/api/nodes" && req.headers["x-alter-gateway-secret"] === "${trust}" &&
-          req.headers["x-alter-user"] === "user" && process.env.ALTER_LLM_API_KEY?.startsWith("brain.user.")) {
+          req.headers["x-alter-user"] === undefined && process.env.ALTER_LLM_API_KEY?.startsWith("brain.user.")) {
         db.exec("INSERT INTO sample VALUES ('provisioned')");
         return res.writeHead(201).end(JSON.stringify({token: "user.local-node"}));
       }

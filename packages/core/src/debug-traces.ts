@@ -24,7 +24,7 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export function traceInput(context: Context, payload: unknown, reasoning?: string): Input {
+function traceInput(context: Context, payload: unknown, reasoning?: string): Input {
   if (object(payload) && Array.isArray(payload.messages) && payload.messages.every(m => object(m) && typeof m.role === "string")) {
     const { messages, tools, ...options } = payload;
     return { format: "gateway", messages, options,

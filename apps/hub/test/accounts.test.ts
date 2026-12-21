@@ -48,102 +48,22 @@ test("one-use invites, expiry, revocation and durable sessions without instance 
   } finally { db.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test("named invites admit up to their slot count, and old databases migrate", async () => {
+test("named invites admit up to their slot count", async () => {
   const dir = await mkdtemp(join(tmpdir(), "alter-accounts-"));
   const path = join(dir, "accounts.sqlite");
-  const old = new DatabaseSync(path);
-  old.exec(`CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, passwordHash TEXT NOT NULL,
-      role TEXT NOT NULL, disabled INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL, lastLoginAt INTEGER, port INTEGER UNIQUE);
-    CREATE TABLE invites (code TEXT PRIMARY KEY, createdBy TEXT NOT NULL, createdAt INTEGER NOT NULL,
-      expiresAt INTEGER NOT NULL, usedBy TEXT, usedAt INTEGER, revoked INTEGER NOT NULL DEFAULT 0);
-    INSERT INTO users VALUES ('a','admin','x','admin',0,0,NULL,NULL),
-      ('u','old','x','user',0,0,NULL,10000), ('u2','invited','x','user',0,0,NULL,10001);
-    INSERT INTO invites VALUES ('spent','a',0,9999999999999,'u',0,0),
-      ('spent2','a',0,9999999999999,'u2',0,0), ('fresh','a',0,9999999999999,NULL,NULL,0);`);
-  old.close();
-  const db = await openAccounts(path, 10000, "admin", undefined, [], 500);
+  const db = await openAccounts(path, 10000, "admin", "password", [], 500);
   try {
-    expect(db.getMode()).toBe("multi");
-    expect(db.find("a")?.planId).toBeNull();
-    expect(db.find("u")?.planId).toBeNull();
-    expect(db.settings()).toEqual({ registration: "invite", defaultPlanId: "monthly-500" });
+    const admin = db.primaryAdmin()!;
+    db.setMode((await db.login("admin", "password")).token, { mode: "multi", acceptDisclaimer: true });
     const inputs = { password: "abcdefgh" };
-    await expect(db.register({ ...inputs, username: "late" })).rejects.toThrow(/invite/);
-    await expect(db.register({ ...inputs, username: "late", invite: "spent" })).rejects.toThrow(/invite/);
-    expect(db.invites().find(i => i.code === "fresh")).toMatchObject({ uses: 0, maxUses: 1 });
-    expect(() => db.invite("a", 7, "no way")).toThrow(/code/);
-    expect(() => db.invite("a", 7, "fresh")).toThrow(/exists/);
-    expect(() => db.invite("a", 7, "cybhandsome", 0)).toThrow(/uses/);
-    db.invite("a", 7, "cybhandsome", 3);
+    expect(() => db.invite(admin.id, 7, "no way")).toThrow(/code/);
+    expect(() => db.invite(admin.id, 7, "cybhandsome", 0)).toThrow(/uses/);
+    db.invite(admin.id, 7, "cybhandsome", 3);
     const uses = await Promise.allSettled(["room1", "room2", "room3", "room4"].map(username => db.register({ ...inputs, username, invite: "cybhandsome" })));
     expect(uses.filter(r => r.status === "fulfilled")).toHaveLength(3);
     expect(uses.flatMap(r => r.status === "fulfilled" ? [r.value.planId] : [])).toEqual([null, null, null]);
     expect(db.invites().find(i => i.code === "cybhandsome")).toMatchObject({ uses: 3, maxUses: 3 });
   } finally { db.close(); await rm(dir, { recursive: true, force: true }); }
-});
-
-test("migrates the two-location brain constraint without changing existing accounts or sessions", async ({ onTestFinished }) => {
-  const dir = await mkdtemp(join(tmpdir(), "alter-accounts-"));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  const path = join(dir, "accounts.sqlite");
-  const accounts = await openAccounts(path, 10000, "admin", "password");
-  const admin = accounts.primaryAdmin()!;
-  accounts.setMode((await accounts.login("admin", "password")).token, { mode: "multi", acceptDisclaimer: true });
-  const first = await accounts.register({ username: "cloud_user", password: "password", invite: accounts.invite(admin.id).code });
-  const second = await accounts.register({ username: "local_user", password: "password", invite: accounts.invite(admin.id).code });
-  const { token: session } = await accounts.login(first.username, "password");
-  accounts.close();
-  {
-    using old = new DatabaseSync(path);
-    old.exec(`ALTER TABLE users DROP COLUMN brain;
-      ALTER TABLE users DROP COLUMN brainPrevious;
-      ALTER TABLE users ADD COLUMN brain TEXT NOT NULL DEFAULT 'cloud' CHECK(brain IN ('cloud','local'));
-      UPDATE users SET port=10000 WHERE username='cloud_user';
-      UPDATE users SET brain='local',port=10001,brainTokenHash='saved-hash',brainTrust='saved-trust' WHERE username='local_user';`);
-  }
-  const migrated = await openAccounts(path, 10000, "admin");
-  try {
-    expect(migrated.sessionUser(session)).toMatchObject({ id: first.id, brain: "cloud", port: 10000 });
-    expect(migrated.find(second.id)).toMatchObject({ brain: "local", port: 10001 });
-    expect(migrated.primaryAdmin()).toMatchObject({ brain: "cloud", port: null });
-    using db = new DatabaseSync(path);
-    expect(db.prepare("SELECT brainTokenHash,brainTrust FROM users WHERE id=?").get(second.id))
-      .toEqual({ brainTokenHash: "saved-hash", brainTrust: "saved-trust" });
-    expect(await migrated.register({ username: "new_user", password: "password", invite: migrated.invite(admin.id).code }))
-      .toMatchObject({ brain: "none", port: null });
-  } finally { migrated.close(); }
-});
-
-test.each([
-  { legacy: "admin only", extra: "", mode: "single" },
-  { legacy: "another user", extra: "INSERT INTO users(id,username,passwordHash,role,createdAt) VALUES('u','other','x','user',0)", mode: "multi" },
-  { legacy: "revoked invite", extra: "INSERT INTO invites(code,createdBy,createdAt,expiresAt,revoked) SELECT 'old',id,0,0,1 FROM users", mode: "multi" },
-])("migrates $legacy to $mode and preserves later mode changes", async ({ extra, mode }) => {
-  const dir = await mkdtemp(join(tmpdir(), "alter-accounts-"));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  const path = join(dir, "accounts.sqlite");
-  const original = await openAccounts(path, 10000, "admin", "password");
-  expect(original.getMode()).toBe("single");
-  original.close();
-  {
-    using sql = new DatabaseSync(path);
-    sql.exec(`
-      DROP TABLE gatewaySettings;
-      ALTER TABLE users DROP COLUMN planId;
-      DROP TABLE plans;
-      ALTER TABLE quotaUsage RENAME TO trialUsage;
-      ${extra}
-    `);
-  }
-  const migrated = await openAccounts(path, 10000, "admin");
-  try {
-    expect(migrated.getMode()).toBe(mode);
-    expect(migrated.settings().registration).toBe(mode === "multi" ? "invite" : "open");
-    migrated.setMode((await migrated.login("admin", "password")).token, { mode: "single" });
-  } finally { migrated.close(); }
-  const reopened = await openAccounts(path, 10000, "admin");
-  try { expect(reopened.getMode()).toBe("single"); }
-  finally { reopened.close(); }
 });
 
 test("stores a setup code hash and replaces it when the account store reopens", async ({ onTestFinished }) => {
@@ -165,60 +85,6 @@ test("stores a setup code hash and replaces it when the account store reopens", 
   await expect(reopened.setup({ code: old, username: "owner", password: "long-password" })).rejects.toMatchObject({ status: 403 });
   expect((await reopened.setup({ code, username: "owner", password: "long-password" })).user.role).toBe("admin");
   expect(sql.prepare("SELECT setupCodeHash FROM gatewaySettings").get()?.setupCodeHash).toBeNull();
-});
-
-test.each([
-  { hasOverride: true, official: false, defaultPlanId: "monthly-200" },
-  { hasOverride: false, official: false, defaultPlanId: "monthly-200" },
-  { hasOverride: true, official: true, defaultPlanId: "official-trial" },
-])("migrates saved quotas and H1 period usage ($hasOverride override column, $official official trial)", async ({
-  hasOverride, official, defaultPlanId,
-}) => {
-  const dir = await mkdtemp(join(tmpdir(), "alter-accounts-"));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  const path = join(dir, "accounts.sqlite");
-  {
-    using db = new DatabaseSync(path);
-    db.exec(`
-      CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, passwordHash TEXT NOT NULL,
-        role TEXT NOT NULL, disabled INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL, lastLoginAt INTEGER, port INTEGER UNIQUE,
-        tokenQuota INTEGER);
-      CREATE TABLE gatewaySettings (id INTEGER PRIMARY KEY, mode TEXT NOT NULL, setupCodeHash TEXT);
-      INSERT INTO gatewaySettings VALUES(1,'multi',NULL);
-      CREATE TABLE trialUsage (userId TEXT NOT NULL REFERENCES users(id), period TEXT NOT NULL, tokens INTEGER NOT NULL,
-        PRIMARY KEY (userId, period));
-      INSERT INTO users VALUES ('a','admin','x','admin',0,0,NULL,NULL,NULL),
-        ('limited','limited','x','user',0,0,NULL,NULL,500), ('same','same','x','user',0,0,NULL,NULL,500),
-        ('unlimited','unlimited','x','user',0,0,NULL,NULL,NULL), ('default','default','x','user',0,0,NULL,NULL,1000);
-      INSERT INTO trialUsage VALUES ('default','first-day',123), ('default','2026-12-10',456);
-    `);
-    if (hasOverride) db.exec(`
-      ALTER TABLE users ADD COLUMN tokenQuotaOverride INTEGER NOT NULL DEFAULT 0;
-      UPDATE users SET tokenQuotaOverride=1 WHERE id IN ('limited','same','unlimited');
-    `);
-  }
-
-  const migrated = await openAccounts(path, 10000, "admin", undefined, [], 200, official);
-  try {
-    expect(migrated.settings()).toEqual({ registration: "invite", defaultPlanId });
-    expect(migrated.find("limited")?.planId).toBe("monthly-500");
-    expect(migrated.find("same")?.planId).toBe("monthly-500");
-    expect(migrated.plans().filter(p => p.id === "monthly-500")).toEqual([
-      { id: "monthly-500", name: "每月 0.05 万", stages: [{ hours: null, window: "month", limit: 500 }] },
-    ]);
-    expect(migrated.find("unlimited")?.planId).toBe("unlimited");
-    expect(migrated.find("default")?.planId).toBe(hasOverride ? null : "monthly-1000");
-    expect(migrated.periodTokens("default", "first-day")).toBe(123);
-    expect(migrated.periodTokens("default", "2026-12-10")).toBe(456);
-    migrated.patchPlan("monthly-500", { name: "自定义" });
-    migrated.patchSettings({ registration: "open" });
-  } finally { migrated.close(); }
-  const reopened = await openAccounts(path, 10000, "admin", undefined, [], 1000, !official);
-  onTestFinished(reopened.close);
-  expect(reopened.settings()).toEqual({ registration: "open", defaultPlanId });
-  expect(reopened.effectivePlan("monthly-500").name).toBe("自定义");
-  expect(reopened.find("default")?.planId).toBe(hasOverride ? null : "monthly-1000");
-  expect((await reopened.register({ username: "newcomer", password: "abcdefgh" })).planId).toBeNull();
 });
 
 test("reads the new account quota from the environment", () => {

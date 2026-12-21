@@ -16,7 +16,7 @@ import { appendUsage, budgetExhausted, splitUsage, startUsage, type ProactiveBud
 type Config = ReturnType<typeof gatewayConfig>;
 type Conversation = "main" | "task";
 export const gatewayPools = new WeakMap<Models, ModelPool & { node: ReturnType<typeof nodeModelPool> }>();
-export const gatewayCapabilities = new WeakMap<Models, ModelPool["legacy"]>();
+export const gatewayCapabilities = new WeakMap<Models, ModelPool["chainModels"]>();
 const completions = openAICompletionsApi();
 
 // The gateway reports each fallback attempt. Other providers expose one terminal usage record.
@@ -24,7 +24,7 @@ type Meter = ReturnType<typeof startUsage>;
 const attemptContext = new AsyncLocalStorage<{ start(line: UsageStart): Meter | undefined;
   record(line: UsageLine, message?: AssistantMessage, attempt?: Meter): Promise<void>; now(): number }>();
 type Attribution = Pick<UsageLine, "watchWakeId" | "wakeId" | "wakeAt" | "wakeSource" | "taskId" | "role" | "pluginId"> & {
-  authorize?: () => Promise<void>;
+  proactiveRole?: "memory" | "report-due";
   conversation: Conversation; conversationId: string; entryId?: number; entryKind?: string;
   thinking?: "low" | "medium" | "high" | "max"; defaultThinking?: ModelThinkingLevel;
 };
@@ -68,10 +68,10 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
     const traces = debug?.();
     const last = context.messages.at(-1);
     const attribution = last && requests.get(last);
-    const heartbeat = attribution?.wakeSource === "heartbeat" || options?.sessionId?.startsWith("heartbeat-");
+    const heartbeat = attribution?.wakeSource === "heartbeat";
     const scheduled = attribution?.role === "schedule" || attribution?.wakeSource === "schedule";
     const proactiveRole = attribution?.role === "watch" ? "watch" : scheduled ? "schedule" : heartbeat ? "heartbeat"
-      : attribution?.wakeSource === "report-due" || options?.sessionId === "proactive-report-digest" ? "report-due" : options?.sessionId === "proactive-memory" ? "memory" : options?.sessionId?.startsWith("proactive-") ? "goal" : undefined;
+      : attribution?.wakeSource === "report-due" ? "report-due" : attribution?.proactiveRole;
     const proactive = proactiveRole !== undefined;
     if (scheduled && attribution?.thinking) {
       const level = clampThinkingLevel(model, attribution.thinking);
@@ -83,7 +83,6 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
     }
     async function* run() {
       // pi treats extension hook errors as recoverable. Gate the provider stream itself.
-      if (attribution?.authorize) await attribution.authorize();
       const permit = proactive ? await budget.acquire(options?.signal) : undefined;
       if (proactive && !permit) throw new Error(budgetExhausted);
       try {
@@ -93,7 +92,7 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
         let recorded = false;
         const started = performance.now();
         const elapsed = () => Math.round(performance.now() - started);
-        const { authorize: _authorize, conversationId, entryId, entryKind, thinking: _thinking, defaultThinking: _defaultThinking, ...owner }: Partial<Attribution> = attribution ?? {};
+        const { conversationId, entryId, entryKind, proactiveRole: _proactiveRole, thinking: _thinking, defaultThinking: _defaultThinking, ...owner }: Partial<Attribution> = attribution ?? {};
         const trace = conversationId && traces ? traces.request({ conversation, conversationId, entryKind, entryId, taskId: owner.taskId,
           wakeId: owner.wakeId, wakeAt: owner.wakeAt, trigger: owner.wakeSource ?? proactiveRole ?? entryKind?.replace(/^alter\./, "") ?? conversation },
           context, options?.reasoning) : undefined;
@@ -157,7 +156,7 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
   };
   return { ...withClientIdentity(models, {}), streamSimple,
     completeSimple: (model, context, options) => (dir && !gatewayCapabilities.has(models)) ||
-      options?.sessionId?.startsWith("proactive-") || requests.has(context.messages.at(-1)!)
+      requests.has(context.messages.at(-1)!)
       ? streamSimple(model, context, options).result() : models.completeSimple(model, context, options) };
 }
 
@@ -250,7 +249,7 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
     // pi-durable passes the agent's default as reasoning. The request tag preserves its origin.
     const fromDefault = attribution?.defaultThinking !== undefined && attribution.thinking === undefined;
     const accounting = attemptContext.getStore();
-    const singleAttempt = triage || role === "feedback" || options.sessionId === "proactive-report-digest";
+    const singleAttempt = triage || role === "feedback" || attribution?.proactiveRole === "report-due";
     const chain = selected.slice(0, singleAttempt ? 1 : undefined).map(target => ({ target, imageRetry: false }));
     let lastError: Extract<AssistantMessageEvent, { type: "error" }> | undefined;
     let nextRetry: { model: Candidate["model"]; until: number } | undefined;
@@ -489,7 +488,7 @@ export async function createGatewayModels(config: Config, options?: ModelPoolOpt
   }, options);
   await pool.refreshAliases();
   gatewayPools.set(models, { ...pool, node: nodeModelPool(config, pool) });
-  gatewayCapabilities.set(models, pool.legacy);
+  gatewayCapabilities.set(models, pool.chainModels);
   function register(conversation: Conversation) {
     const provider = `alter-${conversation}`;
     const { candidates, catalog } = candidateModels(provider, pool.candidates(conversation));

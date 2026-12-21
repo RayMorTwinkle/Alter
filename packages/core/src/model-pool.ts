@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { openSecrets } from "@alter/adapters";
 import { arr, bool, compile, int, lit, nullable, obj, oneOf, opt, str, unknown, type Static } from "@earendil-works/pi-schema";
 import { thinkingLevels, type gatewayConfig } from "./config.ts";
-import { capabilitySnapshot, modelOverrideSchema, openLegacyModelCapabilities, record, resolveCapabilities,
+import { capabilitySnapshot, modelOverrideSchema, record, resolveCapabilities,
   upstreamCapabilities, writeModelJson, type ModelCapabilities, type ModelOverrides } from "./model-capabilities.ts";
 import { containsKey, fetchModel, modelEndpointReachable, modelId, ModelPoolError, modelProxyPath, noModel, requestModelJson,
   type ModelCooldown, type ModelFetch } from "./model-upstream.ts";
-import { migrateModelHistory } from "./model-migration.ts";
+import { redactModelHistory } from "./model-redaction.ts";
 import { openModelsDev } from "./models-dev.ts";
 
 const idField = str({ minLength: 1, maxLength: 512 });
@@ -21,7 +21,8 @@ const storedModel = obj({ id: idField, enabled: bool(), raw: opt(unknown()), ove
   manual: opt(lit(true)), learnedTextOnly: opt(lit(true)) });
 const storedProvider = obj({ id: idField, name: nameField, baseUrl: addressField, modelsFetchedAt: nullable(int({ minimum: 0 })),
   models: arr(storedModel), error: opt(str()) });
-const fileSchema = obj({ opaque: opt(lit(true)), providers: arr(storedProvider), chains: opt(chainsSchema) });
+const envModel = obj({ id: idField, overrides: opt(modelOverrideSchema), learnedTextOnly: opt(lit(true)) });
+const fileSchema = obj({ envModels: opt(arr(envModel)), opaque: opt(lit(true)), providers: arr(storedProvider), chains: opt(chainsSchema) });
 const validFile = compile(fileSchema);
 const createInput = compile(obj({ name: nameField, baseUrl: addressField, apiKey: keyField }));
 const patchInput = compile(obj({ name: opt(nameField), baseUrl: opt(addressField), apiKey: opt(keyField) }));
@@ -116,7 +117,10 @@ export function prepareModelPool(dir: string, environment: EnvironmentModels) {
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   if (!!environment.aliases !== !!state.opaque) {
     const opaque = !!environment.aliases;
-    if (opaque) migrateModelHistory(dir);
+    if (opaque) {
+      delete state.envModels;
+      redactModelHistory(dir);
+    }
     if (state.chains) {
       for (const role of ["main", "task"] as const) {
         let replaced = false;
@@ -144,7 +148,6 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
   let state = prepared.state;
   let secretStore: ReturnType<typeof openSecrets> | undefined;
   const secrets = () => secretStore ??= openSecrets(dir, "model-secrets.json");
-  const legacy = openLegacyModelCapabilities(dir);
   const now = options.now ?? Date.now;
   const send = options.providerFetch ?? fetchModel;
   const catalog = openModelsDev(dir, options.fetch ?? fetch, now, changed);
@@ -173,7 +176,7 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
     const ids = environment.aliases && envCatalog.models ? envCatalog.models.keys() : [...main, ...task];
     if (baseUrl || apiKey || main.length || task.length) return { id: "env", name: "默认", baseUrl,
       modelsFetchedAt: envCatalog.modelsFetchedAt ?? null, error: envCatalog.error,
-      models: Array.from(new Set(ids), id => ({ id, enabled: !!baseUrl, raw: envCatalog.models?.get(id) ?? environment.aliases?.[id] })) };
+      models: Array.from(new Set(ids), id => ({ ...state.envModels?.find(m => m.id === id), id, enabled: !!baseUrl, raw: envCatalog.models?.get(id) ?? environment.aliases?.[id] })) };
   }
   const providers = () => {
     const env = envProvider();
@@ -205,8 +208,7 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
   }, ref => !!resolveModel(ref));
   function capabilities(provider: string, model: StoredModel) {
     if (isAlias(environment, provider, model.id)) return resolveCapabilities(model.id, {}, false, upstreamCapabilities(model.raw));
-    const previous = provider === "env" ? legacy.get(model.id) : undefined;
-    return resolveCapabilities(model.id, model.overrides ?? previous, model.learnedTextOnly ?? previous?.learnedTextOnly,
+    return resolveCapabilities(model.id, model.overrides, model.learnedTextOnly,
       upstreamCapabilities(model.raw), catalog.get(model.id));
   }
   function loadCatalog() {
@@ -296,19 +298,26 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
     }
   }
   function setModel(provider: StoredProvider, model: StoredModel) {
+    if (provider.id === "env") {
+      const { id, overrides, learnedTextOnly } = model;
+      const envModels = (state.envModels ?? []).filter(m => m.id !== id);
+      envModels.push({ id, overrides, learnedTextOnly });
+      save({ ...state, envModels });
+      return visible(checkProvider(provider.id));
+    }
     const next = { ...state };
     if (!model.enabled && next.chains) next.chains = withChains(next.chains, ref => ref.provider !== provider.id || ref.model !== model.id);
     saveProvider({ ...provider, models: provider.models.map(old => old.id === model.id ? model : old) }, next);
     return visible(checkProvider(provider.id));
   }
-  function legacyRefs() {
+  function chainRefs() {
     syncEnvironment();
     const { main, task } = effectiveChains();
     const refs = new Map<string, ModelPoolRef>();
     for (const ref of [...main, ...task]) if (!refs.has(ref.model)) refs.set(ref.model, ref);
     return refs;
   }
-  function legacyCapabilities(ref: ModelPoolRef) {
+  function chainCapabilities(ref: ModelPoolRef) {
     const entry = resolveModel(ref)!;
     const caps = capabilities(ref.provider, entry.item);
     const source = <T extends ModelCapabilities["sources"]["input"]>(value: T) => value === "provider" || value === "modelsdev" ? "catalog" : value;
@@ -365,33 +374,22 @@ export function openModelPool(dir: string, readEnv: () => Environment, changed: 
     learnTextOnly(ref: ModelPoolRef, baseUrl: string) {
       const provider = getProvider(ref.provider);
       const model = provider?.models.find(model => model.id === ref.model);
-      if (!provider || !model || provider.baseUrl !== baseUrl) return;
-      if (ref.provider === "env") {
-        const previous = legacy.get(ref.model);
-        if (!previous?.learnedTextOnly) {
-          legacy.save(ref.model, { ...previous, learnedTextOnly: true });
-          changed();
-        }
-      } else if (!model.learnedTextOnly) setModel(provider, { ...model, learnedTextOnly: true });
+      if (!provider || !model || provider.baseUrl !== baseUrl || isAlias(environment, ref.provider, ref.model)) return;
+      if (!model.learnedTextOnly) setModel(provider, { ...model, learnedTextOnly: true });
     },
-    legacy: {
+    chainModels: {
       dataDir: dir,
-      list: () => Array.from(legacyRefs().values(), legacyCapabilities),
+      list: () => Array.from(chainRefs().values(), chainCapabilities),
       get(id: string) {
-        const ref = legacyRefs().get(id);
-        return ref ? legacyCapabilities(ref) : resolveCapabilities(id);
+        const ref = chainRefs().get(id);
+        return ref ? chainCapabilities(ref) : resolveCapabilities(id);
       },
       replace(id: string, values: ModelOverrides) {
-        const ref = legacyRefs().get(id);
+        const ref = chainRefs().get(id);
         if (!ref || isAlias(environment, ref.provider, id)) return;
-        if (ref.provider === "env") {
-          legacy.save(id, { ...values, ...(legacy.get(id)?.learnedTextOnly && { learnedTextOnly: true }) });
-          changed();
-        } else {
-          const { target, item } = resolveModel(ref)!;
-          setModel(target, { ...item, overrides: values });
-        }
-        return legacyCapabilities(ref);
+        const { target, item } = resolveModel(ref)!;
+        setModel(target, { ...item, overrides: values });
+        return chainCapabilities(ref);
       },
     },
     view(): ModelPoolView {

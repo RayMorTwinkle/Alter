@@ -48,11 +48,10 @@ it("rejects a calendar update with no fields and accepts explicit false", async 
   expect(await call("update", { id, allDay: false })).toMatchObject({ event: { id, allDay: false } });
 });
 
-it("replaces the demo manifest and declares the effects of exactly five leasable tools", async () => {
+it("declares the effects of exactly five leasable tools", async () => {
   const { plugin } = await setup();
   const { toolActions, manifests } = createCapabilityRegistry([plugin]);
   expect(manifests.filter(m => m.id === "calendar")).toEqual([plugin.capability]);
-  expect(plugin.capability.mainLeasable).toBe(true);
   expect(plugin.tools.map(tool => [tool.name, toolActions.get(tool.name)?.effect])).toEqual([
     ["calendar_list", "read"], ["calendar_create", "write"], ["calendar_update", "write"],
     ["calendar_delete", "write"], ["calendar_restore", "write"],

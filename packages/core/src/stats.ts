@@ -105,8 +105,8 @@ function reviewStats(reviews: Record<string, Review>, askedUser: number, start: 
     byApprover: (["user", "judge", "timeout"] as const).map(approver => ({ approver, count: counts[approver] })) };
 }
 
-export async function stats(range: StatsRange, timeZone: string, { app, dir, feishu = false, hasExternalChannel = feishu }: {
-  app: AlterApp; dir: string; feishu?: boolean; hasExternalChannel?: boolean;
+export async function stats(range: StatsRange, timeZone: string, { app, dir, hasExternalChannel = false }: {
+  app: AlterApp; dir: string; hasExternalChannel?: boolean;
 }) {
   const at = app.now();
   const days = range === "day" ? 1 : range === "7d" ? 7 : range === "30d" ? 30 : undefined;

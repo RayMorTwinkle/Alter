@@ -127,7 +127,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       }
       const target = await instances.ready(user);
       if (!current(token)) throw new HttpError(401, "Login required");
-      const pairing = await createNodePairing(user, target, name, server);
+      const pairing = await createNodePairing(target, name, server);
       if (!current(token)) throw new HttpError(401, "Login required");
       confirmNode(nodeKey(pairing.nodeToken));
       res.setHeader("Set-Cookie", cookie(req, token));
@@ -150,7 +150,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     if (!user) throw new HttpError(401, "Unauthorized node");
     const release = limitNode(undefined, clientIp(req), "Too many node token attempts");
     let valid;
-    try { valid = await verifyNode(user, await instances.ready(user), bearer); }
+    try { valid = await verifyNode(await instances.ready(user), bearer); }
     catch {
       release();
       throw new HttpError(503, "Node token validation unavailable");
@@ -232,7 +232,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       if (!user || user.disabled) throw new HttpError(404, "User unavailable");
       const instance = await instances.ready(user);
       res.setHeader("Cache-Control", "no-store");
-      return json(res, 201, await createNodePairing(user, instance, "云端节点", requestOrigin(req), true));
+      return json(res, 201, await createNodePairing(instance, "云端节点", requestOrigin(req), true));
     }
     if (path === "/gateway/desktop/app" && pageRequest) {
       res.setHeader("Cache-Control", "no-store");
@@ -262,7 +262,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
               ? "请稍后刷新这页。" : "打开运行 Brain 的电脑上的 Alter，连上网后刷新这页。");
           return res.writeHead(503, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }).end(html);
         }
-        return proxyHttp(req, res, user, instance, () => {
+        return proxyHttp(req, res, instance, () => {
           instances.cloudReachable(user, false);
           sendBrainOffline(req, res, instances.brainStatus(user), nodeRequest);
         }, () => instances.cloudReachable(user, true));
@@ -480,7 +480,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
       if (error instanceof BrainUnavailable) return unavailable(error.brain);
       throw error;
     }
-    proxyUpgrade(req, socket, head, user, instance, () => {
+    proxyUpgrade(req, socket, head, instance, () => {
       instances.cloudReachable(user, false);
       unavailable(instances.brainStatus(user));
     }, (status, authenticated) => {

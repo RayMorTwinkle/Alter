@@ -10,6 +10,7 @@ export type SettingGroup = {
 };
 
 export type SettingItem = {
+  local?: true;
   id: string;
   title: string;
   titleSmall?: string;
@@ -49,7 +50,7 @@ function validAction(value: unknown): value is SettingAction {
 }
 
 function validItem(value: unknown): value is SettingItem {
-  if (!record(value) || !id(value.id) || !text(value.title) || !optionalText(value.titleSmall) || !optionalText(value.detail) ||
+  if (!record(value) || (value.local !== undefined && value.local !== true) || !id(value.id) || !text(value.title) || !optionalText(value.titleSmall) || !optionalText(value.detail) ||
       (value.state !== undefined && !oneOf(value.state, "ok", "warn", "error", "unknown"))) return false;
   const { control, actions } = value;
   if (control !== undefined && (!record(control) || !(control.type === "toggle" && typeof control.value === "boolean" ||

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  context, historicalTaskHeadlines, readLedger, nativeSessionForTask, nativeSessionKey, nativeSessionManagement, NodeSessionsError,
+  context, historicalTaskHeadlines, readLedger, nativeSessionForTask, nativeSessionKey, nativeSessionManagement, NodeRpcError,
   readTaskHistory, readTranscript, Requests, SessionManagement, setNativeSessionManaged, taskSessionStatus, taskSource, taskStage, validHarness,
   type AlterApp, type TaskMessageTarget, type TaskSource, type TaskStage,
 } from "@alter/core";
@@ -177,7 +177,7 @@ export function createSessionsApi(app: AlterApp) {
         if (!result.cwd) throw new HttpError(502, "节点未返回会话工作目录");
         return { ...result, cwd: result.cwd };
       } catch (error) {
-        if (error instanceof NodeSessionsError && error.status === 503) throw new HttpError(409, "电脑不在线，无法确认会话");
+        if (error instanceof NodeRpcError && error.status === 503) throw new HttpError(409, "电脑不在线，无法确认会话");
         throw error;
       }
     }

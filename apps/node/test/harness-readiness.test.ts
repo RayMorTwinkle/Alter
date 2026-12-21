@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { hubPlanModelHeader, nodeModelPath } from "@alter/node-protocol";
+import { nodeModelPath } from "@alter/node-protocol";
 import { expect, test, vi } from "vitest";
 import type { ProbeExec } from "../src/spawn.ts";
 import type { Config } from "../src/config.ts";
@@ -82,6 +82,5 @@ test("reports failed and timed-out checks as needs_setup", async ({ onTestFinish
   expect(detected[0]).toMatchObject({ state: "needs_setup", available: false, reason: "claude 配置探测失败" });
   expect(detected[2]).toMatchObject({ state: "needs_setup", available: false, reason: "opencode 配置探测超时" });
   expect(detected[4]).toMatchObject({ state: "needs_setup", available: false, reason: "没有可用模型（模型列表探测失败）" });
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual([config.server + nodeModelPath + "/models", config.server + "/gateway/llm/v1/models"]);
-  expect(fetch.mock.calls[1]?.[1]?.headers).toMatchObject({ [hubPlanModelHeader]: "plan" });
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([config.server + nodeModelPath + "/models"]);
 }, 10_000);

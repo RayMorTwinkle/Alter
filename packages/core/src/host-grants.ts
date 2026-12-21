@@ -1,18 +1,18 @@
-import type { HostCapability, HostDeclaration, NodePluginReport } from "@alter/node-protocol";
+import { hostCapabilities, type HostCapability, type HostDeclaration, type NodePluginReport } from "@alter/node-protocol";
 import { nodeSourceHandlers } from "./node-source-handlers.ts";
 import { conversationDoc, ROOT_CONVERSATION_ID, type Tx } from "./runtime.ts";
 
 export type SpeechCapability = Extract<HostCapability, `speech.${string}`>;
-export const meteredCapabilities = new Set<HostCapability>(["model", "agent", "sync", "speech.asr", "speech.tts"]);
+export const meteredCapabilities = new Set<HostCapability>(["model", "sync", "speech.asr", "speech.tts"]);
 
 type Decision = { pluginId: string; capability: HostCapability; granted: boolean };
 type Entry = {
   id: number; at: number; pluginId: string; capability: HostCapability; nodeId: string | null;
-  usage?: { date: string; used: number; dailyLimit: number; taskId?: string };
+  usage?: { date: string; used: number; dailyLimit: number };
   result: "grant" | "revoke" | "allow" | "deny"; reason: string | null;
 };
-type State = { migrated: boolean; sequence: number; decisions: Decision[]; entries: Entry[] };
-const Grants = conversationDoc<State>("host-grants", () => ({ migrated: false, sequence: 0, decisions: [], entries: [] }));
+type State = { sequence: number; decisions: Decision[]; entries: Entry[] };
+const Grants = conversationDoc<State>("host-grants", () => ({ sequence: 0, decisions: [], entries: [] }));
 const state = (tx: Tx) => tx.doc(Grants, ROOT_CONVERSATION_ID);
 export type GrantReport = Pick<NodePluginReport, "id" | "name" | "enabled" | "hostCapabilities" | "streams">;
 export type Applicant = { id: string; name: string; enabled: boolean; declarations: HostDeclaration[]; nodeId: string | null };
@@ -22,7 +22,7 @@ export function nodeApplicant(nodeId: string, plugin: GrantReport): Applicant {
   const declarations = [...(nodeSourceHandlers.get(id)?.hostCapabilities ?? plugin.hostCapabilities ?? [])];
   if (plugin.streams?.length && !declarations.some(d => d.capability === "stream"))
     declarations.push({ capability: "stream", purpose: "连接节点声明的媒体流" });
-  return { id, name, enabled, declarations, nodeId };
+  return { id, name, enabled, declarations: declarations.filter(d => hostCapabilities.includes(d.capability)), nodeId };
 }
 
 function record(doc: State, at: number, pluginId: string, capability: HostCapability, nodeId: string | null,
@@ -35,21 +35,18 @@ function decision(doc: State, id: string, cap: HostCapability) {
   return doc.decisions.find(d => d.pluginId === id && d.capability === cap);
 }
 
-export async function initializeGrants(tx: Tx, applicants: Applicant[], at: number, startup = false) {
+export async function initializeGrants(tx: Tx, applicants: Applicant[], at: number) {
   const doc = await state(tx);
-  const migrate = startup && !doc.migrated;
   for (const p of applicants) {
     if (!p.enabled) continue;
     const defaults = p.nodeId ? nodeSourceHandlers.get(p.id)?.defaultGrants : undefined;
     for (const { capability } of p.declarations) {
-      const byMigration = migrate && !meteredCapabilities.has(capability);
-      if (capability === "agent" || capability === "sync" || decision(doc, p.id, capability)) continue;
-      if (!byMigration && !defaults?.includes(capability)) continue;
+      if (capability === "sync" || decision(doc, p.id, capability)) continue;
+      if (!defaults?.includes(capability)) continue;
       doc.decisions.push({ pluginId: p.id, capability, granted: true });
-      record(doc, at, p.id, capability, p.nodeId, "grant", byMigration ? "migration" : "default");
+      record(doc, at, p.id, capability, p.nodeId, "grant", "default");
     }
   }
-  if (migrate) doc.migrated = true;
 }
 
 export async function listGrants(tx: Tx, applicants: Applicant[]) {
@@ -86,7 +83,7 @@ export async function setGrant(tx: Tx, applicants: Applicant[], pluginId: string
 export async function forgetGrants(tx: Tx, id: string, at: number) {
   const doc = await state(tx);
   for (const d of doc.decisions) {
-    if (d.pluginId === id && d.granted) record(doc, at, id, d.capability, null, "revoke", "uninstall");
+    if (hostCapabilities.includes(d.capability) && d.pluginId === id && d.granted) record(doc, at, id, d.capability, null, "revoke", "uninstall");
   }
   doc.decisions = doc.decisions.filter(d => d.pluginId !== id);
 }
@@ -107,7 +104,7 @@ export async function grantLedger(tx: Tx, before: number, limit: number) {
   const items: Entry[] = [];
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i]!;
-    if (entry.id >= before) continue;
+    if (!hostCapabilities.includes(entry.capability) || entry.id >= before) continue;
     if (items.length === limit) return { items, nextBefore: items.at(-1)!.id };
     items.push({ ...entry, ...(entry.usage && { usage: { ...entry.usage } }) });
   }

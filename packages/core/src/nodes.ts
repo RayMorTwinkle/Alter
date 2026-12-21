@@ -29,7 +29,7 @@ import { endNodeTask } from "./tasks.ts";
 type StoredPlugin = Omit<NodePluginReport, "tools"> & {
   tools: (Omit<NodePluginToolReport, "inputSchema"> & { inputSchema?: JsonObject })[];
 };
-type NodeRecord = NodeSourceState & Pick<Hello, "name" | "harnesses" | "roots" | "cloud" | "ghVersion"> & {
+type NodeRecord = NodeSourceState & Pick<Hello, "name" | "harnesses" | "roots" | "cloud"> & {
   id: string; hash: string; deviceId?: string; platform: Hello["platform"] | null; createdAt: number; lastSeen: number | null;
   plugins?: StoredPlugin[];
 };
@@ -40,7 +40,7 @@ const attachmentKey = (node: string, adapter: string, id: string) => JSON.string
 const hash = (secret: string) => createHash("sha256").update(secret).digest();
 
 export class PairingError extends Error {}
-export { NodeRpcError as NodeSessionsError };
+export { NodeRpcError };
 export type NodePeer = { send(message: HubMessage): void; close(): void; open(): boolean };
 type RequestApproval = (tx: Tx, task: TaskRecord, message: ApprovalRequest) => Promise<void>;
 type NodeServices = {
@@ -105,13 +105,13 @@ export class NodeHub {
     return next;
   }
 
-  async applicants(tx: Tx, includeBrain = true) {
+  async applicants(tx: Tx) {
     const { records } = await tx.doc(Nodes, this.main().id);
-    return [...(includeBrain ? this.services.brainApplicants() : []), ...records.flatMap(n => (n.plugins ?? []).map(p => nodeApplicant(n.id, p)))];
+    return [...this.services.brainApplicants(), ...records.flatMap(n => (n.plugins ?? []).map(p => nodeApplicant(n.id, p)))];
   }
 
-  async initializeGrants(tx: Tx, upgrading: boolean) {
-    await initializeGrants(tx, await this.applicants(tx, upgrading), this.now(), true);
+  async initializeGrants(tx: Tx) {
+    await initializeGrants(tx, await this.applicants(tx), this.now());
   }
 
   grants() {
@@ -131,7 +131,6 @@ export class NodeHub {
   async setGrant(id: string, capability: string, granted: boolean) {
     const found = await this.main().commit(async tx => {
       if (!await setGrant(tx, await this.applicants(tx), id, capability, granted, this.now())) return false;
-      if (!granted && capability === "agent") await this.services.ai().cancelTasks(tx, id);
       if (!granted && capability === "notify.live")
         await finishOngoingNotifications(tx, n => n.source === (n.nodeId ? `node-${id}-${n.nodeId}` : `plugin-${id}`));
       return true;
@@ -158,7 +157,7 @@ export class NodeHub {
 
   pluginNotifications(nodeId: string, pluginId: string) {
     return pluginNotifications(pluginId, () => this.now(), work => this.main().commit(work, context),
-      async tx => (await this.applicants(tx, false)).find(p => p.nodeId === nodeId && p.id === pluginId), nodeId);
+      async tx => (await this.applicants(tx)).find(p => p.nodeId === nodeId && p.id === pluginId), nodeId);
   }
 
   get runSpeech() { return this.services.ai().runSpeech; }
@@ -450,8 +449,6 @@ export class NodeHub {
         if (hello.sources) node.sources = hello.sources.map(({ id, name, adapterId, defaultEnabled }) =>
           ({ id, name, adapterId, ...(defaultEnabled === false && { defaultEnabled }) }));
         else delete node.sources;
-        if (hello.ghVersion) node.ghVersion = hello.ghVersion;
-        else delete node.ghVersion;
         if (hello.cloud) node.cloud = true;
         const ackSeq: Record<string, number> = {};
         const answers: HubMessage[] = [];
@@ -574,10 +571,9 @@ export class NodeHub {
         const send = (frame: HubMessage) => {
           if (this.peers.get(id) === peer && peer.open()) peer.send(frame);
         };
-        // Never block the socket queue on a subscription, model or task.
+        // Never block the socket queue on a subscription or model call.
         const work = msg.capability === "sync" ? host.sync(msg.input, signal, msg.input.op === "subscribe"
           ? snapshot => send({ type: "host.snapshot", callId, snapshot }) : undefined)
-          : msg.capability === "agent" ? host.agent(msg.input, signal)
           : msg.input.schema ? host.model({ ...msg.input, schema: msg.input.schema }, signal)
           : host.model(msg.input, signal, msg.input.stream ? chunk => send({ type: "host.chunk", callId, chunk }) : undefined);
         void work.then(result => send({ type: "host.result", callId, ok: true, result }),

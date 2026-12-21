@@ -115,7 +115,7 @@ it("reads and writes desktop settings through the same API as Android", async ()
   expect(JSON.stringify((await getNode())?.settings)).not.toContain(config.token);
 
   expect((await getNode())?.settings?.groups).toMatchObject([
-    { id: "workspace", scope: "anywhere" }, { id: "harness", scope: "anywhere" },
+    { id: "workspace", scope: "anywhere" }, { id: "harness", scope: "anywhere" }, { id: "runtime", scope: "device" },
   ]);
   expect(await get("workspace.add")).toBeUndefined();
   const newRoot = join(web.dir, "project");

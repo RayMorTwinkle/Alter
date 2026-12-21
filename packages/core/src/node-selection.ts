@@ -1,5 +1,5 @@
 import type { BrowserState, HarnessId } from "@alter/node-protocol";
-import { harnessPriority, type NodeRunner } from "./node-state.ts";
+import type { NodeRunner } from "./node-state.ts";
 import type { TaskRecord } from "./state.ts";
 
 export type SelectableNode = {
@@ -118,7 +118,7 @@ export function selectNodeRunner(
   }
   const byHarness = usage(history, runner => runner.node === node!.id && runner.picked === "explicit" ? runner.harness : undefined);
   const harness = requested.harness ?? node.harnesses.filter(h => h.state === "ready").map(h => h.id)
-    .sort((a, b) => compareUse(byHarness.get(a), byHarness.get(b)) || harnessPriority(a) - harnessPriority(b))[0];
+    .sort((a, b) => compareUse(byHarness.get(a), byHarness.get(b)))[0];
   // An explicitly addressed node can queue a task before its first inventory arrives.
   const awaitingInventory = !node.online && node.lastSeen === null && !!requested.node && !!requested.harness;
   if (!harness || (!eligible(node) && !awaitingInventory)) {
@@ -142,7 +142,7 @@ export function buildNodesPrompt(nodes: SelectableNode[], leasing: boolean) {
   return "\n我的电脑（节点资料）" + JSON.stringify(inventory) + "。" +
     (leasing && nodes.some(n => n.plugins?.length) ? "使用节点插件时，用 enable_tool 启用，capability 填工具名或能力目录中的 ID。" : "") +
     "需要写代码、改文件或使用节点上的编程代理时，可以用 dispatch_task 的 runner 派单。自动选择时只有电脑都离线才会用云端节点；回执里的位置和理由应告知用户。派给离线电脑的任务会排队；结束后报告自动送回，不用轮询 task_status。" +
-    "sessions 表示支持已有会话，dsh 是 DeepSeek Harness，pi 是内置 pi。用户要求接着在 opencode、dsh 等代理里的对话做时，先用 node_sessions 找到对应会话，再将 sessionId 填入 dispatch_task 的 runner.session；这时 brief 会原样发进那个会话，要写成用户本人在原界面里会说的话，不要写“继续这个对话、向它提问”之类的转述。新任务默认开启新会话。";
+    "sessions 表示支持已有会话。用户要求接着某个执行器里的对话做时，先用 node_sessions 找到对应会话，再将 sessionId 填入 dispatch_task 的 runner.session；这时 brief 会原样发进那个会话，要写成用户本人在原界面里会说的话，不要写“继续这个对话、向它提问”之类的转述。新任务默认开启新会话。";
 }
 
 export function buildNodesStatus(nodes: SelectableNode[], leasing: boolean) {

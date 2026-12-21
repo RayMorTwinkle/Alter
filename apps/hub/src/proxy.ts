@@ -1,26 +1,25 @@
 import { request, type IncomingHttpHeaders, type IncomingMessage, type RequestOptions, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
-import type { Accounts, User } from "./accounts.ts";
+import type { Accounts } from "./accounts.ts";
 import type { Target } from "./instances.ts";
 import { json, requestOrigin } from "@alter/core/http";
 import { HttpError } from "@alter/core/static";
 import { nodeAuthenticatedHeader, parseNodeToken } from "@alter/node-protocol";
 
-export function gatewayHeaders(user: User, target: Target) {
-  return { "x-alter-gateway-secret": target.secret, "x-alter-user": user.id, "x-alter-username": user.username };
+function gatewayHeaders(target: Target) {
+  return { "x-alter-gateway-secret": target.secret };
 }
 
 export function nodeUser(token: string, accounts: Accounts) {
   const node = parseNodeToken(token);
   if (!node) return;
-  // The external Brain defaults to "admin" without ALTER_USER_ID.
-  const user = accounts.find(node.userId) ?? (node.userId === "admin" ? accounts.primaryAdmin() : undefined);
+  const user = accounts.find(node.userId);
   return user && !user.disabled ? user : undefined;
 }
 
-export async function verifyNode(owner: User, target: Target, token: string) {
+export async function verifyNode(target: Target, token: string) {
   const reply = await targetRequest(target, { path: "/api/internal/node-token",
-    method: "POST", headers: { ...gatewayHeaders(owner, target), authorization: "Bearer " + token },
+    method: "POST", headers: { ...gatewayHeaders(target), authorization: "Bearer " + token },
     signal: AbortSignal.timeout(5000),
   });
   reply.resume();
@@ -29,7 +28,7 @@ export async function verifyNode(owner: User, target: Target, token: string) {
   return true;
 }
 
-export async function createNodePairing(user: User, target: Target, name: string, origin: string, cloud = false) {
+export async function createNodePairing(target: Target, name: string, origin: string, cloud = false) {
   const signal = AbortSignal.timeout(15_000);
   for (let i = 1; i <= 100; i++) {
     const suffix = i === 1 ? "" : ` (${i})`;
@@ -37,7 +36,7 @@ export async function createNodePairing(user: User, target: Target, name: string
     try {
       const path = cloud ? "/api/internal/cloud-node" : "/api/nodes";
       const reply = await targetRequest(target, { path, method: "POST", signal,
-        headers: { ...gatewayHeaders(user, target), "Content-Type": "application/json", Origin: origin },
+        headers: { ...gatewayHeaders(target), "Content-Type": "application/json", Origin: origin },
       }, JSON.stringify({ name: candidate }));
       if (reply.statusCode !== 201) {
         reply.resume();
@@ -80,7 +79,7 @@ export function targetRequest(target: Target, options: RequestOptions, body?: st
   });
 }
 
-function upstream(req: IncomingMessage, user: User, target: Target, upgrade = false) {
+function upstream(req: IncomingMessage, target: Target, upgrade = false) {
   const headers = endToEnd(req.headers);
   // Connection must not be able to strip a verified node caller's identity.
   if (req.headers.authorization) headers.authorization = req.headers.authorization;
@@ -89,15 +88,15 @@ function upstream(req: IncomingMessage, user: User, target: Target, upgrade = fa
     headers.cookie = headers.cookie.split(";").map(s => s.trim()).filter(s => !/^(?:alter_gw_\d+|alter_session(?:_\d+)?)=/.test(s)).join("; ");
     if (!headers.cookie) delete headers.cookie;
   }
-  Object.assign(headers, gatewayHeaders(user, target));
+  Object.assign(headers, gatewayHeaders(target));
   if (upgrade) { headers.connection = "Upgrade"; headers.upgrade = "websocket"; }
   return request({ ...targetOptions(target), method: req.method, path: req.url, headers });
 }
 
-export function proxyHttp(req: IncomingMessage, res: ServerResponse, user: User, target: Target,
+export function proxyHttp(req: IncomingMessage, res: ServerResponse, target: Target,
   unavailable: () => void, reached: () => void) {
   if (res.destroyed) return;
-  const outgoing = upstream(req, user, target);
+  const outgoing = upstream(req, target);
   res.once("close", () => outgoing.destroy());
   outgoing.on("error", () => {
     if (res.headersSent) res.destroy();
@@ -120,10 +119,10 @@ export function failUpgrade(socket: Duplex, status: number, message: string | ob
   if (!socket.destroyed) socket.end(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Type: ${type}; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`, () => socket.destroy());
 }
 
-export function proxyUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, user: User, target: Target,
+export function proxyUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, target: Target,
   unavailable: () => void, reached: (status: number, authenticated?: boolean) => void) {
   if (socket.destroyed) return;
-  const outgoing = upstream(req, user, target, true);
+  const outgoing = upstream(req, target, true);
   socket.once("close", () => outgoing.destroy());
   outgoing.on("error", () => { if (!socket.destroyed) unavailable(); });
   outgoing.on("response", reply => {

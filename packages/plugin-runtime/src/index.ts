@@ -1,4 +1,4 @@
-import { validSyncInput, validAgentInput, validModelInput, externalEventTitle, type PluginAI, type ExternalEvent, type PluginNotifications } from "@alter/core";
+import { validSyncInput, validModelInput, externalEventTitle, type PluginAI, type ExternalEvent, type PluginNotifications } from "@alter/core";
 import { runPollBatch, type PollerState } from "@alter/plugin-sdk/poller";
 import { createHash } from "node:crypto";
 import { openAudit } from "./audit.ts";
@@ -113,10 +113,6 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       if (method === "sync") {
         check(host.ai && validSyncInput(p), "Invalid sync request");
         return host.ai(id).sync(p, rpcSignal, p.op === "subscribe" ? emit : undefined);
-      }
-      if (method === "agent") {
-        check(host.ai && validAgentInput(p), "Invalid agent request");
-        return host.ai(id).agent(p, signal);
       }
       if (method === "notifications.publish" || method === "notifications.end") {
         fields(p, method === "notifications.end" ? "id" : "id title body ongoing expiresAt level");
