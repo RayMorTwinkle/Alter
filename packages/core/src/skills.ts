@@ -27,7 +27,7 @@ export function parseSkill(name: string, content: string) {
 }
 
 export function skillsDirectory() {
-  const path = resolve(process.env.ALTER_SKILLS_DIR?.trim() || fileURLToPath(new URL("../../../skills", import.meta.url)));
+  const path = resolve(process.env.ALTER_SKILLS_DIR?.trim() || fileURLToPath(new URL("../skills", import.meta.url)));
   try { return realpathSync(path); }
   catch { return path; }
 }

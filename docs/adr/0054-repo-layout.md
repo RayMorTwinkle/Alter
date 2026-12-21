@@ -26,6 +26,7 @@ evals/
 - 插件目录去掉 `plugin-` 前缀（`plugins/mail`），npm 包名保持 `@alter/plugin-mail` 不变，代码里的导入不用改。
 - Hub 和 Brain 共用的 HTTP 工具、静态文件服务和 Hub↔Brain 信任校验移到基础库，Hub 不再依赖 `@alter/brain`。
 - 只有最新版：不保留旧路径、旧包名或软链接。
+- 技能跟着拥有它的代码放：插件自带的技能在 `plugins/<id>/skills/`，内置的 `alter` 技能属于 `@alter/core`（锁定与读取都在 core），放在 `packages/core/skills/alter`。仓库根目录不再有 `skills/`（2026-12-21 补充）。用户自建的技能和外部安装的插件只在实例数据目录里（`<数据目录>/skills/`、`<数据目录>/plugins/`），不进仓库。
 
 ## 备选方案
 

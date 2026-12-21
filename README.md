@@ -142,4 +142,4 @@ pnpm demo
 ## 更多
 
 - [架构总览](docs/architecture/overview.md) · [架构决策记录](docs/adr/) · [路线图](docs/roadmap.md) · [评测报告](docs/evals/)
-- [插件开发](skills/alter/plugins.md) · [贡献指南](CONTRIBUTING.md) · [MIT License](LICENSE)
+- [插件开发](packages/core/skills/alter/plugins.md) · [贡献指南](CONTRIBUTING.md) · [MIT License](LICENSE)

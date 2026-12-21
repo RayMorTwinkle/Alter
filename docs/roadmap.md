@@ -41,7 +41,7 @@
 | A3 | 协议版本不兼容时界面提示「请升级 X」；断网时巡检不跑；设置页提示「一个飞书应用只配一个 Brain」 | ADR-0037 | ✅ 本 PR | S | — |
 | A4 | 能力改为命令行，主会话 bash 默认开启，批准一次 10 分钟有效；验收用主会话试用全部命令 | ADR-0040 | ✅ 第二期收尾：记忆、定时、日历、邮件、飞书命令；节点 uv Python 运行环境与 pi 注入 | L | — |
 | A5 | 执行器（Claude Code / Codex / dsh / pi）做成节点插件 | ADR-0037 | ✅ 本 PR（`apps/node/src/executor-plugins/`，插件 API v1） | M | A4 |
-| A6 | 插件开发规范 `skills/alter/plugins.md`：两类插件、可注册的能力、外部推送协议、API 版本 | ADR-0037 | ✅ 本 PR | S | A4、A5 |
+| A6 | 插件开发规范 `packages/core/skills/alter/plugins.md`：两类插件、可注册的能力、外部推送协议、API 版本 | ADR-0037 | ✅ 本 PR | S | A4、A5 |
 
 ### 第三批：M5 渠道
 
