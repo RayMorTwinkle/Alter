@@ -306,7 +306,7 @@ export async function openAlter(
   );
 
   const FinishMainTurn = defineTask<{ first: EntryId; answer: EntryId }, { phase: "advance" }, null>({
-    name: "alter.finish-main-turn", version: 1, initial: () => ({ phase: "advance" }),
+    name: "alter.advance-leases", version: 1, initial: () => ({ phase: "advance" }),
     phases: {
       advance: ({ input }, runtime, ctx) => runtime.commit(async tx => {
         if (!await interruptingMain(tx)) await deliverReply(tx, input.first, input.answer, runtime.now());

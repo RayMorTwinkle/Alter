@@ -282,7 +282,7 @@ it("uses the inclusive two-hour boundary and keeps up to 8000 characters of comp
   const f = await setup([]);
   const at = f.clock.now;
   const add = (text: string, time: number) => f.app.main.commit(tx => tx.appendEntry(f.app.main.id, {
-    kind: "alter.user-input", data: { source: "cli", text, at: time },
+    kind: "alter.user-input", data: { source: "cli", text, at: time, userChannel: true },
   }), context);
   const window = () => f.app.main.commit(tx => recentUserText(tx, f.app.main.id, at), context);
   await add("旧".repeat(1001), at - 7200001);
