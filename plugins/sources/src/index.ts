@@ -40,10 +40,31 @@ export function openSources(store: Secrets, timeZone: string, options: PullOptio
   const now = options.now ?? Date.now;
   const day = () => localDay(now(), timeZone);
   const states = new Map<string, State>();
-  const ids: string[] = JSON.parse(String(store.get(catalog) ?? "[]"));
+  const damaged = new Set<string>();
+  let invalidCatalog = false;
+  const rawCatalog = store.get(catalog);
+  let ids: unknown[] = [];
+  try {
+    const stored: unknown = JSON.parse(String(rawCatalog ?? "[]"));
+    if (Array.isArray(stored)) ids = stored;
+    else invalidCatalog = true;
+  } catch { invalidCatalog = true; }
   for (const id of ids) {
-    const persisted = JSON.parse(String(store.get(key(id)))) as State;
-    states.set(id, { ...persisted, invalid: persisted.invalid ?? 0, paused: persisted.paused ?? false });
+    if (typeof id !== "string" || !id) { invalidCatalog = true; continue; }
+    const raw = store.get(key(id));
+    try {
+      const state = JSON.parse(String(raw)) as State;
+      if (state.id !== id || !Array.isArray(state.seen) || !Number.isFinite(state.nextPollAt) ||
+          !Number.isSafeInteger(state.invalid) || typeof state.paused !== "boolean") {
+        damaged.add(id);
+        continue;
+      }
+      states.set(id, { ...state, config: config(state.config, options.allowLocalHttp) });
+    } catch { damaged.add(id); }
+  }
+  function catalogValue(active: string[]) {
+    if (invalidCatalog) throw new SourceError("请先修复消息来源索引", 500);
+    return JSON.stringify([...active, ...damaged]);
   }
   const listeners = new Set<(namesChanged: boolean) => void>();
   const timers = new Map<string, NodeJS.Timeout>();
@@ -77,7 +98,7 @@ export function openSources(store: Secrets, timeZone: string, options: PullOptio
   }
   function save(state: State) {
     const fresh = !states.has(state.id);
-    store.patch({ [key(state.id)]: JSON.stringify(state), ...(fresh && { [catalog]: JSON.stringify([...states.keys(), state.id]) }) });
+    store.patch({ [key(state.id)]: JSON.stringify(state), ...(fresh && { [catalog]: catalogValue([...states.keys(), state.id]) }) });
     const renamed = states.get(state.id)?.config.name !== state.config.name;
     states.set(state.id, state);
     schedule(state.id);
@@ -140,6 +161,11 @@ export function openSources(store: Secrets, timeZone: string, options: PullOptio
     get provides() { return { channels: [], capabilities: [], sources: [...states.values()].map(s => s.config.name) }; } };
   return {
     description, plugin,
+    status() {
+      const detail = invalidCatalog ? "消息来源索引损坏，请修复后重启" :
+        damaged.size ? `已跳过 ${damaged.size} 个损坏的消息来源，请修复后重启` : undefined;
+      return invalidCatalog && !states.size ? { state: "error" as const, detail } : { state: "ok" as const, detail };
+    },
     list() {
       const today = day();
       return [...states.values()].map(s => view(s, today));
@@ -180,7 +206,7 @@ export function openSources(store: Secrets, timeZone: string, options: PullOptio
     remove(id: string) {
       return ordered(id, () => {
         existing(id);
-        store.patch({ [key(id)]: null, [catalog]: JSON.stringify([...states.keys()].filter(k => k !== id)) });
+        store.patch({ [key(id)]: null, [catalog]: catalogValue([...states.keys()].filter(k => k !== id)) });
         states.delete(id);
         schedule(id);
         notify(true);

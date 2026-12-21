@@ -1,8 +1,7 @@
-import { join } from "node:path";
-import { createPluginCommand, dataDirectory, defineTool, reply, schema, withStrictToolArguments, type AlterPlugin, type AttachmentStore } from "@alter/core";
+import { createPluginCommand, defineTool, reply, schema, withStrictToolArguments, type AlterPlugin, type AttachmentStore } from "@alter/core";
 import { composeBody, type BodyArgs } from "./compose-body.ts";
 import { saveAttachment } from "./attachment.ts";
-import { defaultClients, withImap, type MailClients, type Message } from "./client.ts";
+import { defaultClients, withImap, type MailClients } from "./client.ts";
 import { validAddress, type MailConfig } from "./config.ts";
 import { contacts, folders, mark, move } from "./mailbox.ts";
 import { external, ownSent, read } from "./read.ts";
@@ -29,11 +28,6 @@ const limit = opt(int({ minimum: 1, maximum: 100, description: "Default 20" }));
 const date = opt(str({ description: "YYYY-MM-DD" }));
 export function createMailPlugin(config: MailConfig, clients: MailClients = defaultClients, connection?: (ok: boolean) => void): AlterPlugin {
   let attachments: AttachmentStore | undefined;
-  function render(args: BodyArgs, legacyAccepted: boolean, original?: Pick<Message, "text" | "attachments">) {
-    // A pre-upgrade send awaiting IMAP filing already reached SMTP as plain text.
-    if (legacyAccepted) return { ...original, text: [args.text, original?.text].filter(value => value).join("\n\n") };
-    return composeBody(args, attachments, original);
-  }
   const plugin: AlterPlugin = {
     capability: { id: "mail", mainLeasable: true, actions: [
       { name: "folders", effect: "read" }, { name: "search", effect: "read" }, { name: "read", effect: "read" },
@@ -86,7 +80,7 @@ export function createMailPlugin(config: MailConfig, clients: MailClients = defa
         name: "mail_attachment", description: "Download one attachment by its 1-based index from mail_read. Returns the local path, MIME type and byte size.",
         parameters: obj({ folder, uid, index: int({ minimum: 1 }) }), replay: "safe",
         execute: args => withImap(config, clients, async client => external([await saveAttachment(client,
-          config.dataDir ?? join(dataDirectory(), "mail"), config.address, args.folder ?? "INBOX", args.uid, args.index, attachments)])),
+          config.dataDir, config.address, args.folder ?? "INBOX", args.uid, args.index, attachments)])),
       }),
       defineTool({
         name: "mail_contacts", description: "Find correspondents by name or address in the latest 1,500 messages per folder in INBOX and Sent, most frequent first.",
@@ -105,22 +99,22 @@ export function createMailPlugin(config: MailConfig, clients: MailClients = defa
         name: "mail_send", description: "Send Markdown or HTML mail and return its Message-ID. Local images are embedded. Each new call is a new send. Report uncertain delivery to the user.",
         parameters: message, replay: "safe",
         execute: (args, api, ctx) => withImap(config, clients, async client =>
-          reply(await send(config, clients, client, async legacy => ({ to: args.to, subject: args.subject, ...await render(args, legacy) }),
+          reply(await send(config, clients, client, async () => ({ to: args.to, subject: args.subject, ...await composeBody(args, attachments) }),
             await toolAttempt(config, args.to, api, ctx)))),
       }), requireBody),
       withStrictToolArguments(defineTool({
         name: "mail_reply", description: "Send a threaded Markdown or HTML reply to Reply-To or the sender. reply_all also includes original To and Cc, excluding yourself.",
         parameters: obj({ folder, uid, ...body, reply_all: opt(bool()) }), replay: "safe",
         execute: (args, api, ctx) => withImap(config, clients, async client => reply(await send(config, clients, client,
-          async legacy => ({ ...await replyMessage(client, config.address, args), ...await render(args, legacy) }),
+          async () => ({ ...await replyMessage(client, config.address, args), ...await composeBody(args, attachments) }),
           await toolAttempt(config, undefined, api, ctx, JSON.stringify(["reply", args.folder ?? "INBOX", args.uid, args.reply_all ?? false]))))),
       }), requireBody),
       withStrictToolArguments(defineTool({
         name: "mail_forward", description: "Forward a message with an optional Markdown or HTML introduction. Includes original attachments by default.",
         parameters: obj({ folder, uid, to: arr(str(), { minItems: 1 }), ...body, include_attachments: opt(bool()) }), replay: "safe",
-        execute: (args, api, ctx) => withImap(config, clients, async client => reply(await send(config, clients, client, async legacy => {
+        execute: (args, api, ctx) => withImap(config, clients, async client => reply(await send(config, clients, client, async () => {
           const original = await forwardMessage(client, args);
-          return { ...original, ...await render(args, legacy, original) };
+          return { ...original, ...await composeBody(args, attachments, original) };
         }, await toolAttempt(config, args.to.join(","), api, ctx,
           JSON.stringify(["forward", args.folder ?? "INBOX", args.uid, args.include_attachments ?? true]))))),
       })),

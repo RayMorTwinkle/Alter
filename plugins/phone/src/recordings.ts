@@ -209,5 +209,12 @@ export function openRecordings(path: string, processing: Processing) {
     if (!row || row.status === "answering" || Number(row.start) < Date.now() - 30 * day) throw new PluginHttpError(404, "Unknown recording");
     return row;
   }
-  return { web, close() { closed = true; ai?.close(); clearInterval(timer); current?.controller.abort(); db.close(); } };
+  return { web, close() {
+    if (closed) return;
+    closed = true;
+    ai?.close();
+    clearInterval(timer);
+    current?.controller.abort();
+    db.close();
+  } };
 }

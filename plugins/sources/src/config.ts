@@ -24,7 +24,7 @@ export type Spec = { template: "rss"; params: { url: string } } | { template: "g
   { template: "json"; params: { url: string; itemsPath: string; idField: string; titleField: string; urlField: string;
     bodyField?: string; headers: Record<string, string>; secrets: Record<string, string> } };
 export type Config = Spec & { name: string; enabled: boolean; intervalMinutes: number };
-export type Item = { id: string; title: string; url: string; body?: string; publishedAt?: string; repo?: string; type?: string };
+export type Item = import("@alter/plugin-sdk").Item & { url: string };
 export type Template = { template: Spec["template"]; name: string; fields: PluginField[] };
 function field(key: string, label: string, help: string, required = true, type: PluginField["type"] = "text"): PluginField {
   return { key, label, type, help, required };

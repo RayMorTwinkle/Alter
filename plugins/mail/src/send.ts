@@ -1,15 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
-import { context, conversationDoc, defineDocFamily, type ConversationId, type Cursor, type PluginHost, type ToolRegistration } from "@alter/core";
-import { ImapFlow } from "imapflow";
-import { hasCapability } from "imapflow/lib/tools.js";
-import { append, compose, folderPath, imapConnection, uids, withImap, type MailClients, type MailConnection, type Message } from "./client.ts";
+import { context, conversationDoc, defineDocFamily, type ConversationId, type PluginHost, type ToolRegistration } from "@alter/core";
+import { append, compose, folderPath, supports, imapConnection, uids, withImap, type MailClients, type MailConnection, type Message } from "./client.ts";
 import type { MailConfig } from "./config.ts";
 
 type Phase = "ready" | "sending" | "accepted" | "filed";
 type Receipt = { messageId: string; address: string; to?: string; source?: string; created: number; phase: Phase; mimeHash?: string };
 export const Sends = conversationDoc<{ namespace: string; receipts: Record<string, Receipt> }>("mail-sends",
   () => ({ namespace: "", receipts: {} }));
-const SentChecks = defineDocFamily<{ migrated?: true; checks: Record<string, { conversation: ConversationId; key: string }> }, null>({
+export const SentChecks = defineDocFamily<{ checks: Record<string, { conversation: ConversationId; key: string }> }, null>({
   kind: "alter.mail-sent-checks", version: 1, scope: "session", family: true,
   initial: () => ({ checks: {} }), checkpointWhen: () => false,
 });
@@ -21,7 +19,6 @@ const Drafts = defineDocFamily<{ intent?: { account: string; messageId: string; 
 export type SendAttempt = {
   messageId: string; created: number;
   phase?: Phase;
-  legacyAccepted?: boolean;
   claim(to?: string, mimeHash?: string): Promise<Phase>;
   mark(phase: "accepted" | "filed"): Promise<void>;
 };
@@ -29,7 +26,7 @@ export type SendAttempt = {
 export async function toolAttempt(config: MailConfig, to: string | undefined, api: Parameters<ToolRegistration["execute"]>[1],
   ctx: Parameters<ToolRegistration["execute"]>[2], source?: string): Promise<SendAttempt> {
   const key = String(api.taskId);
-  const { messageId, created, phase, legacyAccepted } = await api.commit(async tx => {
+  const { messageId, created, phase } = await api.commit(async tx => {
     const doc = await tx.doc(Sends, api.conversationId);
     // Numeric pi task IDs can repeat in independent databases.
     doc.namespace ||= randomUUID();
@@ -41,16 +38,15 @@ export async function toolAttempt(config: MailConfig, to: string | undefined, ap
     if (receipt.source !== source) throw new Error("Source changed during send recovery");
     if (to !== undefined && receipt.to !== undefined && receipt.to !== to) throw new Error("Recipient changed during send recovery");
     if (receipt.phase === "ready" && to !== undefined) receipt.to ??= to;
-    return { messageId: receipt.messageId, created: receipt.created, phase: receipt.phase,
-      legacyAccepted: receipt.phase === "accepted" && !receipt.mimeHash };
+    return { messageId: receipt.messageId, created: receipt.created, phase: receipt.phase };
   }, ctx);
   return {
-    messageId, created, phase, legacyAccepted,
+    messageId, created, phase,
     claim: (recipients, mimeHash) => api.commit(async tx => {
       const receipt = (await tx.doc(Sends, api.conversationId)).receipts[key]!;
       if (recipients !== undefined && receipt.to !== undefined && receipt.to !== recipients) throw new Error("Recipient changed during send recovery");
       const phase = receipt.phase;
-      if (phase === "accepted" && receipt.mimeHash && receipt.mimeHash !== mimeHash) {
+      if (phase === "accepted" && receipt.mimeHash !== mimeHash) {
         throw new Error(`SMTP accepted ${receipt.messageId}, but the MIME content changed. Restore the original body and files before retrying Sent filing.`);
       }
       if (phase === "ready") {
@@ -106,31 +102,12 @@ export async function saveDraft(config: MailConfig, clients: MailClients, prepar
 }
 
 export async function startSentReconciliation(config: MailConfig, clients: MailClients, host: PluginHost) {
-  const { main, snapshot } = host;
-  if (!main || !snapshot) return async () => {};
+  const { main } = host;
+  if (!main) return async () => {};
   const account = mailAccount(config);
   const controller = new AbortController();
   const { signal } = controller;
   async function run() {
-    const migrated = await main!.commit(async tx => (await tx.doc(SentChecks, account, null)).migrated, context);
-    if (!migrated) {
-      let cursor: Cursor | undefined;
-      do {
-        const page = await main!.commit(tx => tx.scanConversations({}, 100, cursor), context);
-        const receipts = await Promise.all(page.items.map(async ({ id }) => [id, await snapshot!(Sends, id)] as const));
-        await main!.commit(async tx => {
-          const { checks } = await tx.doc(SentChecks, account, null);
-          for (const [conversation, sends] of receipts) {
-            for (const [key, row] of Object.entries(sends?.receipts ?? {})) {
-              if (row.address === config.address && row.phase !== "ready") checks[row.messageId] ??= { conversation, key };
-            }
-          }
-        }, context);
-        cursor = page.next;
-      } while (cursor && !signal.aborted);
-      if (signal.aborted) return;
-      await main!.commit(async tx => { (await tx.doc(SentChecks, account, null)).migrated = true; }, context);
-    }
     const checks = await main!.commit(async tx => Object.entries((await tx.doc(SentChecks, account, null)).checks)
       .map(([messageId, { conversation, key }]) => ({ messageId, conversation, key })), context);
     if (!checks.length || signal.aborted) return;
@@ -141,9 +118,8 @@ export async function startSentReconciliation(config: MailConfig, clients: MailC
       await client.connect();
       const folders = await client.list();
       const sent = folderPath(folders, "Sent");
-      const supports = (cap: string) => client instanceof ImapFlow ? hasCapability(client, cap) : client.capabilities.has(cap);
-      const canDelete = supports("UIDPLUS");
-      const trash = supports("MOVE") && folders.find(folder => folder.path !== sent &&
+      const canDelete = supports(client, "UIDPLUS");
+      const trash = supports(client, "MOVE") && folders.find(folder => folder.path !== sent &&
         (folder.specialUse?.toLowerCase() === "\\trash" || [...folder.flags].some(flag => flag.toLowerCase() === "\\trash")));
       await client.mailboxOpen(sent, { readOnly: !canDelete && !trash });
       for (const { messageId, conversation, key } of checks) {
@@ -179,14 +155,14 @@ export async function startSentReconciliation(config: MailConfig, clients: MailC
   return async () => { clearInterval(timer); controller.abort(); await work; };
 }
 
-export async function send(config: MailConfig, clients: MailClients, client: MailConnection, prepare: Message | ((legacyAccepted: boolean) => Promise<Message>), attempt: SendAttempt) {
+export async function send(config: MailConfig, clients: MailClients, client: MailConnection, prepare: Message | (() => Promise<Message>), attempt: SendAttempt) {
   const { messageId } = attempt;
   if (attempt.phase === "filed") return messageId;
   const sent = folderPath(await client.list(), "Sent");
   await client.mailboxOpen(sent, { readOnly: true });
   if (!await inSent(client, messageId)) {
     if (attempt.phase === "sending") throw new Error(`Delivery uncertain for ${messageId}. Check delivery before sending again.`);
-    const message = typeof prepare === "function" ? await prepare(attempt.legacyAccepted === true) : prepare;
+    const message = typeof prepare === "function" ? await prepare() : prepare;
     if (typeof prepare === "function") await client.mailboxOpen(sent, { readOnly: true });
     const raw = await compose(config, message, messageId, new Date(attempt.created));
     const recipients = [message.to, message.cc ?? []].flat();

@@ -2,10 +2,13 @@
 export type PhoneCategory = "verification" | "marketing" | "other";
 export type PhoneQuery = { number?: string; query?: string; since?: number; before?: number; cursor?: string; limit?: number };
 export type PhoneResource = "sms" | "calls" | "contacts";
+export const phoneId = "phone";
 export const phoneActions = {
+  aiAnswer: "phone_ai_answer", takeover: "phone_takeover",
   sms: "phone_send_sms", call: "phone_dial", hangup: "phone_hangup", answer: "phone_answer", silence: "phone_silence",
 } as const;
-export type PhoneOperation = keyof typeof phoneActions;
+export type PhoneAction = keyof typeof phoneActions;
+export type PhoneOperation = Exclude<PhoneAction, "aiAnswer" | "takeover">;
 export type PhoneActionTool = typeof phoneActions[PhoneOperation];
 export function emptyPhoneAction(op: string) {
   return op === "hangup" || op === "answer" || op === "silence";

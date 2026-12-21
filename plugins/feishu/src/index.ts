@@ -31,7 +31,6 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
       attempts.clear();
       clearTimeout(timer);
       timer = setTimeout(pairing, lifetime).unref();
-      console.log(`Alter Feishu 配对码 ${code}（10 分钟有效）`);
     }
     return { paired: false, ...challenge };
   }

@@ -255,7 +255,6 @@ export function createBrowserPlugin({ runner = runEgo, snapshotLimit = 12_000, r
     ...(routing && { selectLocation, locationPolicy(location: string, name: string, args: unknown) {
       if (name === "browser_setup") return { effect: (args as { action?: string })?.action === "detect" ? "read" : "write" };
       const { mcp, ego, state } = currentTool(location, name);
-      // Keep the old offline-node error during execution for legacy ego calls.
       const parameters = mcp ? existingToolParameters(mcp) : ego?.tool.parameters;
       if (!parameters) throw new Error("电脑上的浏览器工具已变更，请重新选择工具。");
       const error = toolArgumentError(parameters, args);

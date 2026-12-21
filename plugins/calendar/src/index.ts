@@ -2,8 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createPluginCommand, defineDocFamily, defineTool, historyDays, reply, schema, withStrictToolArguments, type AlterPlugin, type ScheduleEvents } from "@alter/core";
-import { calendarTime } from "./time.ts";
+import { calendarTime, createPluginCommand, defineDocFamily, defineTool, historyDays, reply, schema, withStrictToolArguments, type AlterPlugin, type ScheduleEvents } from "@alter/core";
 
 const { bool, obj, opt, str } = schema;
 const id = str({ minLength: 1 });
@@ -12,7 +11,7 @@ const date = str({ description: "ISO date-time with optional offset, or YYYY-MM-
 const fields = { end: opt(date), allDay: opt(bool()), location: opt(str()), notes: opt(str()) };
 type Changes = { title?: string; start?: string; end?: string; allDay?: boolean; location?: string; notes?: string };
 type Row = { id: string; title: string; start: number; end: number; startZone: string; endZone: string; allDay: number;
-  location: string | null; notes: string | null; deletedAt: number | null; createdAt: number; updatedAt: number; external?: number };
+  location: string | null; notes: string | null; deletedAt: number | null; createdAt: number; updatedAt: number };
 const columns = "id,title,start,end,startZone,endZone,allDay,location,notes,deletedAt,createdAt,updatedAt";
 const Created = defineDocFamily<{ id?: string }, null>({ kind: "alter.calendar-create", version: 1,
   scope: "session", family: true, initial: () => ({}), checkpointWhen: () => false });
@@ -41,7 +40,7 @@ export function createCalendarPlugin({ dataDir, timeZone, now = Date.now }: {
     for (const listener of listeners) listener(id);
   }
 
-  function display({ external, ...row }: Row) {
+  function display(row: Row) {
     const start = time.describe(row.start);
     const end = time.describe(row.end);
     const created = time.describe(row.createdAt);

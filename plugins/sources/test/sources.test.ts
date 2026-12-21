@@ -232,3 +232,19 @@ it("delivers a burst larger than the retained history and recognizes unchanged o
   expect(events).toHaveLength(1252);
   expect(new Set(events.map(e => e.ref)).size).toBe(1252);
 });
+
+it("isolates corrupt source records and reports damage without exposing secrets", () => {
+  const store = memory();
+  store.patch({
+    "sources.ids": '["broken","healthy"]',
+    "sources.instance.broken": '{"secret":"private"',
+    "sources.instance.healthy": JSON.stringify({ id: "healthy", seen: [], nextPollAt: 0, invalid: 0, paused: false,
+      config: { name: "Feed", template: "rss", params: { url: "https://example.org/feed" }, enabled: false } }),
+  });
+  const sources = openSources(store, "UTC");
+  expect(sources.list().map(source => source.id)).toEqual(["healthy"]);
+  expect(sources.status().detail).toContain("跳过 1");
+  expect(sources.status().detail).not.toContain("private");
+  store.patch({ "sources.ids": "{" });
+  expect(openSources(store, "UTC").status().detail).toContain("索引损坏");
+});
