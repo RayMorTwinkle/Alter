@@ -8,7 +8,6 @@ export type FeishuMessage = {
   text?: string; content?: string; parentId?: string; at: number;
 };
 type CardAction = { openId?: string; messageId?: string; requestId?: string; decision?: ApprovalDecision;
-  feedbackId?: string; operation?: "answer" | "skip" | "more"; form?: Record<string, unknown>;
   notificationId?: string; feedback?: Notification["feedback"] };
 type Toast = { toast: { type: "success" | "error" | "info"; content: string } };
 export type FeishuHandlers = {
@@ -29,8 +28,8 @@ export type FeishuTransport = {
 
 type RawAction = {
   operator?: { open_id?: string }; context?: { open_message_id?: string };
-  action?: { value?: { requestId?: unknown; allow?: unknown; decision?: unknown; feedbackId?: unknown; operation?: unknown;
-    notificationId?: unknown; feedback?: unknown }; form_value?: Record<string, unknown> };
+  action?: { value?: { requestId?: unknown; allow?: unknown; decision?: unknown;
+    notificationId?: unknown; feedback?: unknown } };
 };
 
 export function dispatcher(handlers: FeishuHandlers) {
@@ -56,10 +55,6 @@ export function dispatcher(handlers: FeishuHandlers) {
       if (typeof value?.notificationId === "string" && (value.feedback === "useful" || value.feedback === "useless")) {
         return handlers.action({ openId: operator?.open_id, messageId: context?.open_message_id,
           notificationId: value.notificationId, feedback: value.feedback });
-      }
-      if (typeof value?.feedbackId === "string" && (value.operation === "answer" || value.operation === "skip" || value.operation === "more")) {
-        return handlers.action({ openId: operator?.open_id, messageId: context?.open_message_id,
-          feedbackId: value.feedbackId, operation: value.operation, form: action?.form_value });
       }
       return handlers.action({ openId: operator?.open_id, messageId: context?.open_message_id,
         requestId: typeof value?.requestId === "string" ? value.requestId : undefined,

@@ -6,7 +6,7 @@ import type { ServerResponse } from "node:http";
 import { defaultHttpInstance } from "@larksuiteoapi/node-sdk";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  Events, Notifications, PublicOrigin, Requests, Tasks, type TaskRecord, updateNotification, answerUserPermission, context, createGatewayModels, gatewayConfig, observeSurface,
+  Events, Notifications, PublicOrigin, Requests, Tasks, type TaskRecord, updateNotification, answerUserPermission, context, createGatewayModels, gatewayConfig, observeSurface, startSurface,
   openAlter, openNodeSqliteStorage, readUsage, submitMessage,
 } from "@alter/core";
 import { delta, fakeGateway, say, toolCall } from "../../../packages/core/test/fixtures/gateway.ts";
@@ -58,7 +58,7 @@ async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) => say(
       close: vi.fn(async () => {}),
     } satisfies FeishuTransport;
     const surface = createFeishuSurface({ dataDir: dir, transport, now: () => clock.now, redirectUri: options.redirectUri });
-    const stop = await surface.start(app);
+    const stop = await startSurface(app, surface);
     const feed = await observeSurface(app, () => {});
     let closed = false;
     async function close() {
@@ -586,7 +586,7 @@ it("delivers a standalone task result and quiet-hour replies, and keeps the init
   expect(f.feed.snapshot().notifications[0]).toMatchObject({ channel: "web", level: "now", body: "进度\n更新" });
   await f.send("latest", "last user is in Feishu");
   await f.app.main.waitForIdle(context);
-  await f.app.scheduler.create({ kind: "reminder", text: "回投前提醒", at: new Date(f.clock.now).toISOString() });
+  await f.app.schedules.create({ type: "reminder", brief: "回投前提醒", trigger: { kind: "at", at: new Date(f.clock.now).toISOString() } });
   await expect.poll(() => f.feed.snapshot().notifications.find(n => n.body === "回投前提醒")?.pushedAt).toBe(f.clock.now);
   toolCall(worker!, "finish", { summary: "查完", refs: [] });
   await expect.poll(() => notificationTexts(f.transport).at(-1)).toEqual("任务查完了");
@@ -729,7 +729,7 @@ it("forwards an actionable heartbeat reply after a Feishu turn and records its g
   await f.pair();
   await f.send("hello", "hello");
   await f.app.main.waitForIdle(context);
-  f.app.memory.save({ kind: "goal", text: "会议准备" });
+  f.app.memory.store.apply([{ op: "add", entry: { type: "goal", title: "会议准备", body: "会议准备" } }]);
   f.clock.now += 8 * 3_600_000;
   f.app.harness.resume();
   await expect.poll(async () => (await f.app.heartbeat.view()).runs[0]?.finalReply).toBe("有一场会议需要准备");
@@ -743,65 +743,6 @@ it("forwards an actionable heartbeat reply after a Feishu turn and records its g
   f.clock.now += 10 * 60_000;
   await f.send("follow-up", "帮我准备会议");
   expect((await f.app.heartbeat.stats()).adoptionRate).toBeCloseTo(0.65);
-});
-
-it("accepts existing owner feedback forms and syncs Web skips while issuance is paused", async () => {
-  const f = await setup();
-  await f.pair();
-  const { Feedback } = await import("../../../packages/core/src/feedback.ts");
-  const { conversationDoc } = await import("../../../packages/core/src/runtime.ts");
-  const Cards = conversationDoc<{ byId: Record<string, { messageId: string }> }>("feishu-cards", () => ({ byId: {} }));
-  const messageFor = (id: string) => "om_" + id;
-  await f.app.feedback.feature("ext-brief", "活动速览");
-  const questions = await f.app.main.commit(async tx => {
-    const bank = await tx.doc(Feedback, f.app.main.id);
-    const cards = await tx.doc(Cards, f.app.main.id);
-    (await tx.doc(Notifications, f.app.main.id)).entries.push({ id: "legacy", at: f.clock.now, pushedAt: f.clock.now,
-      kind: "notify", level: "now", title: "每周回访", source: "feedback", status: "unread" });
-    return ["feature:ext-brief", "style:satisfaction"].map(id => {
-      const candidate = bank.candidates[id]!;
-      const q = { ...candidate, candidateId: id, outlet: "checkin" as const, batch: "legacy", askedAt: f.clock.now, status: "pending" as const, changeIds: [] };
-      bank.issues[id] = q;
-      cards.byId[id] = { messageId: messageFor(id) };
-      return { id, options: [...q.options] };
-    });
-  }, context);
-  const q = questions[0]!;
-  const sdk = dispatcher(f.handlers);
-  async function click(openId: string, id: string, operation: string, form?: object) {
-    return sdk.invoke({ schema: "2.0", header: { event_type: "card.action.trigger" }, event: {
-      operator: { open_id: openId }, context: { open_message_id: messageFor(id) },
-      action: { value: { feedbackId: id, operation }, form_value: form },
-    } }, { needCheck: false });
-  }
-  const form = { options: q.options.slice(0, 2), other: "希望继续保留" };
-  expect(await click("other", q.id, "answer", form)).toMatchObject({ toast: { type: "error" } });
-  expect(await click("owner", q.id, "answer", form)).toMatchObject({ toast: { type: "success" } });
-  expect(f.feed.snapshot().notifications.find(n => n.id === "legacy")).toMatchObject({ actedAt: f.clock.now });
-  expect(f.feed.snapshot().notifications.find(n => n.id === "legacy")).not.toHaveProperty("feedback");
-  expect((await f.app.feedback.view()).history.find(i => i.id === q.id)?.answer).toEqual(form);
-  const web = questions.find(i => i.id !== q.id)!;
-  await f.app.feedback.skip(web.id);
-  await expect.poll(() => f.transport.updateCard.mock.calls.some(([id, card]) => id === messageFor(web.id) && JSON.stringify(card).includes("已跳过"))).toBe(true);
-  expect(await click("owner", web.id, "answer", { options: web.options[0] })).toMatchObject({ toast: { type: "info" } });
-  expect(await click("owner", q.id, "more")).toMatchObject({ toast: { type: "success" } });
-  expect((await f.app.feedback.view()).pending).toEqual([]);
-  expect(f.transport.sendCard).not.toHaveBeenCalled();
-});
-
-it("closes a feedback card whose question left the bank with a schema 2.0 update", async () => {
-  const f = await setup();
-  await f.pair();
-  const { conversationDoc } = await import("../../../packages/core/src/runtime.ts");
-  const Cards = conversationDoc<{ byId: Record<string, { messageId: string }> }>("feishu-cards", () => ({ byId: {} }));
-  await f.app.main.commit(async tx => { (await tx.doc(Cards, f.app.main.id)).byId["0b1c-retired-question"] = { messageId: "om_old" }; }, context);
-  await f.close();
-  const g = await f.reopen();
-  await expect.poll(() => g.transport.updateCard.mock.calls.length).toBe(1);
-  const [messageId, card] = g.transport.updateCard.mock.calls[0]!;
-  expect(messageId).toBe("om_old");
-  expect(card).toMatchObject({ schema: "2.0", body: { elements: [{ tag: "div" }] } });
-  expect(JSON.stringify(card)).toContain("题目已更新");
 });
 
 it("receives paired owner images on demand and routes file sends through the approval broker", async () => {
