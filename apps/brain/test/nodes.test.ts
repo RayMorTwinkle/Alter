@@ -88,7 +88,7 @@ it("automatically places computer tasks by eligible node and recent use while ke
   expect((await web.state()).tasks.find(t => t.brief === "Alter 任务")?.runner).toBeUndefined();
   const before = web.modelTools[0];
   const laptop = await socket(web, web.created.token);
-  await laptop.hello([], { harnesses: [...device.harnesses, { id: "pi", state: "ready", available: true }] });
+  await laptop.hello([], { harnesses: [...device.harnesses, { id: "pi", priority: 50, state: "ready", available: true }] });
   const desktop = (await web.app.nodes.create("Desktop"))!;
   const mac = await socket(web, desktop.token);
   await mac.hello([], { nodeId: randomUUID(), harnesses: [
@@ -99,9 +99,9 @@ it("automatically places computer tasks by eligible node and recent use while ke
   expect(await mac.take("task.start")).toMatchObject({ brief: "名称平手", harness: "pi" });
   expect(web.modelTools.at(-1)).toEqual(before);
   await dispatch("指定电脑", { node: "laptop" });
-  expect(await laptop.take("task.start")).toMatchObject({ brief: "指定电脑", harness: "codex" });
+  expect(await laptop.take("task.start")).toMatchObject({ brief: "指定电脑", harness: "pi" });
   await dispatch("平手取最近", {});
-  expect(await laptop.take("task.start")).toMatchObject({ brief: "平手取最近", harness: "codex" });
+  expect(await laptop.take("task.start")).toMatchObject({ brief: "平手取最近", harness: "pi" });
   await dispatch("仅指定代理", { harness: "opencode" });
   expect(await mac.take("task.start")).toMatchObject({ brief: "仅指定代理", harness: "opencode" });
   await dispatch("继续增加使用次数", { node: web.created.id, harness: "dsh" });

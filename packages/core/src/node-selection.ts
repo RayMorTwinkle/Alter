@@ -12,7 +12,7 @@ export type SelectableNode = {
   capabilities?: string[];
   browser?: BrowserState;
   harnesses: {
-    id: HarnessId; state: string; available: boolean;
+    id: HarnessId; state: string; available: boolean; priority?: number;
     reason?: string; detail?: string; version?: string; models?: string[]; model?: string; sessions?: boolean;
   }[];
   plugins?: { name: string; enabled: boolean; state: string; tools: { name: string; effect?: string }[] }[];
@@ -117,8 +117,8 @@ export function selectNodeRunner(
     }
   }
   const byHarness = usage(history, runner => runner.node === node!.id && runner.picked === "explicit" ? runner.harness : undefined);
-  const harness = requested.harness ?? node.harnesses.filter(h => h.state === "ready").map(h => h.id)
-    .sort((a, b) => compareUse(byHarness.get(a), byHarness.get(b)))[0];
+  const harness = requested.harness ?? node.harnesses.filter(h => h.state === "ready")
+    .sort((a, b) => compareUse(byHarness.get(a.id), byHarness.get(b.id)) || (b.priority ?? 0) - (a.priority ?? 0))[0]?.id;
   // An explicitly addressed node can queue a task before its first inventory arrives.
   const awaitingInventory = !node.online && node.lastSeen === null && !!requested.node && !!requested.harness;
   if (!harness || (!eligible(node) && !awaitingInventory)) {

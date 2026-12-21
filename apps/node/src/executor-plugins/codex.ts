@@ -96,7 +96,7 @@ export const codex: ExecutorPlugin = {
     return typeof command === "string" && !!command.trim() && (kind == null || kind === "command") &&
       networkApprovalContext == null && additionalPermissions == null;
   },
-  apiVersion, id: "codex", name: "Codex", version: "1.0.0", command: "codex", settings: [modelSetting, pathSetting],
+  apiVersion, id: "codex", priority: 30, name: "Codex", version: "1.0.0", command: "codex", settings: [modelSetting, pathSetting],
   detect: cliProbe("codex", async ({ env, home, signal }) => {
     const config = env.CODEX_HOME || path.join(home, ".codex");
     const hasAuth = env.OPENAI_API_KEY?.trim() || await isFile(path.join(config, "auth.json"));

@@ -41,7 +41,7 @@ function read(context: ReadContext) {
 }
 
 export const pi: ExecutorPlugin = {
-  apiVersion, id: "pi", name: "pi", version: "1.0.0", command: "pi", settings: [{ ...modelSetting, refreshInventory: true }, pathSetting],
+  apiVersion, id: "pi", priority: 50, name: "pi", version: "1.0.0", command: "pi", settings: [{ ...modelSetting, refreshInventory: true }, pathSetting],
   detect: cliProbe("pi", async ({ config, model, signal }) => {
     const models = config && await piModelIds(config, signal);
     if (!models?.length) return setup("没有可用模型");

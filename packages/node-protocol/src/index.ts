@@ -65,6 +65,8 @@ export type ApprovalDecision = "once" | "capability" | "always" | "deny";
 export type Harness = {
   id: HarnessId; version?: string; available: boolean; detail?: string;
   state: HarnessState;
+  /** Higher values break automatic selection ties. Defaults to zero. */
+  priority?: number;
   reason?: string;
   models?: string[];
   /** The node can list and continue this harness's existing conversations (the user's own, from its TUI or web UI). */

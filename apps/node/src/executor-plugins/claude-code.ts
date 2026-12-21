@@ -31,7 +31,7 @@ function read(context: ReadContext) {
 }
 
 export const claudeCode: ExecutorPlugin = {
-  apiVersion, id: "claude-code", name: "Claude Code", version: "1.0.0", command: "claude", settings: [modelSetting, pathSetting],
+  apiVersion, id: "claude-code", priority: 40, name: "Claude Code", version: "1.0.0", command: "claude", settings: [modelSetting, pathSetting],
   detect: cliProbe("claude", async ({ env, platform, home, exec, signal }) => {
     const config = env.CLAUDE_CONFIG_DIR || path.join(home, ".claude");
     if (env.ANTHROPIC_API_KEY?.trim() || await isFile(path.join(config, ".credentials.json"))) return ready;

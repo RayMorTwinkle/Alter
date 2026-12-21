@@ -75,6 +75,7 @@ function valid(m: unknown): m is NodeMessage {
     oneOf(m.platform, "darwin", "linux", "win32", "android") && string(m.nodeVersion) &&
     Array.isArray(m.roots) && m.roots.every(string) && Array.isArray(m.harnesses) && m.harnesses.every(h =>
       record(h) && validHarness.check(h.id) && typeof h.available === "boolean" &&
+      (h.priority === undefined || Number.isFinite(h.priority)) &&
       oneOf(h.state, "ready", "needs_setup", "missing") && h.available === (h.state === "ready") &&
       (h.reason === undefined || string(h.reason)) && (h.models === undefined || Array.isArray(h.models) && h.models.every(string)) &&
       (h.version === undefined || string(h.version)) && (h.detail === undefined || string(h.detail)) &&

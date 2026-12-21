@@ -96,7 +96,7 @@ test.skipIf(process.platform === "win32")("dsh uses a compatible fnm Node for ve
   vi.stubEnv("HOME", base);
   vi.stubEnv("ALTER_TEST_FINISH_ELECTRON", "1");
   const f = await setup(undefined, 30, undefined, undefined, noEgo, undefined, new ExecutorRegistry([dsh]));
-  expect(f.hello.harnesses).toMatchObject([{ id: "dsh", state: "ready", version: "1.2.3", sessions: true }]);
+  expect(f.hello.harnesses).toMatchObject([{ id: "dsh", priority: 10, state: "ready", version: "1.2.3", sessions: true }]);
   expect(f.hello.harnesses[0]).not.toHaveProperty("nodeBin");
 
   const cwd = directory(f.root);

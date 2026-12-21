@@ -58,6 +58,8 @@ export function overrideValue(map: Config["models"], id: string) {
  * verified transcript location plus normalized items. The node handles wire frames and errors.
  */
 export type ExecutorPlugin = {
+  /** Higher values win ties after explicit usage history. Defaults to zero. */
+  priority?: number;
   reviewable?(tool: string, args: unknown): boolean;
   apiVersion: typeof apiVersion;
   id: string;
