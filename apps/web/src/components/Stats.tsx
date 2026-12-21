@@ -75,7 +75,7 @@ function usageDetail(usage: StatsUsage) {
   return `${compactNumber(usage.tokens)} · ${usage.calls}×`;
 }
 
-export function StatsPanel({ onOpenFeedback }: { onOpenFeedback?: () => void }) {
+export function StatsPanel() {
   const all = useT();
   const t = all.stats;
   const [range, setRange] = useState<StatsRange>("7d");
@@ -99,7 +99,6 @@ export function StatsPanel({ onOpenFeedback }: { onOpenFeedback?: () => void }) 
           </button>
         ))}
       </div>
-      {onOpenFeedback && <button className="fb-entry" onClick={onOpenFeedback}><b>{all.fb.entryTitle}</b><span>{all.fb.entrySub}</span></button>}
       {error && <p className="form-error">{error}</p>}
       {!stats && !error && <p className="empty">{all.loading}</p>}
       {empty && <Empty title={t.empty} />}
@@ -185,10 +184,10 @@ export function StatsPanel({ onOpenFeedback }: { onOpenFeedback?: () => void }) 
   );
 }
 
-export function StatsSheet({ onClose, onOpenFeedback }: { onClose: () => void; onOpenFeedback?: () => void }) {
+export function StatsSheet({ onClose }: { onClose: () => void }) {
   return (
     <Sheet title={useT().stats.title} onClose={onClose}>
-      <StatsPanel onOpenFeedback={onOpenFeedback} />
+      <StatsPanel />
     </Sheet>
   );
 }

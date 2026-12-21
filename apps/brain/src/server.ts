@@ -12,7 +12,7 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
   AllowedCapabilities, answerUserPermission, approvalStats, compactMain, parseApprovalDecision, context, funnel, interacted, readNotification, readTranscript, stopMainTurn, submitMessage, updateNotification,
-  validModelOverrides, alterOriginFromRedirect, PublicOrigin, FeedbackError, MainCompactionError, MemoryConflict, MemoryInputError, ModelPoolError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, findTask, readSurfaceHistory, usageSummary, type AlterApp, PluginHttpError, type PluginWebExtensions,
+  validModelOverrides, alterOriginFromRedirect, PublicOrigin, MainCompactionError, MemoryConflict, MemoryInputError, ModelPoolError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, findTask, readSurfaceHistory, usageSummary, type AlterApp, PluginHttpError, type PluginWebExtensions,
 } from "@alter/core";
 import { PluginError } from "@alter/plugin-runtime";
 import { AdapterError, adapterPresets, presetConfig } from "@alter/adapters";
@@ -315,21 +315,6 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       const patch = await body(req);
       if (!notificationPatch.check(patch) || !Object.keys(patch).length) throw new HttpError(400, "Expected read status or useful/useless feedback");
       if (!await updateNotification(app.main, path.split("/")[3]!, patch, app.now())) throw new HttpError(404, "Unknown notification");
-    } else if (method === "GET" && path === "/api/feedback") {
-      return json(res, 200, await app.feedback.view());
-    } else if (method === "GET" && path === "/api/feedback/export") {
-      res.setHeader("Content-Disposition", 'attachment; filename="alter-weekly-feedback.json"');
-      return json(res, 200, (await app.feedback.stats()).weekly);
-    } else if (method === "GET" && path === "/api/feedback/stats") {
-      return json(res, 200, await app.feedback.stats());
-    } else if (method === "POST" && path === "/api/feedback/more") {
-      return json(res, 200, await app.feedback.more());
-    } else if (method === "POST" && /^\/api\/feedback\/[^/]+\/(answer|skip)$/.test(path)) {
-      const id = path.split("/")[3]!;
-      if (path.endsWith("/skip")) await app.feedback.skip(id);
-      else await app.feedback.answer(id, await body(req));
-    } else if (method === "POST" && /^\/api\/feedback\/changes\/[^/]+\/undo$/.test(path)) {
-      await app.feedback.undo(path.split("/")[4]!);
     } else if (method === "GET" && path === "/api/memory") {
       return json(res, 200, app.memory.store.view());
     } else if (method === "GET" && path === "/api/memory/changes") {
@@ -504,7 +489,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     shouldUpgradeCallback: req => server.listenerCount("upgrade") > 0 && (!gatewayMode || trustedGateway(req)),
   }, (req, res) => {
     handle(req, res).catch((cause: unknown) => {
-      const error = cause instanceof AdapterError || cause instanceof FeedbackError || cause instanceof MainCompactionError || cause instanceof ModelPoolError || cause instanceof PluginHttpError || cause instanceof PluginError || cause instanceof NodeSessionsError || cause instanceof SettingsError || cause instanceof SkillError || cause instanceof TaskMessageError ? new HttpError(cause.status, cause.message)
+      const error = cause instanceof AdapterError || cause instanceof MainCompactionError || cause instanceof ModelPoolError || cause instanceof PluginHttpError || cause instanceof PluginError || cause instanceof NodeSessionsError || cause instanceof SettingsError || cause instanceof SkillError || cause instanceof TaskMessageError ? new HttpError(cause.status, cause.message)
         : cause instanceof MemoryConflict ? new HttpError(409, cause.message)
         : cause instanceof MemoryInputError ? new HttpError(400, cause.message) : cause;
       if (!(error instanceof HttpError)) console.error("Alter web request failed", error);

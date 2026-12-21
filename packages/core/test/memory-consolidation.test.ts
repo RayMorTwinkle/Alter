@@ -16,7 +16,7 @@ it("searches before each decision, sees staged edits, commits one reversible bat
   const memory = createMemory(undefined, () => 100, "UTC");
   const close = await memory.start();
   try {
-    const old = memory.save({ kind: "profile", text: "咖啡加奶" });
+    const old = memory.store.apply([{ op: "add", entry: { type: "user", title: "咖啡加奶", body: "咖啡加奶" } }])[0]!.ids[0]!;
     const source = [{ id: "m1", text: "咖啡不加奶；问题请用中文回答。", at: 90 }];
     const actions = ["add", "modify", "supersede", "keep"];
     const candidates = ["回答方式", "咖啡习惯", "更正咖啡习惯", "咖啡确认"].map(title =>
@@ -182,7 +182,7 @@ it("recovers a committed batch without replaying it or consuming later turns", a
   } finally { await next.close(); }
 });
 
-it("restores marked custom channels and legacy Feishu inputs from SQLite without loading their plugins", async ({ onTestFinished }) => {
+it("restores only explicitly marked user channels from SQLite without loading their plugins", async ({ onTestFinished }) => {
   const dir = await mkdtemp(join(tmpdir(), "alter-channel-history-"));
   onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const open = async () => openAlter(await openNodeSqliteStorage(join(dir, "main.sqlite")), createModels(),
@@ -201,7 +201,7 @@ it("restores marked custom channels and legacy Feishu inputs from SQLite without
   const restored = await open();
   try {
     expect((await restored.harness.snapshot(MemoryInbox, restored.main.id, context))?.messages.map(m => m.id))
-      .toEqual(["legacy", "custom"]);
+      .toEqual(["custom"]);
   } finally { await restored.close(); }
 });
 

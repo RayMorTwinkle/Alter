@@ -46,10 +46,7 @@ it("approves the proposed bytes only via authenticated plugin management and pre
   writeFileSync(user, original);
   await web.app.syncSettings();
   expect(web.app.capabilities.toolActions.has("ext-demo_get")).toBe(true);
-  const feedback = async () => (await web.app.feedback.more()).filter(q => q.multi);
-  expect(await feedback()).toEqual([]);
   await web.app.borrowSource("example", "ext-demo_get", {}, AbortSignal.timeout(5000));
-  expect(await feedback()).toEqual([]);
   expect((await web.post(endpoint + "/disable", {})).status).toBe(204);
   expect(web.app.capabilities.toolActions.has("ext-demo_get")).toBe(false);
   expect(await (await web.read("/api/plugins")).json()).toContainEqual(expect.objectContaining({ id: "ext-demo", status: { state: "off", detail: "disabled" } }));

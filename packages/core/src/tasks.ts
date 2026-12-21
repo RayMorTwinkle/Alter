@@ -7,7 +7,7 @@ import { createWorkspace, existingWorkspace, workspacePath } from "@alter/task-w
 import { attachmentPrompt, type Attachment } from "./attachments.ts";
 import { Requests, withdrawNodeRequests } from "./broker.ts";
 import type { inputClock } from "./clock.ts";
-import { interacted } from "./feedback-settings.ts";
+import { interacted } from "./preferences.ts";
 import { proactivePrinciple } from "./heartbeat-state.ts";
 import { findTask } from "./history.ts";
 import { LeaseHistory, Leases } from "./leases.ts";
@@ -144,7 +144,7 @@ const copyTask = (task?: TaskRecord): TaskRecord | undefined => task && JSON.par
 
 export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, nodes: NodeHub) {
   return withStrictToolArguments(defineTool({
-    name: "dispatch_task", description: "写代码、改文件或使用电脑上的编程代理时，传 runner: {}，也可用 runner.node 指定电脑。省略 runner.harness 时自动选择，优先用用户在这台电脑上习惯的执行器，默认 pi。仅在用户明确要求或任务确实需要时指定 runner.harness。不确定哪些可用时先查 node_status。使用日历、邮件等 Alter 能力时省略 runner，并提供 context 和 permission。节点任务默认 fresh 和 restricted。内置 pi 在 restricted 下可读取和修改文件，无需逐次审批，禁用 bash。新任务会创建工作目录，也可传绝对路径 cwd 使用现有目录。续接 node_sessions 查到的会话时指定 runner.node、runner.harness 和 runner.session。续接已结束的 Alter 任务时用 continue_from，并省略 context、permission、runner 和 cwd。",
+    name: "dispatch_task", description: "写代码、改文件或使用电脑上的编程代理时，传 runner: {}，也可用 runner.node 指定电脑。省略 runner.harness 时自动选择，优先用用户在这台电脑上习惯的执行器。仅在用户明确要求或任务确实需要时指定 runner.harness。不确定哪些可用时先查 node_status。使用 Alter 自身能力时省略 runner，并提供 context 和 permission。节点任务默认 fresh 和 restricted。新任务会创建工作目录，也可传绝对路径 cwd 使用现有目录。续接 node_sessions 查到的会话时指定 runner.node、runner.harness 和 runner.session。续接已结束的 Alter 任务时用 continue_from，并省略 context、permission、runner 和 cwd。",
     parameters: obj({
       brief: nonempty, context: opt(oneOf(["fork", "fresh"])), permission: opt(oneOf(["restricted", "auto", "full"])),
       runner: opt(obj({ node: opt(nonempty), harness: opt(harnessSchema), session: opt(nonempty) })), cwd: opt(nonempty),
@@ -154,15 +154,15 @@ export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, node
     async execute({ brief, context, permission, continue_from, thinking, runner, cwd }, api, ctx) {
       const taskId = `task-${api.taskId}`;
       const receipt = async (task: TaskRecord) => {
-        if (!task.runner) return reply(taskId);
+        if (!task.runner) return { ...reply(taskId), details: { actionId: taskId } };
         const { node, harness, reason } = task.runner;
         const label = (await nodes.all()).find(n => n.id === node)?.name ?? node;
         const native = nativeSessionForTask(task);
         const management = native && await api.snapshot(SessionManagement, api.conversationId, ctx);
         const report = native && management && management.overrides[nativeSessionKey(native)] === false
           ? "。这个会话已取消接管，结束后不会自动汇报。" : autoReport;
-        return reply(taskId + (task.status === "queued" ? " 已排队，电脑上线后开始。" : " 已开始。") +
-          `${label} / ${harness}${reason ? "，" + reason : ""}` + report);
+        return { ...reply(taskId + (task.status === "queued" ? " 已排队，电脑上线后开始。" : " 已开始。") +
+          `${label} / ${harness}${reason ? "，" + reason : ""}` + report), details: { actionId: taskId, queued: task.status === "queued" } };
       };
       const existing = await api.commit(async tx => copyTask(await findTask(tx, api.conversationId, taskId)), ctx);
       if (existing) return receipt(existing);
@@ -211,7 +211,7 @@ export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, node
         await nodes.flush(target.node);
         return receipt((await api.snapshot(Tasks, api.conversationId, ctx))!.byId[taskId]!);
       }
-      return reply(taskId);
+      return { ...reply(taskId), details: { actionId: taskId } };
     },
   }), args => {
     if (args.continue_from !== undefined) {
@@ -471,12 +471,12 @@ export function createTaskCancellation(host: () => Harness, nodes: NodeHub) {
           if (current.status === "queued") {
             current.stopped = true;
             await endNodeTask(tx, main, taskId, current, api.now(), "interrupted", { summary: "已取消排队任务", refs: [] }, "failure");
-            return reply("已取消排队任务");
+            return { ...reply("已取消排队任务"), details: { actionId: taskId } };
           }
           if (current.status !== "running") return reply("Task already " + current.status, true);
           (await tx.doc(NodeRuns, current.conversationId)).byId[taskId]!.stopping = true;
           await withdrawNodeRequests(tx, main.id, taskId);
-          return reply("已请求节点停止任务");
+          return { ...reply("已请求节点停止任务"), details: { actionId: taskId } };
         }, ctx);
         await nodes.flush(task.runner.node);
         return result;
@@ -484,7 +484,7 @@ export function createTaskCancellation(host: () => Harness, nodes: NodeHub) {
       const result = await api.commit(tx => cancel(tx, taskId, api.now()), ctx);
       if (typeof result !== "number") return result;
       await api.waitForTask(result, ctx);
-      return reply(`Task ${taskId}: stopped. Resume with dispatch_task using continue_from.`);
+      return { ...reply(`Task ${taskId}: stopped. Resume with dispatch_task using continue_from.`), details: { actionId: taskId } };
     },
   });
   return { tool, stop, cancel };

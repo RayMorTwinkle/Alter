@@ -81,7 +81,7 @@ export async function endNodeTask(
   tx: Tx, main: ConversationHandle, taskId: string, task: TaskRecord, at: number,
   status: TaskEnd["status"], result: TaskEnd["report"], source: TaskEnd["reportSource"],
 ) {
-  const summary = task.runner?.harness === "pi" && source === "failure" ? result.summary : unescapeNewlines(result.summary);
+  const summary = source === "failure" ? result.summary : unescapeNewlines(result.summary);
   if (!settleTask(task, status, at, status === "completed" ? undefined : summary)) return;
   const headline = task.headline ?? headlineFromSummary(summary);
   if (headline) task.headline = headline;

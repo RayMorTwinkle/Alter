@@ -8,7 +8,6 @@ import { Document, isScalar, isSeq, parseDocument } from "yaml";
 
 import { insideDirectory } from "./attachments.ts";
 import { conversationDoc } from "./runtime.ts";
-import type { FeedbackSettings } from "./feedback-settings.ts";
 import { lockedSkill, validSkillName } from "./skills.ts";
 import { atomicWrite, readRegularFile, settingsDiff, settingsHistory, type SettingsSource } from "./settings-history.ts";
 import { isPrivatePluginField, pluginFieldValue, type NativePluginDescription } from "./plugin-settings.ts";
@@ -197,7 +196,7 @@ function stamp(path: string) {
   return stat ? `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : null;
 }
 
-export function openSettings(dir: string | undefined, defaults: HeartbeatSettings, feedback: () => Promise<Readonly<FeedbackSettings>>, workspaceBoundary?: string, now = Date.now, plugins: readonly NativePluginDescription[] = []) {
+export function openSettings(dir: string | undefined, defaults: HeartbeatSettings, workspaceBoundary?: string, now = Date.now, plugins: readonly NativePluginDescription[] = []) {
   const userPath = dir && join(dir, configPaths.userPath);
   const systemPath = dir && join(dir, configPaths.systemPath);
   const history = dir && settingsHistory(dir, now);
@@ -387,7 +386,7 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
     }
   }
   return {
-    feedback, allowsWorkspaceRoot,
+    allowsWorkspaceRoot,
     declarePluginSettings(descriptions: readonly NativePluginDescription[]) {
       const added = descriptions.filter(({ id, settings }) => pluginFields.get(id) !== settings);
       if (!added.length) return;

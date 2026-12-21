@@ -255,8 +255,10 @@ export function createWatches(main: () => Conversation, host: () => Harness, get
     message: (event: ExternalEvent) => main().commit(tx => receive(tx, event), context), tools: [
     defineTool({ name: "watch", description: "Watch incoming messages until an ISO time or a duration in minutes. Use the watch source plugin ID as channel, with optional chatId or contact supported by that source.",
       parameters, replay: "safe", async execute(args, api) {
-        try { return reply(await create(args, `watch-${api.taskId}`)); }
-        catch (error) { return reply(error instanceof Error ? error.message : "创建盯梢失败", true); }
+        try {
+          const id = await create(args, `watch-${api.taskId}`);
+          return { ...reply(id), details: { actionId: id } };
+        } catch (error) { return reply(error instanceof Error ? error.message : "创建盯梢失败", true); }
       } }),
     defineTool({ name: "watch_list", description: "List watches and their status.", parameters: obj({}), replay: "safe", execute: async () => reply(JSON.stringify(await list())) }),
     defineTool({ name: "watch_cancel", description: "Cancel a watch by ID.", parameters: obj({ id: nonempty }), replay: "safe",

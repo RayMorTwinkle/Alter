@@ -20,6 +20,7 @@ import { Sends } from "../../../plugins/mail/src/send.ts";
 import { config as mailConfig, fakeMail, messageId, outgoing } from "../../../plugins/mail/test/fake.ts";
 import type { AlterPlugin } from "../src/capabilities.ts";
 import { compactMain } from "../src/compaction.ts";
+import { Notifications } from "../src/notifications.ts";
 import { Events, openAlter } from "../src/main.ts";
 import { collapseMainToolRuns } from "../src/main-tool-context.ts";
 import { context, defineTool, LiveDoc, MemoryStorage, reply, openNodeSqliteStorage, ToolResultEntry, type HarnessOptions, type Storage } from "../src/runtime.ts";
@@ -97,7 +98,7 @@ async function incoming(app: Alter) {
 }
 
 const memoryTools = ["memory_delete", "memory_read", "memory_search", "memory_write"];
-const controls = ["digest_source", "dispatch_task", "enable_tool", "feedback_answer", "node_sessions", "node_status", "read_skill",
+const controls = ["digest_source", "dispatch_task", "enable_tool", "node_sessions", "node_status", "read_skill",
   "send_file", "stay_silent", "task_message", "task_status", "task_stop",
   "view_image", "watch", "watch_cancel", "watch_list"];
 const taskTools = ["calendar_create", "calendar_list", "calendar_update", "finish", ...memoryTools, "notes_read", "outbox_send"];
@@ -185,7 +186,8 @@ it.each([false, true])("gives an in-flight main tool up to ten seconds and skips
   await userInput(app, "lease");
   await submitMessage(app.main, "run");
   await started.promise;
-  await submitMessage(app.main, "改一下", "feishu");
+  app.registerUserChannel({ id: "custom" });
+  await submitMessage(app.main, "改一下", "custom");
   await expect.poll(() => typeof fireDeadline).toBe("function");
   await submitMessage(app.main, "补充一条", "cli");
   expect(toolSignal?.aborted).toBe(false);
@@ -374,7 +376,8 @@ it("tells main not to poll a task it started this turn, but answers status in a 
   await input(app, "delegate");
   expect(polled).toMatchObject({ error: true, text: expect.stringContaining("自动送回") });
   const [taskId] = Object.keys((await app.harness.snapshot(Tasks, app.main.id, context))!.byId);
-  await input(app, `check ${taskId}`);
+  await userInput(app, `check ${taskId}`);
+  expect((await app.harness.snapshot(Notifications, app.main.id, context))?.entries[0]).toMatchObject({ channel: "web", taskId });
   expect(JSON.parse(later)).toMatchObject({ taskId, status: "running" });
   release.resolve();
   await expect.poll(async () => (await ledger(app)).length).toBe(1);
@@ -1032,7 +1035,6 @@ it("rejects invalid arguments for controls, memory and dynamically installed too
     ["schedule_set", { id: "example", changes: {} }, /unknown argument "changes".*"trigger".*"status"/],
     ["schedule_set", { id: "example", status: "deleted", brief: "ignored" }, /omit "trigger", "brief" and "thinking".*"deleted"/],
     ["schedule_create", { brief: "test", type: "reminder", trigger: { kind: "every", minutes: 5 }, continue_from: "task-1" }, /"continue_from".*"type".*"task"/],
-    ["feedback_answer", { issueId: "test", options: [], other: "  " }, /selection in "options" or non-empty text in "other"/],
     ["memory_read", {}, /exactly one of "id" or "ids"/],
     ["memory_read", { id: "x", ids: ["x"] }, /exactly one of "id" or "ids"/],
     ["memory_read", { ids: [] }, /"ids".*at least 1/],
@@ -1349,16 +1351,16 @@ it("pins the index in the system prefix, keeps wake deltas in place and rebuilds
   const app = await open((_, __, messages) => { requests.push(messages); return say("OK"); });
   const systems = () => JSON.stringify(requests.at(-1)!.filter(m => m.role === "system"));
   const users = () => requests.at(-1)!.filter(m => m.role === "user").map(m => contentText(m.content));
-  app.memory.save({ kind: "profile", text: "老画像。正文细节" });
+  app.memory.store.apply([{ op: "add", entry: { type: "user", title: "老画像", body: "老画像。正文细节" } }]);
   await input(app, "第一轮");
   const baseline = systems();
   expect(baseline).toContain("老画像");
   expect(baseline).not.toContain("正文细节");
-  const id = app.memory.save({ kind: "fact", text: "常用资料" });
+  const id = app.memory.store.apply([{ op: "add", entry: { type: "reference", title: "常用资料", body: "常用资料" } }])[0]!.ids[0]!;
   await input(app, "第二轮");
   expect(systems()).toBe(baseline);
   expect(users().at(-1)).toMatch(/记忆更新：新增 .*常用资料.*\n第二轮/);
-  app.memory.update(id, { text: "新资料" });
+  app.memory.update(id, { title: "新资料", body: "新资料" });
   await input(app, "第三轮");
   expect(systems()).toBe(baseline);
   expect(users().at(-2)).toMatch(/新增 .*常用资料/);
@@ -1369,7 +1371,7 @@ it("pins the index in the system prefix, keeps wake deltas in place and rebuilds
   await app.main.configure({ compaction: { keepRecentTokens: 1 } }, context);
   await app.main.compact(undefined, context);
   await expect.poll(async () => (await app.main.context(context)).head?.kind).toBe("pi.compaction");
-  app.memory.save({ kind: "fact", text: "压缩后索引" });
+  app.memory.store.apply([{ op: "add", entry: { type: "reference", title: "压缩后索引", body: "压缩后索引" } }]);
   await input(app, "下一代");
   expect(systems()).toContain("压缩后索引");
   expect(systems()).not.toContain("常用资料");
@@ -1438,7 +1440,7 @@ it("lets a main search and write memory without asking, even after reading exter
   await input(app, "write");
   id = app.memory.list()[0]!.id;
   await input(app, "update");
-  expect(app.memory.list()).toMatchObject([{ id, text: "参加考试" }]);
+  expect(app.memory.list()).toMatchObject([{ id, body: "参加考试" }]);
   await input(app, "delete");
   expect(app.memory.list()).toEqual([]);
   expect((await app.harness.snapshot(Requests, app.main.id, context))?.pending ?? {}).toEqual({});
@@ -1752,4 +1754,28 @@ it("keeps the old context on compaction failure and does not repeat committed me
   expect((await head())?.kind).toBe("pi.compaction");
   expect(app.memory.list()).toHaveLength(1);
   expect([extracts, summaries]).toEqual([2, 2]);
+});
+
+it("keeps the input clock local when two hosts use the same root ID", async () => {
+  const first = await open(() => say("ok"), undefined, [], undefined, { now: () => Date.UTC(2026, 0, 1), timeZone: "UTC" });
+  const second = await open(() => say("ok"), undefined, [], undefined, { now: () => Date.UTC(2026, 0, 2), timeZone: "Asia/Taipei" });
+  expect(first.main.id).toBe(second.main.id);
+  await userInput(first, "first");
+  await userInput(second, "second");
+  expect((await incoming(first))[0]).toMatch(/2026-01-01 .*00:00 UTC/);
+  expect((await incoming(second))[0]).toMatch(/2026-01-02 .*08:00 Asia\/Taipei/);
+});
+
+it("routes files through a delivery registered after startup for user and external attachment wakes", async () => {
+  const app = await open((_, last) => last.role === "user" ? call("send_file", { path: "result.txt" }) : say("ok"));
+  app.registerUserChannel({ id: "team" });
+  const deliver = vi.fn(async () => {});
+  app.attachments.deliveries.set("team", deliver);
+  vi.spyOn(app.attachments, "read").mockResolvedValue({ name: "result.txt", type: "text/plain", content: Buffer.from("ok") });
+  await submitMessage(app.main, "send", "team");
+  await app.main.waitForIdle(context);
+  expect(deliver).toHaveBeenCalledTimes(1);
+  await app.events.receivedAttachments!("team", "ref", [], 0, "summary");
+  await app.main.waitForIdle(context);
+  expect(deliver).toHaveBeenCalledTimes(2);
 });

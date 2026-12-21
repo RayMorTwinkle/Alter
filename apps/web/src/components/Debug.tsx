@@ -232,11 +232,6 @@ function Schedule() {
         <p>{schedule.watch.reason}</p>
         {schedule.watch.active.map(w => <p key={w.id} className="dbg-facts"><code>{w.id}</code><span>{t.next} {next(w.nextPollAt)}</span></p>)}
       </section>
-      <section className="dbg-card">
-        <h3>{t.feedback}</h3>
-        <p className="dbg-facts"><span>{t.next} {next(schedule.feedback.nextAt)}</span></p>
-        <p>{schedule.feedback.reason}</p>
-      </section>
       {schedule.scheduledTasks.length > 0 && (
         <section className="dbg-card">
           <h3>{t.scheduled}</h3>

@@ -38,8 +38,6 @@ export async function abortMainRun(harness: Harness, id: ConversationId, target:
   }
 }
 
-export const mainInterruptions = new WeakMap<ConversationHandle, ReturnType<typeof createMainInterruption>["prepare"]>();
-
 export function createMainInterruption(harness: () => Harness, now: () => number) {
   async function clear(tx: Tx, id: ConversationId, generation: TaskId) {
     const state = await tx.doc(MainInterruption, id);

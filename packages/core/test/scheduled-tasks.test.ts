@@ -8,7 +8,6 @@ import { fauxAssistantMessage as say, fauxProvider, fauxToolCall } from "@earend
 import { afterEach, expect, it, vi } from "vitest";
 import { createCalendarPlugin } from "../../../plugins/calendar/src/index.ts";
 import { answerUserPermission, Requests } from "../src/broker.ts";
-import { ScheduledTasks } from "../src/scheduled-tasks.ts";
 import { Notifications } from "../src/notifications.ts";
 import { openAlter } from "../src/main.ts";
 import { observeSurface } from "../src/observe.ts";
@@ -225,23 +224,19 @@ it("keeps an independent dispatch out of the active heartbeat's task and adoptio
   expect((await f.app.heartbeat.view()).adoption).toBeCloseTo(0.35);
 });
 
-it("migrates action-only rows and edits paused reminders without spending model budget", async () => {
+it("edits paused reminders without spending model budget", async () => {
   vi.stubEnv("ALTER_PROACTIVE_DAILY_TOKENS", "0");
   const f = await setup();
   const trigger = { kind: "at" as const, at: new Date(initial + minute).toISOString() };
-  const legacy = await f.app.schedules.create({ type: "wake", brief: "旧安排", trigger });
-  await f.app.schedules.set({ id: legacy, status: "paused" });
-  await f.app.main.commit(async tx => {
-    const row = (await tx.doc(ScheduledTasks, f.app.main.id)).byId[legacy]!;
-    Reflect.deleteProperty(row.item, "type");
-  }, context);
+  const pausedWake = await f.app.schedules.create({ type: "wake", brief: "旧安排", trigger });
+  await f.app.schedules.set({ id: pausedWake, status: "paused" });
   const id = await f.app.schedules.create({ type: "reminder", brief: "原内容", trigger });
   await f.app.schedules.set({ id, status: "paused", brief: "带文件", thinking: "medium",
     trigger: { kind: "at", at: new Date(initial + 2 * minute).toISOString() } });
   await f.app.close();
   const g = await f.open();
   expect(await g.app.schedules.list()).toEqual(expect.arrayContaining([
-    expect.objectContaining({ id: legacy, type: "wake", paused: true, nextAt: initial + minute }),
+    expect.objectContaining({ id: pausedWake, type: "wake", paused: true, nextAt: initial + minute }),
     expect.objectContaining({ id, type: "reminder", brief: "带文件", thinking: "medium", paused: true, nextAt: initial + 2 * minute }),
   ]));
   const notices = async () => (await g.app.harness.snapshot(Notifications, g.app.main.id, context))?.entries ?? [];
@@ -254,7 +249,7 @@ it("migrates action-only rows and edits paused reminders without spending model 
   g.advance(initial + 9 * 60 * minute);
   await expect.poll(notices).toMatchObject([{ kind: "reminder", level: "now" }, { level: "digest" }]);
   expect(await g.app.schedules.set({ id, status: "deleted" })).toBe(true);
-  expect(await g.app.schedules.list()).toMatchObject([{ id: legacy }]);
+  expect(await g.app.schedules.list()).toMatchObject([{ id: pausedWake }]);
   expect(f.faux.state.callCount).toBe(0);
 });
 

@@ -44,24 +44,21 @@ it("sleeps durably, fires once per occurrence, catches up once and resumes regis
     { provider: "unused", modelId: "unused" }, undefined, {}, { timeZone: "Asia/Taipei", now: () => now, setTimer });
   let app = await open();
   onTestFinished(async () => { await app.close(); await rm(dir, { recursive: true, force: true }); });
-  const retired = vi.fn();
-  for (const kind of ["digest", "goal-review"]) {
-    app.scheduler.register(kind, retired);
-    await app.scheduler.create({ kind, text: "旧版每日任务", at: "2026-12-01T09:30", daily: "09:30" });
-  }
   const handler = vi.fn();
   app.scheduler.register("review", handler);
-  const create = (text: string, at: string, daily?: string, kind = "reminder") => app.scheduler.create({ kind, text, at, daily });
+  const create = (brief: string, at: string, daily?: string) => app.schedules.create({
+    type: "reminder", brief, trigger: daily ? { kind: "daily", time: daily } : { kind: "at", at },
+  });
   const once = await create("打电话", "2026-12-01T09:00");
   const missed = await create("缴费", "2026-12-02T11:00");
   const repeat = await create("晨会", "2026-12-01T10:00", "10:00");
   const cancelled = await create("撤销", "2026-12-01T09:30");
-  await create("复查", "2026-12-01T11:00", undefined, "review");
+  await app.scheduler.create({ kind: "review", text: "复查", at: "2026-12-01T11:00" });
   app.harness.resume();
   const expectWake = (iso: string) => expect.poll(() => app.harness.wake()).toMatchObject({ active: false, at: Date.parse(iso) });
   const notifications = async () => (await app.harness.snapshot(Notifications, app.main.id, context))?.entries ?? [];
   await expectWake("2026-12-01T01:00Z");
-  expect(await app.scheduler.cancel(cancelled)).toBe(true);
+  expect(await app.schedules.cancel(cancelled)).toBe(true);
   await app.close();
   app = await open();
   app.harness.resume();
@@ -77,9 +74,6 @@ it("sleeps durably, fires once per occurrence, catches up once and resumes regis
   app.harness.resume();
   await expectWake("2026-12-06T02:00Z");
   expect(handler).toHaveBeenCalledTimes(1);
-  expect(retired).not.toHaveBeenCalled();
-  expect((await app.scheduler.list()).map(s => s.kind)).not.toContain("digest");
-  expect((await app.scheduler.list()).map(s => s.kind)).not.toContain("goal-review");
   expect(handler.mock.calls[0]![0]).toMatchObject({ kind: "review", text: "复查" });
   const caughtUp = await notifications();
   expect(caughtUp).toHaveLength(3);
@@ -135,7 +129,7 @@ it("rolls back a failed handler and keeps the latest 500 notifications on retry"
   now += 60_000;
   app.harness.resume();
   await expect.poll(async () => (await entries())[0]?.feedback).toBe("useful");
-  await app.scheduler.create({ kind: "reminder", text: "最近一条", at });
+  await app.schedules.create({ type: "reminder", brief: "最近一条", trigger: { kind: "at", at } });
   await expect.poll(async () => (await entries())[0]?.body).toBe("最近一条");
   const retained = await entries();
   expect(retained).toHaveLength(500);

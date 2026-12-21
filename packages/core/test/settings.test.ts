@@ -5,7 +5,6 @@ import { parse } from "yaml";
 import { afterEach, expect, it, vi } from "vitest";
 import { openSettings } from "../src/settings.ts";
 import type { NativePluginDescription } from "../src/plugin-settings.ts";
-import type { FeedbackSettings } from "../src/feedback-settings.ts";
 
 const defaults = { enabled: true, start: "08:00", end: "23:00" };
 let dir: string;
@@ -19,7 +18,7 @@ async function prepare() {
   vi.stubEnv("ALTER_APPROVAL_MODEL", "on");
   return { user: join(dir, "config/user.yaml"), system: join(dir, "config/system.yaml"), legacy: join(dir, "settings.json"),
     root: join(dir, "workspace"), open: (plugins?: NativePluginDescription[]) =>
-      openSettings(dir, defaults, vi.fn<() => Promise<FeedbackSettings>>(), join(dir, "workspace"), Date.now, plugins) };
+      openSettings(dir, defaults, join(dir, "workspace"), Date.now, plugins) };
 }
 
 it("migrates only non-default values, gives existing YAML precedence, and ignores the archived JSON", async () => {

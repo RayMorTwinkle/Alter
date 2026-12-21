@@ -1,9 +1,8 @@
 import type { LedgerEntry, TaskRecord } from "./state.ts";
 
 // Sent back to a worker that stopped without finishing; readers hide it because the user never wrote it.
-const legacyFinishReminder = "Complete the task by calling finish with a summary and refs. Call finish alone.";
 export const finishReminder = "Complete the task by calling finish with a summary, refs, and headline. Write the headline as one Chinese sentence of at most 30 characters stating the result. Call finish alone.";
-export const isFinishReminder = (text: string) => text.endsWith(finishReminder) || text.endsWith(legacyFinishReminder);
+export const isFinishReminder = (text: string) => text.endsWith(finishReminder);
 
 export const reportGuidance = "按这个顺序用口语简短回报：先说为什么找用户（看到了什么、用户交代了什么，或哪项定时安排触发了任务），再说做了什么、结果怎样，最后说需要用户做什么（没有就省略）。每段一两句，只保留关键信息。用短段落，可加粗小标，不用 Markdown 标题。";
 

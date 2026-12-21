@@ -64,19 +64,6 @@ export async function rateRun(tx: Tx, id: string, feedback: NonNullable<Heartbea
   return "ok";
 }
 
-function actionId(tool: string, result: string) {
-  if (!["dispatch_task", "watch", "watch_create", "send_message", "task_stop"].includes(tool)) return;
-  if (/^[\w.-]+$/.test(result)) return result;
-  if (tool === "dispatch_task") { const id = /^(task-\d+) /.exec(result)?.[1]; if (id) return id; }
-  if (result.startsWith("{")) {
-    try {
-      const record = JSON.parse(result);
-      const id = record.id ?? record.taskId ?? record.watchId ?? record.scheduleId;
-      if (typeof id === "string") return id;
-    } catch { /* A tool may return a free-form description. */ }
-  }
-}
-
 export async function recordHeartbeatReply(tx: Tx, id: string) {
   const run = (await tx.doc(Runs, id, null)).run;
   if (!run || run.notified) return;
@@ -117,22 +104,16 @@ async function finish(tx: Tx, id: string, at: number, activeFirst?: EntryId) {
             run.finalReply = contentText(msg.content);
           }
           if (msg.role !== "toolResult") continue;
-          const details = msg.details as { commandActions?: HeartbeatRun["actions"] } | undefined;
+          const details = msg.details as { actionId?: string; commandActions?: HeartbeatRun["actions"] } | undefined;
           if (msg.toolName === "brain_bash" && details?.commandActions?.length) {
             run.actions.push(...details.commandActions);
             continue;
           }
           if (msg.isError) continue;
           const tool = msg.toolName;
-          const result = contentText(msg.content).trim();
           const action: HeartbeatRun["actions"][number] = { tool };
-          const id = actionId(tool, result);
-          if (id) action.id = id;
-          // A pre-0025 inspection can finish recovery with an already delivered tool result.
-          if (tool === "send_message" && action.id) {
-            action.level = "now";
-            run.notified = true;
-          }
+          const id = details?.actionId;
+          if (typeof id === "string") action.id = id;
           run.actions.push(action);
         }
       }

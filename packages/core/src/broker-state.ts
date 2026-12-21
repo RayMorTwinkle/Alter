@@ -1,7 +1,7 @@
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import type { Judgment } from "./approval-model.ts";
 import { permitsBorrow, type CapabilityRegistry, type Effect, type ToolAction } from "./capabilities.ts";
-import { interacted } from "./feedback-settings.ts";
+import { interacted } from "./preferences.ts";
 import { readApprovalHistory } from "./history.ts";
 import { holdsLease, Leases } from "./leases.ts";
 import {

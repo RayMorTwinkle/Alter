@@ -185,7 +185,7 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
     const scheduleItems: MNode[] = schedules.map(item => ({
       id: `schedule:${item.id}`, label: item.brief.length > 28 ? item.brief.slice(0, 27) + "…" : item.brief, level: 3, kind: m.moreKinds.schedule,
       state: item.paused ? "off" : "on", children: [], text: item.brief, jump: { view: "tasks" }, jumpLabel: m.openTasks,
-      facts: [[m.mf.next, item.nextAt ? clock(item.nextAt) : m.none], [m.f.type, item.action]],
+      facts: [[m.mf.next, item.nextAt ? clock(item.nextAt) : m.none], [m.f.type, item.type]],
     }));
     const watchItems: MNode[] = watches.filter(w => w.status === "running").map(w => ({
       id: `watch:${w.id}`, label: w.brief.length > 28 ? w.brief.slice(0, 27) + "…" : w.brief, level: 3, kind: m.moreKinds.watch,

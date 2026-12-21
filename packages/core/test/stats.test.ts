@@ -105,10 +105,11 @@ it("streams multi-megabyte JSONL across UTF-8 chunk boundaries and picks up late
 
 it("counts a real wake even when generation ends before contacting a model", async () => {
   const { app, query } = await setup();
-  await submitMessage(app.main, "hello", "feishu");
+  app.registerUserChannel({ id: "custom" });
+  await submitMessage(app.main, "hello", "custom");
   await app.main.waitForIdle(context);
   const result = await query("day");
-  expect(result.wakes).toMatchObject({ count: 1, bySource: { "user-feishu": 1 }, items: [{ usage: { calls: 0 } }] });
+  expect(result.wakes).toMatchObject({ count: 1, bySource: { "user-custom": 1 }, items: [{ usage: { calls: 0 } }] });
   expect(result.total.calls).toBe(0);
 });
 

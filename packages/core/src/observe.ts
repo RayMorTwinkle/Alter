@@ -1,5 +1,3 @@
-import { Feedback } from "./feedback.ts";
-import { feedbackView } from "./feedback-service.ts";
 import { contentText } from "@earendil-works/pi-ai";
 import { Audit, Requests, type PermissionState } from "./broker.ts";
 import { Notifications, type Notification } from "./notifications.ts";
@@ -15,8 +13,7 @@ import { nativeSessionManagement, SessionManagement } from "./session-management
 import { nativeSessionForTask } from "./task-messages.ts";
 import { historicalTaskHeadlines } from "./task-lifecycle.ts";
 import { readApprovalHistory, readLedger, readTaskHistory } from "./history.ts";
-import { heartbeatKind } from "./heartbeat-state.ts";
-import { brainUpdateKind, startsTurn } from "./wake.ts";
+import { wakeKind, startsTurn } from "./wake.ts";
 import { assistantId, queuedItem, timelineEntries, type TimelineItem } from "./timeline.ts";
 
 export type AlterApp = Awaited<ReturnType<typeof openAlter>>;
@@ -41,7 +38,7 @@ export type SurfaceState = {
 };
 type Delta = { id: string; text: string };
 type Payloads = Pick<SurfaceState, "tasks" | "pending" | "ledger" | "notifications" | "schedules" | "watches"> & {
-  feedback: ReturnType<typeof feedbackView>; busy: { busy: boolean }; timeline: TimelineItem; delta: Delta;
+  busy: { busy: boolean }; timeline: TimelineItem; delta: Delta;
 };
 export type SurfaceEvent = { [K in keyof Payloads]: { event: K; data: Payloads[K] } }[keyof Payloads];
 
@@ -55,7 +52,7 @@ function surfaceTasks(records: Readonly<Record<string, TaskRecord>>, management:
     if (native && !managed(native)) return [];
     const headline = task.headline ?? historical.get(taskId);
     return [{ ...task, ...(headline && { headline }), source: taskSource(task), allow: [], taskId,
-      status: status === "cancelled" ? "failed" as const : status, ...(status === "cancelled" && { failure: task.failure ?? status }),
+      status: status === "cancelled" ? "failed" as const : status, ...(status === "cancelled" && { stopped: true as const, failure: task.failure ?? status }),
       conversationId: String(task.conversationId), pending: pending.filter(req => req.taskId === taskId) }];
   });
 }
@@ -233,7 +230,6 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
       state.schedules = Object.values(value.byId).map(row => row.item);
       emit({ event: "schedules", data: state.schedules });
     });
-    await watch(Feedback, value => emit({ event: "feedback", data: feedbackView(value) }));
     await watch(Notifications, value => { state.notifications = value.entries; emit({ event: "notifications", data: state.notifications }); });
     await watch(Leases, value => {
       state.leases = Object.entries(value.lastUsed).map(([capability, last]) => ({
@@ -242,7 +238,7 @@ export async function observeSurface({ harness, main }: AlterApp, emit: (event: 
     });
     await watch(InboxDoc, value => {
       for (const item of value.items) {
-        if (item.mode === "write" || item.entry?.kind === heartbeatKind || item.entry?.kind === brainUpdateKind || shownQueued.has(item.id)) continue;
+        if (item.mode === "write" || wakeKind(item.entry?.kind)?.display === "hidden" || shownQueued.has(item.id)) continue;
         shownQueued.add(item.id);
         add(queuedItem(item));
       }

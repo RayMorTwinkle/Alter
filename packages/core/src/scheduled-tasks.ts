@@ -8,7 +8,6 @@ import {
   ROOT_CONVERSATION_ID as root, type Conversation, type Harness, type TaskId, type Tx,
 } from "./runtime.ts";
 import { addNotification } from "./notifications.ts";
-import type { ScheduleItem } from "./scheduler.ts";
 import { submitWake } from "./timeline.ts";
 import { TaskIdentity } from "./state.ts";
 import { findTask } from "./history.ts";
@@ -40,7 +39,7 @@ const changeSchema = compile(changes);
 const inputSchema = compile(parameters);
 type Input = Static<typeof parameters>;
 export type ScheduledTask = Input & {
-  eventSource?: string; action?: Input["type"]; id: string; createdAt: number; nextAt: number | null; paused: boolean;
+  eventSource?: string; id: string; createdAt: number; nextAt: number | null; paused: boolean;
   lastRun?: { dueAt: number; at: number; missed: boolean; skipped?: string; taskId?: string };
 };
 type Row = { item: ScheduledTask; worker: TaskId; wakeKey?: string };
@@ -60,21 +59,16 @@ export function createScheduledTasks(main: () => Conversation, registry: ReturnT
   now: () => number, getEvents: () => ReadonlyMap<string, ScheduleEvents>, services: () => Services) {
   const time = calendarTime(timeZone);
   const openedAt = now();
-  function sourceFor(trigger: Input["trigger"], legacy = false) {
+  function sourceFor(trigger: Input["trigger"]) {
     if (trigger.kind !== "event") return;
     const matches = [...getEvents()].filter(([, source]) => source.get(trigger.eventId));
     if (matches.length > 1) {
-      if (legacy) return;
       throw new Error("Ambiguous schedule event ID");
     }
     return matches[0]?.[0];
   }
   function eventSource(item: ScheduledTask) {
-    // Older rows only have an event ID. Bind them when the owning provider comes online.
-    const id = item.eventSource ?? sourceFor(item.trigger, true);
-    if (id === undefined) return;
-    item.eventSource = id;
-    return getEvents().get(id);
+    return item.eventSource === undefined ? undefined : getEvents().get(item.eventSource);
   }
   function next(trigger: Input["trigger"], after: number, base: number, sourceId?: string) {
     switch (trigger.kind) {
@@ -144,7 +138,6 @@ export function createScheduledTasks(main: () => Conversation, registry: ReturnT
       const row = doc.byId[id];
       if (!row || row.worker !== runtime.taskId) return complete;
       const item = row.item;
-      item.type ??= item.action!;
       const at = runtime.now();
       const activeSource = item.trigger.kind === "event" && eventSource(item);
       if (activeSource && item.nextAt !== null) {
@@ -183,7 +176,7 @@ export function createScheduledTasks(main: () => Conversation, registry: ReturnT
       const nextAt = next(input.trigger, createdAt, createdAt, eventSource);
       if (nextAt === null) throw new Error("Unknown or deleted event");
       const task = await tx.createTask(worker, id, { ownership: { kind: "conversation" }, background: true });
-      byId[id] = { worker: task, item: { ...input, ...(eventSource && { eventSource }), action: input.type, id, paused: false, nextAt, createdAt } };
+      byId[id] = { worker: task, item: { ...input, ...(eventSource && { eventSource }), id, paused: false, nextAt, createdAt } };
       return id;
     }, context);
   }
@@ -230,22 +223,12 @@ export function createScheduledTasks(main: () => Conversation, registry: ReturnT
       return true;
     }, context);
   }
-  async function importReminder(tx: Tx, item: ScheduleItem) {
-    const { byId, removed } = await tx.doc(ScheduledTasks, root);
-    if (item.status === "cancelled") { removed[item.id] = true; return; }
-    if (byId[item.id] || removed[item.id]) return;
-    const trigger: Input["trigger"] = item.repeat ? { kind: "daily", time: item.repeat.daily } : { kind: "at", at: new Date(item.at).toISOString() };
-    const task = await tx.createTask(worker, item.id, { ownership: { kind: "conversation" }, background: true });
-    byId[item.id] = { worker: task, item: { type: "reminder", action: "reminder", id: item.id, brief: item.text, trigger,
-      createdAt: item.createdAt, nextAt: item.status === "done" ? null : item.at, paused: false } };
-  }
   async function start() {
     function sync(sourceId?: string, eventId?: string, deleted = false) {
       return main().commit(async tx => {
         const { byId } = await tx.doc(ScheduledTasks, root);
         const changes = [];
         for (const row of Object.values(byId)) {
-          row.item.type ??= row.item.action!;
           const { trigger, nextAt, createdAt } = row.item;
           if (trigger.kind !== "event" || nextAt === null || (eventId && eventId !== trigger.eventId)) continue;
           const source = eventSource(row.item);
@@ -298,7 +281,7 @@ export function createScheduledTasks(main: () => Conversation, registry: ReturnT
         reason: reason + (paused ? "，当前已暂停。" : offline ? "，等待日程来源可用。" : nextAt === null ? "，已结束。" : "。") };
     });
   }
-  return { create, list, set, importReminder, start, actions, tools, schedule,
+  return { create, list, set, start, actions, tools, schedule,
     pause: (id: string, paused: boolean) => set({ id, status: paused ? "paused" : "active" }),
     cancel: (id: string) => set({ id, status: "deleted" }) };
 }

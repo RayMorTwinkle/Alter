@@ -1,8 +1,7 @@
 import { isUserChannel } from "./user-channels.ts";
 import { calendarTime } from "./calendar-time.ts";
-import { day, lastInteraction } from "./feedback.ts";
 import type { DigestSummary } from "./digest-summary.ts";
-import { Interaction, Preferences } from "./feedback-settings.ts";
+import { day, Interaction, lastInteraction, Preferences } from "./preferences.ts";
 import { dataLine, reportDigests } from "./notifications.ts";
 import { context, ROOT_CONVERSATION_ID as root, type Conversation, type Cursor, type Harness, type Tx } from "./runtime.ts";
 import { Schedules, type createScheduler } from "./scheduler.ts";

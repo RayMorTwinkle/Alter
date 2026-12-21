@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect } from "vitest";
 import { createGatewayModels, gatewayConfig, openAlter, openNodeSqliteStorage,
-  type HeartbeatEvent, type MemoryItem, type PluginWebExtensions, type SurfaceEvent } from "@alter/core";
+  type HeartbeatEvent, type MemoryEntry, type PluginWebExtensions, type SurfaceEvent } from "@alter/core";
 import { calendarWeb, createCalendarPlugin } from "@alter/plugin-calendar";
 import { feishuSetupWeb, feishuWeb, type createFeishuConnector, type FeishuPairing } from "@alter/plugin-feishu";
 import { sourcesWeb } from "@alter/plugin-sources";
@@ -83,7 +83,7 @@ type Event<T> = SurfaceEvent | import("../../web/src/types.ts").ExtPluginsEvent
   | { event: "heartbeat"; data: HeartbeatEvent } | { event: "snapshot"; data: WebSnapshot }
   | { event: "calendar"; data: unknown } | { event: "memory"; data: T };
 
-export async function stream<T = MemoryItem[], Extra extends { event: string; data: unknown } = never>(read: (path: string) => Promise<Response>) {
+export async function stream<T = MemoryEntry[], Extra extends { event: string; data: unknown } = never>(read: (path: string) => Promise<Response>) {
   const response = await read("/api/events");
   expect(response.headers.get("content-type")).toMatch(/^text\/event-stream/);
   const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();

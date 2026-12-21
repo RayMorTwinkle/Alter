@@ -1,4 +1,4 @@
-import { Preferences, triageScope } from "./feedback-settings.ts";
+import { Preferences, triageScope } from "./preferences.ts";
 import { defineDocFamily } from "@earendil-works/pi-durable";
 import type { ExternalEvent } from "./capabilities.ts";
 import { recordOwnEvent } from "./memory-inbox.ts";

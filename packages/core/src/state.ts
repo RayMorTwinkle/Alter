@@ -47,15 +47,15 @@ export function taskSource(task: Pick<TaskRecord, "heartbeatId" | "heartbeatAt" 
 
 export type TaskStage = "needs-you" | "failed" | "queued" | "running" | "done" | "stopped";
 
-export function taskStage(task: Pick<TaskRecord, "status" | "stopped" | "failure">, pending = 0): TaskStage {
+export function taskStage(task: Pick<TaskRecord, "status" | "stopped">, pending = 0): TaskStage {
   if (pending > 0) return "needs-you";
   switch (task.status) {
     case "queued": return "queued";
     case "running": return "running";
     case "completed": return "done";
     case "cancelled": return "stopped";
-    case "interrupted": return task.stopped || task.failure === "已取消排队任务" || task.failure?.split("\n", 1)[0] === "用户停止任务" ? "stopped" : "failed";
-    case "failed": return task.stopped || task.failure === "cancelled" ? "stopped" : "failed";
+    case "interrupted":
+    case "failed": return task.stopped ? "stopped" : "failed";
   }
 }
 

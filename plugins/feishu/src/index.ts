@@ -120,7 +120,7 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
       const chatId = store.value.owner?.chatId;
       if (!ready || !chatId) return;
       for (const item of [...notifications].reverse()) {
-        if ((item.channel !== undefined && item.channel !== "feishu") || item.source === "feedback" || item.kind === "event" || item.level !== "now" || item.status !== "unread" || item.pushedAt !== undefined || queued.has(item.id) || store.value.notifications?.includes(item.id)) continue;
+        if ((item.channel !== undefined && item.channel !== "feishu") || item.kind === "event" || item.level !== "now" || item.status !== "unread" || item.pushedAt !== undefined || queued.has(item.id) || store.value.notifications?.includes(item.id)) continue;
         queued.add(item.id);
         outbox = outbox.then(async () => {
           const details = await notificationContext(app.main, item);
@@ -185,7 +185,6 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
     let observation: Awaited<ReturnType<typeof observeSurface>> | undefined;
     const observe = () => observeSurface(app, event => {
       if (event.event === "notifications") { notifications = event.data; pushNotifications(); }
-      if (event.event === "feedback") cards.feedback(event.data);
       if (event.event === "pending") cards.update(event.data);
     });
     const deliver: FileDelivery = async (file, recipient, api, ctx) => {
