@@ -11,7 +11,7 @@ Every device becomes its senses and hands, and everything comes back to one plac
 
 <a href="https://raymortwinkle.github.io/Alter/media/alter-demo.mp4"><img src="docs/media/alter-poster.jpg" alt="Alter promo video" width="100%"></a>
 
-<sub>Click the cover to watch the promo video (Chinese narration)</sub>
+<sub>Click the cover to watch the 30-second promo video</sub>
 
 [中文](README.md) · [Quick start](README.md#quickstart) · [Architecture](docs/architecture/overview.md)
 

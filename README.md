@@ -12,7 +12,7 @@
 
 <a href="https://raymortwinkle.github.io/Alter/media/alter-demo.mp4"><img src="docs/media/alter-poster.jpg" alt="Alter 宣传片：通往未来的个人智能体中心" width="100%"></a>
 
-<sub>点击封面观看宣传片（1 分半）</sub>
+<sub>点击封面观看宣传片（30 秒）</sub>
 
 [快速开始](#quickstart) · [今天能做什么](#features) · [工作原理](#architecture) · [实测数据](#benchmarks) · [English](README_EN.md)
 
