@@ -7,7 +7,7 @@
 - **Brain 插件**在 Brain 所在机器运行，适合邮件、飞书、日历、RSS 等服务。私有工具和轮询来源优先用下文的自写包。要接入渠道或命令，参考 `apps/brain/src/plugins.ts` 的原生注册。
 - **节点插件**在配对设备运行，适合依赖本机浏览器、App、文件或编程代理的能力。桌面浏览器参考 `apps/node/src/browser.ts`，安卓原生工具参考 `apps/android/app/src/main/java/top/raymor/alter/node/hit/HitToolModels.kt`。
 
-一个插件可注册多项能力。MCP、CLI、HTTP 都是实现方式。分类见 [ADR-0035](../../docs/adr/0035-plugins-by-placement-and-registration.md) 和 [ADR-0037 § 插件](../../docs/adr/0037-open-source-shape.md#插件)。
+一个插件可注册多项能力。MCP、CLI、HTTP 都是实现方式。分类见 [ADR-0035](../../../../docs/adr/0035-plugins-by-placement-and-registration.md) 和 [ADR-0037 § 插件](../../../../docs/adr/0037-open-source-shape.md#插件)。
 
 ## 注册需要的能力
 
@@ -19,18 +19,18 @@
 | 对话渠道 | 原生插件实例提供 `surface`（`AlterSurface`），由管理器启动。渠道承接用户对话，来源条目进入分诊。见 `apps/brain/src/plugin-manager.ts`、`plugins/feishu/src/settings.ts`。 |
 | 执行器（harness） | 节点实现 `ExecutorPlugin`，在 `apps/node/src/executors.ts` 注册，通过 `hello.harnesses` 上报。 |
 | 能力命令 | 在 Brain 侧 `AlterPlugin` 提供 `command: { name, description, subcommands }`。详见下文。 |
-| 设置描述 | Brain 原生插件声明 `NativePluginDescription.settings`，自写包的 `secrets` 生成密钥设置项。节点以 `settings.state` 上报 `NodeSettings.groups`，插件分组用插件本地 ID 填 `pluginId`，用 `scope` 指定放在节点详情（`anywhere`）或设备的「本机」设置（`device`）。节点处理 `settings.apply` 后回 `settings.result`，再上报状态。`local: true` 动作由设备本地执行。见 `packages/core/src/plugin-settings.ts`、`packages/node-protocol/src/settings.ts`、`apps/node/src/settings.ts` 和 [ADR-0042](../../docs/adr/0042-node-settings.md)。 |
+| 设置描述 | Brain 原生插件声明 `NativePluginDescription.settings`，自写包的 `secrets` 生成密钥设置项。节点以 `settings.state` 上报 `NodeSettings.groups`，插件分组用插件本地 ID 填 `pluginId`，用 `scope` 指定放在节点详情（`anywhere`）或设备的「本机」设置（`device`）。节点处理 `settings.apply` 后回 `settings.result`，再上报状态。`local: true` 动作由设备本地执行。见 `packages/core/src/plugin-settings.ts`、`packages/node-protocol/src/settings.ts`、`apps/node/src/settings.ts` 和 [ADR-0042](../../../../docs/adr/0042-node-settings.md)。 |
 
 ## 把 MCP / 命令行工具包成插件
 
 在插件清单声明工具的输入 schema 和实际效果，处理函数把参数转成下游调用，并把结果或错误转成简明回执。包装 MCP 时用 SDK 连接 stdio 或 HTTP，选择要公开的工具并在处理函数中用 `callTool` 调用。包装 CLI 时用固定可执行文件和参数数组启动子进程，给它设定超时、处理退出码，并在返回前剔除凭据。原生 Brain 插件可参考 `apps/brain/src/adapters.ts` 的工具注册方式；依赖设备资源时可参考上面的节点工具入口。
 
-临时接入 MCP 在 Brain 的「能力 → 插件 → 适配器」添加，见 [ADR-0023](../../docs/adr/0023-adapters.md)。
+临时接入 MCP 在 Brain 的「能力 → 插件 → 适配器」添加，见 [ADR-0023](../../../../docs/adr/0023-adapters.md)。
 
 ## 安装与热重载 Brain 自写包
 
 1. 按 `packages/plugin-runtime/examples/rss/` 写 `alter-plugin.json` 和 `index.mjs`。清单用 `schemaVersion: 1`，声明 `tools`、`sources`、`secrets`、`borrows`、`resources`，至少有一个工具或来源。`index.mjs` 从 `@alter/plugin-sdk` 导入 `definePlugin`，用 `export default definePlugin({...})` 导出插件对象。工具签名为 `(args, ctx)`，轮询来源为 `(ctx)`。有 npm 依赖时附 `package-lock.json`，宿主执行 `npm ci --ignore-scripts`。见 `packages/plugin-runtime/src/manifest.ts`、`packages/plugin-sdk/src/index.ts`、`packages/plugin-runtime/src/packages.ts`。
-2. 用已登录的 Brain Web API 提交 `POST /api/ext-plugins/install`，请求体为 `{"path":"/absolute/package"}`，路径必须在 Brain 所在机器可读。请用户在网页核对权限和结果并批准待审 SHA-256。插件以宿主进程的用户权限运行，子进程提供崩溃隔离。声明所需密钥，由用户在设置里填写。受限托管实例关闭自写插件。见 [自写插件 Web API](../../docs/architecture/web-api.md#自写插件) 和 [ADR-0016 修订](../../docs/adr/0016-self-written-plugins.md)。
+2. 用已登录的 Brain Web API 提交 `POST /api/ext-plugins/install`，请求体为 `{"path":"/absolute/package"}`，路径必须在 Brain 所在机器可读。请用户在网页核对权限和结果并批准待审 SHA-256。插件以宿主进程的用户权限运行，子进程提供崩溃隔离。声明所需密钥，由用户在设置里填写。受限托管实例关闭自写插件。见 [自写插件 Web API](../../../../docs/architecture/web-api.md#自写插件) 和 [ADR-0016 修订](../../../../docs/adr/0016-self-written-plugins.md)。
 3. Brain 从实例数据目录（`ALTER_DATA_DIR`）下的 `plugins/registry.json` 恢复已批准版本，代码存于 `plugins/packages/<sha>/`。批准新版本、启停或回滚后，宿主停止旧 worker 并重新注册，无需重启 Brain。改源目录后重新提交安装提案。见 `packages/core/src/config.ts`、`packages/plugin-runtime/src/store.ts`、`apps/brain/src/ext-plugins.ts`。
 
 Brain 自写包的兼容检查用清单 `schemaVersion`，SDK 和原生 `AlterPlugin` 当前均无独立的 `apiVersion`。清单的 `version` 记录插件自身版本。自写包的清单目前只注册工具和轮询来源，渠道、能力命令和通用设置描述走对应的原生入口。
@@ -51,22 +51,22 @@ Brain 自写包的兼容检查用清单 `schemaVersion`，SDK 和原生 `AlterPl
 
 为原生 `AlterPlugin.command` 取可执行名 `<name>`。`subcommands(tx, node?, name?)` 返回当前可用的子命令，每项声明 `name`、底层 `tool`、`description`、`parameters`、可选 `example` 和 `effect(args)`（`read` 或 `write`）。Brain 生成命令目录和 `--help`，每次执行都回调 Brain，经 Broker 校验实际效果并审批。照 `plugins/browser/src/index.ts` 的 `browserCommand` 和 `packages/core/src/commands.ts` 实现。
 
-一期已接入 `browser`。在 `brain_bash` 里用 `browser --help` 或 `browser <子命令> --help` 看实参示例。默认简短回执，`--full` 输出完整纯文本，`--receipt json` 返回完整 JSON 回执，含 `status`、`exitCode` 和可用的 `message`、`nextStep`、`output`、`files`。[ADR-0040](../../docs/adr/0040-capabilities-as-commands.md) 中的其他命令迁移和 pi 任务环境注入仍在计划中。
+一期已接入 `browser`。在 `brain_bash` 里用 `browser --help` 或 `browser <子命令> --help` 看实参示例。默认简短回执，`--full` 输出完整纯文本，`--receipt json` 返回完整 JSON 回执，含 `status`、`exitCode` 和可用的 `message`、`nextStep`、`output`、`files`。[ADR-0040](../../../../docs/adr/0040-capabilities-as-commands.md) 中的其他命令迁移和 pi 任务环境注入仍在计划中。
 
 ## 接收外部推送
 
-- **计划中 · 手机小程序 → 节点。** 节点插件声明带令牌保护的接收端点，小程序只往端点推消息，节点把消息转成来源事件。目前没有通用端点声明、接收路由或公开的 HTTP 请求契约。见 [ADR-0037 § 插件](../../docs/adr/0037-open-source-shape.md#插件)。
+- **计划中 · 手机小程序 → 节点。** 节点插件声明带令牌保护的接收端点，小程序只往端点推消息，节点把消息转成来源事件。目前没有通用端点声明、接收路由或公开的 HTTP 请求契约。见 [ADR-0037 § 插件](../../../../docs/adr/0037-open-source-shape.md#插件)。
 - **已实现 · 节点 → Brain。** 配对节点在 `hello.sources` 声明 `{ id, name, adapterId }`，再通过 WebSocket 发送 `{ type: "source.event", seq, sourceId, at, item }`。`at` 用 Unix 毫秒，`item` 至少含稳定 `id` 和非空 `title`。事件作为不可信外部数据进入分诊，不能授予工具权限或直接触发执行。见 `packages/node-protocol/src/index.ts` 和 `packages/core/src/node-sources.ts`。
-- **已实现 · 确认与重放。** 安卓 outbox 持久化帧和递增序号，按 `source.ack` 清理已确认帧，重连按 `welcome.sourceAckSeq` 补发，序号有缺口时从 `expectedSeq` 补发。Brain 按节点序号及来源内条目 ID 去重。见 `apps/android/app/src/main/java/top/raymor/alter/node/core/NodeProtocol.kt`、同目录 `NodeSocket.kt` 和 [节点协议](../../docs/architecture/node-protocol.md#节点消息来源adr-0041)。哈工大新消息使用此流程，Brain 在「能力 → 来源」控制是否进入分诊。见 [ADR-0041](../../docs/adr/0041-android-node.md) 与 [路线图 B1](../../docs/roadmap.md#第三批m5-渠道)。
+- **已实现 · 确认与重放。** 安卓 outbox 持久化帧和递增序号，按 `source.ack` 清理已确认帧，重连按 `welcome.sourceAckSeq` 补发，序号有缺口时从 `expectedSeq` 补发。Brain 按节点序号及来源内条目 ID 去重。见 `apps/android/app/src/main/java/top/raymor/alter/node/core/NodeProtocol.kt`、同目录 `NodeSocket.kt` 和 [节点协议](../../../../docs/architecture/node-protocol.md#节点消息来源adr-0041)。哈工大新消息使用此流程，Brain 在「能力 → 来源」控制是否进入分诊。见 [ADR-0041](../../../../docs/adr/0041-android-node.md) 与 [路线图 B1](../../../../docs/roadmap.md#第三批m5-渠道)。
 
 ## 效果、审批与回执
 
 - 按实际副作用声明 `read`、`write` 或 `irreversible`。读取按 `read`，发消息、标已读、改外部状态按 `write`，不可撤销的操作按 `irreversible`。同一原生工具随参数改变效果时用 `effectFor(args)`。
-- 审批刻意从宽，启用能力免审，实际调用过 Broker。只读通常放行，普通写入可由审批模型按用户近期原意放行，风险操作再问用户。用户拒绝后停手并如实报告。见 `packages/core/src/effect-policy.ts`、`packages/core/src/broker.ts` 和 [ADR-0021](../../docs/adr/0021-permission-loosening.md)。
+- 审批刻意从宽，启用能力免审，实际调用过 Broker。只读通常放行，普通写入可由审批模型按用户近期原意放行，风险操作再问用户。用户拒绝后停手并如实报告。见 `packages/core/src/effect-policy.ts`、`packages/core/src/broker.ts` 和 [ADR-0021](../../../../docs/adr/0021-permission-loosening.md)。
 - 回执首行先写状态，再给结果或具体原因和下一步。成功时给可用的结果、路径或后续动作，失败时指出该修什么，等待审批时说明卡片已发出。可照 `apps/android/app/src/main/java/top/raymor/alter/node/hit/HitTools.kt` 的文本回执和 `packages/core/src/commands.ts` 的 `status` / `nextStep`。
 
 ## 常见做法
 
-- **借用浏览器只读。** 自写包在 `borrows` 列出工具名，用 `ctx.borrow(tool, args)`，例如读取已打开页面的 `browser_snapshot`。来源只能借用当前启用且本次调用实际为 `read` 的工具。小红书 #88 的方案是借用浏览器低频只读拉取，仍在计划中。见 `apps/brain/src/ext-plugins.ts` 和 [路线图 C2](../../docs/roadmap.md#以后)。
+- **借用浏览器只读。** 自写包在 `borrows` 列出工具名，用 `ctx.borrow(tool, args)`，例如读取已打开页面的 `browser_snapshot`。来源只能借用当前启用且本次调用实际为 `read` 的工具。小红书 #88 的方案是借用浏览器低频只读拉取，仍在计划中。见 `apps/brain/src/ext-plugins.ts` 和 [路线图 C2](../../../../docs/roadmap.md#以后)。
 - **同名服务按机制拆开。** 例如一个插件走 QQ 官方接口做对话渠道，另一个用设备侧读取提供来源。分别声明设置、效果和工具。
 - **让主会话验收。** 请主会话逐个试用插件的全部工具和已注册命令，命令先看 `--help`。写操作用测试数据并走正常审批。逐项报告调用结果、失败原因、下一步和审批表现。来源先建立基线，再加一条测试消息，检查分诊及重复投递。

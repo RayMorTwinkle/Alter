@@ -66,7 +66,6 @@ export const phoneSource: NodeSourceHandler = {
     { capability: "speech.asr", purpose: "在线转写录音及 AI 代接来电语音" },
     { capability: "model", purpose: "生成代接回答和通话总结，提取待办" },
     { capability: "speech.tts", purpose: "合成 AI 代接开场白及逐轮回答" },
-    { capability: "agent", purpose: "派发无工具任务整理代接要点和待办。此授权允许插件自主使用工具，后果由安装者承担。" },
     { capability: "sync", purpose: "同步最近一条录音的记录 ID 和处理状态，不含号码、音频、转写或总结" },
   ],
   defaultGrants: ["notify", "notify.live", "stream", "speech.asr", "speech.tts", "model"],
