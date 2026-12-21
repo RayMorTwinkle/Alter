@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/server.ts",
     "./adapter-types": "./src/adapters/types.ts",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./speech": "./src/speech.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

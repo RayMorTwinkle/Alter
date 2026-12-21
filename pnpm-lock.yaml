@@ -184,9 +184,15 @@ importers:
 
   evals:
     dependencies:
+      '@alter/brain':
+        specifier: workspace:*
+        version: link:../apps/brain
       '@alter/core':
         specifier: workspace:*
         version: link:../packages/core
+      '@alter/hub':
+        specifier: workspace:*
+        version: link:../apps/hub
       '@alter/plugin-browser':
         specifier: workspace:*
         version: link:../plugins/browser
@@ -196,6 +202,9 @@ importers:
       '@alter/plugin-mail':
         specifier: workspace:*
         version: link:../plugins/mail
+      '@alter/plugin-phone':
+        specifier: workspace:*
+        version: link:../plugins/phone
       '@earendil-works/chord':
         specifier: 1.6.0
         version: 1.6.0(react@19.3.1)(ws@8.23.0)

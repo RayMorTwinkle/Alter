@@ -42,7 +42,7 @@ export function pluginSpeech(nodes: AlterApp["nodes"], env: NodeJS.ProcessEnv, p
         req.end(body);
       });
       try {
-        if (response.statusCode !== 200) throw new Error("Speech unavailable");
+        if (response.statusCode !== 200) throw new Error(`Speech unavailable (HTTP ${response.statusCode ?? "unknown"})`);
         const result = await consume(response);
         const counts = response.trailers[speechUsageHeader] ?? response.headers[speechUsageHeader];
         if (typeof counts === "string" && /^\d+,\d+$/.test(counts)) {
