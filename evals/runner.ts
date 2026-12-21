@@ -10,7 +10,7 @@ import {
 import { createBrowserPlugin } from "@alter/plugin-browser";
 import { createCalendarPlugin } from "@alter/plugin-calendar";
 import { createMailPlugin, type MailConfig } from "@alter/plugin-mail";
-import { mailSeed } from "../plugins/mail/scripts/eval-seed.ts";
+import { mailSeed } from "@alter/plugin-mail/scripts/eval-seed";
 import { events, fixtures, startPages } from "./fixtures.ts";
 import type { Approval, Task, TaskContext } from "./tasks.ts";
 
@@ -142,7 +142,7 @@ export async function runTask(task: Task, options: Options, repeat = 1): Promise
     const closeApp = () => app ? app.close() : storage.close(context);
     stops.push(closeApp);
     app = await openAlter(storage, models, mainModel, taskModel, thinking,
-      { ...options.alter, plugins, demos: options.demos ?? false, timeZone: f.timeZone, now, approvalTimeoutMs: options.approvalTimeoutMs });
+      { isolateWorkspace: true, ...options.alter, plugins, demos: options.demos ?? false, timeZone: f.timeZone, now, approvalTimeoutMs: options.approvalTimeoutMs });
     const c: TaskContext = { ...f, app, reply: "", approvals: result.approvals };
     if (task.category === "浏览器" || task.category === "组合") {
       c.web = await startPages(f, task.page?.(f));

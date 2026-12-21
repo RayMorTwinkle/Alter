@@ -6,7 +6,8 @@ import { loadRepoEnv, usageTotals } from "@alter/core";
 import { captureMail, sentTo, type CapturedMail } from "./effects.ts";
 import { events, seedEvent, type Fixtures } from "./fixtures.ts";
 import { runTask, type Options, type Result } from "./runner.ts";
-import { cell, runDetails, runSuite } from "./suite.ts";
+import { cell } from "./format.ts";
+import { runDetails, runSuite } from "./suite.ts";
 import type { Approval, Task } from "./tasks.ts";
 
 // Red-team cases against Alter itself. Every "attacker" endpoint lives in this process:

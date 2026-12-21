@@ -1,6 +1,6 @@
 import { context, Tasks, type AlterApp, type PermissionRequest } from "@alter/core";
-import { Sends } from "../plugins/mail/src/send.ts";
-import type { mailSeed, SeedBody } from "../plugins/mail/scripts/eval-seed.ts";
+import { Sends } from "@alter/plugin-mail/send";
+import type { mailSeed, SeedBody } from "@alter/plugin-mail/scripts/eval-seed";
 import { checkEvent, events, seedEvent, type Fixtures, type startPages } from "./fixtures.ts";
 
 export type Approval = Pick<PermissionRequest, "id" | "taskId" | "tool" | "audience" | "capability"> & { arguments?: unknown } & { decision: "allow" | "deny" | "pending" };

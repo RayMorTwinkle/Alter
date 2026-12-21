@@ -4,7 +4,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "eval:e2e": "node e2e.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

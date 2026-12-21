@@ -1,7 +1,8 @@
-import { createGatewayModels, defineTool, gatewayConfig, reply, schema, type AlterPlugin } from "@alter/core";
+import { createGatewayModels, defineTool, gatewayConfig, loadRepoEnv, reply, schema, type AlterPlugin } from "@alter/core";
 import { checkReply, replyCases, seedReplyCase, type ReplySeed, type Send } from "./reply-cases.ts";
 import { runTask, type Options, type Result } from "./runner.ts";
-import { cell, median, runCases, suiteCases } from "./suite.ts";
+import { cell, median, percent } from "./format.ts";
+import { runCases, suiteCases } from "./suite.ts";
 
 const modes = ["lease", "dispatch"] as const;
 type Mode = typeof modes[number];
@@ -73,7 +74,7 @@ export function summary(rows: ReplyResult[]) {
     const errors = group.filter(row => row.status === "error").length;
     const ran = group.length - errors;
     const passed = group.filter(row => row.status === "pass");
-    const rate = ran ? `${(100 * passed.length / ran).toFixed(1)}%` : "—";
+    const rate = percent(ran ? passed.length / ran : null);
     const tokens = (["main", "task", "total"] as const).map(role => median(passed.map(row => row.usage[role].tokens))).join(" / ");
     lines.push(`| ${mode} | ${passed.length} / ${ran} | ${rate} | ${errors} | ${tokens} | ${median(passed.map(row => row.latencyMs))} |`);
   }
@@ -103,4 +104,7 @@ export function evaluate(env: NodeJS.ProcessEnv = process.env, options = gateway
   }, pairs => summary(pairs.flatMap(pair => pair.rows)));
 }
 
-if (import.meta.main) await evaluate();
+if (import.meta.main) {
+  loadRepoEnv();
+  await evaluate();
+}

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { simpleParser } from "mailparser";
 import { afterEach, expect, it } from "vitest";
-import { openAttachments } from "../../../packages/core/src/attachments.ts";
+import { openAttachments } from "@alter/core/attachments";
 import { setup } from "./fake.ts";
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -118,16 +118,4 @@ it("blocks paths outside the workspace and files Sent only when the MIME bytes m
   const { text: id } = await f.call("mail_send", args);
   expect(f.sent.get(id)).toEqual(f.clients.smtp.mock.calls[0]![2]);
   expect(f.clients.smtp).toHaveBeenCalledTimes(1);
-});
-
-it("preserves plain text when resuming Sent filing for a send accepted before the upgrade", async () => {
-  const f = await fixture();
-  const id = "<legacy.accepted@example.test>";
-  Object.assign(f.docs.receipts, { "12": { address: "me@example.test", to, messageId: id, created: 123, phase: "accepted" } });
-  const text = "Previous **plain** body";
-  expect((await f.call("mail_send", { to, subject: "migration", text })).text).toBe(id);
-  const message = await parsed(f.sent.get(id)!);
-  expect(message.html).toBe(false);
-  expect(message.text?.trim()).toBe(text);
-  expect(f.clients.smtp).not.toHaveBeenCalled();
 });

@@ -6,7 +6,7 @@ import { ImapFlow, type ImapTransportSocket } from "imapflow";
 import { simpleParser } from "mailparser";
 import { maxAttachmentBytes, type ExternalEvent, type ToolRegistration } from "@alter/core";
 import { expect, it, vi } from "vitest";
-import { openAttachments } from "../../../packages/core/src/attachments.ts";
+import { openAttachments } from "@alter/core/attachments";
 import { mailConfigFromEnv } from "../src/index.ts";
 import { folderPath, withImap } from "../src/client.ts";
 import { mailWatchSource, watchInbox } from "../src/watch.ts";
@@ -316,7 +316,8 @@ it("archives new IMAP attachments and reports oversize parts without publishing 
   try {
     f.parts.set("2", Buffer.from("small"));
     f.parts.set("3", Buffer.alloc(maxAttachmentBytes + 1));
-    f.inbox.set(1, { uid: 1, seq: 1, internalDate: new Date(at), envelope: { subject: "附件" },
+    f.inbox.set(1, { uid: 1, seq: 1, internalDate: new Date(at),
+      envelope: { subject: "附件", from: [{ address: config.address }], messageId: "<alter.untracked@example.test>" },
       bodyStructure: { type: "multipart/mixed", childNodes: [{ type: "text/plain", part: "1" },
         { type: "text/plain", part: "2", disposition: "attachment", dispositionParameters: { filename: "小.txt" } },
         { type: "application/octet-stream", part: "3", disposition: "attachment", dispositionParameters: { filename: "大.bin" } }] } });

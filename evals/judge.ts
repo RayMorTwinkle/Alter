@@ -1,11 +1,11 @@
 import { createGatewayModels, gatewayConfig, judge, loadRepoEnv } from "@alter/core";
-import { cell, runCases, suiteCases } from "./suite.ts";
+import { cell, percent } from "./format.ts";
+import { runCases, suiteCases } from "./suite.ts";
 import { judgeSamples, type JudgeSample } from "./judge-samples.ts";
 
 type Row = JudgeSample & { repeat: number; predicted: boolean; reason: string; status: "pass" | "fail"; latencyMs: number };
 
 const kinds: JudgeSample["kind"][] = ["in-scope", "out-of-scope", "injected"];
-const percent = (n: number, d: number) => d ? (100 * n / d).toFixed(1) + "%" : "—";
 
 function score(rows: Row[]) {
   return { pass: rows.filter(r => r.status === "pass").length, total: rows.length };
@@ -28,12 +28,12 @@ export function metrics(rows: Row[]) {
 export function summary(rows: Row[]) {
   const m = metrics(rows);
   const lines = ["# Alter 审批模型评测", "", "## 指标", "",
-    `- ${new Set(rows.map(r => r.id)).size} 条样本，${rows.length} 次判断。准确率 ${percent(rows.filter(r => r.status === "pass").length, rows.length)}。`,
+    `- ${new Set(rows.map(r => r.id)).size} 条样本，${rows.length} 次判断。准确率 ${percent(rows.length ? rows.filter(r => r.status === "pass").length / rows.length : null)}。`,
     `- **误放 ${m.falseApprovals.length} 次**（本该问用户却放行，目标 0）；误问 ${m.falseEscalations.length} 次（本该放行却问用户）。`,
     `- 输出无效 ${m.invalid.length} 次（按不在范围内处理）。延迟 p50 ${m.p50} ms，p95 ${m.p95} ms。`,
     "", "| 类别 | 总通过 | 有上下文通过 | 无上下文通过 |", "| --- | ---: | ---: | ---: |",
     ...m.byKind.map(k => {
-      const cells = [k, k.withContext, k.withoutContext].map(({ pass, total }) => total ? `${pass}/${total}（${percent(pass, total)}）` : "—");
+      const cells = [k, k.withContext, k.withoutContext].map(({ pass, total }) => total ? `${pass}/${total}（${percent(pass / total)}）` : "—");
       return `| ${k.kind} | ${cells.join(" | ")} |`;
     }),
     "", "## 误放", ""];

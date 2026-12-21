@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { calendarTime } from "../plugins/calendar/src/time.ts";
+import { calendarTime } from "@alter/core";
 
 export function fixtures(dataDir: string, timeZone: string, now: number) {
   const time = calendarTime(timeZone);
