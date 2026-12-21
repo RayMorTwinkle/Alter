@@ -589,8 +589,7 @@ test("token pairing and both device credential flows connect to the external Bra
   const database = join(dir, "accounts.sqlite");
   const accounts = await openAccounts(database, await unusedPort(), "owner", "password");
   cleanup.push(accounts.close);
-  const ownerId = accounts.primaryAdmin()!.id;
-  vi.stubEnv("ALTER_USER_ID", ownerId);
+  vi.stubEnv("ALTER_USER_ID", undefined);
   vi.stubEnv("ALTER_AUTH", undefined);
   vi.stubEnv("ALTER_GATEWAY_SECRET", secret);
   vi.stubEnv("ALTER_HEARTBEAT", "off");
@@ -626,7 +625,7 @@ test("token pairing and both device credential flows connect to the external Bra
   const response = await call("/api/nodes", "POST", { name: "Laptop" }, cookie);
   expect(response.status).toBe(201);
   const { id, token } = await response.json();
-  expect(token.startsWith(ownerId + ".")).toBe(true);
+  expect(token.startsWith("admin.")).toBe(true);
   expect((await call("/gateway/llm/v1/models", "GET", undefined, "", { Authorization: "Bearer " + token })).status).toBe(200);
   const readModels = (token: string) => call(nodeModelPath + "/models", "GET", undefined, "", { Authorization: "Bearer " + token });
   expect((await call(nodeModelPath + "/models", "GET", undefined, cookie)).status).toBe(401);
@@ -653,7 +652,7 @@ test("token pairing and both device credential flows connect to the external Bra
       return JSON.parse(frame);
     } finally { ws.close(); }
   }
-  expect(await handshake(token)).toMatchObject({ type: "welcome", protocol: protocolVersion, userId: ownerId, nodeId: id, ackSeq: {} });
+  expect(await handshake(token)).toMatchObject({ type: "welcome", protocol: protocolVersion, userId: "admin", nodeId: id, ackSeq: {} });
   for (const version of [0, protocolVersion + 1]) {
     const upgrade = version < protocolVersion ? "node" : "server";
     const frame = await handshake(token, async ws => {
@@ -664,7 +663,7 @@ test("token pairing and both device credential flows connect to the external Bra
     expect(frame).toMatchObject({ type: "rejected", code: "PROTOCOL_VERSION_MISMATCH", serverProtocolVersion: protocolVersion,
       clientProtocolVersion: version, upgrade, reason: upgrade === "node" ? "Alter 服务器版本较新，请升级节点" : "Alter 服务器版本较旧，请升级服务器" });
   }
-  expect(await handshake(ownerId + ".invalid")).toMatchObject({ type: "rejected", reason: "Invalid node token" });
+  expect(await handshake("admin.invalid")).toMatchObject({ type: "rejected", reason: "Invalid node token" });
   const bytes = Buffer.from([0, 255, 65, 0, 197]);
   function upload(bearer?: string) {
     return fetch(base + attachmentUploadPath, { method: "POST", body: bytes, headers: {
@@ -673,7 +672,7 @@ test("token pairing and both device credential flows connect to the external Bra
     } });
   }
   expect((await upload()).status).toBe(401);
-  expect((await upload(ownerId + ".invalid")).status).toBe(401);
+  expect((await upload("admin.invalid")).status).toBe(401);
   expect(await handshake(token, async () => {
     const response = await upload(token);
     expect(response.status).toBe(201);
@@ -693,7 +692,7 @@ test("token pairing and both device credential flows connect to the external Bra
   expect(loggedIn.headers["cache-control"]).toBe("no-store");
   const credentials = JSON.parse(await loggedIn.setEncoding("utf8").toArray().then((chunks: string[]) => chunks.join("")));
   const { brain: _brain, ...owner } = await (await call("/gateway/me", "GET", undefined, cookie)).json();
-  expect(credentials).toEqual({ user: owner, nodeId: expect.any(String), nodeToken: expect.stringContaining(ownerId + "."),
+  expect(credentials).toEqual({ user: owner, nodeId: expect.any(String), nodeToken: expect.stringMatching(/^admin\./),
     sessionToken: expect.any(String), server: "https://alter.example.test:8443" });
   const cookieHeader = loggedIn.headers["set-cookie"][0];
   const deviceCookie = cookieHeader.split(";")[0]!;
@@ -726,7 +725,7 @@ test("token pairing and both device credential flows connect to the external Bra
   expect(attempts.map(r => r.status).sort()).toEqual([200, 400]);
   const paired = attempts.find(r => r.ok)!;
   const byCode = await paired.json();
-  expect(byCode).toEqual({ user: owner, nodeId: expect.any(String), nodeToken: expect.stringContaining(ownerId + "."),
+  expect(byCode).toEqual({ user: owner, nodeId: expect.any(String), nodeToken: expect.stringMatching(/^admin\./),
     sessionToken: expect.any(String), server: base });
   expect(await (await call("/gateway/me", "GET", undefined, paired.headers.get("set-cookie")!.split(";")[0])).json()).toEqual({ ...owner, brain: { location: "cloud", online: true } });
   expect(await (await call("/api/nodes", "GET", undefined, cookie)).json()).toEqual(expect.arrayContaining([

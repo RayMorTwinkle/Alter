@@ -13,7 +13,8 @@ function gatewayHeaders(target: Target) {
 export function nodeUser(token: string, accounts: Accounts) {
   const node = parseNodeToken(token);
   if (!node) return;
-  const user = accounts.find(node.userId);
+  // The primary administrator’s external Brain uses "admin" when ALTER_USER_ID is unset.
+  const user = node.userId === "admin" ? accounts.primaryAdmin() : accounts.find(node.userId);
   return user && !user.disabled ? user : undefined;
 }
 
