@@ -194,7 +194,7 @@ starting=false
 stage='停止上一次的开发环境'
 trap 'rc=$?; if ((rc)) && "$starting"; then down || true; fi; rm -f -- "$lock"; exit "$rc"' EXIT
 trap 'printf "%s失败（退出码 %s）。状态和日志目录：%s\n" "$stage" "$?" "$state" >&2' ERR
-trap 'fail "已中断：$stage。"' INT TERM
+trap 'fail "已中断：${stage}。"' INT TERM
 
 down
 if [[ $command == down ]]; then
@@ -249,7 +249,7 @@ for key in ${!FEISHU_@} ${!LARK_@} ${!MAIL_@} ${!IMAP_@} ${!SMTP_@}; do unset "$
 export ALTER_RUNTIME=development
 for key in ALTER_LLM_BASE_URL ALTER_LLM_API_KEY ALTER_MAIN_MODEL ALTER_TASK_MODEL; do
   [[ $mode == local ]] || break
-  [[ -n ${!key:-} ]] || fail "缺少模型配置 $key，请先在调用脚本的子 shell 导出模型配置。"
+  [[ -n ${!key:-} ]] || fail "缺少模型配置 ${key}，请先在调用脚本的子 shell 导出模型配置。"
 done
 
 stage='构建 Web 和桌面端'
