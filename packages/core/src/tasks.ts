@@ -14,8 +14,8 @@ import { LeaseHistory, Leases } from "./leases.ts";
 import { harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
 import type { NodeHub } from "./nodes.ts";
 import {
-  configure, context, defineTask, defineTool, LiveDoc, ProviderDoc, reply,
-  ROOT_CONVERSATION_ID, type Conversation, type ConversationHandle, type ConversationId, type Cursor, type Extension, type Harness, type ModelRef, type ModelThinkingLevel, type TaskId, type ToolRegistration, type Tx,
+  configure, context, defineTask, defineTool, LiveDoc, reply,
+  ROOT_CONVERSATION_ID, type Conversation, type ConversationHandle, type ConversationId, type Cursor, type Extension, type Harness, type ModelRef, type ModelThinkingLevel, type TaskId, type Tx,
 } from "./runtime.ts";
 import { nativeSessionManagement, SessionManagement } from "./session-management.ts";
 import { Ledger, ScopeDoc, TaskIdentity, Tasks, type TaskRecord } from "./state.ts";
@@ -32,7 +32,6 @@ export { BackgroundTask, clearRequests, endNodeTask, ExplorationEnded, finishTas
 const nonempty = str({ minLength: 1 });
 
 type DispatchArgs = Pick<TaskRecord, "runner" | "cwd" | "brief" | "context" | "permission" | "continuedFrom" | "triggerSource" | "heartbeatId" | "heartbeatAt"> & {
-  agent?: { pluginId: string; nodeId: string | null; tools: ToolRegistration[] };
   thinking?: ModelThinkingLevel; userReply?: true; exactUserMessage?: true;
 };
 class TaskWorkspaceError extends Error {}
@@ -81,19 +80,13 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     const childId = previous?.conversationId ?? (at === undefined
       ? await tx.createConversation(options) : await tx.forkConversation(mainId, at, options)).id;
     const thinking = runner ? args.thinking ?? previous?.thinking ?? "high" : resolveThinking(args.thinking);
-    const allowed = args.agent ? [...args.agent.tools, ...(TaskTools.tools ?? [])] : null;
     if (!runner) await configure(tx, childId, {
-      model, thinkingLevel: thinking, tools: allowed, modelTools: allowed, maxTurns: 40,
+      model, thinkingLevel: thinking, tools: null, modelTools: null, maxTurns: 40,
       extensions: watch ? extensions.map(ext => ext === TaskTools ? watch.tools : ext) : extensions,
-      ...(watch || args.agent ? { compaction: { enabled: false } } : previous?.watch ? { compaction: null } : {}),
+      ...(watch ? { compaction: { enabled: false } } : previous?.watch ? { compaction: null } : {}),
       instructions: (watch?.instructions ?? (goal ? "完成只读调研后汇报结果。 " + reminder : workerInstructions)) +
         "\n任务工作目录为 " + JSON.stringify(cwd) + "。默认在这里读写任务文件。需要路径的工具请传绝对路径。",
     });
-    if (inspection || previous?.heartbeatAt !== undefined) {
-      const provider = await tx.doc(ProviderDoc, childId);
-      const session = provider.sessionId.replace(/^heartbeat-/, "");
-      provider.sessionId = inspection ? "heartbeat-" + session : session;
-    }
     const identity = await tx.doc(TaskIdentity, childId);
     if (!runner && args.thinking === undefined) identity.usesDefaultThinking = true;
     else delete identity.usesDefaultThinking;
@@ -106,11 +99,11 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
       delete scope.shown;
     }
     const scheduled = args.triggerSource === "scheduled" || wake?.wakeSource === "schedule";
+    if (inspection) identity.heartbeat = true;
+    else delete identity.heartbeat;
     if (scheduled) identity.scheduled = true;
     else delete identity.scheduled;
     delete identity.watchWakeId;
-    if (args.agent) identity.agent = { pluginId: args.agent.pluginId, nodeId: args.agent.nodeId,
-      tools: args.agent.tools.map(t => t.name), prepaid: true };
     identity.taskId = taskId;
     if (wake) identity.wakeId = wake.wakeId;
     else delete identity.wakeId;
@@ -127,7 +120,6 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
       await tx.appendEntry(childId, { kind: "alter.node-event", data: { kind: "user", at: stamp.at, text: args.brief } });
     }
     const task: TaskRecord = tasks.byId[taskId] = {
-      ...(args.agent && { pluginId: args.agent.pluginId, headline: "[" + args.agent.pluginId + "] " + brief.split("\n")[0]!.slice(0, 60), triggerSource: "plugin" as const }),
       ...(runner && { runner }), ...(cwd && { cwd }), worker, ...(originSilent && { originSilent: true }), ...(scheduled && { triggerSource: "scheduled" }), ...(watch && { watch: watch.settings }),
       ...(wake && { wakeId: wake.wakeId }), conversationId: childId, brief, context: args.context, createdAt: stamp.at, thinking,
       permission, status: runner ? "queued" : "running", ...(!runner && { startedAt: stamp.at }),

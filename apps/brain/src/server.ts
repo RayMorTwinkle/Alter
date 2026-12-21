@@ -12,7 +12,7 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
   AllowedCapabilities, answerUserPermission, approvalStats, compactMain, parseApprovalDecision, context, funnel, interacted, readNotification, readTranscript, stopMainTurn, submitMessage, updateNotification,
-  validModelOverrides, alterOriginFromRedirect, PublicOrigin, MainCompactionError, MemoryConflict, MemoryInputError, ModelPoolError, NodeSessionsError, SettingsError, SkillError, TaskMessageError, schema, stats, findTask, readSurfaceHistory, usageSummary, type AlterApp, PluginHttpError, type PluginWebExtensions,
+  validModelOverrides, alterOriginFromRedirect, PublicOrigin, MainCompactionError, MemoryConflict, MemoryInputError, ModelPoolError, NodeRpcError, SettingsError, SkillError, TaskMessageError, schema, stats, findTask, readSurfaceHistory, usageSummary, type AlterApp, PluginHttpError, type PluginWebExtensions,
 } from "@alter/core";
 import { PluginError } from "@alter/plugin-runtime";
 import { AdapterError, adapterPresets, presetConfig } from "@alter/adapters";
@@ -398,13 +398,11 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin)
         throw new HttpError(403, "Cross-origin plugin policy");
       const input = await body(req);
-      const { pluginId, dailyLimit, extraTools } = input;
+      const { pluginId, dailyLimit } = input;
       if (typeof pluginId !== "string" || typeof dailyLimit !== "number" || !Number.isSafeInteger(dailyLimit) || dailyLimit < 0 ||
-          !Array.isArray(extraTools) || extraTools.some(t => typeof t !== "string") ||
-          new Set(extraTools).size !== extraTools.length || Object.keys(input).length !== 3) throw new HttpError(400, "Invalid plugin policy");
-      const result = await app.pluginAI.configure(pluginId, dailyLimit, extraTools);
+          Object.keys(input).length !== 2) throw new HttpError(400, "Invalid plugin policy");
+      const result = await app.pluginAI.configure(pluginId, dailyLimit);
       if (result === "unknown") throw new HttpError(404, "Unknown plugin or undeclared capability");
-      if (result === "invalid") throw new HttpError(400, "Invalid agent tools");
       return mutation(200, input);
     } else if (method === "GET" && path === "/api/plugin-grants") {
       return json(res, 200, await app.nodes.grants());
@@ -489,7 +487,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     shouldUpgradeCallback: req => server.listenerCount("upgrade") > 0 && (!gatewayMode || trustedGateway(req)),
   }, (req, res) => {
     handle(req, res).catch((cause: unknown) => {
-      const error = cause instanceof AdapterError || cause instanceof MainCompactionError || cause instanceof ModelPoolError || cause instanceof PluginHttpError || cause instanceof PluginError || cause instanceof NodeSessionsError || cause instanceof SettingsError || cause instanceof SkillError || cause instanceof TaskMessageError ? new HttpError(cause.status, cause.message)
+      const error = cause instanceof AdapterError || cause instanceof MainCompactionError || cause instanceof ModelPoolError || cause instanceof PluginHttpError || cause instanceof PluginError || cause instanceof NodeRpcError || cause instanceof SettingsError || cause instanceof SkillError || cause instanceof TaskMessageError ? new HttpError(cause.status, cause.message)
         : cause instanceof MemoryConflict ? new HttpError(409, cause.message)
         : cause instanceof MemoryInputError ? new HttpError(400, cause.message) : cause;
       if (!(error instanceof HttpError)) console.error("Alter web request failed", error);

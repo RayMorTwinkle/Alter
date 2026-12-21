@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
 import { context, type AlterPlugin, type CapabilityTools } from "@alter/core";
 import { expect, it, vi } from "vitest";
 import { installedPlugins } from "../src/plugins.ts";
-import type { AdapterView } from "../src/adapters/types.ts";
-import { openSecrets } from "../src/secrets.ts";
+import type { AdapterView } from "@alter/adapters";
+import { openSecrets } from "@alter/adapters";
 import { cleanup, setup } from "./web-fixture.ts";
 
 const root = "/api/adapters";
@@ -120,7 +120,7 @@ it("collects CLI help, preserves argv and stdin, bounds output, reports exit cod
   expect(run.isError).toBe(true);
   const result = JSON.parse(run.text);
   expect(result.code).toBe(7);
-  expect(JSON.parse(result.output)).toEqual({ args: ["prefix-value-37", ...args], s: "input\n" });
+  expect(JSON.parse(result.output)).toEqual({ args: ["[redacted]", ...args], s: "input\n" });
   expect(JSON.parse((await web.call("cli-node", "run", { args: ["large"] })).text).output).toHaveLength(20_000);
   await web.change("PATCH", "/node", { config: { ...config, timeoutMs: 150, help: "custom help" } });
   expect(await web.call("cli-node", "run", { args: ["hang"] })).toMatchObject({ isError: true, text: "CLI timed out" });

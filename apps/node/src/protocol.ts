@@ -16,11 +16,10 @@ export function incompatibleProtocol(serverVersion: unknown) {
   }
 }
 
-export function rejectedProtocol(payload: { code?: unknown; upgrade?: unknown; serverProtocolVersion?: unknown }) {
+export function rejectedProtocol(payload: { code?: unknown; upgrade?: unknown }) {
   if (payload.code !== protocolMismatchCode) return;
   if (payload.upgrade === "node" || payload.upgrade === "server") return new ProtocolVersionError(payload.upgrade);
-  // #288 sent the versions without an explicit upgrade target.
-  return incompatibleProtocol(payload.serverProtocolVersion) ?? new ProtocolVersionError();
+  return new ProtocolVersionError();
 }
 
 export function closedProtocol(code: number, reason: string) {

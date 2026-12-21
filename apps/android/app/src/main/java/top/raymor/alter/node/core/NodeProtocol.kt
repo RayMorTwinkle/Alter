@@ -65,15 +65,7 @@ internal object NodeProtocol {
     private fun protocolRejection(m: JSONObject): NodeMessage? {
         if (m.string("code") != PROTOCOL_MISMATCH) return null
         val upgrade = m.string("upgrade")
-        if (upgrade == "node" || upgrade == "server") return upgradeMessage(upgrade)
-        // Older hubs supplied only the version numbers.
-        val version = (m.opt("serverProtocolVersion") as? Number)?.toDouble()
-        return upgradeMessage(when {
-            version == null || version < 0 || version > 9_007_199_254_740_991L || version % 1 != 0.0 -> null
-            version > VERSION -> "node"
-            version < VERSION -> "server"
-            else -> null
-        })
+        return upgradeMessage(upgrade)
     }
 
     fun decode(raw: String): HubFrame {

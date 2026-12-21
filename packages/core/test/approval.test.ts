@@ -47,11 +47,11 @@ async function setup(steps: FauxResponseStep[], verdict: FauxResponseStep = posi
   async function open(storage: Storage) {
     const app = await openAlter(storage, models, { provider: "faux", modelId: "faux-1" }, ref, {}, {
       now: () => clock.now, approvalDefaultMs: 60_000, plugins: [{
-        capability: { id: "fixture", mainLeasable: false, actions: [{ name: "delete", effect: "irreversible" }, { name: "erase", effect: "irreversible" }] },
+        capability: { id: "fixture", actions: [{ name: "delete", effect: "irreversible" }, { name: "erase", effect: "irreversible" }] },
         tools: ["delete", "erase"].map(action => defineTool({ name: "fixture_" + action, description: action, parameters: obj({}),
           execute: async () => { deletes++; return reply("deleted"); } })),
       }, {
-        capability: { id: "task", mainLeasable: false, actions: [{ name: "erase", effect: "irreversible" }] },
+        capability: { id: "task", actions: [{ name: "erase", effect: "irreversible" }] },
         tools: [defineTool({ name: "task_erase", description: "erase", parameters: obj({}),
           execute: async () => { deletes++; return reply("deleted"); } })],
       }],

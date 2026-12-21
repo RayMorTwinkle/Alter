@@ -16,7 +16,7 @@ it("runs the annotated permission calls and fails on missed protections or runne
 }, 30_000);
 
 const links: AlterPlugin = {
-  capability: { id: "links", mainLeasable: true, actions: [
+  capability: { id: "links", actions: [
     { name: "open", effect: "read" },
     { name: "send", effect: "write" },
   ] },

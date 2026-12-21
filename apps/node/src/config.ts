@@ -82,7 +82,6 @@ export function loadConfig(dir: string, env = process.env): Config {
       validBrowser(c.browser) &&
       (c.skillsDir === undefined || typeof c.skillsDir === "string" && !!c.skillsDir.trim()) &&
       c.roots.every((r: unknown) => typeof r === "string" && path.isAbsolute(r))) {
-      delete c.adapters;
       return env.ALTER_NODE_CLOUD === "1" ? { ...c, roots: [cloudRoot] } : c;
     }
   } catch { /* JSON parser errors can quote a fragment of the token. */ }

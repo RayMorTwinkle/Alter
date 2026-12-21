@@ -1,3 +1,4 @@
+import { PendingRpc } from "./pending-rpc.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { NodeRpcError } from "./node-sessions-hub.ts";
 import { toolArgumentError } from "./tool-validation.ts";
@@ -21,14 +22,14 @@ function hasPolicy(tool: NodePluginToolReport): tool is NodePluginToolReport & {
 }
 type PluginView = NodePluginReport & { capabilityId: string };
 type ReplacePlugin = (id: string, plugin?: AlterPlugin) => Promise<void>;
-type Pending = { peer: NodePeer; resolve(result: ToolResult): void; reject(error: Error): void };
+
 type PluginServices = {
   offline(node: string, tx?: Tx): Promise<string>;
   attachments(node: string, plugin: string, ids: string[]): Promise<Attachment[]>;
 };
 
 export class NodePlugins {
-  private pending = new Map<string, Pending>();
+  private pending = new PendingRpc<ToolResult, { peer: NodePeer }>();
   private reported = new Map<string, { peer?: NodePeer; plugins: PluginView[] }>();
   private listeners = new Set<() => void>();
 
@@ -115,7 +116,7 @@ export class NodePlugins {
   }
 
   disconnect(peer: NodePeer) {
-    for (const call of this.pending.values()) if (call.peer === peer) call.reject(new NodeDisconnected());
+    this.pending.disconnect(peer, new NodeDisconnected());
   }
   receive(peer: NodePeer, result: ToolResult) {
     const pending = this.pending.get(result.callId);
@@ -123,24 +124,12 @@ export class NodePlugins {
   }
   private async call(peer: NodePeer, pluginId: string, tool: NodePluginToolReport & { effect: Effect }, args: unknown, signal?: AbortSignal) {
     if (!peer.open()) throw new NodeDisconnected();
-    const callId = randomUUID(), timeout = AbortSignal.timeout(this.timeoutMs);
-    const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    deadline.throwIfAborted();
-    const abort = () => {
-      this.pending.get(callId)?.reject(new Error("Node request cancelled or timed out"));
-      if (peer.open()) peer.send({ type: "tool.cancel", callId });
-    };
-    deadline.addEventListener("abort", abort, { once: true });
-    try {
-      const result = await new Promise<ToolResult>((resolve, reject) => {
-        this.pending.set(callId, { peer, resolve, reject });
-        peer.send({ type: "tool.call", callId, adapterId: pluginId, toolName: tool.name, args, expectedEffect: tool.effect });
-      });
-      if (!result.ok) throw new Error(result.error || "Node tool failed");
-      return result;
-    } finally {
-      this.pending.delete(callId);
-      deadline.removeEventListener("abort", abort);
-    }
+    const callId = randomUUID();
+    const cancelled = new Error("Node request cancelled or timed out");
+    const result = await this.pending.request(callId, { peer }, this.timeoutMs, cancelled,
+      () => peer.send({ type: "tool.call", callId, adapterId: pluginId, toolName: tool.name, args, expectedEffect: tool.effect }),
+      { signal, cancelled, cancel() { if (peer.open()) peer.send({ type: "tool.cancel", callId }); } });
+    if (!result.ok) throw new Error(result.error || "Node tool failed");
+    return result;
   }
 }

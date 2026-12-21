@@ -161,7 +161,7 @@ it.each([false, true])("gives an in-flight main tool up to ten seconds and skips
     if (last.role === "toolResult" && last.toolName.startsWith("probe_")) return say("superseded answer");
     return say("OK");
   }, new MemoryStorage(), [{
-    capability: { id: "probe", mainLeasable: true, actions: [{ name: "slow", effect: "read" }, { name: "skip", effect: "read" }] },
+    capability: { id: "probe", actions: [{ name: "slow", effect: "read" }, { name: "skip", effect: "read" }] },
     tools: [
       defineTool({ name: "probe_slow", description: "Wait for the test", parameters: obj({}), async execute(_, __, ctx) {
         toolSignal = ctx.abortSignal;
@@ -216,7 +216,7 @@ it("resumes an accepted interruption after reopening SQLite during the tool grac
   const release = gate();
   let at = Date.now();
   const plugin: AlterPlugin = {
-    capability: { id: "probe", mainLeasable: true, actions: [{ name: "slow", effect: "read" }] },
+    capability: { id: "probe", actions: [{ name: "slow", effect: "read" }] },
     tools: [defineTool({ name: "probe_slow", description: "Wait for the test", parameters: obj({}), async execute() {
       started.resolve();
       await release.promise;
@@ -806,7 +806,7 @@ it.each(["evaluate", "fetch"] as const)("requires approval before browser_run ca
 
 it("aborts a parked task even when plugin cleanup fails", async () => {
   const plugin: AlterPlugin = {
-    capability: { id: "fixture", mainLeasable: false, actions: [{ name: "read", effect: "read" }] },
+    capability: { id: "fixture", actions: [{ name: "read", effect: "read" }] },
     tools: [defineTool({ name: "fixture_read", description: "Read", parameters: obj({}), execute: async () => reply("ok") })],
     onTaskEnd: async () => { throw new Error("browser gone"); },
   };
@@ -852,7 +852,7 @@ it("closes the browser space when a parked task is aborted", async () => {
 it("caps plugin events on main and lets an event source flush before harness close", async () => {
   let stopped = 0;
   const app = await open(() => say("OK"), new MemoryStorage(), [{
-    capability: { id: "fixture", mainLeasable: false, actions: [] }, tools: [],
+    capability: { id: "fixture", actions: [] }, tools: [],
     async start(host) {
       const emit = (i: number) => host.emit({ source: "fixture", kind: "received", summary: "external content",
         ref: String(i), at: i, untrusted: true });
@@ -915,7 +915,7 @@ it("replays an interrupted mail_send from SQLite and finds the server copy befor
 });
 
 it("leases a declared plugin only in the harness where it is installed", async () => {
-  const capability = { id: "clock", mainLeasable: true, actions: [{ name: "read", effect: "read" as const }] };
+  const capability = { id: "clock", actions: [{ name: "read", effect: "read" as const }] };
   const plugin = { capability, tools: [defineTool({
     name: "clock_read", description: "Test clock", parameters: obj({}), execute: async () => reply("noon"),
   })] };
@@ -948,7 +948,7 @@ function externalPlugin() {
     { name: "run", effect: "irreversible" }] as const;
   const execute = vi.fn(async () => reply("executed"));
   const plugin: AlterPlugin = {
-    capability: { id: "remote", mainLeasable: true, actions: [{ name: "read", effect: "read" }, ...actions] },
+    capability: { id: "remote", actions: [{ name: "read", effect: "read" }, ...actions] },
     tools: [
       defineTool({ name: "remote_read", description: "Read external text", parameters: obj({}),
         execute: async () => ({ ...reply("external text"), details: { untrusted: true } }) }),
@@ -1134,7 +1134,6 @@ it("ranks only explicit harness history and records an inherited harness as expl
   let resumeId: string;
   const app = await open((text, last) => {
     if (last.role !== "user") return say("done");
-    if (text.startsWith("legacy ")) return call("dispatch_task", { brief: text, runner: { harness: "claude-code" } });
     if (text.startsWith("dsh ")) return call("dispatch_task", { brief: text, runner: { harness: "dsh" } });
     if (text === "codex") return call("dispatch_task", { brief: text, runner: { harness: "codex" } });
     if (text.startsWith("auto ")) return call("dispatch_task", { brief: text, runner: {} });
@@ -1150,16 +1149,9 @@ it("ranks only explicit harness history and records an inherited harness as expl
       { id: "pi", state: "ready", available: true }, { id: "dsh", state: "ready", available: true },
     ] });
   const runs = async () => Object.values((await app.harness.snapshot(Tasks, app.main.id, context))!.byId);
-  for (const n of [1, 2, 3]) await input(app, "legacy " + n);
-  expect((await runs()).map(task => task.runner)).toMatchObject(
-    Array.from({ length: 3 }, () => ({ harness: "claude-code", picked: "explicit" })));
-  await app.main.commit(async tx => {
-    for (const task of Object.values((await tx.doc(Tasks, app.main.id)).byId)) delete task.runner!.picked;
-  }, context);
-
   for (const n of [1, 2, 3]) await input(app, "auto " + n);
   expect((await runs()).filter(task => task.brief.startsWith("auto ")).map(task => task.runner)).toMatchObject(
-    Array.from({ length: 3 }, () => ({ harness: "pi", picked: "auto" })));
+    Array.from({ length: 3 }, () => ({ harness: "claude-code", picked: "auto" })));
   await input(app, "dsh 1");
   await input(app, "dsh 2");
   await input(app, "codex");
@@ -1234,7 +1226,6 @@ it("gates individual leased writes with the model off and withdraws a stopped tu
 
 it("leases read and write actions directly and gates the concrete write", async () => {
   const { plugin, execute } = externalPlugin();
-  plugin.capability.mainLeasable = false; // Pre-#95 manifest.
   const dir = await mkdtemp(join(tmpdir(), "alter-lease-stats-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const app = await open((text, last) => {
@@ -1668,7 +1659,7 @@ it.each(["exact limit", "over limit", "failed"])("keeps the review usable with p
     return { title: scenario === "exact limit" ? title : title + "!" };
   });
   const plugin: AlterPlugin = {
-    capability: { id: "fixture", mainLeasable: false, actions: [{ name: "send", effect: "write" }] },
+    capability: { id: "fixture", actions: [{ name: "send", effect: "write" }] },
     tools: [defineTool({ name: tool, description: "send", parameters: obj({ message: str() }), execute: executed })], describe,
   };
   const statement = [{ tool: "", target: "任务 brief", purpose: "send" }];

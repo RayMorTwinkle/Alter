@@ -65,6 +65,8 @@ export type ApprovalDecision = "once" | "capability" | "always" | "deny";
 export type Harness = {
   id: HarnessId; version?: string; available: boolean; detail?: string;
   state: HarnessState;
+  /** Higher values break automatic selection ties. Defaults to zero. */
+  priority?: number;
   reason?: string;
   models?: string[];
   /** The node can list and continue this harness's existing conversations (the user's own, from its TUI or web UI). */
@@ -157,7 +159,6 @@ export type Hello = {
   plugins?: NodePluginReport[];
   sources?: NodeSource[];
   capabilities?: string[];
-  ghVersion?: string;
   cloud?: boolean;
   type: "hello"; protocol: number; nodeId: string; name: string;
   platform: "darwin" | "win32" | "linux" | "android"; nodeVersion: string; harnesses: Harness[];
@@ -178,6 +179,7 @@ export type TaskEvent = {
 };
 
 export type ApprovalRequest = {
+  reviewable?: true;
   type: "approval.request"; taskId: string; requestId: string; seq: number; at: number;
   /** Harness-native tool name, e.g. "Bash", "Edit", "exec_command". */
   tool: string; args: unknown; effect: Effect; summary: string;

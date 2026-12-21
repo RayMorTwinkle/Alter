@@ -22,7 +22,8 @@ import { compactionSettings, mainCompaction } from "./compaction.ts";
 import { blockedMainTool, createMainInterruption, interruptibleMainTool, interruptingMain, waitForMainAbort } from "./main-interruption.ts";
 import { repeatedToolFailure } from "./main-tool-context.ts";
 import { openSettings } from "./settings.ts";
-import { createCapabilityRegistry, createDemoCapabilities, type AlterPlugin, type PluginHost } from "./capabilities.ts";
+import { createDemoCapabilities, demoManifests } from "./demo.ts";
+import { createCapabilityRegistry, type AlterPlugin, type PluginHost } from "./capabilities.ts";
 import type { CapabilityTool, NativePluginDescription } from "./plugin-settings.ts";
 import {
   configure, context, conversationDoc, createRegistry, defineExtension, defineTask, defineTool,
@@ -78,9 +79,8 @@ export async function openAlter(
   const clock = inputClock(options.timeZone, options.now);
   const memory = createMemory(options.dataDir ?? storageDirectories.get(storage), options.now, options.timeZone);
   let plugins: AlterPlugin[] = [memory, ...(options.plugins ?? [])];
-  const eventSource = (p?: AlterPlugin) => p?.scheduleEvents ?? p?.calendarEvents;
   const eventSources = (providers: AlterPlugin[]) => new Map(providers.flatMap(p => {
-    const source = eventSource(p);
+    const source = p.scheduleEvents;
     return source ? [[p.capability.id, source] as const] : [];
   }));
   let sources = eventSources(plugins);
@@ -101,7 +101,8 @@ export async function openAlter(
       (): ReadonlyMap<string, CommandDeclaration> => capabilities.commands)
     : undefined;
   if (brain) plugins.push(brain);
-  const capabilities = createCapabilityRegistry([...plugins, scheduler], options.demos ?? true);
+  const demos = options.demos === false ? [] : demoManifests;
+  const capabilities = createCapabilityRegistry([...plugins, scheduler], demos);
   const demo = createDemoCapabilities(capabilities.activeDemos);
   const { prompt, explorationSources, instructions: mainInstructions } = createMainPrompt({
     memory, capabilities, nodes: { list: tx => nodes.list(tx), prompt: tx => nodes.prompt(tx) } as NodeHub,
@@ -134,9 +135,9 @@ export async function openAlter(
       const first = live?.run?.first;
       const entry = first === undefined ? undefined : await api.entry(first, ctx);
       return tagRequest(messages, { conversation: "task", conversationId: String(api.conversationId), taskId: identity?.taskId, wakeId: identity?.wakeId,
-        ...(identity?.agent && { pluginId: identity.agent.pluginId, role: "plugin", authorize: () => ai.nextTurn(api.conversationId) }),
         entryId: entry?.id, entryKind: entry?.kind,
         ...(identity?.usesDefaultThinking && { defaultThinking: thinking.task ?? "high" }),
+        ...(identity?.heartbeat && { wakeSource: "heartbeat" }),
         ...(identity?.scheduled && { role: "schedule" }),
         ...(identity?.watchWakeId && { role: "watch", watchWakeId: identity.watchWakeId }) });
     },
@@ -204,9 +205,8 @@ export async function openAlter(
   const reports = registerReports(scheduler, () => main, now, budget, timeZone, proactive.reportTime, () => settings.heartbeat,
     digestSummary(meteredModels, taskModel, now));
   const cancellation = createTaskCancellation(() => harness, nodes);
-  const ai = createHostAI({ main: () => main, harness: () => harness, models: meteredModels, mainModel, taskModel,
-    clock, time, dir, thinking, applicants: tx => nodes.applicants(tx), dispatch, cancel: cancellation.cancel,
-    tools: () => tools().filter(t => !forMainOnly(t)).map(tool => ({ tool, capability: capabilities.toolActions.get(tool.name)!.capability })),
+  const ai = createHostAI({ main: () => main, models: meteredModels, mainModel, taskModel,
+    clock, time, dir, thinking, applicants: tx => nodes.applicants(tx),
   });
   const interruption = createMainInterruption(() => harness, now);
   const heartbeat = registerHeartbeat(scheduler, () => main, memory, () => plugins.find(p => typeof p.agenda === "function"),
@@ -326,6 +326,12 @@ export async function openAlter(
     abort: (_, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
   });
 
+  function checkControlNames(registry: typeof capabilities) {
+    for (const tool of [...controls, ...TaskTools.tools ?? []]) {
+      if (!scheduler.tools.includes(tool) && registry.toolActions.has(tool.name)) throw new Error("Duplicate tool: " + tool.name);
+    }
+  }
+  checkControlNames(capabilities);
   const controlPlane = defineExtension({
     name: "alter.main", tools: controls,
     sections: [
@@ -366,10 +372,8 @@ export async function openAlter(
   } });
   bindMain(main, { clock, now, interrupt: interruption.prepare });
   if (options.now) approvalClocks.set(main, options.now);
-  // Node reports are persisted. Only include startup plugins for an existing Brain.
-  const existingBrain = brainApplicants().length > 0 && !!await harness.snapshot(Tasks, main.id, context);
   await main.commit(async tx => {
-    await nodes.initializeGrants(tx, existingBrain);
+    await nodes.initializeGrants(tx);
     await configure(tx, main.id, { extensions: [...mainExtensions, mainPluginTools], model: mainModel, thinkingLevel: thinking.main, instructions: mainInstructions });
     await reconcilePermissions(tx, id => options.deferredLeases === true || !!options.deferredLeases?.includes(id));
     await tx.doc(ProviderDoc, main.id);
@@ -473,8 +477,9 @@ export async function openAlter(
     const previous = plugins.find(p => p.capability.id === id);
     const next = plugins.filter(p => p.capability.id !== id);
     if (plugin) next.push(plugin);
-    const updated = createCapabilityRegistry([...next, scheduler], options.demos ?? true);
-    const rebindEvents = !!(eventSource(previous) || eventSource(plugin));
+    const updated = createCapabilityRegistry([...next, scheduler], demos);
+    checkControlNames(updated);
+    const rebindEvents = !!(previous?.scheduleEvents || plugin?.scheduleEvents);
     if (rebindEvents) await lifecycle.stopNamed("schedules");
     if (previous) ai.abortCalls(id, undefined, null);
     plugins = next;

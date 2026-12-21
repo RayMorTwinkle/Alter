@@ -4,13 +4,17 @@ import { createCapabilityRegistry } from "../src/capabilities.ts";
 import { NodeBrowser } from "../src/node-browser.ts";
 
 it("lists only online providers at the locations allowed by a capability", async () => {
-  const registry = createCapabilityRegistry([], false);
+  const registry = createCapabilityRegistry();
   const browser = { id: "browser", actions: [] };
   const nodes = [
     { id: "online", online: true, capabilities: ["browser"] },
     { id: "offline", online: false, capabilities: ["browser"] },
     { id: "plugin-host", online: true, plugins: [{ capabilityId: "plugin", enabled: true, state: "ok" }] },
   ];
+  const cloud = [{ id: "remote", online: true, cloud: true, capabilities: ["sample"] }];
+  const sample = { id: "sample", actions: [], runsOn: "node" as const };
+  expect(await registry.locations(sample, cloud)).toMatchObject({ nodes: ["remote"] });
+  expect(await registry.locations({ ...sample, cloud: false }, cloud)).toMatchObject({ nodes: [] });
   expect(await registry.locations(browser, nodes)).toEqual({ server: true, nodes: [] });
   expect(await registry.locations({ ...browser, runsOn: "both" }, nodes)).toEqual({ server: true, nodes: ["online"] });
   expect(await registry.locations({ ...browser, runsOn: "node" }, nodes.slice(1))).toEqual({ server: false, nodes: [] });

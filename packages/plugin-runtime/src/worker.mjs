@@ -56,7 +56,6 @@ function rpc(method, params, signal, onEvent) {
 const ctx = {
   model: (input, signal, chunk) => rpc("model", chunk ? { ...input, stream: true } : input, signal, chunk),
   sync: (input, signal, snapshot) => rpc("sync", input, signal, snapshot),
-  agent: input => rpc("agent", input),
   notifications: { publish: item => rpc("notifications.publish", item), end: id => rpc("notifications.end", { id }) },
   secrets: { get: async name => (await rpc("secrets.get", { name })) ?? undefined, list: () => rpc("secrets.list", {}) },
   http: { request: request => rpc("http.request", request) },

@@ -19,7 +19,7 @@ export const memoryWriteGuidance = "title 用 20 字以内的短标题概括主�
   "type 按内容选择：user 记用户是谁（身份、背景、作息、兴趣），preference 记希望 Alter 怎么做（回复风格、渠道、做事方式），" +
   "goal 记要达成的事，有期限就填 ISO 日期或时间 dueAt；reference 记账号、地址、资源。一句话里有多件事时拆成多条，分别写入。" +
   "目标完成时用 modify 将 status 设为 done，重新开始时设为 active。";
-const capability: Capability = { id: "memory", mainLeasable: true, actions: [
+const capability: Capability = { id: "memory", actions: [
   { name: "read", effect: "read" }, { name: "search", effect: "read" }, { name: "write", effect: "write" },
   { name: "delete", effect: "write" },
 ] };

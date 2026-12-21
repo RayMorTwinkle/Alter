@@ -90,7 +90,13 @@ function read(context: ReadContext) {
 type Thread = { id: string; cwd: string; name?: string; preview?: string; updatedAt: number };
 
 export const codex: ExecutorPlugin = {
-  apiVersion, id: "codex", name: "Codex", version: "1.0.0", command: "codex", settings: [modelSetting, pathSetting],
+  reviewable(tool, args) {
+    if (tool !== "exec_command" || !args || typeof args !== "object") return false;
+    const { command, kind, networkApprovalContext, additionalPermissions } = args as Record<string, unknown>;
+    return typeof command === "string" && !!command.trim() && (kind == null || kind === "command") &&
+      networkApprovalContext == null && additionalPermissions == null;
+  },
+  apiVersion, id: "codex", priority: 30, name: "Codex", version: "1.0.0", command: "codex", settings: [modelSetting, pathSetting],
   detect: cliProbe("codex", async ({ env, home, signal }) => {
     const config = env.CODEX_HOME || path.join(home, ".codex");
     const hasAuth = env.OPENAI_API_KEY?.trim() || await isFile(path.join(config, "auth.json"));

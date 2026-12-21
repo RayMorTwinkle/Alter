@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { hubPlanModelHeader } from "@alter/node-protocol";
 import { defaultTimeZone } from "@alter/core/clock";
 import { resolveCapabilities } from "@alter/core/model-capabilities";
-import { modelEndpointReachable } from "@alter/core/model-upstream";
+import { modelEndpointReachable, modelEndpoint, type ModelFetch } from "@alter/core/model-upstream";
 import { body, json, jsonObject, readBody } from "@alter/core/http";
 import { localSpeechToken } from "@alter/core/gateway-trust";
 import { HttpError } from "@alter/core/static";
@@ -15,7 +15,7 @@ import { modelChains, chainHealth, hasImages } from "./model-chains.ts";
 import { serveSpeech } from "./speech.ts";
 import { serveChain } from "./model-reply.ts";
 import { modelQuotas } from "./model-quota.ts";
-import { fetchPublicModel, modelEndpoint, validateOwnModel, type ModelFetch } from "./model-upstream.ts";
+import { fetchPublicModel, validateOwnModel } from "./model-upstream.ts";
 import { nodeUser, verifyNode } from "./proxy.ts";
 
 export type ModelOptions = { secret: string; env: NodeJS.ProcessEnv; ownFetch?: ModelFetch; now?: () => number };
@@ -149,7 +149,7 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
       const release = limit(undefined, ip, "Too many node token attempts");
       const valid = (async () => {
         const target = await instances.ready(owner);
-        if (!await verifyNode(owner, target, token)) return false;
+        if (!await verifyNode(target, token)) return false;
         release();
         return true;
       })().catch(error => { release(); throw error; });

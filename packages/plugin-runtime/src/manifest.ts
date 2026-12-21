@@ -86,12 +86,7 @@ export function matches(s: Schema, value: unknown): boolean {
   return s.type === "null" ? value === null : typeof value === s.type;
 }
 
-export function storedEffect(effect: unknown): Effect {
-  if (effect === "write-local" || effect === "external-send") return "write";
-  return effect === "read" || effect === "write" ? effect : "irreversible";
-}
-
-export function parseManifest(v: unknown, stored = false): Manifest {
+export function parseManifest(v: unknown): Manifest {
   fields(v, "schemaVersion id version displayName description tools sources network requires secrets borrows resources hostCapabilities");
   if ("hostCapabilities" in v) check(validHostDeclarations(v.hostCapabilities), "Invalid hostCapabilities");
   check(v.schemaVersion === 1, "Unsupported schemaVersion");
@@ -99,7 +94,6 @@ export function parseManifest(v: unknown, stored = false): Manifest {
   label(v.version); label(v.displayName); label(v.description);
   array(v.tools, t => {
     fields(t, "name description effect inputSchema outputSchema");
-    if (stored) t.effect = storedEffect(t.effect);
     identifier(t.name); label(t.description); check(effects.includes(t.effect as Effect), "Unsupported effect");
     schema(t.inputSchema); check(record(t.inputSchema) && t.inputSchema.type === "object", "Expected object input schema");
     if ("outputSchema" in t) schema(t.outputSchema);

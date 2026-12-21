@@ -1,10 +1,10 @@
+import { PendingRpc } from "./pending-rpc.ts";
 import { randomUUID } from "node:crypto";
 import {
   isTranscriptItem, sessionsReadCapability, sessionTranscriptMaxBytes,
   type HarnessId, type HubMessage, type NodeSettings, type SessionsRead, type SessionsReadChunk, type SessionsReadResult,
   type SessionsResult, type SettingsChange, type SettingsResult,
 } from "@alter/node-protocol";
-import { isBuiltinHarness } from "./node-state.ts";
 
 export class NodeRpcError extends Error {
   readonly status: number;
@@ -25,11 +25,8 @@ type SessionNodeInfo = {
 };
 
 export class NodeSessionsRpc {
-  private pendingSessions = new Map<string, { peer: RpcPeer; harness: HarnessId; resolve: (result: SessionsResult) => void }>();
-  private pendingReads = new Map<string, {
-    peer: RpcPeer; harness: HarnessId; chunks: string[]; size: number;
-    resolve: (result: SessionsReadResult) => void; reject: (error: Error) => void;
-  }>();
+  private pendingSessions = new PendingRpc<SessionsResult, { peer: RpcPeer; harness: HarnessId }>();
+  private pendingReads = new PendingRpc<SessionsReadResult, { peer: RpcPeer; harness: HarnessId; chunks: string[]; size: number }>();
 
   async list(
     node: SessionNodeInfo | undefined,
@@ -42,8 +39,7 @@ export class NodeSessionsRpc {
   ) {
     const agent = node?.harnesses.find(h => h.id === harness);
     const reported = node?.lastSeen != null;
-    if (!isBuiltinHarness(harness) && !agent)
-      throw new NodeRpcError(400, node && reported ? unavailableMessage(node, harness) : "Invalid harness");
+
     if (!node) throw new NodeRpcError(404, "Unknown node: " + target);
     if (reported && (!agent || agent.state === "missing"))
       throw new NodeRpcError(409, unavailableMessage(node, harness));
@@ -51,19 +47,11 @@ export class NodeSessionsRpc {
     if (!agent?.sessions) throw new NodeRpcError(409, harness + " 不支持列出已有会话");
 
     const requestId = randomUUID();
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      const result = await new Promise<SessionsResult>((resolve, reject) => {
-        timer = setTimeout(() => reject(new NodeRpcError(504, "查询已有会话超时")), 25_000);
-        this.pendingSessions.set(requestId, { peer, harness, resolve });
-        peer.send({ type: "sessions.list", requestId, harness, ...(cwd && { cwd }), ...(limit !== undefined && { limit }) });
-      });
-      if (result.error !== undefined) throw new NodeRpcError(502, result.error);
-      return result.sessions.map(session => ({ ...session, inRoots: session.inRoots ?? true }));
-    } finally {
-      clearTimeout(timer);
-      this.pendingSessions.delete(requestId);
-    }
+    const result = await this.pendingSessions.request(requestId, { peer, harness }, 25_000,
+      new NodeRpcError(504, "查询已有会话超时"), () =>
+        peer.send({ type: "sessions.list", requestId, harness, ...(cwd && { cwd }), ...(limit !== undefined && { limit }) }));
+    if (result.error !== undefined) throw new NodeRpcError(502, result.error);
+    return result.sessions.map(session => ({ ...session, inRoots: session.inRoots ?? true }));
   }
 
   async read(
@@ -82,19 +70,11 @@ export class NodeSessionsRpc {
       throw new NodeRpcError(409, harness + " 不支持读取已有会话");
 
     const requestId = randomUUID();
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      const result = await new Promise<SessionsReadResult>((resolve, reject) => {
-        timer = setTimeout(() => reject(new NodeRpcError(504, "读取已有会话超时")), 25_000);
-        this.pendingReads.set(requestId, { peer, harness, chunks: [], size: 0, resolve, reject });
-        peer.send({ type: "sessions.read", requestId, harness, sessionId, ...options });
-      });
-      if (result.error !== undefined) throw new NodeRpcError(502, result.error);
-      return { items: result.items, cwd: result.cwd, inRoots: result.inRoots ?? true };
-    } finally {
-      clearTimeout(timer);
-      this.pendingReads.delete(requestId);
-    }
+    const result = await this.pendingReads.request(requestId, { peer, harness, chunks: [], size: 0 }, 25_000,
+      new NodeRpcError(504, "读取已有会话超时"), () =>
+        peer.send({ type: "sessions.read", requestId, harness, sessionId, ...options }));
+    if (result.error !== undefined) throw new NodeRpcError(502, result.error);
+    return { items: result.items, cwd: result.cwd, inRoots: result.inRoots ?? true };
   }
 
   receiveListResult(peer: RpcPeer, msg: SessionsResult) {
@@ -123,9 +103,8 @@ export class NodeSessionsRpc {
   }
 
   disconnect(peer: RpcPeer) {
-    for (const read of this.pendingReads.values()) {
-      if (read.peer === peer) read.reject(new NodeRpcError(503, "电脑已断线"));
-    }
+    this.pendingSessions.disconnect(peer, new NodeRpcError(503, "电脑已断线"));
+    this.pendingReads.disconnect(peer, new NodeRpcError(503, "电脑已断线"));
   }
 }
 
@@ -133,7 +112,7 @@ export class NodeSettingsHub {
   private reports = new Map<string, { settings: NodeSettings; settingsAt: number }>();
   private listeners = new Set<() => void>();
   private seq = 0;
-  private pending = new Map<number, { peer: RpcPeer; resolve: (result: SettingsResult) => void; reject: (error: Error) => void }>();
+  private pending = new PendingRpc<SettingsResult, { peer: RpcPeer }, number>();
 
   get(id: string) { return this.reports.get(id); }
   delete(id: string) { this.reports.delete(id); }
@@ -147,7 +126,7 @@ export class NodeSettingsHub {
     const groups = settings.groups.map(group => ({
       ...group,
       scope: group.scope ?? "anywhere",
-      items: group.items.filter(item => item.id !== "workspace.add" && item.id !== "hit.source"),
+      items: group.items.filter(item => !item.local),
     }));
     this.reports.set(id, { settings: { groups }, settingsAt: at });
     for (const listener of this.listeners) listener();
@@ -174,23 +153,12 @@ export class NodeSettingsHub {
     }
 
     const seq = ++this.seq;
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      const result = await new Promise<SettingsResult>((resolve, reject) => {
-        timer = setTimeout(() => reject(new NodeRpcError(504, "等待节点设置结果超时")), 10_000);
-        this.pending.set(seq, { peer, resolve, reject });
-        peer.send({ ...change, type: "settings.apply", seq });
-      });
-      if (!result.ok) throw new NodeRpcError(422, result.error ?? "节点未能应用设置");
-    } finally {
-      clearTimeout(timer);
-      this.pending.delete(seq);
-    }
+    const result = await this.pending.request(seq, { peer }, 10_000, new NodeRpcError(504, "等待节点设置结果超时"),
+      () => peer.send({ ...change, type: "settings.apply", seq }));
+    if (!result.ok) throw new NodeRpcError(422, result.error ?? "节点未能应用设置");
   }
 
   disconnect(peer: RpcPeer) {
-    for (const pending of this.pending.values()) {
-      if (pending.peer === peer) pending.reject(new NodeRpcError(409, "节点连接已断开，无法确认设置结果"));
-    }
+    this.pending.disconnect(peer, new NodeRpcError(409, "节点连接已断开，无法确认设置结果"));
   }
 }

@@ -1,6 +1,12 @@
 import { raceWithAbortSignal } from "@earendil-works/pi-ai/utils/abort";
 import { record } from "./model-capabilities.ts";
 
+export function modelEndpoint(baseUrl: string, path: string) {
+  const url = new URL(baseUrl);
+  url.pathname = url.pathname.replace(/\/+$/, "") + path;
+  return url;
+}
+
 export type ModelFetch = (url: URL, init: RequestInit) => Promise<Response>;
 export type ModelConnection = { baseUrl: string; apiKey: string };
 export type ModelCooldown = Readonly<{ until: number; durationMs: number; reason: "auth" | "quota" }>;
@@ -48,8 +54,7 @@ export const modelProxyPath = "/gateway/llm/v1";
 export async function modelEndpointReachable(send: ModelFetch, target: ModelConnection, path = "/models",
   signal = AbortSignal.timeout(2000)) {
   try {
-    const url = new URL(target.baseUrl);
-    url.pathname = url.pathname.replace(/\/+$/, "") + path;
+    const url = modelEndpoint(target.baseUrl, path);
     const headers = target.apiKey ? { authorization: "Bearer " + target.apiKey } : undefined;
     const probe = async () => {
       const response = await send(url, { method: "GET", headers, signal, redirect: "manual" });
@@ -63,8 +68,7 @@ export async function modelEndpointReachable(send: ModelFetch, target: ModelConn
 
 export async function requestModelJson(send: ModelFetch, target: ModelConnection, path: string, body?: object) {
   const signal = AbortSignal.timeout(15_000);
-  const url = new URL(target.baseUrl);
-  url.pathname = url.pathname.replace(/\/+$/, "") + path;
+  const url = modelEndpoint(target.baseUrl, path);
   const headers = new Headers({ accept: "application/json" });
   if (target.apiKey) headers.set("authorization", "Bearer " + target.apiKey);
   if (body) headers.set("content-type", "application/json");

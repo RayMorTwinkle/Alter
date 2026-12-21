@@ -16,7 +16,7 @@ const server = createServer(async (req, res) => {
 });
 server.on("upgrade", (req, socket, head) => {
   const id = process.env.ALTER_USER_ID;
-  if (req.headers["x-alter-user"] !== id || req.headers["x-alter-gateway-secret"] !== process.env.ALTER_GATEWAY_SECRET ||
+  if (req.headers["x-alter-gateway-secret"] !== process.env.ALTER_GATEWAY_SECRET ||
       (req.url === "/api/node/connect" && req.headers.authorization !== "Bearer " + id + ".fixture")) {
     socket.end("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
     return;

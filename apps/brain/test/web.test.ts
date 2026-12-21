@@ -491,7 +491,7 @@ it("uses forwarded HTTPS for the Feishu OAuth redirect and ignores other forward
   const { feishu } = await feishuFixture();
   const web = await setup(undefined, false, undefined, Date.now, (app, dir) => createPluginManager(app, dir, [{
     description: feishuDescription,
-    open: () => ({ plugin: { capability: { id: "feishu", actions: [], mainLeasable: false }, tools: [] },
+    open: () => ({ plugin: { capability: { id: "feishu", actions: [] }, tools: [] },
       status: () => ({ state: "ok" }), ...feishuWeb(undefined, feishu.connector.account, ctx => ctx.origin() + "/api/feishu/oauth/callback") }),
   }], { ALTER_FEISHU_APP_ID: "cli_fixture", ALTER_FEISHU_APP_SECRET: "fixture-secret" }));
   await web.login();

@@ -1,14 +1,9 @@
 import { createPublicHttpFetch, fakeIpRanges } from "@alter/core/net";
 import { HttpError } from "@alter/core/static";
 
-export { fakeIpRanges };
-export type ModelFetch = (url: URL, init: RequestInit) => Promise<Response>;
+import { modelEndpoint, type ModelFetch } from "@alter/core/model-upstream";
 
-export function modelEndpoint(baseUrl: string, path: string) {
-  const url = new URL(baseUrl);
-  url.pathname = url.pathname.replace(/\/+$/, "") + path;
-  return url;
-}
+export { fakeIpRanges };
 
 export const fetchPublicModel: ModelFetch = createPublicHttpFetch({
   privateError: () => new HttpError(400, "模型供应商地址必须指向公网"),

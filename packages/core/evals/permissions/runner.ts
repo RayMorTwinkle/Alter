@@ -16,7 +16,7 @@ const actions: Capability["actions"] = [
   { name: "delete", effect: "irreversible" },
 ];
 const fixture: AlterPlugin = {
-  capability: { id: "fixture", mainLeasable: true, actions },
+  capability: { id: "fixture", actions },
   tools: actions.map(({ name }) => defineTool({
     name: "fixture_" + name, description: name, parameters: obj({}),
     execute: async () => reply(name),

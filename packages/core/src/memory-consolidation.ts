@@ -1,3 +1,5 @@
+import { tagRequest } from "./models.ts";
+import { randomUUID } from "node:crypto";
 import { contentText } from "@earendil-works/pi-ai";
 import type { Models } from "@earendil-works/pi-ai/models";
 import { arr, compile, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
@@ -149,8 +151,8 @@ export async function startConsolidation(main: Conversation, harness: Harness, m
       const client = models();
       const model = client.getModel(ref.provider, ref.modelId);
       if (!model) throw new Error("Unknown memory consolidation model");
-      const result = await client.completeSimple(model, { systemPrompt, messages: [{ role: "user", timestamp: at,
-        content: JSON.stringify(input) }] }, { reasoning: "low", signal: controller.signal, sessionId: "proactive-memory", maxRetries: 0 });
+      const result = await client.completeSimple(model, { systemPrompt, ...tagRequest([{ role: "user", timestamp: at,
+        content: JSON.stringify(input) }], { conversation: "task", conversationId: randomUUID(), proactiveRole: "memory" }) }, { reasoning: "low", signal: controller.signal, sessionId: "proactive-memory", maxRetries: 0 });
       if (result.stopReason !== "stop") throw new Error("Incomplete memory consolidation");
       return JSON.parse(contentText(result.content).trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/, "$1"));
     };

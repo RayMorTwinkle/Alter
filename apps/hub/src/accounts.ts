@@ -78,26 +78,27 @@ export async function openAccounts(path: string, basePort: number, adminName: st
     db.prepare("INSERT OR IGNORE INTO plans(id,name,stages) VALUES(?,?,?)").run(plan.id, plan.name, JSON.stringify(plan.stages));
     return plan.id;
   }
-  function hasColumn(table: string, column: string) {
-    return !!db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name=?").get(table, column);
-  }
   try {
     db.exec(`
+      CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, name TEXT NOT NULL, stages TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, passwordHash TEXT NOT NULL,
         role TEXT NOT NULL CHECK(role IN ('admin','user')), disabled INTEGER NOT NULL DEFAULT 0,
-        createdAt INTEGER NOT NULL, lastLoginAt INTEGER, port INTEGER UNIQUE
+        createdAt INTEGER NOT NULL, lastLoginAt INTEGER, port INTEGER UNIQUE,
+        planId TEXT REFERENCES plans(id), brain TEXT NOT NULL DEFAULT 'cloud' CHECK(brain IN ('none','cloud','local')),
+        brainTokenHash TEXT, brainTrust TEXT, brainPrevious TEXT CHECK(brainPrevious IN ('none','cloud'))
       );
       CREATE TABLE IF NOT EXISTS invites (
         code TEXT PRIMARY KEY, createdBy TEXT NOT NULL REFERENCES users(id), createdAt INTEGER NOT NULL,
-        expiresAt INTEGER NOT NULL, usedBy TEXT REFERENCES users(id), usedAt INTEGER, revoked INTEGER NOT NULL DEFAULT 0
+        expiresAt INTEGER NOT NULL, usedBy TEXT REFERENCES users(id), usedAt INTEGER, revoked INTEGER NOT NULL DEFAULT 0,
+        uses INTEGER NOT NULL DEFAULT 0, maxUses INTEGER NOT NULL DEFAULT 1
       );
       CREATE TABLE IF NOT EXISTS sessions (
         tokenHash TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id), expiresAt INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS pairingCodes (
         codeHash TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id), expiresAt INTEGER NOT NULL,
-        used INTEGER NOT NULL DEFAULT 0
+        used INTEGER NOT NULL DEFAULT 0, purpose TEXT NOT NULL DEFAULT 'node'
       );
       CREATE TABLE IF NOT EXISTS ownModels (
         userId TEXT PRIMARY KEY REFERENCES users(id), baseUrl TEXT NOT NULL, model TEXT NOT NULL,
@@ -110,79 +111,20 @@ export async function openAccounts(path: string, basePort: number, adminName: st
         PRIMARY KEY (month, userId, model, source)
       );
     `);
-    // usedBy keeps the latest registrant; uses/maxUses let one code admit several roommates.
-    if (!db.prepare("SELECT 1 FROM pragma_table_info('invites') WHERE name='maxUses'").get()) db.exec(`
-      ALTER TABLE invites ADD COLUMN uses INTEGER NOT NULL DEFAULT 0;
-      ALTER TABLE invites ADD COLUMN maxUses INTEGER NOT NULL DEFAULT 1;
-      UPDATE invites SET uses=1 WHERE usedBy IS NOT NULL;
-    `);
     transaction(() => {
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS gatewaySettings (
-          id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL CHECK(mode IN ('single','multi')),
-          setupCodeHash TEXT
-        );
-        INSERT OR IGNORE INTO gatewaySettings(id,mode)
-          SELECT 1,CASE WHEN (SELECT COUNT(*) FROM users)>1 OR EXISTS(SELECT 1 FROM invites)
-            THEN 'multi' ELSE 'single' END;
-      `);
-      if (!hasColumn("gatewaySettings", "defaultPlanId")) {
-        db.exec(`
-          CREATE TABLE plans (id TEXT PRIMARY KEY, name TEXT NOT NULL, stages TEXT NOT NULL);
-          ALTER TABLE users ADD COLUMN planId TEXT REFERENCES plans(id);
-          ALTER TABLE gatewaySettings ADD COLUMN defaultPlanId TEXT REFERENCES plans(id);
-          ALTER TABLE gatewaySettings ADD COLUMN registration TEXT NOT NULL DEFAULT 'open' CHECK(registration IN ('open','invite'));
-          UPDATE gatewaySettings SET registration='invite' WHERE mode='multi' OR EXISTS(SELECT 1 FROM invites);
-        `);
-        for (const plan of seededPlans) insertPlan(plan);
-        const defaultPlanId = officialTrial ? officialTrialId : insertPlan(monthlyPlan(newUserQuota));
-        db.prepare("UPDATE gatewaySettings SET defaultPlanId=? WHERE id=1").run(defaultPlanId);
-        if (hasColumn("users", "tokenQuota")) {
-          // Before the override column existed, every saved quota was treated as explicit.
-          const isOverride = hasColumn("users", "tokenQuotaOverride") ? "tokenQuotaOverride=1" : "1";
-          const quotas = db.prepare("SELECT DISTINCT tokenQuota FROM users WHERE " + isOverride).all() as { tokenQuota: number | null }[];
-          const assign = db.prepare("UPDATE users SET planId=? WHERE tokenQuota IS ? AND " + isOverride);
-          for (const { tokenQuota } of quotas) {
-            assign.run(insertPlan(monthlyPlan(tokenQuota)), tokenQuota);
-          }
-        }
-        if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='trialUsage'").get()) {
-          db.exec("ALTER TABLE trialUsage RENAME TO quotaUsage");
-        } else {
-          db.exec(`CREATE TABLE quotaUsage (
-            userId TEXT NOT NULL REFERENCES users(id), period TEXT NOT NULL, tokens INTEGER NOT NULL,
-            PRIMARY KEY (userId, period)
-          )`);
-        }
-      }
-      if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='brain'").get()) db.exec(`
-        ALTER TABLE users ADD COLUMN brain TEXT NOT NULL DEFAULT 'cloud' CHECK(brain IN ('none','cloud','local'));
-        ALTER TABLE users ADD COLUMN brainTokenHash TEXT;
-        ALTER TABLE users ADD COLUMN brainTrust TEXT;
-      `);
-      if (!String(db.prepare("SELECT sql FROM sqlite_schema WHERE name='users'").get()?.sql).includes("'none'")) db.exec(`
-        ALTER TABLE users RENAME COLUMN brain TO oldBrain;
-        ALTER TABLE users ADD COLUMN brain TEXT NOT NULL DEFAULT 'cloud' CHECK(brain IN ('none','cloud','local'));
-        UPDATE users SET brain=oldBrain;
-        ALTER TABLE users DROP COLUMN oldBrain;
-      `);
-      if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='brainPrevious'").get()) {
-        db.exec("ALTER TABLE users ADD COLUMN brainPrevious TEXT CHECK(brainPrevious IN ('none','cloud'))");
-      }
-      if (!db.prepare("SELECT 1 FROM pragma_table_info('pairingCodes') WHERE name='purpose'").get()) {
-        db.exec("ALTER TABLE pairingCodes ADD COLUMN purpose TEXT NOT NULL DEFAULT 'node'");
-      }
-      if (!String(db.prepare("SELECT sql FROM sqlite_schema WHERE name='modelUsage'").get()?.sql).includes("'brain'")) db.exec(`
-        ALTER TABLE modelUsage RENAME TO oldModelUsage;
-        CREATE TABLE modelUsage (
-          userId TEXT NOT NULL REFERENCES users(id), month TEXT NOT NULL, model TEXT NOT NULL,
-          source TEXT NOT NULL CHECK(source IN ('node','instance','brain')), requests INTEGER NOT NULL DEFAULT 0,
-          inputTokens INTEGER NOT NULL DEFAULT 0, outputTokens INTEGER NOT NULL DEFAULT 0,
-          PRIMARY KEY (month, userId, model, source)
-        );
-        INSERT INTO modelUsage SELECT * FROM oldModelUsage;
-        DROP TABLE oldModelUsage;
-      `);
+      db.exec(`CREATE TABLE IF NOT EXISTS quotaUsage (
+        userId TEXT NOT NULL REFERENCES users(id), period TEXT NOT NULL, tokens INTEGER NOT NULL,
+        PRIMARY KEY (userId, period)
+      );
+      CREATE TABLE IF NOT EXISTS gatewaySettings (
+        id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL CHECK(mode IN ('single','multi')),
+        setupCodeHash TEXT, defaultPlanId TEXT REFERENCES plans(id),
+        registration TEXT NOT NULL DEFAULT 'open' CHECK(registration IN ('open','invite'))
+      );`);
+      if (db.prepare("SELECT 1 FROM gatewaySettings WHERE id=1").get()) return;
+      for (const plan of seededPlans) insertPlan(plan);
+      const defaultPlanId = officialTrial ? officialTrialId : insertPlan(monthlyPlan(newUserQuota));
+      db.prepare("INSERT INTO gatewaySettings(id,mode,defaultPlanId) VALUES(1,'single',?)").run(defaultPlanId);
     });
     if (needsAdmin() && adminPassword) {
       validName(adminName);

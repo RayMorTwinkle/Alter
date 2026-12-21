@@ -9,7 +9,7 @@ export type BrowserDetection = NodeBrowserDetection;
 export type BrowserPatch = { backend: "ego" | "off" } | { backend: "existing"; browser: string; extensionToken?: string | null } | { backend: "profile"; browser: string };
 export type SettingsHistoryEntry = { id: string; at: number; source: "api" | "bash" | "manual" | "restore" | "migration"; path: string; diff: string; truncated?: boolean };
 export type NodeRunner = { node: string; harness: HarnessId; session?: string; reason?: string };
-export type Node = Pick<Hello, "name" | "roots" | "harnesses" | "cloud" | "ghVersion" | "capabilities"> & {
+export type Node = Pick<Hello, "name" | "roots" | "harnesses" | "cloud" | "capabilities"> & {
   id: string; platform: Hello["platform"] | null; online: boolean; createdAt: number; lastSeen: number | null;
   // Plugins running on the node itself (the HIT plugin on Android), with their tools and state.
   plugins?: (NodePluginReport & { capabilityId?: string })[];
@@ -331,14 +331,13 @@ export type PluginGrant = { pluginId: string; capability: HostCapability; grante
 export type PluginGrants = {
   pluginId: string; name: string; enabled: boolean; hostCapabilities: (HostDeclaration & { granted: boolean })[];
 };
-export type PluginAIPolicy = { pluginId: string; dailyLimit: number; extraTools: string[] };
+export type PluginAIPolicy = { pluginId: string; dailyLimit: number };
 export type PluginAIUsage = {
   plugins: (PluginAIPolicy & { date: string; used: number; inputTokens: number; outputTokens: number })[];
-  availableTools: string[];
 };
 export type PluginGrantLedger = {
   items: { id: number; at: number; pluginId: string; capability: HostCapability; nodeId: string | null;
-    usage?: { date: string; used: number; dailyLimit: number; taskId?: string };
+    usage?: { date: string; used: number; dailyLimit: number };
     result: "grant" | "revoke" | "allow" | "deny"; reason: string | null }[];
   nextBefore: number | null;
 };
@@ -396,7 +395,7 @@ export type ExtPluginsEvent = { event: "ext-plugins"; data: ExtPluginView[] };
 
 // 反馈闭环（v1.20）
 export type { AdapterConfig, AdapterCreate, AdapterEffect, AdapterKind, AdapterPatch, AdapterPreset, AdapterPresetAuth, AdapterPresetCreate, AdapterPresetVariant, AdapterStatus, AdapterTool, AdapterToolView, AdapterView,
-  CliConfig, HttpConfig, McpConfig } from "@alter/brain/adapter-types";
+  CliConfig, HttpConfig, McpConfig } from "@alter/adapters";
 
 export type DebugTraceQuery = { conversation?: string; trigger?: string; before?: string; limit?: number };
 export type DebugTraceSummary = { skipped?: "cooldown";

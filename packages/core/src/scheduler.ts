@@ -124,7 +124,7 @@ export function createScheduler(main: () => Conversation, registry: ReturnType<t
     }, context);
   }
 
-  const capability: Capability = { id: "schedule", mainLeasable: false, actions: scheduled.actions };
+  const capability: Capability = { id: "schedule", actions: scheduled.actions };
   const command = createPluginCommand({ name: "schedule", description: "定时提醒、任务与唤醒安排", capability, tools: scheduled.tools,
     examples: { set: { id: "scheduled-123", status: "paused" }, create: { brief: "喝水", type: "reminder", trigger: { kind: "at", at: "2030-01-01T10:00" } } } });
   return { register, ensureAdaptive, create: (input: Input) => create(input), list, cancel, capability, command, tools: scheduled.tools };

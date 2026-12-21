@@ -4,7 +4,7 @@ import { posix, win32 } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { parseNodeStreamRoute } from "./node-routes.ts";
 import { nodeStreams } from "./streams.ts";
-import { validAgentInput, validSyncInput, validModelInput, validHostDeclarations, validRtcSignal, validStreamId, browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeAuthenticatedHeader, nodeBearer, protocolMismatch,
+import { validSyncInput, validModelInput, validHostDeclarations, validRtcSignal, validStreamId, browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeAuthenticatedHeader, nodeBearer, protocolMismatch,
   validBrowserToolName, protocolVersion, validNodePluginTool, validNodePluginId, validNodeAttachmentId, validNodeId, validSettingsResult, validSettingsState,
   type HubMessage, type NodeMessage, type NodePluginReport } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
@@ -61,20 +61,21 @@ function valid(m: unknown): m is NodeMessage {
   if (m.type === "host.cancel") return id(m.callId) && only(m, ["type", "callId"]);
   if (m.type === "host.call") return id(m.callId) && validNodePluginId(m.pluginId) &&
     only(m, ["type", "callId", "pluginId", "capability", "input"]) &&
-    (m.capability === "sync" && validSyncInput(m.input) || m.capability === "model" && validModelInput(m.input) || m.capability === "agent" && validAgentInput(m.input));
+    (m.capability === "sync" && validSyncInput(m.input) || m.capability === "model" && validModelInput(m.input));
   if (m.type === "stream.started") return validStreamId(m.streamId) && typeof m.ok === "boolean" &&
     only(m, ["type", "streamId", "ok", "error"]) && bounded(m.error, 1024);
   if (m.type === "rtc.signal") return validStreamId(m.streamId) && only(m, ["type", "streamId", "signal"]) && validRtcSignal(m.signal);
   if (m.type === "stream.ended") return validStreamId(m.streamId) && string(m.reason) && m.reason.length <= 1024;
   if (m.type === "hello") return m.protocol === protocolVersion && validNodeId(m.nodeId) && id(m.name) && (m.plugins === undefined || validPlugins(m.plugins)) &&
     (m.browser === undefined || validBrowser(m.browser)) &&
-    (m.browserTokenWrite === undefined || m.browserTokenWrite === true && m.browser !== undefined) && (m.ghVersion === undefined || id(m.ghVersion)) &&
+    (m.browserTokenWrite === undefined || m.browserTokenWrite === true && m.browser !== undefined) &&
     (m.cloud === undefined || typeof m.cloud === "boolean") &&
     (m.capabilities === undefined || Array.isArray(m.capabilities) && m.capabilities.length <= 128 && m.capabilities.every(id)) &&
     (m.sources === undefined || validSources(m.sources)) &&
     oneOf(m.platform, "darwin", "linux", "win32", "android") && string(m.nodeVersion) &&
     Array.isArray(m.roots) && m.roots.every(string) && Array.isArray(m.harnesses) && m.harnesses.every(h =>
       record(h) && validHarness.check(h.id) && typeof h.available === "boolean" &&
+      (h.priority === undefined || Number.isFinite(h.priority)) &&
       oneOf(h.state, "ready", "needs_setup", "missing") && h.available === (h.state === "ready") &&
       (h.reason === undefined || string(h.reason)) && (h.models === undefined || Array.isArray(h.models) && h.models.every(string)) &&
       (h.version === undefined || string(h.version)) && (h.detail === undefined || string(h.detail)) &&
@@ -114,7 +115,7 @@ function valid(m: unknown): m is NodeMessage {
     (m.nativeSessionId === undefined || m.kind === "status" && id(m.nativeSessionId)) &&
     (m.cwd === undefined || m.kind === "status" && absolute(m.cwd)) &&
     (m.artifacts === undefined || m.kind === "status" && Array.isArray(m.artifacts) && m.artifacts.every(absolute));
-  if (m.type === "approval.request") return id(m.requestId) && id(m.tool) && "args" in m &&
+  if (m.type === "approval.request") return (m.reviewable === undefined || m.reviewable === true) && id(m.requestId) && id(m.tool) && "args" in m &&
     oneOf(m.effect, "read", "write", "irreversible") && string(m.summary);
   return m.type === "task.end" && oneOf(m.status, "completed", "failed", "interrupted") &&
     oneOf(m.reportSource, "finish", "last_message", "failure") && (m.nativeSessionId === undefined || string(m.nativeSessionId)) &&

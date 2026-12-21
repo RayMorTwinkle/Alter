@@ -16,7 +16,7 @@ it("authenticates paired nodes, serves enabled models and meters task-chain atte
     say(res, "ok");
   });
   const pool = web.app.modelPool!;
-  pool.legacy.replace("offline/main", { reasoning: true, contextWindow: 50_000, maxTokens: 1024 });
+  pool.chainModels.replace("offline/main", { reasoning: true, contextWindow: 50_000, maxTokens: 1024 });
   pool.setChains({ main: [{ provider: "env", model: "offline/main" }], task: [
     { provider: "env", model: "offline/task" }, { provider: "env", model: "offline/main", thinking: "low" },
   ] });

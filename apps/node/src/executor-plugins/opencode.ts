@@ -152,7 +152,7 @@ async function read({ executable, roots, signal, onClose, sessionId, metadataOnl
 }
 
 export const opencode: ExecutorPlugin = {
-  apiVersion, id: "opencode", name: "OpenCode", version: "1.0.0", command: "opencode", settings: [modelSetting, pathSetting],
+  apiVersion, id: "opencode", priority: 20, name: "OpenCode", version: "1.0.0", command: "opencode", settings: [modelSetting, pathSetting],
   detect: cliProbe("opencode", async ({ env, home, executable, exec, signal }) => {
     const dir = env.XDG_DATA_HOME || path.join(home, ".local", "share");
     const hasAuth = await isFile(path.join(dir, "opencode", "auth.json")) || !!env.OPENCODE_API_KEY?.trim();

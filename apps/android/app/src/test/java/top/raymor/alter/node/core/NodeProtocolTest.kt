@@ -83,8 +83,6 @@ class NodeProtocolTest {
             """{"type":"rejected","code":"PROTOCOL_VERSION_MISMATCH","upgrade":"node"}"""))
         assertEquals(HubFrame.Rejected(server), NodeProtocol.decode(
             """{"type":"rejected","code":"PROTOCOL_VERSION_MISMATCH","upgrade":"server"}"""))
-        assertEquals(HubFrame.Rejected(node), NodeProtocol.decode(
-            """{"type":"rejected","code":"PROTOCOL_VERSION_MISMATCH","serverProtocolVersion":2}"""))
         assertEquals(HubFrame.Rejected(), NodeProtocol.decode("""{"type":"rejected","reason":"Invalid node token"}"""))
         assertEquals(server, NodeProtocol.protocolClose(1008, "PROTOCOL_VERSION_MISMATCH:server"))
         assertEquals(null, NodeProtocol.protocolClose(1008, ""))

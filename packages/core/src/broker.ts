@@ -2,7 +2,7 @@ import type { ApprovalAnswer, ApprovalRequest } from "@alter/node-protocol";
 import type { ApprovalCall, ApprovalContext, Judgment } from "./approval-model.ts";
 import {
   Audit, builtinToolAction, CommandWindows, Decision, deferredMessage, expiredConfig, expiredMessage, expireRequest,
-  isPlainCodexCommand, Requests, Reviewed, Reviews, shellChoices, shellPreview, shellReminder,
+  Requests, Reviewed, Reviews, shellChoices, shellPreview, shellReminder,
   shellUsageSuffix, shellUseTitle, ShellWindow, type AuditEntry,
 } from "./broker-state.ts";
 import { actionEffect, permitsBorrow, ToolLocations, type CapabilityRegistry, type ToolAction } from "./capabilities.ts";
@@ -25,7 +25,7 @@ export {
   type ApprovalDecision, type AuditEntry, type MainUsage, type PermissionState, type Review,
 } from "./broker-state.ts";
 
-type RemoteCall = Pick<ApprovalRequest, "taskId" | "requestId" | "effect" | "summary" | "tool"> & {
+type RemoteCall = Pick<ApprovalRequest, "taskId" | "requestId" | "effect" | "summary" | "tool" | "reviewable"> & {
   capability: string; node: string; argumentsJson: string;
 };
 
@@ -166,8 +166,6 @@ export function createBroker(
 
       // 1. Scope & execution location checks
       if (!isMain && task?.status !== "running") return block("Inactive task");
-      if (identity?.agent && call.name !== "finish" && !identity.agent.tools.includes(call.name))
-        return block("Tool not granted to this plugin");
       if (remote && (await tx.doc(NodeRuns, api.conversationId)).byId[taskId]?.stopping) return block("Task is stopping");
       if (descriptor?.mainOnly && (!isMain || borrower)) return block("Tool is only available in the main session");
       const manifest = !remote && registry.manifests.find(cap => cap.id === capability);
@@ -181,7 +179,7 @@ export function createBroker(
             const policy = registry.locationPolicy(capability)?.(location, call.name, call.arguments);
             if (policy) effect = policy.effect;
             if (pinned && locations.revisions?.[api.taskId] !== policy?.revision)
-              return block("电脑上的浏览器后端已变更，请重新调用工具");
+              return block("执行位置的配置已变更，请重新调用工具");
             if (!pinned) {
               locations.byTask[api.taskId] = location;
               if (policy?.revision !== undefined) {
@@ -198,7 +196,7 @@ export function createBroker(
       if (commandEffect && commandEffect !== effect) return block("命令效果已变化，请重新调用。");
       if (borrowed && (!descriptor || !permitsBorrow(borrowed[2]!, effect))) return block("Borrow exceeds calling effect");
       if (identity?.sourcePlugin && effect !== "read") return block("Message sources can only borrow read tools");
-      if (task?.proactive && !control && (effect !== "read" || capability !== "browser")) return block("Proactive research is read-only");
+      if (task?.proactive && !control && (effect !== "read" || !manifest || !manifest.proactiveRead)) return block("Proactive research is read-only");
 
       // 2. Previously decided / expired / deferred requests
       const { byId } = await tx.doc(Reviews, main.id);
@@ -234,8 +232,7 @@ export function createBroker(
           : error instanceof Error ? error.message : "Could not preview this change");
       }
       let route = approval ? "ask" : approvalRoute(effect, { internal, permission: task?.permission, canReview: setting === "on" });
-      if (route === "ask" && setting === "on" && remote?.capability === "node:codex" && call.name === "exec_command" &&
-          isPlainCodexCommand(call.arguments)) route = "review";
+      if (route === "ask" && setting === "on" && remote?.reviewable === true) route = "review";
       if (req && at >= req.expiresAt) { await expireRequest(tx, main, req, at); return block(configApproval ? expiredConfig : expiredMessage); }
 
       const scope = await tx.doc(ScopeDoc, api.conversationId);
@@ -425,7 +422,7 @@ export function createBroker(
     const { requestId, taskId, tool, effect, summary } = message;
     const runner = task.runner!;
     await tx.createTask(nodeApproval, {
-      taskId, requestId, effect, summary, tool, node: runner.node,
+      taskId, requestId, effect, summary, tool, node: runner.node, ...(message.reviewable && { reviewable: true as const }),
       capability: "node:" + runner.harness, argumentsJson: JSON.stringify(message.args) ?? "null",
     }, { conversationId: task.conversationId, ownership: { kind: "conversation" }, background: true });
   }

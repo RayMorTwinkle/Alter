@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
-import { check, expanded, storedEffect, permissions, PluginError, type Manifest } from "./manifest.ts";
+import { check, expanded, permissions, PluginError, type Manifest } from "./manifest.ts";
 import { activatePackage, preparePackage, verify } from "./packages.ts";
 
 export type Status = "enabled" | "disabled" | "paused" | "quarantined";
@@ -11,8 +11,8 @@ export const freshProgress = (): PollerState => ({
   seen: [], baseline: false, failures: 0, invalid: 0, paused: false, lastPollAt: 0, nextPollAt: 0, day: "", count: 0, error: null,
 });
 type Dependencies = Record<string, string>;
-export type Version = { installedAt?: number; userApproved?: boolean; dependencies?: Dependencies; manifest: Manifest; sha: string; kv: Record<string, unknown>; sources: Record<string, PollerState>; status: Status; failures: number };
-type Proposal = { manifest: Manifest; sha: string; path: string; staged?: string; dependencies?: Dependencies };
+export type Version = { installedAt: number; userApproved: boolean; dependencies?: Dependencies; manifest: Manifest; sha: string; kv: Record<string, unknown>; sources: Record<string, PollerState>; status: Status; failures: number };
+type Proposal = { manifest: Manifest; sha: string; path: string; staged: string; dependencies?: Dependencies };
 type Entry = { pending?: Proposal; versions: Version[] };
 export function openStore(data: string, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", onDeactivate?: (id: string) => void,
   enabled = (version: Version) => version.status === "enabled") {
@@ -21,39 +21,6 @@ export function openStore(data: string, timeZone = Intl.DateTimeFormat().resolve
   let entries: Record<string, Entry> = {};
   try { entries = JSON.parse(readFileSync(file, "utf8")); }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
-  // An approval granted for the old isolated runtime does not grant user permissions.
-  let migrated = false;
-  for (const entry of Object.values(entries)) {
-    for (const version of [...entry.versions, ...(entry.pending ? [entry.pending] : [])]) {
-      for (const tool of version.manifest.tools) {
-        const effect = storedEffect(tool.effect);
-        if (tool.effect !== effect) {
-          tool.effect = effect;
-          migrated = true;
-        }
-      }
-    }
-    const last = entry.versions.at(-1);
-    const offerApproval = last && last.userApproved === undefined && last.status !== "quarantined";
-    for (const version of entry.versions) {
-      for (const [name, progress] of Object.entries(version.sources)) {
-        if (progress.baseline !== undefined) continue;
-        // Keep all legacy IDs until the poller sees the actual feed order and computes its overflow fingerprint.
-        const legacy = progress as { seen?: string[]; invalid: number; paused: boolean; next?: number };
-        version.sources[name] = { ...freshProgress(), seen: legacy.seen ?? [], baseline: !!legacy.seen,
-          invalid: legacy.invalid, paused: legacy.paused, nextPollAt: legacy.next ?? 0 };
-        migrated = true;
-      }
-      if (version.userApproved !== undefined) continue;
-      migrated = true;
-      version.userApproved = false;
-      if (version.status !== "quarantined") version.status = "disabled";
-    }
-    if (!entry.pending && offerApproval) {
-      entry.pending = { manifest: last.manifest, sha: last.sha, path: join(packages, last.sha) };
-    }
-  }
-  if (migrated) save(entries);
   function get(id: string) {
     if (!Object.hasOwn(entries, id)) throw new PluginError("Unknown external plugin", 404);
     return entries[id]!;
@@ -112,10 +79,9 @@ export function openStore(data: string, timeZone = Intl.DateTimeFormat().resolve
       return view(id).pending!;
     },
     async approve(id: string, sha: unknown, at = Date.now()) {
-      const proposal = get(id).pending;
-      check(proposal && proposal.sha === sha, "Pending hash does not match");
-      verify(proposal.path, proposal.sha);
-      const p = proposal.staged ? proposal : await preparePackage(root, proposal.path, true);
+      const p = get(id).pending;
+      check(p && p.sha === sha, "Pending hash does not match");
+      verify(p.path, p.sha);
       try {
         change(id, e => {
           check(e.pending?.sha === p.sha && p.sha === sha, "Pending hash does not match");
@@ -124,19 +90,18 @@ export function openStore(data: string, timeZone = Intl.DateTimeFormat().resolve
           check(known?.status !== "quarantined", "Version is quarantined");
           const kv = old?.kv ?? {};
           check(known || !Object.keys(kv).length || Buffer.byteLength(JSON.stringify(kv)) <= p.manifest.resources.storageKB * 1024, "New storage quota is below current usage");
-          if (p.staged && existsSync(p.staged)) activatePackage(packages, p.staged, p.sha);
+          if (existsSync(p.staged)) activatePackage(packages, p.staged, p.sha);
           else verify(join(packages, p.sha), p.sha);
           e.versions = e.versions.filter(v => v.sha !== sha);
-          const version: Version = known ?? { sha: p.sha, manifest: p.manifest, kv: structuredClone(kv),
+          const version: Version = known ?? { installedAt: at, userApproved: true, sha: p.sha, manifest: p.manifest, kv: structuredClone(kv),
             sources: structuredClone(old?.sources ?? {}), status: "enabled", failures: 0 };
           if (!version.userApproved) version.status = "enabled";
-          version.installedAt ??= at;
           version.userApproved = true;
           version.dependencies = p.dependencies ?? {};
           e.versions.push(version);
           delete e.pending;
         });
-      } finally { if (p !== proposal || !get(id).pending) discard(p); }
+      } finally { if (!get(id).pending) discard(p); }
     },
     reject(id: string) {
       const e = get(id);

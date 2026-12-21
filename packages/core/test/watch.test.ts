@@ -42,7 +42,7 @@ async function setup() {
     poll: vi.fn<WatchSource["poll"]>(async () => []) };
   const open = async () => {
     const app = await openAlter(await openNodeSqliteStorage(join(dir, "main.sqlite")), models, { provider: "main", modelId: "faux-1" }, { provider: "task", modelId: "faux-1" }, {},
-      { plugins: [{ capability: { id: "feishu", mainLeasable: false, actions: [] }, tools: [], watchSource: adapter }],
+      { plugins: [{ capability: { id: "feishu", actions: [] }, tools: [], watchSource: adapter }],
         now: () => clock.at, timeZone: "UTC" });
     cleanup.push(app.close);
     app.harness.resume();

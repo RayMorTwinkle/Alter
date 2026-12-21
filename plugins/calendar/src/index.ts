@@ -134,7 +134,7 @@ export function createCalendarPlugin({ dataDir, timeZone, now = Date.now }: {
     },
     subscribe,
   };
-  const capability: AlterPlugin["capability"] = { id: "calendar", summary: "calendar（日历，可管理标题、时间、地点、备注）", mainLeasable: true, actions: [
+  const capability: AlterPlugin["capability"] = { id: "calendar", summary: "calendar（日历，可管理标题、时间、地点、备注）", actions: [
     { name: "list", effect: "read" }, { name: "create", effect: "write" }, { name: "update", effect: "write" },
     { name: "delete", effect: "write" }, { name: "restore", effect: "write" },
   ] };
@@ -177,7 +177,7 @@ export function createCalendarPlugin({ dataDir, timeZone, now = Date.now }: {
       const row = db.prepare("SELECT title, start, end FROM all_calendar_events WHERE id = ?").get(id) as Pick<Row, "title" | "start" | "end"> | undefined;
       if (row) return { id, title: row.title, start: time.describe(row.start).iso, end: time.describe(row.end).iso };
     },
-    scheduleEvents, calendarEvents: scheduleEvents,
+    scheduleEvents,
     agenda(days = 7) {
       const from = time.midnight(now());
       return overlapping(from, time.midnight(from, days), false).map(row => ({

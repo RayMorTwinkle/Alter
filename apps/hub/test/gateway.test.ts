@@ -113,7 +113,7 @@ async function fixture({ setup = false, multi = !setup, official = false, adminO
 }
 
 test("reports a cloud Brain outage even though the Hub is reachable", async () => {
-  const { call, login, base } = await fixture({ adminOffline: true });
+  const { call, login, base, accounts } = await fixture({ adminOffline: true });
   const cookie = await login("admin", "password");
   expect((await call("/healthz")).status).toBe(200);
   const brain = { location: "cloud", online: false };
@@ -121,7 +121,7 @@ test("reports a cloud Brain outage even though the Hub is reachable", async () =
   const api = await call("/api/state", "GET", undefined, cookie);
   expect(api.status).toBe(503);
   expect(await api.json()).toEqual({ error: "Brain offline", code: "BRAIN_OFFLINE", brain });
-  const ws = new RelayWebSocket(base.replace("http:", "ws:") + connectPath, { headers: { Authorization: "Bearer admin.fixture" } });
+  const ws = new RelayWebSocket(base.replace("http:", "ws:") + connectPath, { headers: { Authorization: "Bearer " + accounts.primaryAdmin()!.id + ".fixture" } });
   const [code, reason] = await once(ws, "close");
   expect(parseBrainClose(code, reason.toString())).toMatchObject({ code: "BRAIN_OFFLINE" });
 });
@@ -542,7 +542,9 @@ test("HTTP, incremental SSE, session and node WebSocket proxying and child recov
   const spoof = { "X-Alter-Gateway-Secret": "forged", "X-Alter-User": "forged", "X-Alter-Username": "forged" };
   const result = await (await call("/echo?a=b", "POST", { hello: 42 }, cookie + "; theme=dark; alter_session_12=private", spoof)).json();
   expect(result).toMatchObject({ url: "/echo?a=b", method: "POST", body: '{"hello":42}', data: join(dir, user.id),
-    headers: { cookie: "theme=dark", "x-alter-user": user.id, "x-alter-username": user.username } });
+    headers: { cookie: "theme=dark" } });
+  expect(result.headers).not.toHaveProperty("x-alter-user");
+  expect(result.headers).not.toHaveProperty("x-alter-username");
   expect(result.headers["x-alter-gateway-secret"]).toMatch(/^[0-9a-f]{64}$/);
   const forwarded = await (await call("/echo", "GET", undefined, cookie, { "X-Forwarded-Proto": "https" })).json();
   expect(forwarded.headers["x-forwarded-proto"]).toBe("https");
@@ -584,9 +586,11 @@ test("HTTP, incremental SSE, session and node WebSocket proxying and child recov
 
 test("token pairing and both device credential flows connect to the external Brain", async () => {
   const dir = await temp(), secret = "admin-secret";
+  const database = join(dir, "accounts.sqlite");
+  const accounts = await openAccounts(database, await unusedPort(), "owner", "password");
+  cleanup.push(accounts.close);
   vi.stubEnv("ALTER_USER_ID", undefined);
   vi.stubEnv("ALTER_AUTH", undefined);
-  vi.stubEnv("ALTER_ROLE", "admin");
   vi.stubEnv("ALTER_GATEWAY_SECRET", secret);
   vi.stubEnv("ALTER_HEARTBEAT", "off");
   cleanup.push(() => { vi.unstubAllEnvs(); });
@@ -604,9 +608,6 @@ test("token pairing and both device credential flows connect to the external Bra
   const brain = await createWebServer(app, { registry: createPluginRegistry([]), password: "password", dataDir: dir, dist: instanceDist });
   cleanup.push(brain.close);
   const adminPort = await listen(brain.server);
-  const database = join(dir, "accounts.sqlite");
-  const accounts = await openAccounts(database, await unusedPort(), "owner", "password");
-  cleanup.push(accounts.close);
   const web = gatewayServer(accounts, manageInstances({ adminPort, gatewayPort: 4300, env: {}, secret, usersDir: dir }),
     { env: { ALTER_TASK_MODEL: "offline/task", ALTER_MAIN_MODEL: "offline/main" }, secret, dist: gatewayDist });
   cleanup.push(web.close);
@@ -624,7 +625,7 @@ test("token pairing and both device credential flows connect to the external Bra
   const response = await call("/api/nodes", "POST", { name: "Laptop" }, cookie);
   expect(response.status).toBe(201);
   const { id, token } = await response.json();
-  expect(token).toMatch(/^admin\./);
+  expect(token.startsWith("admin.")).toBe(true);
   expect((await call("/gateway/llm/v1/models", "GET", undefined, "", { Authorization: "Bearer " + token })).status).toBe(200);
   const readModels = (token: string) => call(nodeModelPath + "/models", "GET", undefined, "", { Authorization: "Bearer " + token });
   expect((await call(nodeModelPath + "/models", "GET", undefined, cookie)).status).toBe(401);
@@ -955,7 +956,7 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
 
   const modelBearer = "Bearer " + user.id + ".fixture-node";
   const local = createServer(async (req, res) => {
-    if (req.headers["x-alter-gateway-secret"] !== trustSecret || req.headers["x-alter-user"] !== user.id) {
+    if (req.headers["x-alter-gateway-secret"] !== trustSecret) {
       res.writeHead(401).end();
     } else if (req.url === nodeModelPath + "/chat/completions") {
       if (req.method !== "POST" || req.headers.authorization !== modelBearer) return res.writeHead(401).end();
@@ -1055,6 +1056,7 @@ test("routes session and paired node signaling and verifies ICE and RPC access t
       { name: "restricted", effect: "read", directCallers: ["adapter"], inputSchema: { type: "object" } },
     ] }] } satisfies Hello));
   expect(JSON.parse((await once(phone, "message"))[0]).type).toBe("welcome");
+  await app.nodes.setGrant("phone", "stream", true);
   const url = wsBase + "/api/nodes/" + pairing.id + "/streams/phone/audio";
   const headers = { cookie, origin: base };
   const auth = { Authorization: "Bearer " + pairing.token };

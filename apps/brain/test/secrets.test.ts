@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { openSecrets } from "../src/secrets.ts";
+import { openSecrets } from "@alter/adapters";
 
 it("persists authenticated per-field ciphertext and a private random key across restarts", () => {
   const dir = mkdtempSync(join(tmpdir(), "alter-secrets-"));

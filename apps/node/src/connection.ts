@@ -85,7 +85,6 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     const headers: Record<string, string> = { Authorization: "Bearer " + config.token, [protocolVersionHeader]: String(protocolVersion) };
     if (localBrain) {
       headers["X-Alter-Gateway-Secret"] = brain.trustSecret;
-      headers["X-Alter-User"] = brain.userId;
     }
     const ws = new WebSocket(url, { headers, handshakeTimeout: 15000 });
     socket = ws;
@@ -145,7 +144,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
       opened = true;
       heartbeat();
       const signal = socketSignal;
-      const inventory = detected ?? registry.detect(process.env, signal, config.paths, { config, brain });
+      const inventory = detected ?? registry.detect(process.env, signal, config.paths, { config });
       void Promise.all([refreshBrowser(), inventory]).then(([, agents]) => {
         if (signal.aborted) return;
         if (agents !== harnesses) harnesses.splice(0, harnesses.length, ...agents);
@@ -153,9 +152,10 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
           ...(cloud && { cloud: true }), capabilities: [sessionsReadCapability,
             ...(!cloud ? [browserFilesCapability] : []), ...(browser?.egoAvailable ? ["browser"] : [])],
           ...(browserState && { browser: browserState, ...(secureManagement && { browserTokenWrite: true }) }),
-          ...(options.ghVersion && { ghVersion: options.ghVersion }),
           nodeVersion: process.version, roots: config.roots, tasks: tasks.box.tasks(),
-          harnesses: harnesses.map(({ executable: _, nodeBin: _nodeBin, ...h }) => ({ ...h, model: overrideValue(config.models, h.id) })) });
+          harnesses: harnesses.map(({ executable: _, nodeBin: _nodeBin, ...h }) => ({
+            ...h, priority: registry.get(h.id)?.priority, model: overrideValue(config.models, h.id),
+          })) });
       }).catch(() => ws.terminate());
     });
     ws.on("message", raw => {

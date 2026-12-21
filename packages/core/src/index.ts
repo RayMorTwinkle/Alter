@@ -22,7 +22,7 @@ export { approvalStats, choices, isApprovalDecision, parseApprovalDecision, type
 export { HostAIError, type PluginAI } from "./host-ai.ts";
 export { judge, type ApprovalCall, type ApprovalContext, type Judgment } from "./approval-model.ts";
 export {
-  actionEffect, createCapabilityRegistry, externalEventTitle, permitsBorrow, demoManifests as manifests, toolActions, ToolLocations,
+  actionEffect, createCapabilityRegistry, externalEventTitle, permitsBorrow, ToolLocations,
   type AlterPlugin, type Capability, type CapabilityRegistry, type ScheduleEvents, type Effect, type ExternalEvent, type WatchWhere, type WatchSource, type PluginHost,
 } from "./capabilities.ts";
 
@@ -45,15 +45,16 @@ export { validModelOverrides, type ModelCapabilities, type ModelOverrides } from
 export { prepareModelPool } from "./model-pool.ts";
 export type { ModelPool, ModelPoolView, ModelPoolProvider, ModelPoolChains, ModelPoolRef } from "./model-pool.ts";
 export { ModelPoolError, type ModelFetch } from "./model-upstream.ts";
+export { demoManifests as manifests } from "./demo.ts";
 export { appendUsage, historyDays, readUsage, usageSummary, usageTotals, type UsageLine } from "./usage.ts";
 export { stats, type StatsRange } from "./stats.ts";
 export { createPublicHttpFetch, fakeIpRanges, publicAddress } from "./net.ts";
 
 // ---- Nodes, channels, plugins & attachments ------------------------------
-export { NodeSessionsError, PairingError } from "./nodes.ts";
+export { NodeRpcError, PairingError } from "./nodes.ts";
 export { validHarness } from "./node-state.ts";
 export { nodePluginActionName, nodeCapability } from "./node-plugins.ts";
-export { validAgentInput, validModelInput, validSyncInput, validHostDeclarations, type HostDeclaration } from "@alter/node-protocol";
+export { validModelInput, validSyncInput, validHostDeclarations, type HostDeclaration } from "@alter/node-protocol";
 export { nodeSourceHandlers, NodeSourceHandlerRegistry, type NodeSourceHandler } from "./node-source-handlers.ts";
 export { nodeChatInput, nodeChatResult, nodeChatTool } from "./node-chat.ts";
 export type { UserChannel } from "./user-channels.ts";
@@ -63,7 +64,7 @@ export { attachmentName, AttachmentTooLarge, imageType, maxAttachmentBytes, type
 
 // ---- Instance config, settings, skills & host metadata -------------------
 export { dataDirectory, gatewayConfig, loadRepoEnv, proactiveConfig } from "./config.ts";
-export { AllowedCapabilities, isCompactAtTokens, isApprovalMode, isHeartbeatSettings, SettingsError, type ApprovalMode, type HeartbeatSettings } from "./settings.ts";
+export { AllowedCapabilities, isCompactAtTokens, isApprovalMode, SettingsError, type ApprovalMode, type HeartbeatSettings } from "./settings.ts";
 export { SkillError } from "./skill-files.ts";
 export { recordBrainRevision, type BrainBuild } from "./brain-update.ts";
 export { PublicOrigin, alterOriginFromRedirect } from "./public-origin.ts";

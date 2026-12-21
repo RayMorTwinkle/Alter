@@ -125,28 +125,7 @@ it("only forwards a declared borrow, validates output and enforces the KV quota"
   expect(borrow).toHaveBeenCalledExactlyOnceWith("notes_read",{id:"welcome"},"read",expect.any(AbortSignal));
 });
 
-it.each(["write-local", "external-send"])("migrates an installed %s package without changing its approved bytes", async effect => {
-  const f = fixture();
-  const legacy = { ...manifest, tools: [{ ...manifest.tools[0], effect }] };
-  const bytes = JSON.stringify(legacy);
-  writeFileSync(join(f.pkg, "alter-plugin.json"), bytes);
-  const store = openStore(f.data);
-  await expect(store.propose(f.pkg)).rejects.toThrow("Unsupported effect");
-
-  const p = await preparePackage(store.root, f.pkg, true);
-  writeFileSync(join(store.root, "registry.json"), JSON.stringify({ sample: {
-    pending: { ...p, manifest: legacy }, versions: [],
-  } }));
-  const reopened = openStore(f.data);
-  expect(reopened.view("sample").pending?.manifest.tools[0]?.effect).toBe("write");
-  await reopened.approve("sample", p.sha);
-  reopened.update("sample", p.sha, v => Object.assign(v, { manifest: legacy }));
-  const installed = openStore(f.data);
-  expect(installed.view("sample")).toMatchObject({ active: p.sha, status: "enabled", manifest: { tools: [{ effect: "write" }] } });
-  expect(readFileSync(join(installed.directory(p.sha), "alter-plugin.json"), "utf8")).toBe(bytes);
-});
-
-it.each(["unknown", "", null, undefined])("rejects an invalid effect at installation (%s)", effect => {
+it.each(["write-local", "external-send", "unknown", "", null, undefined])("rejects an invalid effect at installation (%s)", effect => {
   expect(() => parseManifest({ ...manifest, tools: [{ ...manifest.tools[0], effect }] })).toThrow("Unsupported effect");
 });
 
@@ -211,27 +190,6 @@ it("keeps overflow history, delivery checkpoints, backoff and tool failures inde
     expect(s.next - s.lastPollAt).toBe(60_000 * 2 ** i);
   }
   expect(runtime.store.view("sample")).toMatchObject({ failures: 1, status: "enabled", sources: [{ paused: false, invalid: 0 }] });
-  await runtime.close();
-});
-
-it("migrates legacy next and seen, including an empty baseline, without replaying old data", async () => {
-  const f = await setup(async () => [{ id: "old", title: "old" }]);
-  await f.approve(); await f.poll(); await f.r.close();
-  const path = join(f.r.store.root, "registry.json"), registry = JSON.parse(readFileSync(path, "utf8"));
-  const version = registry.sample.versions[0];
-  version.manifest.sources.push({ name: "empty", minIntervalSeconds: 60 });
-  version.sources = {
-    feed: { seen: version.sources.feed.seen, invalid: 1, paused: false, next: 1234 },
-    empty: { seen: [], invalid: 0, paused: false, next: 42 },
-  };
-  writeFileSync(path, JSON.stringify(registry));
-  const runtime = openRuntime(f.data, { emit: f.emit, notify: f.notify, changed() {}, secrets: () => ({}) },
-    { run: async () => [{ id: "old", title: "old" }], timeZone: "Asia/Taipei" });
-  expect(runtime.store.view("sample").sources[0]).toMatchObject({ invalid: 1, next: 1234, nextPollAt: 1234, lastPollAt: 0, todayCount: 0, error: null });
-  for (const name of ["feed", "empty"]) await runtime.invoke("sample", f.p.sha, { kind: "sources", name, args: null });
-  expect(f.emit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ source: "feed:empty" }));
-  runtime.store.update("sample", f.p.sha, v => { v.sources.empty!.day = "2000-01-01"; });
-  expect(runtime.store.view("sample").sources[1]?.todayCount).toBe(0);
   await runtime.close();
 });
 

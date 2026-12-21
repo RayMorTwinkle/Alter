@@ -101,9 +101,7 @@ async function cancelSetup(claim: Credentials) {
   try { await authorized(claim, "cancel-setup", request).then(reply => reply.body?.cancel()); }
   catch (error) {
     if (error instanceof BrainRequestError && error.status === 401) return;
-    if (!(error instanceof BrainRequestError) || error.status !== 404) throw error;
-    // Older gateways used the cloud endpoint for setup rollback.
-    await authorized(claim, "cloud", request).then(reply => reply.body?.cancel());
+    throw error;
   }
 }
 
@@ -223,7 +221,7 @@ async function provision(brain: Brain, name: string, signal: AbortSignal) {
     const suffix = i === 1 ? "" : ` (${i})`;
     const candidate = name.slice(0, 128 - suffix.length).replace(/[\uD800-\uDBFF]$/u, "").trimEnd() + suffix;
     const reply = await fetch(origin + "/api/nodes", { method: "POST", redirect: "error", signal,
-      headers: { "Content-Type": "application/json", Origin: origin, "X-Alter-Gateway-Secret": brain.trustSecret, "X-Alter-User": brain.userId },
+      headers: { "Content-Type": "application/json", Origin: origin, "X-Alter-Gateway-Secret": brain.trustSecret },
       body: JSON.stringify({ name: candidate }),
     });
     if (reply.status === 201) return (await reply.json()).token as string;

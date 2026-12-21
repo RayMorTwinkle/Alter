@@ -40,18 +40,25 @@ export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) 
     const connector = feishu?.connector;
     const app = await openAlter(await openNodeSqliteStorage(join(dir, "main.sqlite")), models, mainModel, taskModel, {},
       { demos: !makePlugins, deferredLeases: makePlugins ? ["calendar"] : [], plugins: connector ? [...plugins, connector.plugin] : plugins, now, ...alterOptions });
-    cleanup.push(app.close);
+    const closeOnce = (close: () => Promise<void> | void) => {
+      let done: Promise<void> | undefined;
+      const stop = () => done ??= Promise.resolve().then(close);
+      cleanup.push(stop);
+      return stop;
+    };
+    const closeApp = closeOnce(app.close);
     const builtins = makePlugins?.(app, dir);
     const manager = builtins && ("registry" in builtins ? builtins : { ...builtins, registry: createPluginRegistry([
       { id: "fixture", catalog: (app, nodes) => builtinCatalogEntries(app, builtins, nodes, []) }, nodeProvider,
     ]) });
-    if (manager) { cleanup.push(manager.close); await manager.start(); }
+    const closeManager = manager && closeOnce(manager.close);
+    await manager?.start();
     const webExtensions: PluginWebExtensions[] = [];
     if (calendar) webExtensions.push(calendarWeb(calendar));
     if (feishu || connector?.account) webExtensions.push(feishuWeb(feishu, connector?.account));
     if (!manager) webExtensions.push(feishuSetupWeb(), sourcesWeb());
     const web = await createWebServer(app, { password: "offline secret", dist, dataDir: dir, ...(manager ? { plugins: manager } : { registry: createPluginRegistry([nodeProvider]) }), webExtensions, service });
-    cleanup.push(web.close);
+    const closeWeb = closeOnce(web.close);
     web.server.listen(0, "127.0.0.1");
     await once(web.server, "listening");
     app.harness.resume();
@@ -71,7 +78,7 @@ export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) 
     const read = (path: string) => fetch(base + path, { headers: { cookie } });
     return {
       app, post, read, login, base, dist, dir, server: web.server, sessionCookie: () => cookie,
-      async close() { await web.close(); await manager?.close(); await app.close(); },
+      async close() { await closeWeb(); await closeManager?.(); await closeApp(); },
       async state(): Promise<WebSnapshot> { return (await read("/api/state")).json(); },
     };
   }

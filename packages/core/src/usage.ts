@@ -1,5 +1,4 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { raceWithAbortSignal } from "@earendil-works/pi-ai/utils/abort";
@@ -94,8 +93,7 @@ function withUsageDb<T>(dir: string, work: (db: DatabaseSync) => T) {
       CREATE TABLE IF NOT EXISTS usage (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, record TEXT NOT NULL, pending INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS usage_pending ON usage(pending,at);
       CREATE TABLE IF NOT EXISTS usage_archive (id INTEGER PRIMARY KEY, at INTEGER, record TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS usage_archive_at ON usage_archive(at);
-      CREATE TABLE IF NOT EXISTS usage_migrations (name TEXT PRIMARY KEY);`);
+      CREATE INDEX IF NOT EXISTS usage_archive_at ON usage_archive(at);`);
     return work(db);
   } finally { db.close(); }
 }
@@ -119,33 +117,9 @@ export function startUsage(dir: string, start: UsageStart) {
 }
 
 export function maintainUsage(dir: string, now: number, recover = false) {
-  const path = join(dir, "usage.jsonl");
-  let imported = false;
-  let partial = false;
   withUsageDb(dir, db => {
     db.exec("BEGIN IMMEDIATE");
     try {
-      if (recover && existsSync(path)) {
-        if (!db.prepare("SELECT 1 FROM usage_migrations WHERE name='jsonl'").get()) {
-          const insert = db.prepare("INSERT INTO usage(at,record,pending) VALUES(?,?,0)");
-          const lines = readFileSync(path, "utf8").split("\n");
-          for (const [index, raw] of lines.entries()) {
-            if (!raw.trim()) continue;
-            let row: UsageLine;
-            try { row = normalize(JSON.parse(raw)); }
-            catch {
-              partial = true;
-              if (index === lines.length - 1) break;
-              continue;
-            }
-            insert.run(Date.parse(row.at), JSON.stringify(row));
-          }
-          db.exec("INSERT INTO usage_migrations VALUES('jsonl')");
-          if (partial) db.exec("INSERT INTO usage_migrations VALUES('jsonl-partial')");
-        }
-        partial = !!db.prepare("SELECT 1 FROM usage_migrations WHERE name='jsonl-partial'").get();
-        imported = true;
-      }
       if (recover) db.exec(`UPDATE usage SET pending=0,
         record=json_set(record,'$.errorKind','interrupted') WHERE pending=1`);
       const cutoff = now - historyDays * day;
@@ -154,54 +128,15 @@ export function maintainUsage(dir: string, now: number, recover = false) {
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
   });
-  if (imported) {
-    try {
-      if (partial) {
-        renameSync(path, join(dir, "usage-legacy.partial.jsonl"));
-        console.warn("Alter preserved the legacy usage log with unreadable rows");
-      } else unlinkSync(path);
-    }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  }
-}
-
-async function* legacyUsageLines(dir: string): AsyncGenerator<UsageLine> {
-  let file;
-  try { file = await open(join(dir, "usage.jsonl")); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw error;
-  }
-  try {
-    const { size } = await file.stat();
-    if (!size) return;
-    let tail = "";
-    for await (const chunk of file.createReadStream({ end: size - 1, encoding: "utf8", autoClose: false })) {
-      const rows = (tail + chunk).split("\n");
-      tail = rows.pop()!;
-      for (const row of rows) if (row.trim()) yield normalize(JSON.parse(row));
-    }
-    if (tail.trim()) {
-      // A concurrent append can straddle the size snapshot. Its complete row appears on the next read.
-      let row: UsageLine;
-      try { row = JSON.parse(tail); } catch { return; }
-      yield normalize(row);
-    }
-  } finally { await file.close(); }
 }
 
 export async function* usageLines(dir: string, since = -Infinity, until = Infinity): AsyncGenerator<UsageLine> {
   const path = join(dir, "usage.sqlite");
   const lower = Number.isFinite(since) ? since : Number.MIN_SAFE_INTEGER;
   const upper = Number.isFinite(until) ? until : Number.MAX_SAFE_INTEGER;
-  if (!existsSync(path)) {
-    for await (const row of legacyUsageLines(dir)) if (Date.parse(row.at) >= lower && Date.parse(row.at) < upper) yield row;
-    return;
-  }
+  if (!existsSync(path)) return;
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    const imported = db.prepare("SELECT 1 FROM usage_migrations WHERE name='jsonl'").get();
-    if (!imported) for await (const row of legacyUsageLines(dir)) if (Date.parse(row.at) >= lower && Date.parse(row.at) < upper) yield row;
     const last = Number(db.prepare("SELECT seq FROM sqlite_sequence WHERE name='usage'").get()?.seq ?? 0);
     const rows = db.prepare(`SELECT id,record FROM (
       SELECT id,record FROM usage_archive WHERE id > ? AND id <= ? AND at >= ? AND at < ?
@@ -242,7 +177,7 @@ export function createProactiveBudget(time: ReturnType<typeof calendarTime>, lim
     const watchWakes = dir ? new Map<string, string>() : memoryWakes;
     for await (const line of dir ? usageLines(dir) : []) {
       if (line.outcome === "skipped") continue;
-      if (!line.proactive && !["triage", "goal", "heartbeat", "schedule"].includes(usageRole(line))) continue;
+      if (!line.proactive) continue;
       const at = Date.parse(line.at);
       const charge = wakeCharge(line, watchWakes);
       if (at >= day && at < end) used += tokens(line) + charge;
@@ -271,8 +206,9 @@ export function createProactiveBudget(time: ReturnType<typeof calendarTime>, lim
         const at = now();
         const state = await today(at);
         if (state.used >= limit) { release(); return; }
-        return { at, release, start: (line: UsageStart) => dir ? startUsage(dir, line) : undefined,
+        return { at, release, start: (line: UsageStart) => dir ? startUsage(dir, { ...line, proactive: true }) : undefined,
           async record(line: UsageLine, attempt?: ReturnType<typeof startUsage>) {
+          line = { ...line, proactive: true };
           if (line.outcome !== "skipped") state.used += tokens(line) + wakeCharge(line, state.watchWakes);
           if (attempt) await attempt.finish(line);
           else if (dir) await appendUsage(dir, line);

@@ -100,7 +100,7 @@ function read(context: ReadContext) {
 }
 
 export const dsh: ExecutorPlugin = {
-  apiVersion, id: "dsh", name: "DeepSeek Harness", version: "1.0.0", command: "dsh", settings: [modelSetting, pathSetting],
+  apiVersion, id: "dsh", priority: 10, name: "DeepSeek Harness", version: "1.0.0", command: "dsh", settings: [modelSetting, pathSetting],
   requiresSystemNode: true,
   detect: cliProbe("dsh", async ({ env, home }) => {
     const config = env.DSH_HOME || path.join(home, ".dsh");
