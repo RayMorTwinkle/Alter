@@ -39,7 +39,6 @@
     "./notifications": "./src/notifications.ts",
     "./heartbeat-runs": "./src/heartbeat-runs.ts",
     "./heartbeat-state": "./src/heartbeat-state.ts",
-    "./attachments": "./src/attachments.ts",
-    "./feedback": "./src/feedback.ts"
+    "./attachments": "./src/attachments.ts"
   }
 }
