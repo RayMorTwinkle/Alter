@@ -44,7 +44,7 @@ function scripted(steps: FauxResponseStep[], child: FauxResponseStep[] = []): Op
 function fakeBrowser(): AlterPlugin {
   const { capability } = createBrowserPlugin();
   return {
-    capability: { ...capability, mainLeasable: true, actions: capability.actions.filter(a => a.name === "open") },
+    capability: { ...capability, actions: capability.actions.filter(a => a.name === "open") },
     tools: [defineTool({ name: "browser_open", description: "Open a URL.", parameters: schema.obj({ url: schema.str() }),
       execute: async ({ url }) => ({ ...reply(await (await fetch(url)).text()), details: { untrusted: true, source: "browser" } }) })],
   };

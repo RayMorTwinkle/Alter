@@ -29,7 +29,7 @@ const date = opt(str({ description: "YYYY-MM-DD" }));
 export function createMailPlugin(config: MailConfig, clients: MailClients = defaultClients, connection?: (ok: boolean) => void): AlterPlugin {
   let attachments: AttachmentStore | undefined;
   const plugin: AlterPlugin = {
-    capability: { id: "mail", mainLeasable: true, actions: [
+    capability: { id: "mail", actions: [
       { name: "folders", effect: "read" }, { name: "search", effect: "read" }, { name: "read", effect: "read" },
       { name: "attachment", effect: "read" }, { name: "contacts", effect: "read" },
       { name: "draft", effect: "write" }, { name: "send", effect: "write" }, { name: "reply", effect: "write" },

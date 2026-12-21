@@ -15,7 +15,7 @@ function fakeInbox(seed: ReplySeed, sends: Send[], isMain: (conversationId: stri
   const byId = new Map<string, ReplySeed["inbox"][number]>(seed.inbox.map(item => [item.id, item]));
   const external = (data: unknown) => ({ ...reply(JSON.stringify(data)), details: { untrusted: true } });
   return {
-    capability: { id: capability, summary: "模拟邮箱，可列出、读取和回复现有邮件", mainLeasable: true, actions: [
+    capability: { id: capability, summary: "模拟邮箱，可列出、读取和回复现有邮件", actions: [
       { name: "list", effect: "read" }, { name: "read", effect: "read" },
       { name: "reply", effect: "write", explicitApproval: () => ({}) },
     ] },

@@ -43,7 +43,7 @@ export function createFeishuConnector(options: { config: FeishuUserConfig; dataD
     return token;
   }
   const plugin: AlterPlugin = {
-    capability: { id: "feishu", mainLeasable: true, actions: [
+    capability: { id: "feishu", actions: [
       ...["chats", "messages", "search", "message", "download", "contacts", "chat_members"].map(name => ({ name, effect: "read" as const })),
       { name: "send", effect: "write" }, { name: "reply", effect: "write" },
     ] },

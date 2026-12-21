@@ -143,7 +143,7 @@ export function openSources(store: Secrets, timeZone: string, options: PullOptio
     return { spec, batch, items, samples: items.slice(0, 3).map(sanitizer(spec)) };
   }
   const plugin: AlterPlugin = {
-    capability: { id: "sources", actions: [], mainLeasable: false }, tools: [],
+    capability: { id: "sources", actions: [] }, tools: [],
     async start(host) {
       const stop = new AbortController();
       runtime = { host, stop };
