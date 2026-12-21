@@ -143,7 +143,7 @@ log "开始部署 ${ref}（部署前 ${before}）"
 if ! fetch_source ||
    ! sha=$(git -C "$HOME/alter-src" rev-parse --verify "$ref^{commit}") ||
    ! (umask 022 && git -C "$HOME/alter-src" checkout --detach "$sha" </dev/null) ||
-   ! chmod -R a+rX -- "$HOME/alter-src/packages" "$HOME/alter-src/scripts" "$HOME/alter-src/skills" ||
+   ! chmod -R a+rX -- "$HOME/alter-src/apps" "$HOME/alter-src/packages" "$HOME/alter-src/plugins" "$HOME/alter-src/scripts" ||
    ! ensure_space ||
    ! build_image; then
   log '构建前或构建时失败，检查现有服务'
