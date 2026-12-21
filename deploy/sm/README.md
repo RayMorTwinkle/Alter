@@ -26,7 +26,7 @@ Brain 启动后创建 `./data/node-skills`，同一实例的云端节点通过 `
 | 官方身份 | `ALTER_OFFICIAL_HUB=1` 标记官方 hub，自行部署默认关闭 |
 | 可选飞书配置 | `ALTER_FEISHU_APP_ID`、`ALTER_FEISHU_APP_SECRET`、`ALTER_FEISHU_REDIRECT_URI`、`ALTER_FEISHU_DOMAIN` |
 | Compose 部署 | `ALTER_TAG`（部署脚本传入）、`ALTER_SM_PORT`、`COMPOSE_PROFILES`（配对后启用 `cloud`） |
-| 镜像中的运行配置 | `ALTER_RUNTIME`、`ALTER_AUTH`、`ALTER_ROLE`、`ALTER_BROWSER`、`ALTER_DATA_DIR`、`ALTER_GATEWAY_DATA`、`ALTER_DEPLOY_LOG`、`ALTER_GATEWAY_HOST`、`ALTER_WEB_HOST` |
+| 镜像中的运行配置 | `ALTER_RUNTIME`、`ALTER_AUTH`、`ALTER_BROWSER`、`ALTER_DATA_DIR`、`ALTER_GATEWAY_DATA`、`ALTER_DEPLOY_LOG`、`ALTER_GATEWAY_HOST`、`ALTER_WEB_HOST` |
 | 容器内回环网关目标 | `ALTER_ADMIN_INSTANCE` |
 | 云端节点配置 | `ALTER_NODE_HOME`、`ALTER_NODE_CLOUD`、`ALTER_NODE_SERVER`、`ALTER_NODE_TOKEN`、`ALTER_NODE_SKILLS_DIR` |
 
@@ -52,7 +52,7 @@ Brain 启动后创建 `./data/node-skills`，同一实例的云端节点通过 `
 
 脚本用 `ALTER_COMMIT` 将目标提交写入镜像，并在旧镜像提交可查时记录该区间最近 20 条提交标题。容器内管理员 Brain 和普通用户 Brain 均可读取镜像构建修订。随镜像发布的本地 Brain 运行包也携带构建标识和可用的提交标题。每个 Brain 独立在自己的 `main.sqlite` 记住上次修订。首次启动和同修订重启保持安静；修订变化时，由主会话判断是否告知用户。仅当上次修订与摘要起点匹配时才附带标题，跳版或回滚时仍可据实报告两个修订号。
 
-在 self-dev 中，经用户批准后由 Mac 节点运行 `scripts/ship.sh <PR编号> <获批SHA>`。合并后交给独立的 launchd 部署任务。`ALTER_DEPLOY_TARGET` 默认是 `sm`，设为 `local` 时走本地部署。Mac 上运行 self-dev 的生产 checkout 须已包含新版部署脚本。
+在 self-dev 中，经用户批准后由 Mac 节点运行 `scripts/ship.sh <PR编号> <获批SHA>`。合并后交给独立的 launchd 部署任务。Mac 上运行 self-dev 的生产 checkout 须已包含新版部署脚本。
 
 部署结果写入 SM 的 `~/app-configs/alter/data/deploy.log`，管理员 Brain 从 `ALTER_DEPLOY_LOG` 指定的容器内路径读取。成功结果只保存回执，同修订部署成功时没有更新消息。已回滚或回滚失败时，Brain 立即唤醒主会话并要求汇报。检查第一个部署的回滚状态时，`none` 表示此前还没有镜像。失败时，手工运行的构建和 Compose 输出在 Mac 终端，self-dev 触发的输出在 `~/Library/Logs/Alter/deploy-sm.log`。
 
@@ -64,14 +64,6 @@ docker compose exec -T brain curl -qfsS http://127.0.0.1:4300/healthz
 docker compose exec -T brain curl -qfsS http://127.0.0.1:4317/healthz
 ```
 
-## 迁移 Mac 数据
-
-1. 备份现有数据，确认 SM 项目已纳管且目标 Brain 停止。保持 Mac 网关的公网入口，等迁移验证通过后再切流量。若已用空库试跑过 SM，停服务后先将其数据目录备份到别处，再准备空目标目录。
-2. 在 Mac 先运行 `scripts/migrate-to-sm.sh --dry-run` 预览。实际运行 `scripts/migrate-to-sm.sh` 时会用 launchctl 停止 Brain 和网关，保留本机节点。脚本用 SQLite `.backup` 生成主库、记忆库、网关账号库等快照，再 rsync 到 SM 的数据目录。Mac 需要能容纳一份临时中转副本。脚本跳过环境文件和 SQLite 临时文件。
-3. 私下通过 ServerX 配置迁移原先由环境变量提供的凭据。网关密钥文件和账号库随数据一起迁移。若外部插件引用了 Mac 上的绝对路径，或 Brain 保存了 Mac 工作区目录，在 SM 启动后检查并更新这些配置。新建容器的默认工作区在 `/data/AlterWorkspace`，数据目录之外的旧工作区需单独迁移。
-4. 启动 SM Brain，确认账号、记忆、对话和飞书配置可用，再走上面的云端节点配对步骤。切换 nginx 上游到新网关，验证公网 HTTPS、SSE 和节点 WebSocket。公网域名沿用时，已有的 Mac 节点可使用迁移后的配对记录重连；原先直连本机 Brain（`http://127.0.0.1:4317`）的节点要把节点配置里的 `server` 改成公网地址再重启节点。域名变化时更新节点地址及飞书回调。
-5. 若迁移中断，Mac 源数据仍在原位置。处理失败原因后可重试，或先 `launchctl enable` 再重新加载 Mac 上的 Brain 与网关服务（迁移脚本会禁用它们，防止登录后自启和 SM 抢飞书机器人），再使用原公网入口。
-
-### WebRTC 中继
+## WebRTC 中继
 
 仅在 Hub 服务（示例 Compose 的 `brain` 服务）配置 Cloudflare Realtime TURN 的 `ALTER_TURN_KEY_ID` 和 `ALTER_TURN_API_TOKEN`。两项齐全时，Hub 为登录用户和已配对节点签发有效期 24 小时的 ICE 凭据，缓存 12 小时，每账号每分钟最多请求 10 次。缺少任一项时只提供公共 STUN，无法直连的网络可能通话失败。不要把这两个变量传给独立 Brain 或节点。

@@ -4,7 +4,7 @@ import { createReadStream } from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { packBrainDirectory } from "../packages/node-protocol/src/brain-archive.ts";
+import { packBrainDirectory } from "@alter/node-protocol/brain-archive";
 
 const root = resolve(import.meta.dirname, "..");
 const entry = "apps/brain/src/main.ts";

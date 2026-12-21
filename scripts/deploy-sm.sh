@@ -1,10 +1,6 @@
 #!/bin/bash
 set -euo pipefail
 
-if [[ ${ALTER_ROLE:-} == user || ( -n ${ALTER_USER_ID:-} && ${ALTER_ROLE:-} != admin ) ]]; then
-  printf '%s\n' '只有管理员实例可部署。' >&2
-  exit 1
-fi
 ref=${1:-origin/main}
 if (($# > 1)) || [[ ! $ref =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ ]]; then
   printf '%s\n' '用法：scripts/deploy-sm.sh [提交 SHA 或已拉取的 Git 引用]' >&2
