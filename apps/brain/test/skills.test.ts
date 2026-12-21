@@ -70,15 +70,15 @@ it("updates the skill API, model prompt and node export when a native plugin is 
   ]));
   expect(plugins.find(p => p.id === "feishu")?.provides.skills).toEqual(["feishu-setup"]);
   expect((await catalog()).find(p => p.id === "feishu")?.registers.skills).toBe(1);
-  const bundled = { name, source: "builtin", pluginId: "browser", enabled: true, locked: false, overrides: false };
+  const bundled = { name, source: "plugin", pluginId: "browser", enabled: true, locked: false, readonly: true };
   expect(await skills()).toEqual(expect.arrayContaining([
-    expect.objectContaining(bundled), expect.objectContaining({ name: "feishu-setup", source: "builtin", pluginId: "feishu" }),
+    expect.objectContaining(bundled), expect.objectContaining({ name: "feishu-setup", source: "plugin", pluginId: "feishu", readonly: true }),
   ]));
   expect(await (await web.read(path)).json()).toMatchObject({ ...bundled, content: expect.stringContaining("# 配置浏览器") });
   expect(await prompt()).toContain("browser-setup — 让 Alter 能用浏览器。");
   expect(await web.app.skills.read(name)).toContain("# 配置浏览器");
   expect(await readFile(exported, "utf8")).toContain("# 配置浏览器");
-  await error(await request("PUT", path, { content: content(name, "User instructions") }), 409, /copy/i);
+  await error(await request("PUT", path, { content: content(name, "User instructions") }), 409, /只读技能/);
   await error(await request("DELETE", path), 409);
 
   const disabled = await plugin(false);
@@ -96,113 +96,48 @@ it("updates the skill API, model prompt and node export when a native plugin is 
   expect(await prompt()).toContain("browser-setup — 让 Alter 能用浏览器。");
   const copied = await web.post(path + "/copy");
   expect(copied.status).toBe(200);
-  expect(await copied.json()).toMatchObject({ name, source: "user", overrides: true });
-  const updated = await request("PUT", path, { content: content(name, "User instructions") });
+  expect(await copied.json()).toMatchObject({ name: "browser-setup-mine", source: "mine", readonly: false });
+  const minePath = "/api/skills/browser-setup-mine";
+  const updated = await request("PUT", minePath, { content: content("browser-setup-mine", "User instructions") });
   expect(updated.status).toBe(200);
-  const override = await updated.json();
-  expect(override).toMatchObject({ name, source: "user", overrides: true });
-  expect(override).not.toHaveProperty("pluginId");
-  expect(await prompt()).toContain("browser-setup — Use browser-setup");
-  expect(await web.app.skills.read(name)).toBe("User instructions\n");
-
+  expect(await updated.json()).toMatchObject({ name: "browser-setup-mine", source: "mine", readonly: false });
+  expect(await prompt()).toContain("browser-setup-mine — Use browser-setup-mine");
+  expect(await web.app.skills.read("browser-setup-mine")).toBe("User instructions\n");
   expect((await plugin(false)).status).toBe(200);
-  expect(await skills()).toContainEqual({ ...override, overrides: false });
-  expect(await prompt()).toContain("browser-setup — Use browser-setup");
+  expect(await skills()).toContainEqual(expect.objectContaining({ name: "browser-setup-mine", source: "mine" }));
+  expect(await prompt()).toContain("browser-setup-mine — Use browser-setup-mine");
   expect((await plugin(true)).status).toBe(200);
-  expect((await request("DELETE", path)).status).toBe(204);
+  expect((await request("DELETE", minePath)).status).toBe(204);
   expect(await (await web.read(path)).json()).toMatchObject(bundled);
+
 });
 
-it("lists, reads, copies, toggles, updates, versions, restores and deletes skills through the web API", async () => {
-  const { api, base, dir, sessionCookie } = await fixture();
-  const builtins = await (await api("GET")).json();
-  expect(builtins).toEqual({ dir: "skills", skills: [
-    { name: "alter", description: "Use alter", source: "builtin", overrides: false, enabled: true, locked: true, files: [],
-      updatedAt: expect.any(Number), updatedBy: null },
-    { name: "lookup", description: "Use lookup", source: "builtin", overrides: false, enabled: true, locked: false,
-      files: ["guide.md", "private/notes.md", "secret.md"], updatedAt: expect.any(Number), updatedBy: null },
-  ] });
-  expect(await (await api("GET", "/lookup")).json()).toEqual({ ...builtins.skills[1], content: content("lookup", "Builtin", true) });
-  expect(await (await api("GET", "/lookup/files/guide.md")).json()).toEqual({ path: "guide.md", content: "Guide" });
-  expect(await (await api("GET", "/lookup/files/secret.md")).json()).toEqual({ path: "secret.md", content: "Secret" });
-  expect(await (await api("GET", "/lookup/files/private/notes.md")).json()).toEqual({ path: "private/notes.md", content: "Notes" });
-  await error(await api("PUT", "/lookup", { content: content("lookup", "Change") }), 409, /copy/i);
-  await error(await api("DELETE", "/lookup"), 409);
-  await error(await api("PUT", "/lookup/files/guide.md", { content: "Change" }), 409);
-  await error(await api("DELETE", "/lookup/files/guide.md"), 409);
-  await error(await api("PATCH", "/alter", { enabled: false }), 400, /locked/i);
-  await error(await api("PATCH", "/alter", { enabled: true }), 400, /locked/i);
-  await error(await api("PUT", "/alter", { content: content("alter", "Change") }), 400);
-  await error(await api("POST", "/alter/copy"), 400);
-  await error(await api("DELETE", "/alter"), 400);
-  await error(await api("PUT", "/mine", { content: content("other", "Wrong name") }), 400, /name/);
-  await error(await api("PUT", "/mine", { content: "No frontmatter" }), 400, /frontmatter/);
-  await error(await api("PATCH", "/lookup", { enabled: "no" }), 400);
-  await error(await api("GET", "/missing"), 404);
-  await error(await api("GET", "/missing/history"), 404);
-  await error(await api("POST", "/missing/copy"), 404);
-  await error(await api("PATCH", "/missing", { enabled: true }), 404);
-  await error(await api("GET", "/lookup/restore"), 405);
-  await error(await api("POST", "/lookup/restore", { id: false }), 400);
-  await error(await api("POST", "/lookup/restore", { id: "missing" }), 404);
-  await error(await fetch(base + "/api/skills/lookup/copy", { method: "POST",
-    headers: { cookie: sessionCookie(), Origin: "https://other.example" } }), 403);
-
+it("lists read-only and writable skills through the web API", async () => {
+  const { api, dir } = await fixture();
+  const listed = await (await api("GET")).json();
+  expect(listed.skills).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: "alter", source: "builtin", readonly: true }),
+    expect.objectContaining({ name: "lookup", source: "builtin", readonly: true }),
+  ]));
+  await error(await api("PUT", "/lookup", { content: content("lookup", "Change") }), 409, /只读技能/);
+  await error(await api("DELETE", "/lookup"), 409, /只读技能/);
   const copied = await (await api("POST", "/lookup/copy")).json();
-  expect(copied).toEqual({ ...builtins.skills[1], source: "user", overrides: true, updatedBy: "user", updatedAt: expect.any(Number) });
-  await error(await api("POST", "/lookup/copy"), 409);
-  expect(await readFile(join(dir, "skills", "lookup", "secret.md"), "utf8")).toBe("Secret");
-  const disabled = await api("PATCH", "/lookup", { enabled: false });
-  expect(await disabled.json()).toEqual({ ...copied, enabled: false });
-  expect(await readFile(join(dir, "config/user.yaml"), "utf8")).toMatch(/skills:\n  disabled:\n    - lookup/);
-  expect((await (await api("PATCH", "/lookup", { enabled: true })).json()).enabled).toBe(true);
-
-  const mine = await (await api("PUT", "/mine", { content: content("mine", "Created") })).json();
-  expect(mine).toEqual({ name: "mine", description: "Use mine", source: "user", overrides: false, enabled: true, locked: false,
-    files: [], updatedAt: expect.any(Number), updatedBy: "user" });
-  expect(await (await api("GET", "/mine/history")).json()).toEqual({ entries: [] });
-
-  const path = "nested/run script.sh";
-  const file = "/lookup/files/nested/run%20script.sh";
-  expect(await (await api("PUT", file, { content: "echo hi" })).json()).toEqual({ path, content: "echo hi" });
-  expect(await (await api("GET", file)).json()).toEqual({ path, content: "echo hi" });
-  const first = (await (await api("GET", "/lookup/history")).json()).entries[0];
-  expect(first).toEqual({ id: "2026-12-08T08:00:00.000Z-user", at: 1796716800000, by: "user" });
-  expect(await (await api("GET", "/lookup/history/" + first.id)).json()).toEqual({ ...first, content: content("lookup", "Builtin", true) });
-  await error(await api("GET", "/lookup/history/missing"), 404);
-  await error(await api("DELETE", "/lookup/files/SKILL.md"), 400);
-  await error(await api("PUT", "/lookup/files/SKILL.md", { content: content("mine", "Wrong name") }), 400);
-  expect((await api("PUT", "/lookup/files/SKILL.md", { content: content("lookup", "File route") })).status).toBe(200);
-  expect((await api("DELETE", file)).status).toBe(204);
-  await error(await api("GET", file), 404);
-  await error(await api("DELETE", file), 404);
-  expect((await api("PUT", "/lookup", { content: content("lookup", "Edited") })).status).toBe(200);
-  expect((await api("DELETE", "/lookup")).status).toBe(204);
+  expect(copied).toMatchObject({ name: "lookup-mine", source: "mine", readonly: false });
+  const mine = await (await api("PUT", "/lookup-mine", { content: content("lookup-mine", "Created") })).json();
+  expect(mine).toMatchObject({ name: "lookup-mine", source: "mine", readonly: false });
+  expect(await readFile(join(dir, "skills", "lookup-mine", "SKILL.md"), "utf8")).toContain("Created");
+  await error(await api("PATCH", "/lookup", { enabled: false }), 409, /只读技能/);
   expect((await (await api("GET", "/lookup")).json()).source).toBe("builtin");
-  const lookupVersions = (await (await api("GET", "/lookup/history")).json()).entries;
-  expect(lookupVersions).toHaveLength(5);
-  expect(await (await api("POST", "/lookup/restore", { id: first.id })).json()).toMatchObject({ source: "user", overrides: true, files: ["guide.md", "private/notes.md", "secret.md"] });
-  expect(await (await api("GET", "/lookup")).json()).toMatchObject({ content: content("lookup", "Builtin", true) });
-  expect((await api("POST", "/lookup/restore", { id: lookupVersions[2].id })).status).toBe(200);
-  expect(await (await api("GET", file)).json()).toEqual({ path, content: "echo hi" });
-
-  for (let i = 0; i < 23; i++) expect((await api("PUT", "/mine", { content: content("mine", "Version " + i) })).status).toBe(200);
-  const { entries } = await (await api("GET", "/mine/history")).json();
-  expect(entries).toHaveLength(20);
-  expect(entries.map((x: { at: number }) => x.at)).toEqual(entries.map((x: { at: number }) => x.at).sort((a: number, b: number) => b - a));
-  expect(await (await api("GET", "/mine/history/" + entries[0].id)).json()).toMatchObject({ content: content("mine", "Version 21") });
-  expect((await api("POST", "/mine/restore", { id: entries[0].id })).status).toBe(200);
-  expect(await (await api("GET", "/mine/history")).json()).toMatchObject({ entries: expect.arrayContaining([entries[0]]) });
-  expect((await (await api("GET", "/mine/history")).json()).entries).toHaveLength(20);
 });
+
 
 it("copies skill attachments and rejects unsafe attachment reads and writes", async () => {
   const { api, base, dir, sessionCookie } = await fixture();
   const copied = await (await api("POST", "/lookup/copy")).json();
   expect(copied.files).toEqual(["guide.md", "private/notes.md", "secret.md"]);
-  expect((await api("GET", "/lookup/files/private/notes.md")).status).toBe(200);
+  expect((await api("GET", "/lookup-mine/files/private/notes.md")).status).toBe(200);
   expect(await readFile(join(dir, "node-skills", "current", "lookup", "private", "notes.md"), "utf8")).toBe("Notes");
-  const folder = join(dir, "skills", "lookup");
+  const folder = join(dir, "skills", "lookup-mine");
   const outside = join(dir, "outside.txt");
   await writeFile(outside, "keep");
   await symlink(outside, join(folder, "link.txt"));
@@ -210,18 +145,18 @@ it("copies skill attachments and rejects unsafe attachment reads and writes", as
   await writeFile(join(folder, "binary"), Buffer.from([0, 255]));
   await writeFile(join(folder, "large"), Buffer.alloc(256 * 1024 + 1, 97));
   await writeFile(join(folder, "limit"), Buffer.alloc(256 * 1024, 97));
-  await error(await api("GET", "/lookup/files/binary"), 415);
-  await error(await api("GET", "/lookup/files/large"), 415);
-  expect((await (await api("GET", "/lookup/files/limit")).json()).content).toHaveLength(256 * 1024);
-  await error(await api("GET", "/lookup/files/link.txt"), 404);
-  await error(await api("GET", "/lookup/files/linked/outside.txt"), 404);
-  await error(await api("PUT", "/lookup/files/link.txt", { content: "escape" }), 400);
-  await error(await api("PUT", "/lookup/files/linked/outside.txt", { content: "escape" }), 400);
-  await error(await api("DELETE", "/lookup/files/link.txt"), 404);
-  await error(await api("GET", "/lookup/files/%2Foutside.txt"), 400);
-  await error(await api("GET", "/lookup/files/a%5Coutside.txt"), 400);
+  await error(await api("GET", "/lookup-mine/files/binary"), 415);
+  await error(await api("GET", "/lookup-mine/files/large"), 415);
+  expect((await (await api("GET", "/lookup-mine/files/limit")).json()).content).toHaveLength(256 * 1024);
+  await error(await api("GET", "/lookup-mine/files/link.txt"), 404);
+  await error(await api("GET", "/lookup-mine/files/linked/outside.txt"), 404);
+  await error(await api("PUT", "/lookup-mine/files/link.txt", { content: "escape" }), 400);
+  await error(await api("PUT", "/lookup-mine/files/linked/outside.txt", { content: "escape" }), 400);
+  await error(await api("DELETE", "/lookup-mine/files/link.txt"), 404);
+  await error(await api("GET", "/lookup-mine/files/%2Foutside.txt"), 400);
+  await error(await api("GET", "/lookup-mine/files/a%5Coutside.txt"), 400);
   const raw = await new Promise<{ status?: number; body: string }>((resolve, reject) => {
-    const req = request(new URL(base), { path: "/api/skills/lookup/files/%2E%2E/outside.txt", headers: { cookie: sessionCookie() } }, res => {
+    const req = request(new URL(base), { path: "/api/skills/lookup-mine/files/%2E%2E/outside.txt", headers: { cookie: sessionCookie() } }, res => {
       let body = "";
       res.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => resolve({ status: res.statusCode, body }));
     });

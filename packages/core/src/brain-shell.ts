@@ -183,7 +183,7 @@ function runShell(command: string, cwd: string, skillsDir: string, timeZone: str
   });
 }
 
-export function createBrainShell(dir: string, skillsDir: string, timeZone: string, settings: Pick<ReturnType<typeof openSettings>, "configProposal" | "applyShell" | "guardShell">, skills: Pick<ReturnType<typeof openSkills>, "shell" | "writable">, approvalOwner: () => ConversationId, commands: () => ReadonlyMap<string, CommandDeclaration>): AlterPlugin {
+export function createBrainShell(dir: string, skillsDir: string, timeZone: string, settings: Pick<ReturnType<typeof openSettings>, "configProposal" | "applyShell" | "guardShell">, skills: Pick<ReturnType<typeof openSkills>, "shell" | "writable" | "readonly">, approvalOwner: () => ConversationId, commands: () => ReadonlyMap<string, CommandDeclaration>): AlterPlugin {
   const scopeOf = (args: unknown) => scopedCommand(commandFrom(args), commands());
   const effect = (args: unknown) => scopeOf(args)?.effect ?? "write";
   return {
@@ -200,12 +200,12 @@ export function createBrainShell(dir: string, skillsDir: string, timeZone: strin
       },
       reviewScope(args) {
         const scope = scopeOf(args);
-        if (scope?.effect !== "write" || !scope.skill || scope.skill === lockedSkill || !skills.writable) return;
+        if (scope?.effect !== "write" || !scope.skill || skills.readonly(scope.skill) || !skills.writable) return;
         return { tool: "brain_bash", target: scope.file, purpose: "在实例的 skills/ 下以单一命令维护我的技能文件或目录。" };
       },
     }] },
     tools: [withStrictToolArguments(defineTool({
-      name: "brain_bash", description: "主会话的额外能力，用于短期、临时调用命令或修改重要文件；长期或复杂工作用 dispatch_task 派任务。在实例目录运行 Bash，用 <命令> --help 查看能力命令；每次能力写入独立判断审批。pwd、cat、ls、head、tail、grep、find、wc、diff、stat 可读安全的相对路径，并可用 |、&&、; 串接。单个带引号的 heredoc 可修改 config/user.yaml 或 skills/<name>/<file>，也可用 cp config/.history/<id>.yaml config/user.yaml 撤回配置。配置改动逐次展示 diff，等待用户决定后返回 config.status。也可用 mkdir -p、rm、rm -r 维护技能。技能 alter 与 skills/.history 受保护。任意脚本（包括 Python、Node.js）和其他普通命令需用户审批；用户选「10 分钟内同意」或「始终同意」后期间不再逐次审批。",
+      name: "brain_bash", description: "主会话的额外能力，用于短期、临时调用命令或修改重要文件；长期或复杂工作用 dispatch_task 派任务。在实例目录运行 Bash，用 <命令> --help 查看能力命令；每次能力写入独立判断审批。pwd、cat、ls、head、tail、grep、find、wc、diff、stat 可读安全的相对路径，并可用 |、&&、; 串接。单个带引号的 heredoc 可修改 config/user.yaml 或 skills/<name>/<file>，也可用 cp config/.history/<id>.yaml config/user.yaml 撤回配置。配置改动逐次展示 diff，等待用户决定后返回 config.status。也可用 mkdir -p、rm、rm -r 维护技能。只读技能、技能 alter 与 skills/.history 受保护。任意脚本（包括 Python、Node.js）和其他普通命令需用户审批；用户选「10 分钟内同意」或「始终同意」后期间不再逐次审批。",
       parameters: obj({ command: str({ minLength: 1, maxLength: 32_768 }), timeoutSec: opt(num({ exclusiveMinimum: 0 })) }), replay: "unsafe",
       async execute({ command, timeoutSec }, api, ctx) {
         const scoped = scopeOf({ command });
@@ -214,7 +214,7 @@ export function createBrainShell(dir: string, skillsDir: string, timeZone: strin
           return reply("只读路径不可用。", true);
         }
         if (scoped?.effect === "write") {
-          if (scoped.skill === lockedSkill) return reply("技能 alter 已锁定。", true);
+          if (scoped.skill === lockedSkill || skills.readonly(scoped.skill!)) return reply("这是只读技能，可以复制成新名字再改", true);
           if (scoped.skill && !skills.writable) return reply("我的技能目录不可用。", true);
           if (!regularPath(dir, scoped.file, scoped.directory ? "directory" : "file", true)) {
             return scoped.config ? reply(JSON.stringify(configFailure("conflict", "设置文件的写入路径不可用", "确认目标是普通文件后重新提交")), true)
@@ -269,7 +269,7 @@ export function createBrainShell(dir: string, skillsDir: string, timeZone: strin
         if (!scope && /\bconfig\/+(?:\.\/+)*(?:user\.yaml|\.history)(?=[/\s;&|<>]|$)/i.test(names)) {
           return JSON.stringify(configFailure("invalid", "配置命令格式不受支持，文件未改动", configEditGuide));
         }
-        if (/\bskills\/+(?:\.\/+)*(?:\.history|alter)(?=[/\s;&|<>]|$)|\.skill-history-staging/i.test(names)) {
+        if (/\bskills\/+(?:\.\/+)*(?:\.history|alter|\.readonly\.json)(?=[/\s;&|<>]|$)|\.skill-history-staging/i.test(names)) {
           return "The skill path is protected";
         }
       }

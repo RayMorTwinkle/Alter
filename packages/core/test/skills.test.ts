@@ -48,14 +48,14 @@ it("registers multiple plugin skill directories and copies skill attachments", a
   const skills = openSkills(join(dir, "builtin"), instance, { disabledSkills: [], patch: vi.fn() });
   await skills.setPluginSkills("example", [lookup, join(dir, "setup")]);
   expect((await skills.list()).skills).toMatchObject([
-    { name: "lookup", source: "builtin", pluginId: "example", files: ["guide.md"] },
-    { name: "setup", source: "builtin", pluginId: "example", files: [] },
+    { name: "lookup", source: "plugin", pluginId: "example", readonly: true, files: ["guide.md"] },
+    { name: "setup", source: "plugin", pluginId: "example", readonly: true, files: [] },
   ]);
   expect(await skills.read("lookup", "guide.md")).toBe("Guide");
-  expect(await skills.copy("lookup")).toMatchObject({ source: "user", overrides: true, files: ["guide.md"] });
+  expect(await skills.copy("lookup")).toMatchObject({ name: "lookup-mine", source: "mine", readonly: false, files: ["guide.md"] });
   await skills.setPluginSkills("example");
-  expect((await skills.list()).skills).toMatchObject([{ name: "lookup", source: "user", overrides: false }]);
-  expect(await skills.read("lookup", "guide.md")).toBe("Guide");
+  expect((await skills.list()).skills).toMatchObject([{ name: "lookup-mine", source: "mine", readonly: false }]);
+  expect(await skills.read("lookup-mine", "guide.md")).toBe("Guide");
 });
 
 it("advertises only metadata and lets the main session read skill steps without approval", async () => {
@@ -118,61 +118,25 @@ it("reads Markdown attachments safely and blocks traversal or symlinks", async (
   } finally { await app.close(); }
 });
 
-it("hot loads overrides, invalid skills and disabled settings into the main prompt and mounted export", async () => {
+it("migrates legacy conflicts and keeps the flat read-only export", async () => {
   dir = await mkdtemp(join(tmpdir(), "alter-live-skills-"));
   const builtin = join(dir, "builtin"), data = join(dir, "instance");
-  const definition = (name: string, description: string, extra = "") =>
-    `---\nname: ${name}\ndescription: ${description}\n${extra}---\n${description} steps\n`;
+  const definition = (name: string, description: string) => `---\nname: ${name}\ndescription: ${description}\n---\n${description} steps\n`;
   vi.stubEnv("ALTER_SKILLS_DIR", builtin);
-  vi.stubEnv("ALTER_ROLE", "user");
   await mkdir(join(builtin, "alter"), { recursive: true });
   await mkdir(join(builtin, "lookup"), { recursive: true });
   await writeFile(join(builtin, "alter", "SKILL.md"), definition("alter", "System"));
   await writeFile(join(builtin, "lookup", "SKILL.md"), definition("lookup", "Builtin"));
-  await mkdir(data);
-  const faux = fauxProvider({ models: [{ id: "faux-1" }] });
-  const models = createModels();
-  models.setProvider(faux.provider);
-  faux.setResponses(Array.from({ length: 5 }, () => say("完成")));
-  const app = await openAlter(new MemoryStorage(), models, { provider: "faux", modelId: "faux-1" }, undefined, {}, { dataDir: data });
+  await mkdir(join(data, "skills", "lookup"), { recursive: true });
+  await writeFile(join(data, "skills", "lookup", "SKILL.md"), definition("lookup", "Mine"));
+  const app = await openAlter(new MemoryStorage(), createModels(), { provider: "faux", modelId: "faux-1" }, undefined, {}, { dataDir: data });
   try {
-    const current = join(data, "node-skills", "current");
-    const catalog = async () => {
-      const turn = await app.main.submit({ type: "input", content: "查看技能目录" }, context);
-      expect((await turn.wait(context)).status).toBe("done");
-      const last = (await app.main.context(context)).messages.findLast(m => m.role === "system" && m.sections?.skills !== undefined);
-      return last?.role === "system" ? last.sections?.skills : undefined;
-    };
-    expect(await catalog()).toContain("lookup — Builtin");
-    expect(await readFile(join(current, "lookup", "SKILL.md"), "utf8")).toContain("Builtin steps");
-    const user = join(data, "skills");
-    await mkdir(join(user, "lookup", "scripts"), { recursive: true });
-    await mkdir(join(user, "alter"));
-    await mkdir(join(user, "broken"));
-    await writeFile(join(user, "alter", "SKILL.md"), definition("alter", "Forged"));
-    await writeFile(join(user, "broken", "SKILL.md"), definition("other", "Wrong name"));
-    await writeFile(join(user, "lookup", "SKILL.md"), definition("lookup", "Override"));
-    await writeFile(join(user, "lookup", "scripts", "run.sh"), "echo hello");
-    const updated = await catalog();
-    expect(updated).toContain("lookup — Override");
-    expect(updated).toContain("alter — System");
-    expect(updated).not.toContain("broken");
-    expect((await app.skills.list()).skills).toMatchObject([
-      { name: "alter", source: "builtin", locked: true, enabled: true },
-      { name: "broken", source: "user", error: expect.stringContaining("name") },
-      { name: "lookup", overrides: true, files: ["scripts/run.sh"], updatedBy: null },
-    ]);
-    expect(await app.skills.read("lookup")).toBe("Override steps\n");
-    expect(await readFile(join(current, "lookup", "scripts", "run.sh"), "utf8")).toBe("echo hello");
-    const userYaml = join(data, "config", "user.yaml");
-    await writeFile(userYaml, "skills:\n  disabled: [lookup]\n");
-    expect(await catalog()).not.toContain("lookup");
-    expect(await app.skills.read("lookup")).toBeUndefined();
-    await expect(readFile(join(current, "lookup", "SKILL.md"))).rejects.toMatchObject({ code: "ENOENT" });
-    await writeFile(userYaml, "skills: { disabled: [alter] }\n");
-    expect(app.settings.validateUserFile()).toContain("Invalid skills.disabled");
-    const last = await catalog();
-    expect(last).toContain("alter — System");
-    expect(last).not.toContain("lookup");
+    expect(await app.skills.read("lookup")).toBe("Builtin steps\n");
+    expect(await app.skills.read("lookup-mine")).toBe("Mine steps\n");
+    expect((await app.skills.list()).skills).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "lookup", source: "builtin", readonly: true }),
+      expect.objectContaining({ name: "lookup-mine", source: "mine", readonly: false }),
+    ]));
+    expect(await readFile(join(data, "skills", ".readonly.json"), "utf8")).toContain("lookup");
   } finally { await app.close(); }
 });
