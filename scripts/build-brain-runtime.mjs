@@ -64,8 +64,6 @@ async function copyPackage(source) {
 
 try {
   await copyPackage(join(root, "apps/brain"));
-  await cp(join(root, "skills"), join(stage, "skills"), { recursive: true,
-    filter: file => !/^\.env(?:\.|$)/i.test(basename(file)) });
   await cp(web, join(stage, "apps/web/dist"), { recursive: true,
     filter: file => !/^\.env(?:\.|$)/i.test(basename(file)) });
   const archive = join(temp, "runtime.tgz");
