@@ -129,7 +129,8 @@ export function openAdapterEngine(dir: string, secrets: ReturnType<typeof openSe
     return secretNames(id).map(k => String(secrets.get(prefix(id) + k))).sort((a, b) => b.length - a.length);
   }
   function redact(text: string, values: string[]) {
-    for (const v of values) {
+    // Short values such as port numbers would blank out unrelated output; containsSecret uses the same threshold.
+    for (const v of values.filter(v => v.length >= 8)) {
       // CLI and OpenAPI wrap output in JSON, which escapes quotes and control characters.
       text = text.replaceAll(JSON.stringify(v).slice(1, -1), "[redacted]").replaceAll(v, "[redacted]");
     }
