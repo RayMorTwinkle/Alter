@@ -1,4 +1,4 @@
-import type { FeedbackView, ExtPluginView, Agenda, LedgerEntry, MemoryView, Node, Notification, PermissionRequest, ScheduledTask, Snapshot, Watch, Task, TimelineItem } from "./types.ts";
+import type { ExtPluginView, Agenda, LedgerEntry, MemoryView, Node, Notification, PermissionRequest, ScheduledTask, Snapshot, Watch, Task, TimelineItem } from "./types.ts";
 import type { HistoryItems, HistoryKind } from "./types.ts";
 
 export type State = Snapshot & {
@@ -8,7 +8,6 @@ export type State = Snapshot & {
   memory: MemoryView | null;
   heartbeatTick: number;
   extPlugins: ExtPluginView[];
-  feedback: FeedbackView | null;
   nodes: Node[] | null;
 };
 
@@ -29,11 +28,10 @@ export type Action =
   | { type: "schedules"; schedules: ScheduledTask[] }
   | { type: "watches"; watches: Watch[] }
   | { type: "extPlugins"; extPlugins: ExtPluginView[] }
-  | { type: "feedback"; feedback: FeedbackView }
   | { type: "nodes"; nodes: Node[] };
 
 export const initialState: State = {
-  timeline: [], tasks: [], pending: [], ledger: [], leases: [], busy: false, draft: null, connection: "connecting", agenda: null, memory: null, heartbeatTick: 0, extPlugins: [], feedback: null, nodes: null,
+  timeline: [], tasks: [], pending: [], ledger: [], leases: [], busy: false, draft: null, connection: "connecting", agenda: null, memory: null, heartbeatTick: 0, extPlugins: [], nodes: null,
 };
 
 const byTime = (a: TimelineItem, b: TimelineItem) => a.at - b.at;
@@ -104,8 +102,6 @@ export function reduce(state: State, action: Action): State {
       return { ...state, watches: action.watches };
     case "extPlugins":
       return { ...state, extPlugins: action.extPlugins };
-    case "feedback":
-      return { ...state, feedback: action.feedback };
     case "nodes":
       return { ...state, nodes: action.nodes };
     case "schedules":

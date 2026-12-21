@@ -110,7 +110,7 @@ export function createCapabilityRegistry(plugins: readonly AlterPlugin[] = [], d
   const manifests = [...activeDemos, ...plugins.map(plugin => plugin.capability)];
   const toolActions = new Map<string, ToolAction>();
   const ids = new Set<string>();
-  const reserved = new Set(["stay_silent", "send_file", "view_image", "dispatch_task", "node_sessions", "node_status", "task_status", "task_message", "task_stop", "enable_tool", "feedback_answer", "digest_source", "finish", "sleep", "watch", "watch_list", "watch_cancel", "read_skill"]);
+  const reserved = new Set(["stay_silent", "send_file", "view_image", "dispatch_task", "node_sessions", "node_status", "task_status", "task_message", "task_stop", "enable_tool", "digest_source", "finish", "sleep", "watch", "watch_list", "watch_cancel", "read_skill"]);
   for (const capability of manifests) {
     if (ids.has(capability.id)) throw new Error(`Duplicate capability: ${capability.id}`);
     ids.add(capability.id);

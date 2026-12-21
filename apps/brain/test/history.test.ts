@@ -27,7 +27,7 @@ async function seed(web: Awaited<ReturnType<typeof setup>>, timeline: number, co
   const { main } = web.app;
   await main.commit(async tx => {
     for (let i = 0; i < timeline; i++) {
-      await tx.appendEntry(main.id, { kind: "alter.cli-input", model: [{ role: "user", content: `${i}:${"t".repeat(550)}`,
+      await tx.appendEntry(main.id, { kind: "alter.user-input", data: { source: "web", userChannel: true }, model: [{ role: "user", content: `${i}:${"t".repeat(550)}`,
         timestamp: at + Math.floor(i / 10) }] });
     }
     const { byId } = await tx.doc(Tasks, main.id);

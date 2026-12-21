@@ -55,9 +55,7 @@ export async function createEventHub(
     });
   }
 
-  let latestFeedback: Awaited<ReturnType<AlterApp["feedback"]["view"]>>;
   const surface = await observeSurface(app, ({ event, data }) => {
-    if (event === "feedback") latestFeedback = data;
     if (event === "notifications") {
       notices = app.nodes.publishNotifications(data);
       clearTimeout(noticeExpiry);
@@ -155,7 +153,6 @@ export async function createEventHub(
       if (ext) write(res, formatSseFrame("ext-plugins", ext.list()));
       for (const { feed } of feeds.values()) if (feed.onConnect !== false) write(res, formatSseFrame(feed.event, feed.snapshot()));
       write(res, formatSseFrame("sources", sources));
-      write(res, formatSseFrame("feedback", latestFeedback));
       backlog.set(res, res.writableLength);
     },
     dispose() {

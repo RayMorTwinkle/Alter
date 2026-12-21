@@ -5,7 +5,7 @@ import type { GatewayAdminUser, GatewayInfo, GatewayInvite, GatewayMode, Gateway
 import type { Node, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery, SettingsChange } from "./types.ts";
 import type { Action } from "./store.ts";
 import type { CapabilityTools, CatalogItem, ModelPool, ModelProvider, HistoryKind, HistoryPage, SkillDetail, SkillHistoryEntry, SkillSummary } from "./types.ts";
-import type { AdapterCreate, AdapterPatch, AdapterPreset, AdapterPresetCreate, AdapterView, Agenda, AlwaysAllowedCapabilities, ApprovalDecision, ApprovalStats, ExtPluginView, FeedbackAnswer, FeedbackQuestion, FeedbackStats, FeedbackView, FeishuGuide, FeishuPairing, Funnel, HeartbeatView, ModelCapabilities, ModelOverrides, MemoryChange, MemoryPatch, MemoryView, PluginPatch, PluginView, ServiceFlag, ServiceState, Settings, SettingsHistoryEntry, SettingsPatch, Snapshot, SourceCreate, SourceCreateResult, SourcePatch, SourcePreview, SourcePreviewResult, SourceTemplate, SourceView, Stats, StatsRange, TranscriptItem, UsageRow, SessionsOverview, SessionTranscript } from "./types.ts";
+import type { AdapterCreate, AdapterPatch, AdapterPreset, AdapterPresetCreate, AdapterView, Agenda, AlwaysAllowedCapabilities, ApprovalDecision, ApprovalStats, ExtPluginView, FeishuGuide, FeishuPairing, Funnel, HeartbeatView, ModelCapabilities, ModelOverrides, MemoryChange, MemoryPatch, MemoryView, PluginPatch, PluginView, ServiceFlag, ServiceState, Settings, SettingsHistoryEntry, SettingsPatch, Snapshot, SourceCreate, SourceCreateResult, SourcePatch, SourcePreview, SourcePreviewResult, SourceTemplate, SourceView, Stats, StatsRange, TranscriptItem, UsageRow, SessionsOverview, SessionTranscript } from "./types.ts";
 
 import { clearCache, readCache, writeCache } from "./cache.ts";
 
@@ -178,12 +178,6 @@ export const api = {
   createSource: (spec: SourceCreate) => request<SourceCreateResult>("/api/sources", { body: spec }),
   updateSource: (id: string, patch: SourcePatch) => request<SourceView>(`/api/sources/${encodeURIComponent(id)}`, { method: "PATCH", body: patch }),
   deleteSource: (id: string) => request<void>(`/api/sources/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  feedback: () => request<FeedbackView>("/api/feedback"),
-  feedbackStats: () => request<FeedbackStats>("/api/feedback/stats"),
-  answerFeedback: (id: string, answer: FeedbackAnswer) => request<void>(`/api/feedback/${encodeURIComponent(id)}/answer`, { body: answer }),
-  skipFeedback: (id: string) => request<void>(`/api/feedback/${encodeURIComponent(id)}/skip`, { body: {} }),
-  moreFeedback: () => request<FeedbackQuestion[]>("/api/feedback/more", { body: {} }),
-  undoFeedbackChange: (id: string) => request<void>(`/api/feedback/changes/${encodeURIComponent(id)}/undo`, { body: {} }),
   extPlugins: () => request<ExtPluginView[]>("/api/ext-plugins"),
   extPluginAction: (id: string, action: "approve" | "reject" | "rollback" | "disable" | "enable", body: Record<string, string> = {}) =>
     request<void>(`/api/ext-plugins/${encodeURIComponent(id)}/${action}`, { body }),
@@ -249,7 +243,7 @@ export const api = {
   deleteMemory: (id: string) => request<void>(`/api/memory/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
-const events = ["snapshot", "timeline", "delta", "tasks", "pending", "ledger", "busy", "calendar", "memory", "notifications", "heartbeat", "schedules", "watches", "ext-plugins", "feedback", "nodes"] as const;
+const events = ["snapshot", "timeline", "delta", "tasks", "pending", "ledger", "busy", "calendar", "memory", "notifications", "heartbeat", "schedules", "watches", "ext-plugins", "nodes"] as const;
 
 // EventSource retries a dropped stream on its own, but closes for good on an HTTP error (the hub answers 502 while the
 // Brain is slow) and stalls after the page sat in the background. So we reopen it ourselves: with backoff after a
@@ -281,7 +275,6 @@ export function connect(dispatch: (action: Action) => void, onUnauthorized: () =
       api.calendar().then(agenda => dispatch({ type: "agenda", agenda }), () => {});
       api.memory().then(memory => dispatch({ type: "memory", memory }), () => {});
       api.extPlugins().then(extPlugins => dispatch({ type: "extPlugins", extPlugins }), () => {});
-      api.feedback().then(feedback => dispatch({ type: "feedback", feedback }), () => {});
       api.nodes().then(nodes => dispatch({ type: "nodes", nodes }), () => {});
     };
     current.onerror = () => {
@@ -320,7 +313,6 @@ export function connect(dispatch: (action: Action) => void, onUnauthorized: () =
           case "schedules": return dispatch({ type: "schedules", schedules: data });
           case "watches": return dispatch({ type: "watches", watches: data });
           case "ext-plugins": return dispatch({ type: "extPlugins", extPlugins: data });
-          case "feedback": return dispatch({ type: "feedback", feedback: data });
           case "nodes": return dispatch({ type: "nodes", nodes: data });
         }
       });

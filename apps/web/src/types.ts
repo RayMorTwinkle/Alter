@@ -126,7 +126,7 @@ export type ScheduleTrigger =
 
 export type ScheduledTask = {
   // v1.13 snapshots only have action. v1.21 returns both fields.
-  id: string; brief: string; trigger: ScheduleTrigger; eventSource?: string; type?: "reminder" | "task" | "wake"; action: "reminder" | "task" | "wake";
+  id: string; brief: string; trigger: ScheduleTrigger; eventSource?: string; type: "reminder" | "task" | "wake";
   continue_from?: string; thinking?: "low" | "medium" | "high" | "max";
   createdAt: number; nextAt: number | null; paused: boolean;
   lastRun?: { dueAt: number; at: number; missed: boolean; skipped?: string; taskId?: string };
@@ -395,33 +395,6 @@ export type ExtPluginView = {
 export type ExtPluginsEvent = { event: "ext-plugins"; data: ExtPluginView[] };
 
 // 反馈闭环（v1.20）
-export type FeedbackQuestion = { id: string; prompt: string; options: string[]; allowOther: boolean; multi: boolean; why: string };
-export type FeedbackSource = "mismatch" | "silent-proactive" | "feature" | "style";
-export type FeedbackEffect = { kind: "memory"; entryId: string } | { kind: "metric"; name: string } |
-  { kind: "param"; key: "heartbeatBias" | "triagePreference" | "reportFrequency" | "replyLength" | "permissionNotes";
-    mapping: Record<string, string | number>; scope?: string };
-export type FeedbackAnswer = { options: string[]; other?: string };
-export type IssuedFeedback = FeedbackQuestion & {
-  candidateId: string; source: FeedbackSource; effect: FeedbackEffect; outlet: "report" | "checkin"; batch: string;
-  askedAt: number; status: "pending" | "applying" | "answered" | "skipped" | "expired"; at?: number;
-  optionMap?: Record<string, string>; answer?: FeedbackAnswer; moreUsed?: true; changeIds: string[];
-};
-export type FeedbackValue = string | number | string[] | null;
-export type FeedbackChange = { id: string; issueId: string; at: number; kind: "memory" | "param" | "metric" | "undo"; key: string;
-  before: FeedbackValue; after: FeedbackValue; memoryChangeId?: string; memoryAction?: "confirm" | "correct" | "delete" | "add" | "modify" | "restore"; undoneBy?: string; undoOf?: string };
-export type FeedbackView = { pending: IssuedFeedback[]; history: IssuedFeedback[]; changes: FeedbackChange[] };
-export type FeedbackEvent = { event: "feedback"; data: FeedbackView };
-export type FeedbackCounts = { asked: number; answered: number; skipped: number; answerRate: number | null; skipRate: number | null };
-export type FeedbackWeek = FeedbackCounts & { week: string; changes: number; satisfaction: number | null; usefulness: number | null;
-  productFeedback: { feature: string; answer: string[] }[] };
-export type FeedbackStats = FeedbackCounts & {
-  bySource: Record<FeedbackSource, FeedbackCounts>; byType: Record<"multi" | "single", FeedbackCounts>;
-  changeCount: number;
-  satisfaction: { at: number; value: number }[]; usefulness: { at: number; value: number }[];
-  impacts: { changeId: string; metric: string; before: number | null; after: number | null; beforeSamples: number; afterSamples: number }[];
-  weekly: FeedbackWeek[];
-};
-
 export type { AdapterConfig, AdapterCreate, AdapterEffect, AdapterKind, AdapterPatch, AdapterPreset, AdapterPresetAuth, AdapterPresetCreate, AdapterPresetVariant, AdapterStatus, AdapterTool, AdapterToolView, AdapterView,
   CliConfig, HttpConfig, McpConfig } from "@alter/brain/adapter-types";
 
@@ -457,7 +430,6 @@ export type DebugSchedule = {
   scheduledTasks: (Pick<ScheduledTask, "id" | "brief" | "type" | "trigger" | "paused" | "nextAt"> & { reason: string })[];
   memory: { turns: number; threshold: number; idleMs: number; nextAt: number | null; reason: string };
   watch: { pollMs: number; batchMs: number; active: { id: string; until: number; nextPollAt: number | null; batchDueAt: number | null }[]; reason: string };
-  feedback: { paused: boolean; nextAt: number | null; reason: string };
 };
 
 export type GatewayRole = "admin" | "user";

@@ -2,12 +2,9 @@ import type { Conversation, JsonObject } from "./runtime.ts";
 
 export type UserChannel = { id: string; label?: string };
 const builtins = new Map([["web", "网页"], ["cli", "命令行"]]);
-// Older submitMessage callers and SQLite entries predate surface registration.
-const legacyLabel = (id: string) => id === "feishu" ? "飞书" : builtins.get(id);
 
 export function isUserChannel(data?: JsonObject) {
-  return data?.userChannel === true || (data?.userChannel === undefined &&
-    typeof data?.source === "string" && legacyLabel(data.source) !== undefined);
+  return data?.userChannel === true;
 }
 
 // Conversation IDs are local to a database. Never share registrations between hosts.
@@ -23,5 +20,5 @@ export function registerUserChannel(main: Conversation, channel: UserChannel) {
 
 export function userChannelLabel(main: Conversation, id: string) {
   const channel = registrations.get(main)?.get(id);
-  return channel ? channel.label ?? id : legacyLabel(id);
+  return channel ? channel.label ?? id : builtins.get(id);
 }

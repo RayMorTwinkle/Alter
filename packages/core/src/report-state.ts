@@ -1,4 +1,4 @@
-import { day, lastInteraction } from "./feedback.ts";
+import { day, lastInteraction } from "./preferences.ts";
 import { conversationDoc, type EntryId, ROOT_CONVERSATION_ID as root, type Tx } from "./runtime.ts";
 
 export type ReportView = { intervalDays: number; activeDays: number; time: string; nextAt: number | null; paused: boolean };

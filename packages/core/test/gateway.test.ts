@@ -505,12 +505,12 @@ it("keeps goals available to heartbeat without launching a daily research worker
   let now = Date.parse("2026-12-01T00:59Z");
   const app = await openAlter(new MemoryStorage(), f.models, f.mainModel, f.taskModel, {}, { timeZone: "Asia/Taipei", now: () => now });
   cleanup.push(app.close);
-  app.memory.save({ kind: "goal", text: "备考" });
+  app.memory.store.apply([{ op: "add", entry: { type: "goal", title: "备考", body: "备考" } }]);
   now += 60_000;
   app.harness.resume();
   await expect.poll(() => app.harness.wake().active).toBe(false);
   expect((await app.scheduler.list()).some(s => s.kind === "goal-review")).toBe(false);
-  expect(app.memory.list()).toMatchObject([{ kind: "goal", text: "备考" }]);
+  expect(app.memory.list()).toMatchObject([{ type: "goal", body: "备考" }]);
   expect(f.requests).toHaveLength(0);
 });
 

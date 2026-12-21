@@ -28,7 +28,6 @@ export type MemoryChange = { id: string; at: number; kind: "write" | "consolidat
   operations: { op: Operation["op"] | "restore"; ids: string[] }[]; snapshots: Snapshot[]; undoneBy?: string };
 export class MemoryInputError extends Error {}
 export class MemoryConflict extends MemoryInputError {}
-export const migratedType = { profile: "user", goal: "goal", fact: "reference" } as const;
 const labels = { user: "用户", preference: "偏好", goal: "目标", reference: "参考" };
 export function sentence(value: string, limit: number) {
   const first = value.trim().split(/(?<=[。！？!?])|(?<=\.)\s|[\r\n]/u, 1)[0] || value;

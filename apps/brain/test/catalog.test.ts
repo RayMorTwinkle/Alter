@@ -11,7 +11,7 @@ import { cleanup, setup } from "./web-fixture.ts";
 
 const toolsPath = "/api/capabilities/tools";
 const usedBy = ["main", "task"];
-const mainTools = ["digest_source", "dispatch_task", "enable_tool", "feedback_answer", "node_sessions", "node_status", "read_skill",
+const mainTools = ["digest_source", "dispatch_task", "enable_tool", "node_sessions", "node_status", "read_skill",
   "schedule_create", "schedule_list", "schedule_set", "send_file", "stay_silent", "task_message", "task_status", "task_stop", "view_image",
   "watch", "watch_cancel", "watch_list"];
 const sharedTools = ["memory_delete", "memory_read", "memory_search", "memory_write"];

@@ -62,10 +62,10 @@ const snapshot = (): Snapshot => ({
     { id: "watch-21", brief: "王老師的郵件到了就告訴我", where: { channel: "mail" }, createdAt: now - 5 * 3_600_000, until: now - 3 * 3_600_000, keywords: [], thinking: "low", status: "completed", wakes: 1 },
   ],
   schedules: [
-    { id: "scheduled-29", brief: "整理當天日程：彙總今日事項的時間、地點與注意事項並通知用戶", trigger: { kind: "daily", time: "08:00", weekdays: [1, 2, 3, 4, 5] }, action: "task", createdAt: now - 3_600_000, nextAt: now + 20 * 3_600_000, paused: false },
-    { id: "scheduled-35", brief: "提醒用戶早點休息", trigger: { kind: "daily", time: "22:30" }, action: "wake", createdAt: now - 3_600_000, nextAt: now + 12 * 3_600_000, paused: false },
-    { id: "scheduled-41", brief: "會前把資料整理成一頁", trigger: { kind: "event", eventId: "e1", offsetMinutes: -30, anchor: "start" }, action: "task", continue_from: "task-14", createdAt: now - 3_600_000, nextAt: now + 26 * 3_600_000, paused: false },
-    { id: "scheduled-44", brief: "看看 GitHub 上新的 issue", trigger: { kind: "every", minutes: 120 }, action: "task", createdAt: now - 3_600_000, nextAt: null, paused: true },
+    { id: "scheduled-29", brief: "整理當天日程：彙總今日事項的時間、地點與注意事項並通知用戶", trigger: { kind: "daily", time: "08:00", weekdays: [1, 2, 3, 4, 5] }, type: "task", createdAt: now - 3_600_000, nextAt: now + 20 * 3_600_000, paused: false },
+    { id: "scheduled-35", brief: "提醒用戶早點休息", trigger: { kind: "daily", time: "22:30" }, type: "wake", createdAt: now - 3_600_000, nextAt: now + 12 * 3_600_000, paused: false },
+    { id: "scheduled-41", brief: "會前把資料整理成一頁", trigger: { kind: "event", eventId: "e1", offsetMinutes: -30, anchor: "start" }, type: "task", continue_from: "task-14", createdAt: now - 3_600_000, nextAt: now + 26 * 3_600_000, paused: false },
+    { id: "scheduled-44", brief: "看看 GitHub 上新的 issue", trigger: { kind: "every", minutes: 120 }, type: "task", createdAt: now - 3_600_000, nextAt: null, paused: true },
   ],
   notifications, leases: [{ capability: "calendar", idleTurns: 3, window: 30 }], busy,
 });

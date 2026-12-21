@@ -31,8 +31,6 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     },
     async emit(event) {
       await app.events.emit(event);
-      const producer = /^feed:([^/]+)\//.exec(event.ref);
-      if (producer) await app.feedback.featureResult(capability(producer[1]!), app.now());
     }, changed,
     borrowSource(id, name, args, signal) {
       check(actionEffect(app.capabilities.toolActions.get(name), args) === "read", "Sources can only borrow enabled read tools");
@@ -61,7 +59,6 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
                 return nested.structuredOutput ?? null;
               },
             });
-            if (result != null && result !== "" && !(Array.isArray(result) && !result.length)) await app.feedback.featureResult(capability(id), app.now());
             return { ...reply(JSON.stringify(result)), details: { untrusted: true } };
           } catch (e) { return reply(e instanceof Error ? e.message : "Plugin failed", true); }
         },
@@ -74,7 +71,6 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       await app.replacePlugin(capability(id)); registered.delete(id);
     }
     for (const [id, version] of enabled) if (registered.get(id) !== version.sha) {
-      if (version.installedAt !== undefined) await app.feedback.feature(capability(id), version.manifest.displayName, version.installedAt);
       await app.replacePlugin(capability(id), plugin(version)); registered.set(id, version.sha);
     }
   }

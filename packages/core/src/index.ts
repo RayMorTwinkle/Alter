@@ -26,19 +26,18 @@ export {
   type AlterPlugin, type Capability, type CapabilityRegistry, type ScheduleEvents, type Effect, type ExternalEvent, type WatchWhere, type WatchSource, type PluginHost,
 } from "./capabilities.ts";
 
-// ---- Proactive pipeline (heartbeat, triage, notifications, feedback) -----
+// ---- Proactive pipeline (heartbeat, triage, notifications) -----
 export { classify } from "./triage.ts";
 export { prefilter } from "./events.ts";
 export { subscribeHeartbeat, type HeartbeatEvent, type HeartbeatRun } from "./heartbeat-runs.ts";
 export { type PluginNotice, type PluginNotifications, Notifications, notificationContext, readNotification, updateNotification, expireOngoingNotifications, selectNativeNotifications, type Notification, type NotificationContext } from "./notifications.ts";
-export { FeedbackError, pickQuestions, type FeedbackQuestion, type Issued as IssuedFeedback } from "./feedback.ts";
-export { interacted, Preferences, type FeedbackSettings } from "./feedback-settings.ts";
+export { interacted, Preferences, type PreferenceSettings } from "./preferences.ts";
 export { funnel } from "./funnel.ts";
 export type { ScheduleItem } from "./scheduler.ts";
 export { calendarTime } from "./calendar-time.ts";
 
 // ---- Memory --------------------------------------------------------------
-export { MemoryInputError, MemoryConflict, type MemoryChange, type MemoryEntry, type MemoryItem } from "./memory.ts";
+export { MemoryInputError, MemoryConflict, type MemoryChange, type MemoryEntry } from "./memory.ts";
 
 // ---- Models, usage & network ---------------------------------------------
 export { createGatewayModels, isUnsupportedImageError } from "./models.ts";
