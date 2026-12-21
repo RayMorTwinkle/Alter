@@ -14,7 +14,8 @@
     "eval:e2e": "node evals/e2e.ts",
     "eval:reply": "node evals/reply.ts",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test"
+    "test": "pnpm -r test",
+    "eval:call-answer": "node evals/call-answer.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
