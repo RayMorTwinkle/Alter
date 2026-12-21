@@ -23,7 +23,7 @@ export function SkillsPanel() {
     const name = prompt(t.namePrompt)?.trim();
     if (!name) return;
     if (!skillName.test(name)) return setError(t.badName);
-    if (list?.skills.some(skill => skill.name === name && skill.source === "user")) return setError(t.exists);
+    if (list?.skills.some(skill => skill.name === name)) return setError(t.exists);
     api.saveSkill(name, t.template(name)).then(() => { void load(); setOpen(name); }, fail);
   }
   function toggle(skill: SkillSummary, enabled: boolean) {
@@ -31,7 +31,7 @@ export function SkillsPanel() {
     api.toggleSkill(skill.name, enabled).then(() => load(), err => { fail(err); void load(); });
   }
 
-  if (open) return <SkillEditor name={open} onBack={() => { setOpen(null); void load(); }} />;
+  if (open) return <SkillEditor name={open} onOpen={setOpen} onBack={() => { setOpen(null); void load(); }} />;
   return (
     <section className="settings-block">
       <div className="skills-head">
@@ -51,7 +51,7 @@ export function SkillsPanel() {
                 <span className="skill-name">{skill.name}</span>
                 <span className="skill-desc">{skill.description}</span>
                 <span className="row-meta">
-                  <span className="chip">{skill.pluginId && skill.source === "builtin" ? t.fromPlugin(names[skill.pluginId] ?? skill.pluginId) : skill.source === "builtin" ? t.builtin : skill.overrides ? t.overrides : t.mine}</span>
+                  <span className="chip">{origin(skill, t, names)}</span>
                   {skill.error && <span className="chip warn">{t.invalid}</span>}
                   {skill.updatedAt !== null && skill.updatedBy && <span>{(skill.updatedBy === "alter" ? t.byAlter : t.byUser)(day(skill.updatedAt))}</span>}
                 </span>
@@ -68,7 +68,7 @@ export function SkillsPanel() {
   );
 }
 
-function SkillEditor({ name, onBack }: { name: string; onBack: () => void }) {
+function SkillEditor({ name, onOpen, onBack }: { name: string; onOpen: (name: string) => void; onBack: () => void }) {
   const t = useT().skills;
   const names = useT().pluginNames;
   const [skill, setSkill] = useState<SkillDetail | null>(null);
@@ -80,7 +80,7 @@ function SkillEditor({ name, onBack }: { name: string; onBack: () => void }) {
   const [history, setHistory] = useState<SkillHistoryEntry[] | null>(null);
   const [preview, setPreview] = useState<(SkillHistoryEntry & { content: string }) | null>(null);
   const fail = (err: unknown) => { setStatus(""); setError(err instanceof Error ? err.message : String(err)); };
-  const editable = skill?.source === "user";
+  const editable = skill ? !skill.readonly : false;
   const dirty = draft !== saved;
 
   const reload = () => api.skill(name).then(next => { setSkill(next); return next; });
@@ -97,10 +97,10 @@ function SkillEditor({ name, onBack }: { name: string; onBack: () => void }) {
     (file === main ? api.saveSkill(name, draft) : api.saveSkillFile(name, file, draft))
       .then(() => { setSaved(draft); setStatus("saved"); return reload(); }).catch(fail);
   }
-  function copy() { api.copySkill(name).then(() => reload()).catch(fail); }
+  function copy() { api.copySkill(name).then(copied => onOpen(copied.name), fail); }
   function remove() {
-    if (!skill || !confirm(skill.overrides ? t.confirmRevert(name) : t.confirmRemove(name))) return;
-    api.deleteSkill(name).then(() => { if (skill.overrides) void reload(); else onBack(); }, fail);
+    if (!skill || !confirm(t.confirmRemove(name))) return;
+    api.deleteSkill(name).then(onBack, fail);
   }
   function addFile() {
     const path = prompt(t.filePrompt)?.trim();
@@ -125,15 +125,15 @@ function SkillEditor({ name, onBack }: { name: string; onBack: () => void }) {
       <div className="skills-head">
         <div>
           <h3 className="skill-title">{skill.name}
-            <span className="chip">{skill.pluginId && skill.source === "builtin" ? t.fromPlugin(names[skill.pluginId] ?? skill.pluginId) : skill.source === "builtin" ? t.builtin : skill.overrides ? t.overrides : t.mine}</span>
+            <span className="chip">{origin(skill, t, names)}</span>
           </h3>
           <p className="setting-hint">{skill.description}</p>
         </div>
         <div className="skill-actions">
-          {skill.source === "user" && <button className="btn quiet" onClick={() => history ? setHistory(null) : openHistory()}>
+          {editable && <button className="btn quiet" onClick={() => history ? setHistory(null) : openHistory()}>
             <ClockCounterClockwise /> {history ? t.closeHistory : t.history}</button>}
-          {skill.source === "builtin" && !skill.locked && <button className="btn" onClick={copy}><Copy /> {t.copy}</button>}
-          {skill.source === "user" && <button className="btn quiet" onClick={remove}><Trash /> {skill.overrides ? t.revert : t.remove}</button>}
+          {skill.readonly && !skill.locked && <button className="btn" onClick={copy}><Copy /> {t.copy}</button>}
+          {editable && <button className="btn quiet" onClick={remove}><Trash /> {t.remove}</button>}
         </div>
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
@@ -182,4 +182,9 @@ function SkillEditor({ name, onBack }: { name: string; onBack: () => void }) {
       </>}
     </section>
   );
+}
+
+function origin(skill: SkillSummary, t: ReturnType<typeof useT>["skills"], names: Record<string, string>) {
+  if (skill.source === "plugin") return t.fromPlugin(skill.pluginId ? names[skill.pluginId] ?? skill.pluginId : "");
+  return skill.source === "builtin" ? t.builtin : t.mine;
 }

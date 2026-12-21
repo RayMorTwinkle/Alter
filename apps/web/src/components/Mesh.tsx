@@ -125,7 +125,7 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
 
     const skillItems: MNode[] = skills.map(skill => ({
       id: `skill:${skill.name}`, label: skill.name, level: 2, icon: Sparkle, kind: m.kinds.skill, state: stateOf(skill.enabled, !!skill.error), children: [],
-      text: skill.description, facts: [[m.f.source, skill.pluginId ? m.fromPlugin(name(skill.pluginId)) : skill.source === "user" ? m.mine : m.builtin],
+      text: skill.description, facts: [[m.f.source, skill.pluginId ? m.fromPlugin(name(skill.pluginId)) : skill.source === "mine" ? m.mine : m.builtin],
         [m.f.state, skill.enabled ? m.enabled : m.disabled]], jump: { tab: "skills" }, jumpLabel: m.openTab,
     }));
 

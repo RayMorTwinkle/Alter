@@ -23,3 +23,7 @@ Brain 从 `packages/core/skills/<name>/SKILL.md` 读取内置技能（2026-12-21
 写入前保留原目录副本，成功修改后将其存入 `skills/.history/<name>/<ISO 时间>-<by>/`。历史只保留最近 20 份，作者为 `user` 或 `alter`。首次建立目录时没有旧版本。管理实例的 `brain_bash` 在命令执行前暂存技能，结束后用文件名、mtime、大小及其他文件状态比较变化，只保存变更技能的旧版本。结果含 `changedSkills` 与按名称索引的 `skillErrors`。相对实例目录的已识别纯读命令直接执行。单条技能 heredoc、`mkdir -p`、`rm`、`rm -r` 走审批模型。写入 `config/user.yaml` 按 [ADR-0036](0036-instance-configuration.md) 逐次提交 diff 由用户批准。技能历史和 `alter` 路径不开放写入，通用命令仍走已有用户审批流程。
 
 Brain 启动、发现文件变更或通过接口管理技能时，将启用且有效的技能与附件复制到实例的 `node-skills/`。通用实例会省略 `admin_files`。导出以整份目录生成，通过同目录下的 `current` 链接原子切换，挂载根目录保持稳定。同位置的云端节点只读挂载这个目录，pi 启动时显式加载当前导出。Mac 节点默认没有此挂载。技能管理接口见 [Web API](../architecture/web-api.md#技能)。
+
+## 变更说明（2026-12-21）
+
+实例目录的 `skills/` 现在是技能运行时目录，内置与插件技能在启动或插件启停时复制到这里，并由 `skills/.readonly.json` 记录来源与只读状态。用户技能与只读技能使用全局唯一名称，写入任何只读技能都会拒绝并提示复制为新名称。旧版本中发现用户技能与只读技能同名时，启动迁移为 `<name>-mine`（必要时追加序号）并记录日志。插件停用会移除仍由清单管理的插件副本，用户技能历史继续只记录可写技能。任务会话仍使用 `node-skills/current` 的只读导出，主会话技能目录提示保持不变。技能 API 返回 `source: builtin | plugin | mine` 与 `readonly`，删除 `overrides` 字段。

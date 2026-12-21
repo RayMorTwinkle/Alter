@@ -500,7 +500,7 @@ export type GatewayInvite = {
 };
 
 export type SkillSummary = {
-  name: string; description: string; source: "builtin" | "user"; pluginId?: string; overrides: boolean; enabled: boolean; locked: boolean;
+  name: string; description: string; source: "builtin" | "plugin" | "mine"; pluginId?: string; readonly: boolean; enabled: boolean; locked: boolean;
   files: string[]; updatedAt: number | null; updatedBy: "user" | "alter" | null; error?: string;
 };
 export type SkillDetail = SkillSummary & { content: string };
