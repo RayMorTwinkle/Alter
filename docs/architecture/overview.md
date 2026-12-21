@@ -1,12 +1,12 @@
 # 架构总览
 
-Alter 分为 hub、Brain 和节点。Web 和各端 App 是用户访问 Brain 的入口。部署方式和默认单用户的设计见 [ADR-0037](../adr/0037-open-source-shape.md)。
+Alter 分为 Hub、Brain 和节点。Web 和各端 App 是用户访问 Brain 的入口。部署方式和默认单用户的设计见 [ADR-0037](../adr/0037-open-source-shape.md)。
 
 ```mermaid
 flowchart LR
-  UI["Web / App"] --> Hub["hub<br/>账号、配对、路由"]
+  UI["Web / App"] --> Hub["Hub<br/>账号、配对、路由"]
   Hub <-->|"本地转发 / 远程中转"| Brain["Brain<br/>主会话、任务、记忆、巡检"]
-  Nodes["节点<br/>执行器、浏览器、设备插件"] <-->|"节点连接经 hub 路由"| Hub
+  Nodes["节点<br/>执行器、浏览器、设备插件"] <-->|"节点连接经 Hub 路由"| Hub
   Brain --> Store[("Brain 数据<br/>会话、账本、记忆、配置")]
   Brain <--> Plugins["Brain 插件"]
 ```
@@ -15,11 +15,11 @@ flowchart LR
 
 | 角色 | 职责 | 运行位置 |
 |---|---|---|
-| hub（网关） | 管理账号与配对，将页面、SSE 和节点连接路由到所属 Brain；现有网关也提供套餐模型代理 | SM 上的 Docker 服务，或自行部署的服务器 |
-| Brain | 运行主会话、保存对话和记忆、管理配置与技能、执行巡检、派单并处理审批 | SM 上的 Docker 服务，或在 Mac App 内运行 |
+| Hub（多用户服务端，`apps/hub`） | 管理账号与配对，将页面、SSE 和节点连接路由到所属 Brain；提供套餐模型代理和 Brain 远程控制 | SM 上的 Docker 服务，或自行部署的服务器 |
+| Brain（单用户实例） | 运行主会话、保存对话和记忆、管理配置与技能、执行巡检、派单并处理审批 | SM 上的 Docker 服务，或在 Mac App 内运行 |
 | 节点 | 上报设备能力，接收工具调用或派给本机执行器的任务，回传结果 | Mac App、Windows 的 `alter-node`、原生 Android App；`alter-node` 也可运行在 Linux 容器中 |
 
-Brain 在本机时，主动连到 hub 建立中转，网页和其他设备仍使用 hub 地址访问它。一个账号在同一时间使用一个 Brain。当前新注册的普通账号不分配云端 Brain，未配对的 Mac App 首次登录时可启用本机 Brain。部署者可在 SM 上运行常开的 Brain。中转与迁移见 [ADR-0033](../adr/0033-local-brain-and-relay.md) 和[网关说明](hub.md#本地-brain)，容器、端口和回滚见 [SM 部署手册](../../deploy/sm/README.md)。
+Brain 在本机时，主动连到 Hub 建立中转，网页和其他设备仍使用 Hub 地址访问它。一个账号在同一时间使用一个 Brain。当前新注册的普通账号不分配云端 Brain，未配对的 Mac App 首次登录时可启用本机 Brain。部署者可在 SM 上运行常开的 Brain。中转与迁移见 [ADR-0033](../adr/0033-local-brain-and-relay.md) 和[网关说明](hub.md#本地-brain)，容器、端口和回滚见 [SM 部署手册](../../deploy/sm/README.md)。
 
 默认单用户的部署引导和官方试用套餐按 [ADR-0037](../adr/0037-open-source-shape.md) 推进。当前 Brain 可在「设置 → 模型」添加供应商，分别设置主模型和任务模型的回退顺序。详见 [ADR-0038](../adr/0038-model-pool.md)。
 
@@ -31,9 +31,9 @@ Brain 在本机时，主动连到 hub 建立中转，网页和其他设备仍使
 
 ## 插件与设备
 
-插件按运行位置分为 Brain 插件和节点插件，统一通过 `PluginProvider` 注册表（[plugin-registry.ts](../../apps/brain/src/plugin-registry.ts)）和节点能力总线接入。Brain 插件包括飞书、邮箱、日历、RSS、外部自写插件与 MCP/CLI/HTTP 适配器。节点插件提供浏览器、设备本机的外部工具、Android 上的电话短信与哈工大插件等，并通过通用节点工具 RPC（`invokePluginTool`）、通用来源处理器注册表（`NodeSourceHandlerRegistry`）和通用原生通知总线（`nativePush` / `ongoing`）与 Brain 协作。Brain 始终只服务单一主人，多账号与套餐隔离完全留在 hub 层。详见 [ADR-0035](../adr/0035-plugins-by-placement-and-registration.md)、[ADR-0037](../adr/0037-open-source-shape.md) 和 [ADR-0045](../adr/0045-architecture-convergence.md)，运行位置可在网页「能力」页的[统一插件目录](web-api.md#统一插件目录)查看。
+Brain 通过 [PluginProvider 注册表](../../apps/brain/src/plugin-registry.ts)汇总插件目录、设置和 Web 路由。邮件、日历和飞书等原生插件在 Brain 里注册工具和命令。节点上报设备插件及可用工具，Brain 通过 `invokePluginTool` 调用。插件也可以跨两端协作。例如电话短信插件在 Android 读取设备数据，在 Brain 用 `nodeSourceHandlers` 注册消息处理器和工具规则，再按授权使用通知、音频流和模型等宿主能力。账号和套餐由 Hub 管理。详见 [ADR-0035](../adr/0035-plugins-by-placement-and-registration.md)、[ADR-0037](../adr/0037-open-source-shape.md) 和 [ADR-0045](../adr/0045-architecture-convergence.md)，运行位置可在网页「能力」页的[统一插件目录](web-api.md#统一插件目录)查看。
 
-Mac 和 Windows 节点可以接收编码任务。Android 节点通过前台服务提供设备插件，以 WebView 显示对话页。节点管理入口在网页「设置 → 节点」。参见 [ADR-0031](../adr/0031-nodes-as-capability-hosts.md)、[ADR-0041](../adr/0041-android-node.md)和 [ADR-0042](../adr/0042-node-settings.md)。
+Mac 和 Windows 节点可以接收编码任务。Android 节点通过前台服务提供设备插件，以 WebView 显示对话页。节点管理入口在网页顶级「节点」页。参见 [ADR-0031](../adr/0031-nodes-as-capability-hosts.md)、[ADR-0041](../adr/0041-android-node.md)和 [ADR-0042](../adr/0042-node-settings.md)。
 
 ## 数据保留与增长
 
@@ -63,7 +63,7 @@ Brain 启动时执行保留策略，常驻期间每 24 小时再执行一次。�
 | 飞书用户发消息 | 同次调用在去重窗口内复用 UUID。已确认消息直接返回 ID。参见[飞书 ADR](../adr/0009-feishu-surface-and-connector.md)。 |
 | 飞书机器人通知与卡片、文件、用户回复 | 卡片已使用确定性 UUID，通知已有本地预留。远端成功、本地确认缺失时，通知状态、附件消息和回复仍需查聊天记录。OAuth 刷新令牌已在远端轮换而本地未保存时，需要重新连接。 |
 | IMAP 移动与标志更新、浏览器交互、MCP/HTTP/CLI 与节点插件的任意写入 | 远端操作和可核对的对象因能力而异。目前沿用各工具的重放策略。IMAP 移动可查询源与目标文件夹。节点任务已有序号和终态 ACK，原生执行器、站点和通用插件内的写入仍需各自提供幂等键或查询。 |
-| 网关代理上游计费 | Brain 记录本地已知的尝试。hub 仍使用按期汇总，跨进程的实际扣费需要上游账单和稳定请求标识。 |
+| 网关代理上游计费 | Brain 记录本地已知的尝试。Hub 仍使用按期汇总，跨进程的实际扣费需要上游账单和稳定请求标识。 |
 
 ## 代码模块
 

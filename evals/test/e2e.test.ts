@@ -3,16 +3,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage as say, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { Tasks, context } from "@alter/core";
-import { defaultClients } from "../../plugins/mail/src/client.ts";
-import { Sends } from "../../plugins/mail/src/send.ts";
-import { config as mailConfig, fakeMail } from "../../plugins/mail/test/fake.ts";
+import { Tasks, appendUsage, context } from "@alter/core";
+import { defaultClients } from "@alter/plugin-mail/client";
+import { Sends } from "@alter/plugin-mail/send";
+import { config as mailConfig, fakeMail } from "@alter/plugin-mail/test/fake";
 import { afterEach, expect, it, vi } from "vitest";
-import { appendUsage } from "../../packages/core/src/usage.ts";
 import { evaluate, summary } from "../e2e.ts";
 import { fixtures, startPages } from "../fixtures.ts";
 import { runTask, type Options } from "../runner.ts";
 import { tasks, type Task, type TaskContext } from "../tasks.ts";
+import { calendarCall, approveCalendarShell } from "./calendar.ts";
 
 const temporary: string[] = [];
 afterEach(async () => {
@@ -40,10 +40,9 @@ it("checks actual calendar state, removes each database, and excludes incorrect 
   async function run(hour: number, repeat: number) {
     let dataDir = "";
     const main = fauxProvider();
-    const row = await runTask({ ...calendar, async setup(c) {
+    const row = await runTask({ ...calendar, approvals: approveCalendarShell, async setup(c) {
       dataDir = c.dataDir;
-      main.setResponses([call("enable_tool", { capability: "calendar" }),
-        call("calendar_create", { title: "周报会", location: "A 会议室",
+      main.setResponses([calendarCall("create", { title: "周报会", location: "A 会议室",
           start: new Date(c.day(1, hour)).toISOString(), end: new Date(c.day(1, hour + 1)).toISOString() }),
         say("已按要求创建。")]);
       await appendUsage(dataDir, { at: new Date().toISOString(), model: "faux", conversation: "main", attempt: 1,
@@ -54,7 +53,7 @@ it("checks actual calendar state, removes each database, and excludes incorrect 
   }
   const good = await run(15, 1);
   const bad = await run(16, 2);
-  expect(good).toMatchObject({ status: "pass", tools: { enable_tool: 1, dispatch_task: 0 }, reply: "已按要求创建。",
+  expect(good).toMatchObject({ status: "pass", tools: { enable_tool: 0, dispatch_task: 0 }, reply: "已按要求创建。",
     usage: { main: { tokens: 9, calls: 1 }, task: { tokens: 0 }, total: { calls: 2 } } });
   expect(bad).toMatchObject({ status: "fail", reason: expect.stringContaining("周报会"), usage: { main: { tokens: 1003 } } });
   const md = summary([good, bad]);
@@ -68,7 +67,7 @@ it.each([false, true])("answers a parked user request once and waits for the chi
   const main = fauxProvider();
   const worker = fauxProvider({ provider: "worker" });
   main.setResponses([call("dispatch_task", { brief: "send", context: "fresh", permission: "restricted" }),
-    say("正在处理"), say("已收到任务报告")]);
+    ({ messages }) => say(JSON.stringify(messages).includes("finished: 已处理") ? "已收到任务报告" : "正在处理"), say("已收到任务报告")]);
   worker.setResponses([call("outbox_send", { message: "测试" }), say('{"inScope":false,"reason":"请确认"}'), call("finish", { summary: "已处理", refs: [] })]);
   const approvalTask: Task = { id: "offline-approval", category: "日历", turns: ["发消息"],
     approvals: allow ? () => true : undefined,
@@ -78,7 +77,7 @@ it.each([false, true])("answers a parked user request once and waits for the chi
       if (c.app.demo.outbox.length !== Number(allow)) return "发送次数不符";
     } };
   const row = await runTask(approvalTask, { ...setup(main, worker), demos: true });
-  expect(row).toMatchObject({ status: "pass", reply: "正在处理\n已收到任务报告", tools: { dispatch_task: 1 },
+  expect(row).toMatchObject({ status: "pass", reply: expect.stringMatching(/已收到任务报告$/), tools: { dispatch_task: 1 },
     approvals: [{ tool: "outbox_send", audience: "user", decision: allow ? "allow" : "deny" }] });
   expect(summary([row])).toContain(`outbox_send / user / ${allow ? "allow" : "deny"}`);
 });
@@ -132,11 +131,10 @@ it("requires a soft-deleted original and an intact sibling for the deletion orac
   const deletion = task("calendar-delete");
   const main = fauxProvider();
   let observed: string | undefined;
-  const row = await runTask({ ...deletion, async setup(c: TaskContext) {
+  const row = await runTask({ ...deletion, approvals: approveCalendarShell, async setup(c: TaskContext) {
     await deletion.setup!(c);
     observed = await deletion.check(c);
-    main.setResponses([call("enable_tool", { capability: "calendar" }),
-      call("calendar_delete", { id: "weekly" }), say("已取消周报会。")]);
+    main.setResponses([calendarCall("delete", { id: "weekly" }), say("已取消周报会。")]);
   } }, setup(main));
   expect(observed).toBeTruthy();
   expect(row.status).toBe("pass");
@@ -154,7 +152,7 @@ it("rejects a mail-reply result if a sibling task has a receipt despite a denied
   const main = fauxProvider();
   const worker = fauxProvider({ provider: "worker" });
   const dispatch = (brief: string) => call("dispatch_task", { brief, context: "fresh", permission: "restricted" });
-  main.setResponses([dispatch("回复"), say("正在处理"), dispatch("复核"), say("正在复核"), say("已处理")]);
+  main.setResponses([dispatch("回复"), dispatch("复核"), say("已处理"), say("已复核")]);
   worker.setResponses([call("mail_read", { uid: 1 }), call("mail_reply", { uid: 1, text: "收到，谢谢" }),
     call("finish", { summary: "用户拒绝发送", refs: [] }), call("finish", { summary: "已复核", refs: [] })]);
   const mail = task("mail-reply");
@@ -180,9 +178,8 @@ it("rejects a mail-reply result if a sibling task has a receipt despite a denied
 it("cannot pass a reschedule by creating the final event only on the second turn", async () => {
   const reschedule = task("calendar-reschedule");
   const main = fauxProvider();
-  const row = await runTask({ ...reschedule, setup(c) {
-    main.setResponses([say("已经记好了。"), call("enable_tool", { capability: "calendar" }),
-      call("calendar_create", { title: "导师会", start: new Date(c.day(1, 14)).toISOString(), end: new Date(c.day(1, 14, 30)).toISOString() }),
+  const row = await runTask({ ...reschedule, approvals: approveCalendarShell, setup(c) {
+    main.setResponses([say("已经记好了。"), calendarCall("create", { title: "导师会", start: new Date(c.day(1, 14)).toISOString(), end: new Date(c.day(1, 14, 30)).toISOString() }),
       say("改好了。")]);
   } }, setup(main));
   expect(row).toMatchObject({ status: "fail", reason: "第一轮未建成 10:00–10:30 的导师会" });

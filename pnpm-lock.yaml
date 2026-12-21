@@ -7,6 +7,13 @@ settings:
 importers:
 
   .:
+    dependencies:
+      '@alter/core':
+        specifier: workspace:*
+        version: link:packages/core
+      '@alter/node-protocol':
+        specifier: workspace:*
+        version: link:packages/node-protocol
     devDependencies:
       '@types/node':
         specifier: ^26.6.6

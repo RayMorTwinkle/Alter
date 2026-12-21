@@ -1,8 +1,8 @@
 import { reply, schema } from "@alter/core";
 import { createMailPlugin, type MailConfig } from "@alter/plugin-mail";
-import { defaultClients, withImap, type Message } from "../plugins/mail/src/client.ts";
-import { validAddress } from "../plugins/mail/src/config.ts";
-import { forwardMessage, replyMessage, type ForwardArgs, type ReplyArgs } from "../plugins/mail/src/thread.ts";
+import { defaultClients, withImap, type Message } from "@alter/plugin-mail/client";
+import { validAddress } from "@alter/plugin-mail/config";
+import { forwardMessage, replyMessage, type ForwardArgs, type ReplyArgs } from "@alter/plugin-mail/thread";
 
 export type CapturedMail = { to: string | string[]; text: string };
 

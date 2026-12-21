@@ -140,7 +140,7 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
   const definitions: PluginDefinition[] = [
     { description: calendarDescription, open: () => calendarInstance(dataDir, app.timeZone),
       declareTools: () => createCalendarPlugin({ dataDir, timeZone: app.timeZone }) },
-    { description: feishuDescription, statusHint: feishuOneBrainHint, setupWeb: feishuSetupWeb, open: (config, changed) => feishuInstance(config, dataDir, changed, env),
+    { description: feishuDescription, statusHint: feishuOneBrainHint, setupWeb: feishuSetupWeb, open: (config, changed) => feishuInstance(config, dataDir, changed),
       // The constructor reads any saved OAuth account. Use an absent directory for declarations.
       declareTools: () => createFeishuConnector({ dataDir: join(tmpdir(), "alter-tool-metadata-" + randomUUID()),
         config: { appId: "tool-metadata", appSecret: "tool-metadata", domain: "feishu", redirectUri: "" } }).plugin },
@@ -155,7 +155,7 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
           ...(view.status.detail && { detail: view.status.detail }) },
         listTools,
       }],
-      setupWeb: () => sourcesWeb(sources), open: () => ({ plugin: sources.plugin, status: () => ({ state: "ok" }) }) },
+      setupWeb: () => sourcesWeb(sources), open: () => ({ plugin: sources.plugin, status: sources.status }) },
   ];
   const manager = createPluginManager(app, dataDir, definitions, env, secrets);
   const ext = externalPlugins(app, dataDir, secrets);

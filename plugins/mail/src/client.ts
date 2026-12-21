@@ -3,11 +3,17 @@ import {
   ImapFlow, type DownloadNotFound, type DownloadObject, type DownloadOptions, type FetchMessageObject,
   type FetchQueryObject, type ImapFlowOptions, type ListOptions, type ListResponse, type MailboxObject, type SearchObject,
 } from "imapflow";
+import { hasCapability } from "imapflow/lib/tools.js";
 import { createTransport } from "nodemailer";
 import MailComposer from "nodemailer/lib/mail-composer";
 import { validAddress, type MailConfig } from "./config.ts";
 
 export type Folder = Pick<ListResponse, "path" | "specialUse" | "flags" | "specialUseSource" | "status">;
+// ImapFlow's exported helper also covers capabilities implicit in IMAP4rev2.
+export function supports(client: MailConnection, capability: "MOVE" | "UIDPLUS") {
+  return client instanceof ImapFlow ? hasCapability(client, capability) : client.capabilities.has(capability);
+}
+
 export interface MailConnection {
   capabilities: Map<string, unknown>;
   connect(): Promise<void>;

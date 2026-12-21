@@ -1,3 +1,4 @@
+import { phoneActions, phoneId } from "./types.ts";
 import { once } from "node:events";
 import type { DatabaseSync } from "node:sqlite";
 import { PluginHttpError, type PluginNotifications, type PluginRouteContext } from "@alter/core";
@@ -35,13 +36,13 @@ export function answers(db: DatabaseSync, processing: Processing, host: AnswerHo
   }
 
   async function live(nodeId: string, id: string, body: string) {
-    const pluginId = "phone";
+    const pluginId = phoneId;
     await host.notices(nodeId).publish({ id: "ai-" + id, ongoing: true, expiresAt: Date.now() + deadline,
       title: "AI 代接中", expiredTitle: "AI 代接已结束", body: body.slice(-280),
       actions: [
         { id: "remote", label: "接管", type: "stream", style: "primary", stream: { nodeId, pluginId, streamId: "audio" } },
-        { id: "local", label: "手机接管", type: "invoke", invoke: { nodeId, pluginId, tool: "phone_takeover", args: { ref: id } } },
-        { id: "hangup", label: "挂断", type: "invoke", style: "danger", invoke: { nodeId, pluginId, tool: "phone_hangup" } },
+        { id: "local", label: "手机接管", type: "invoke", invoke: { nodeId, pluginId, tool: phoneActions.takeover, args: { ref: id } } },
+        { id: "hangup", label: "挂断", type: "invoke", style: "danger", invoke: { nodeId, pluginId, tool: phoneActions.hangup } },
       ] });
   }
 

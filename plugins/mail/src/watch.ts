@@ -6,7 +6,7 @@ import type { MailConfig } from "./config.ts";
 import type { FetchMessageObject } from "imapflow";
 import { receiveMailAttachment } from "./attachment.ts";
 import { parts, read, summary } from "./read.ts";
-import { mailAccount } from "./send.ts";
+import { mailAccount, SentChecks } from "./send.ts";
 
 const day = 86_400_000;
 type Cursor = { validity: string; lastUid: number; backfill?: { since: number; through: number }; seen: Record<string, number> };
@@ -146,8 +146,10 @@ export async function watchInbox(config: MailConfig, clients: MailClients, host:
                 try { event.text = event.summary + "\n" + (await read(client, row.uid)).text; }
                 catch { console.warn("Alter mail watch could not read body for", event.ref); }
               }
-              const ownDelivery = row.envelope?.messageId?.startsWith("<alter.") &&
-                row.envelope.from?.length === 1 && row.envelope.from[0]?.address?.toLowerCase() === config.address.toLowerCase();
+              const messageId = row.envelope?.messageId?.trim();
+              const ownDelivery = messageId && row.envelope?.from?.length === 1 &&
+                row.envelope.from[0]?.address?.toLowerCase() === config.address.toLowerCase() &&
+                await host.main?.commit(async tx => Object.hasOwn((await tx.doc(SentChecks, account, null)).checks, messageId), context);
               if (host.attachments && host.receivedAttachments && !ownDelivery) {
                 if (pending?.ref !== event.ref) pending = { ref: event.ref, nextPart: 0, files: [], rejected: 0 };
                 const batch = pending;

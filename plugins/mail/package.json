@@ -23,6 +23,12 @@
     "@types/sanitize-html": "2.16.2"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./scripts/eval-seed": "./scripts/eval-seed.ts",
+    "./test/fake": "./test/fake.ts",
+    "./client": "./src/client.ts",
+    "./config": "./src/config.ts",
+    "./thread": "./src/thread.ts",
+    "./send": "./src/send.ts"
   }
 }

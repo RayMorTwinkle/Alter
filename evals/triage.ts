@@ -1,5 +1,6 @@
 import { classify, createGatewayModels, gatewayConfig, prefilter, proactiveConfig, usageTotals, type ExternalEvent, loadRepoEnv } from "@alter/core";
-import { cell, runCases, suiteCases } from "./suite.ts";
+import { cell, percent } from "./format.ts";
+import { runCases, suiteCases } from "./suite.ts";
 import { profile, samples, type Level, type Sample } from "./triage-samples.ts";
 
 const levels: Level[] = ["now", "digest", "silent"];
@@ -9,7 +10,6 @@ type Row = Sample & {
 };
 
 const ratio = (n: number, d: number) => d ? n / d : null;
-const percent = (value: number | null) => value === null ? "—" : (100 * value).toFixed(1) + "%";
 
 export function metrics(rows: Row[]) {
   const counts = () => ({ now: 0, digest: 0, silent: 0 });

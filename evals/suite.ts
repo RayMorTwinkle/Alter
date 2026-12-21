@@ -1,17 +1,10 @@
+import { cell } from "./format.ts";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createGatewayModels, dataDirectory, gatewayConfig } from "@alter/core";
 import { mailConfigFromEnv } from "@alter/plugin-mail";
 import { skipReason, type Options, type Result } from "./runner.ts";
 import type { Task } from "./tasks.ts";
-
-export const cell = (value: string) => value.replaceAll("|", "\\|").replace(/\s*\n\s*/g, " ");
-
-export function median(values: number[]) {
-  if (!values.length) return "—";
-  values.sort((a, b) => a - b);
-  return String((values[Math.floor((values.length - 1) / 2)]! + values[Math.floor(values.length / 2)]!) / 2);
-}
 
 export function runDetails(rows: Result[]) {
   const lines: string[] = [];

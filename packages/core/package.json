@@ -34,6 +34,11 @@
     "./tool-validation": "./src/tool-validation.ts",
     "./http": "./src/http.ts",
     "./static": "./src/static.ts",
-    "./gateway-trust": "./src/gateway-trust.ts"
+    "./gateway-trust": "./src/gateway-trust.ts",
+    "./test/fixtures/gateway": "./test/fixtures/gateway.ts",
+    "./notifications": "./src/notifications.ts",
+    "./heartbeat-runs": "./src/heartbeat-runs.ts",
+    "./heartbeat-state": "./src/heartbeat-state.ts",
+    "./attachments": "./src/attachments.ts"
   }
 }

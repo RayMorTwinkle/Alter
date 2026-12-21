@@ -41,3 +41,7 @@
 转接器模块维护一张预设表，网页按表列出的认证方式和变体创建普通转接器。首项 GitHub 使用官方 HTTP MCP，默认连接 `/mcp/readonly`。这个端点只提供只读工具，因此配置带 `readOnly: true`，即使工具缺少只读提示也可供主动数据源按 `read` 借用。用户主动选择 `full` 时连接 `/mcp/`，按原有 `readOnlyHint` 规则判断效果。两种变体均保留逐工具覆写。
 
 手动提供的 token 由现有密钥库按转接器隔离保存，请求头配置仅存 `Bearer {{secret:GITHUB_TOKEN}}`。使用本机 GitHub CLI 登录时，请求头配置保存 `Bearer {{gh-token}}`。参数、环境变量、请求头和 URL 共用占位符展开逻辑。每次连接或重连只在引用该占位符时直接执行 `gh auth token`，超时 10 秒，令牌仅供本次连接使用。获取失败时连接进入错误状态，提示用户运行 `gh auth login`。
+
+## 修订（2026-12-21）
+
+GitHub 预设现使用 [gh CLI](../../packages/adapters/src/presets.ts)，默认 full，可选 readonly。可沿用 gh 登录或通过 GH_TOKEN 注入单独保存的令牌。上文 HTTP MCP 端点的说明已失效。

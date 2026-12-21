@@ -4,25 +4,25 @@
 
 ## 角色
 
-- **hub**：某个用户自己的 Alter 实例（大脑）。管理员的 hub 是正式实例。普通账号可使用网关拉起的受管实例，或迁移到自己的电脑。
+- **Brain**：单用户实例，签发和校验节点令牌，管理任务、审批和设备。
 - **节点（node）**：运行 `apps/node` 的电脑或云端容器，或运行原生 Alter 节点 App 的安卓设备。
-- **网关**：对外入口。节点连接经网关按 token 中的 `userId` 转发到该用户的 hub。
+- **Hub**（`apps/hub`）：多用户服务端。节点通过 Hub 网关连接自己的 Brain，网关按令牌中的 `userId` 路由，本地 Brain 通过中转接入。
 
 ## 配对与连接
 
-首次配对可选以下方式，三种方式都使用 hub 签发的节点令牌 `<userId>.<secret>`，hub 只存 secret 的哈希。
+首次配对可选以下方式，三种方式都使用 Brain 签发的节点令牌 `<userId>.<secret>`，Brain 只存 secret 的哈希。
 
 - **使用账号密码。** 运行 `alter-node login --server https://<域名> --username <用户名>`。终端提示输入密码且不回显，也可从标准输入读取第一行。
 - **使用配对码。** 先在已登录的网关网页生成配对码，再运行 `alter-node pair --server https://<域名> --code ABCD-EFGH`。配对码有效期 10 分钟，只能兑换一次。
-- **使用节点令牌。** 从网页「设置 → 我的电脑」创建节点并取得令牌，执行 `alter-node pair --server https://<域名> --token <token>`，或使用页面提供的安装命令。`--token` 与 `--code` 互斥。
+- **使用节点令牌。** 从网页「节点 → 添加节点」创建节点并取得令牌，执行 `alter-node pair --server https://<域名> --token <token>`，或使用页面提供的安装命令。`--token` 与 `--code` 互斥。
 
 三种方式都支持 `--name <电脑名>` 和一个或多个 `--root <目录>`。账号密码与配对码方式默认使用去掉 `.local` 后缀的主机名，并额外取得网页会话。App 可以直接导入 `@alter/node/pairing` 的 `loginDevice` 和 `pairDevice`，传入 `{ server, username, password, name?, roots?, dir? }` 或 `{ server, code, name?, roots?, dir? }`。函数保存本地配置，返回网关的设备凭证、`config` 和 `setCookie`，供 App 设置内嵌网页的会话。见[网关设备接口](hub.md#设备配对)。
 
 配置目录在 macOS 为 `~/Library/Application Support/alter-node/`，Windows 为 `%APPDATA%\alter-node\`，Linux 为 `~/.config/alter-node/`。`config.json` 保存节点令牌和稳定的本机 UUID，用作 `hello.nodeId`。网关返回的 `nodeId` 标识 Brain 的节点记录。网页会话令牌单独写入同目录的 `session`，POSIX 权限为 `0600`。
 
-1. `alter-node run` 打开 `wss://<域名>/api/node/connect`，请求头 `Authorization: Bearer <token>`。网关按 `userId` 转发（含 WebSocket upgrade），hub 校验 secret，失败回 `rejected` 并关闭。
-2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务以及可选的 `capabilities`、`browser`、`plugins`、`sources` 和 `ghVersion`），hub 回 `welcome`（含配对记录 `nodeId`、各任务已确认的 `ackSeq`，声明来源时另有 `sourceAckSeq`）。设置 `ALTER_NODE_CLOUD=1` 的节点上报 `cloud: true`，仅使用 `/work` 作为任务根目录，也不探测浏览器。
-3. hub 每 20 秒发送 `ping`，节点回 `pong`。60 秒无消息视为离线。节点断线后指数退避重连（1 秒起，上限 60 秒）。
+1. `alter-node run` 打开 `wss://<域名>/api/node/connect`，请求头 `Authorization: Bearer <token>`。网关按 `userId` 转发（含 WebSocket upgrade），Brain 校验 secret，失败回 `rejected` 并关闭。
+2. 节点发 `hello`（协议版本、名称、平台、可用代理、允许的工作目录、未对账的任务以及可选的 `capabilities`、`browser`、`plugins`、`sources` 和 `ghVersion`），Brain 回 `welcome`（含配对记录 `nodeId`、各任务已确认的 `ackSeq`，声明来源时另有 `sourceAckSeq`）。设置 `ALTER_NODE_CLOUD=1` 的节点上报 `cloud: true`，仅使用 `/work` 作为任务根目录，也不探测浏览器。
+3. Brain 每 20 秒发送 `ping`，节点回 `pong`。60 秒无消息视为离线。节点断线后指数退避重连（1 秒起，上限 60 秒）。
 
 `welcome.nodeId` 对应 `GET /api/nodes` 中的 `id`，每次握手必须返回。执行器清单必须声明 `state`，仅就绪时 `available` 为真。`hello.nodeId` 是节点本机设备 ID。两个字段都使用 1–256 个 UTF-16 代码单元的字符串。
 
@@ -47,13 +47,13 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 
 ## 任务
 
-- hub 发 `task.start`。节点检查代理可用，显式 `cwd` 必须解析为 `roots` 内的既有目录。新任务省略 `cwd` 时，在第一个授权目录下创建 `AlterWorkspace/YYYY-MM-DD-短名`，短名带随机后缀以区分同名任务。启动条件不满足时回 `task.end{status:"failed"}`。
+- Brain 发 `task.start`。节点检查代理可用，显式 `cwd` 必须解析为 `roots` 内的既有目录。新任务省略 `cwd` 时，在第一个授权目录下创建 `AlterWorkspace/YYYY-MM-DD-短名`，短名带随机后缀以区分同名任务。启动条件不满足时回 `task.end{status:"failed"}`。
 - 节点启动时和代理版本探测一起执行 `gh --version`。探测成功后通过 `hello.ghVersion` 上报版本，并在发给本机代理的任务提示中说明可以直接调用 `gh`、可用 `gh <命令> --help` 查用法。
 - 运行中节点发 `task.event`（文本、思考、工具调用、工具结果、状态）。每个任务内 `seq` 从 1 递增，覆盖该任务的所有节点消息（event、approval.request、task.end）。
-- hub 对收到的消息回 `ack{taskId, seq}`。节点把未确认的消息存在本地（配置目录下 `outbox/<taskId>.jsonl`），重连后按 `welcome.ackSeq` 补发。hub 按 `seq` 去重，因此重发安全。
+- Brain 对收到的消息回 `ack{taskId, seq}`。节点把未确认的消息存在本地（配置目录下 `outbox/<taskId>.jsonl`），重连后按 `welcome.ackSeq` 补发。Brain 按 `seq` 去重，因此重发安全。
 - `task.message`：任务运行中补充要求（Claude 用流式输入追加用户消息；Codex 用 `turn/steer` 或下一轮 `turn/start`；ACP 和 pi 在本轮结束后再发一次提示）。
 - `task.stop`：中断（Claude `interrupt()`；Codex `turn/interrupt`；ACP `session/cancel`；pi RPC `abort`），之后必须发 `task.end{status:"interrupted"}`。
-- `resume`：`continue_from` 时 hub 带上次 `task.end.nativeSessionId` 和任务实际 `cwd`，节点用代理的原生会话续接（Claude `resume`；Codex `thread/resume`；ACP `session/resume` 或 `session/load`；pi `--session`）。省略 `cwd` 时优先使用会话原有目录。
+- `resume`：`continue_from` 时 Brain 带上次 `task.end.nativeSessionId` 和任务实际 `cwd`，节点用代理的原生会话续接（Claude `resume`；Codex `thread/resume`；ACP `session/resume` 或 `session/load`；pi `--session`）。省略 `cwd` 时优先使用会话原有目录。
 
 ### 报告（一定产生）
 
@@ -62,23 +62,23 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 3. 失败、中断、代理进程退出、超时：`status` 为 `failed` / `interrupted`，报告写明原因并附最后的输出，`reportSource: "failure"`。
 4. 一个任务默认只跑一轮；`task.message` 触发的后续轮次结束后再发一次 `task.end` 不允许——节点只在任务真正结束时发一次 `task.end`。任务内多轮时，以最后一轮为准。
 5. `task.end.cwd` 可携带任务实际目录。`report.artifacts` 最多携带 50 条新增或修改的文件绝对路径，`report.artifactOmitted` 记录余下数量。较长的路径清单可在 `task.end` 前分批放在 `task.event{kind:"status", artifacts}` 中发送。盘点只比较文件元数据，跳过符号链接和常见依赖、构建及缓存目录，并用 Git 忽略规则过滤变更。任何一次快照超过 20,000 个文件或读取失败时，`report.artifactScanFailed` 表示盘点未完成。这些字段可以省略。
-6. 长报告全文保存在写入方（节点或 Brain）本机的 `~/AlterWorkspace/reports/`，写入失败时使用本机的私有临时目录。节点通过 `report.fullReportPath` 把绝对路径交给 hub，由 hub 在给主会话的报告节选中标注。
+6. 长报告全文保存在写入方（节点或 Brain）本机的 `~/AlterWorkspace/reports/`，写入失败时使用本机的私有临时目录。节点通过 `report.fullReportPath` 把绝对路径交给 Brain，由 Brain 在给主会话的报告节选中标注。
 
 ## 已有会话
 
 用户在代理自己的界面（opencode TUI、dsh 网页、Claude Code、Codex）里已有的对话，Alter 可以列出并接着做，用户回到原界面能看到 Alter 续写的内容。
 
 - `hello.harnesses[].sessions` 为 true 表示节点能列出并续接该代理的会话。
-- hub 发 `sessions.list{requestId, harness, cwd?, limit?}`，节点回 `sessions.result`（新到旧，含标题、更新时间和 `inRoots`；失败给 `error`）。不进 seq/ack，断线由 hub 超时重问。
-- 上报 `browser.files` 能力的本机节点把浏览器截图、快照等输出写到节点工作区的 `browser-output/`，回执给出绝对路径和节点 ID。hub 可用浏览器操作 `read_output{path}` 读回其中的文件，供 `view_image`、`send_file` 使用，大小上限见 `browserFileMaxBytes`。上传和拖放可读取节点 roots、工作区与输出目录里的文件，临时副本保留到浏览器关闭。云端节点不开放此能力。
+- Brain 发 `sessions.list{requestId, harness, cwd?, limit?}`，节点回 `sessions.result`（新到旧，含标题、更新时间和 `inRoots`；失败给 `error`）。不进 seq/ack，断线由 Brain 超时重问。
+- 上报 `browser.files` 能力的本机节点把浏览器截图、快照等输出写到节点工作区的 `browser-output/`，回执给出绝对路径和节点 ID。Brain 可用浏览器操作 `read_output{path}` 读回其中的文件，供 `view_image`、`send_file` 使用，大小上限见 `browserFileMaxBytes`。上传和拖放可读取节点 roots、工作区与输出目录里的文件，临时副本保留到浏览器关闭。云端节点不开放此能力。
 - 接管已有会话要求工作目录已在 roots 内。用户通过该设备的本机设置授权目录，再发起接管。
 - 续接：`task.start.resume` 填该会话的 `sessionId`。ACP 代理用 `session/resume`（或 `session/load`），Claude 用 `resume`，Codex 用 `thread/resume`。会话正被原界面占用（如 dsh 的会话锁）时，任务以 `failed` 结束并写明原因。
 
 ## 审批
 
 - 代理请求权限时，节点发 `approval.request`（原生工具名、参数、按工具推断的 `effect`、一句人话摘要），挂起代理等待。
-- hub 交给 broker（审批模型、四档按钮、始终允许等，与内置任务一致），回 `approval.answer`。`deny` 时节点拒绝该操作并把 `note` 告诉代理。
-- 节点断线期间挂起的审批：重连后重发；hub 端审批超时按现有规则处理。
+- Brain 交给 broker（审批模型、四档按钮、始终允许等，与内置任务一致），回 `approval.answer`。`deny` 时节点拒绝该操作并把 `note` 告诉代理。
+- 节点断线期间挂起的审批：重连后重发；Brain 端审批超时按现有规则处理。
 - 权限档位映射（节点按此配置代理）：
 
 | Alter | Claude Code | Codex | ACP（dsh、opencode） | 内置 pi |
@@ -91,7 +91,7 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 
 - 主会话能力列表里出现「我的电脑」：每个节点的名称、在线状态、可用代理。
 - `dispatch_task` 接受 `runner: { node?: <节点名或 id>, harness?: "claude-code" | "codex" | "opencode" | "dsh" | "pi", session?: <已有会话 id> }` 和可选 `cwd`。省略 `runner` 时由 Brain 执行 Alter 任务。传 `runner: {}` 时，Brain 按最近 30 天任务数、最近使用时间、电脑名称排序选择在线节点。指定代理后仅考虑提供该代理的在线电脑。省略代理时优先使用该电脑近 30 天最常用且可用的代理，无历史则按上面的顺序选择。主会话用 `node_sessions` 列出指定代理已有的会话，续接时指定对应电脑。
-- 自动派发在任一用户电脑在线时仅考虑用户电脑。全部离线时，优先使用带有可用代理的在线云端节点，回执和记录显示「落到云端节点（你的电脑都不在线）」。没有符合条件的云端节点时，仍可排到最常用的配对电脑。排队状态为 `queued`，回执提示「已排队，电脑上线后开始」。节点 `hello` 后 hub 按派发顺序发 `task.start`。没有可选节点或电脑时，自动派发返回错误。
+- 自动派发在任一用户电脑在线时仅考虑用户电脑。全部离线时，优先使用带有可用代理的在线云端节点，回执和记录显示「落到云端节点（你的电脑都不在线）」。没有符合条件的云端节点时，仍可排到最常用的配对电脑。排队状态为 `queued`，回执提示「已排队，电脑上线后开始」。节点 `hello` 后 Brain 按派发顺序发 `task.start`。没有可选节点或电脑时，自动派发返回错误。
 - 节点事件写进运行记录。Alter 接管的会话收到 `task.end` 后生成任务报告并唤醒主会话。用户直接续聊的原生会话默认未接管，聊天记录仍可由网页查询。
 
 ## 内置 pi（#212）
@@ -154,7 +154,7 @@ Brain 在内存中保存最新快照及接收时间 `settingsAt`，断线期间�
 
 所有来源共享一个按配对节点持久化的序列。首次从 1 开始，连续递增。节点将分配的序号和待发帧一起写入本地 outbox，经握手确认后按序发送。`hello.sources` 存在时，`welcome.sourceAckSeq` 给出 Brain 已提交的累计游标（初始为 0）。重连时清理游标及之前的帧，继续补发后续帧。重新安装且失去序列状态时，先从 `welcome.sourceAckSeq + 1` 恢复编号。任务序号与此游标独立。
 
-| hub 回帧 | 处理 |
+| Brain 回帧 | 处理 |
 |---|---|
 | `{"type":"source.ack","seq":1}` | 持久化接收成功，清理 `seq` 及之前的 outbox 帧。 |
 | `{"type":"source.ack","seq":2,"error":{"code":"duplicate_item","message":"此来源的外部消息 ID 已接收"}}` | 已确认该游标，按同一方式清理 outbox。错误码还有 `duplicate_sequence`（重发已确认序号）、`unknown_source`（当前 hello 未声明该来源）、`source_disabled`（Brain 已停用该来源）。这些回执均不会再次分诊。 |
@@ -188,9 +188,9 @@ Content-Type: image/png
 
 | 方向 | 消息 | 语义 |
 |---|---|---|
-| hub → 节点 | `browser.call {callId, timeoutMs, operation}` | 用本机 ego 执行。操作为 `{command: "nodejs" 或 "skill", script}`，截图使用 `{command: "screenshot", name, id, label, limit}`，由节点生成并清理临时 PNG。扩展模式发送 `{command:"mcp",name,args,revision,effect}`，由节点核对工具清单和效果。配置请求使用 `{command:"manage",request}`。 |
-| 节点 → hub | `browser.result {callId, output, more?}` 或 `{callId, error}` | 输出可分帧。中间帧的 `more` 为 true，末帧省略。快照和脚本结果按原有规则处理，截图返回包含 Base64 PNG 的 JSON。节点截图上限为 6 MiB。 |
-| hub → 节点 | `browser.cancel {callId}` | Brain 超时或调用被取消时中止。节点也在收到取消、连接断开或本地超时时结束 ego 子进程。 |
+| Brain → 节点 | `browser.call {callId, timeoutMs, operation}` | 用本机 ego 执行。操作为 `{command: "nodejs" 或 "skill", script}`，截图使用 `{command: "screenshot", name, id, label, limit}`，由节点生成并清理临时 PNG。扩展模式发送 `{command:"mcp",name,args,revision,effect}`，由节点核对工具清单和效果。配置请求使用 `{command:"manage",request}`。 |
+| 节点 → Brain | `browser.result {callId, output, more?}` 或 `{callId, error}` | 输出可分帧。中间帧的 `more` 为 true，末帧省略。快照和脚本结果按原有规则处理，截图返回包含 Base64 PNG 的 JSON。节点截图上限为 6 MiB。 |
+| Brain → 节点 | `browser.cancel {callId}` | Brain 超时或调用被取消时中止。节点也在收到取消、连接断开或本地超时时结束 ego 子进程。 |
 
 浏览器 RPC 只接受原认证连接的响应，不进入任务出站日志，也不排队或重放。连接断开或被替换时，Brain 结束等待并返回中文错误。Brain 在审批前固定位置。ego 工具使用原有效果分级，Playwright 工具将 `readOnlyHint: true` 映射为 read，其余映射为 write。节点核对后端和工具版本后执行。审批模型如需页面上下文，只读取同一位置的识别信息。
 

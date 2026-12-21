@@ -9,12 +9,12 @@ ARG ALTER_COMMIT
 ARG ALTER_BUILD_FROM
 ARG ALTER_BUILD_SUBJECTS
 COPY . .
-RUN pnpm --filter '@alter/hub...' --filter '@alter/brain...' --filter '@alter/web...' --filter '@alter/node...' install --frozen-lockfile --offline \
+RUN pnpm --filter alter --filter '@alter/hub...' --filter '@alter/brain...' --filter '@alter/web...' --filter '@alter/node...' install --frozen-lockfile --offline \
     && pnpm -C apps/web build \
     && node scripts/build-brain-runtime.mjs \
     # The runtime needs only production dependencies of the hub, Brain and node; the web app is already built.
     && rm -rf node_modules apps/*/node_modules packages/*/node_modules plugins/*/node_modules evals/node_modules \
-    && pnpm --filter '@alter/hub...' --filter '@alter/brain...' --filter '@alter/node...' install --frozen-lockfile --prod --offline \
+    && pnpm --filter alter --filter '@alter/hub...' --filter '@alter/brain...' --filter '@alter/node...' install --frozen-lockfile --prod --offline \
     && rm -rf apps/desktop evals apps/*/test packages/*/test plugins/*/test
 
 FROM node:24-bookworm-slim
@@ -32,7 +32,7 @@ ARG ALTER_BUILD_FROM
 ARG ALTER_BUILD_SUBJECTS
 ENV ALTER_COMMIT=${ALTER_COMMIT} ALTER_BUILD_FROM=${ALTER_BUILD_FROM} ALTER_BUILD_SUBJECTS=${ALTER_BUILD_SUBJECTS}
 ENV NODE_ENV=production ALTER_RUNTIME=container ALTER_DATA_DIR=/data ALTER_GATEWAY_DATA=/data/gateway \
-    ALTER_DEPLOY_LOG=/data/deploy.log ALTER_BROWSER=node ALTER_AUTH=gateway ALTER_ROLE=admin \
+    ALTER_DEPLOY_LOG=/data/deploy.log ALTER_BROWSER=node ALTER_AUTH=gateway \
     ALTER_BRAIN_RUNTIME=/opt/alter/brain-runtime ALTER_GATEWAY_HOST=0.0.0.0 ALTER_WEB_HOST=127.0.0.1 ALTER_NODE_HOME=/node
 EXPOSE 4300
 USER node

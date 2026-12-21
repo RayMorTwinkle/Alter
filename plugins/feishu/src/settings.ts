@@ -1,6 +1,5 @@
 import { feishuWeb } from "./web.ts";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { NativePluginDescription, PluginStatus } from "@alter/core";
@@ -31,20 +30,11 @@ export function feishuGuide(redirectUri: string) {
       "运行连接检查，在机器人私聊中发送配对码。", "点击连接飞书账号，完成用户身份授权，再次检查状态。已有账号在新增权限并发布版本后，需要重新连接飞书账号。"] };
 }
 
-// Existing installations keep their original files. Other app identities get independent owners and OAuth tokens.
-function identityDirectory(dir: string, identity: string, legacy: string) {
-  const marker = join(dir, "feishu-identity");
-  try { writeFileSync(marker, legacy, { mode: 0o600, flag: "wx" }); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-  return readFileSync(marker, "utf8") === identity ? dir : join(dir, "feishu-" + identity);
-}
-
-export function feishuInstance(env: NodeJS.ProcessEnv, dir: string, changed: () => void, legacyEnv: NodeJS.ProcessEnv) {
+export function feishuInstance(env: NodeJS.ProcessEnv, dir: string, changed: () => void) {
   const config = feishuConfigFromEnv(env)!;
   const hash = (domain: string, id: string) => createHash("sha256").update(domain + "/" + id).digest("hex");
   const identity = hash(config.domain, config.appId);
-  const legacy = legacyEnv.ALTER_FEISHU_APP_ID?.trim();
-  const dataDir = identityDirectory(dir, identity, legacy ? hash(legacyEnv.ALTER_FEISHU_DOMAIN?.trim() || "feishu", legacy) : identity);
+  const dataDir = join(dir, "feishu-" + identity);
   const connector = createFeishuConnector({ config, dataDir, changed });
   const transport = sdkTransport(config, changed);
   const redirectUri = env.ALTER_FEISHU_REDIRECT_URI?.trim();

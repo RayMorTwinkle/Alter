@@ -9,10 +9,10 @@ import {
   Events, Notifications, PublicOrigin, Requests, Tasks, type TaskRecord, updateNotification, answerUserPermission, context, createGatewayModels, gatewayConfig, observeSurface, startSurface,
   openAlter, openNodeSqliteStorage, readUsage, submitMessage,
 } from "@alter/core";
-import { delta, fakeGateway, say, toolCall } from "../../../packages/core/test/fixtures/gateway.ts";
-import { addNotification } from "../../../packages/core/src/notifications.ts";
-import { recordRun } from "../../../packages/core/src/heartbeat-runs.ts";
-import { beginInspection, Heartbeat } from "../../../packages/core/src/heartbeat-state.ts";
+import { delta, fakeGateway, say, toolCall } from "@alter/core/test/fixtures/gateway";
+import { addNotification } from "@alter/core/notifications";
+import { recordRun } from "@alter/core/heartbeat-runs";
+import { beginInspection, Heartbeat } from "@alter/core/heartbeat-state";
 import { createFeishuSurface, feishuConfigFromEnv, type FeishuHandlers, type FeishuMessage, type FeishuTransport } from "../src/index.ts";
 import { notificationCard } from "../src/cards.ts";
 import { alterOriginFromRedirect } from "../src/config.ts";

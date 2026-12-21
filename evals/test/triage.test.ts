@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { fakeGateway, say } from "../../packages/core/test/fixtures/gateway.ts";
+import { fakeGateway, say } from "@alter/core/test/fixtures/gateway";
 import { evaluate, metrics, summary } from "../triage.ts";
 import { profile, samples } from "../triage-samples.ts";
 

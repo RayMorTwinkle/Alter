@@ -72,10 +72,10 @@ flowchart LR
 ```
 
 - **Brain** 只属于你一个人：主会话、任务、记忆和配置都在这里。它可以跑在 Mac App 里，也可以部署在常开的服务器上。
-- **Hub** 负责账号、配对和中转，让网页和其他设备在任何网络下都能找到你的 Brain。
+- **Hub** 是多用户服务端，负责账号、配对、模型套餐和中转。网页和节点通过 Hub 连接你的 Brain。
 - **节点**是能力的宿主：上报自己能做什么，接收工具调用或派给本机编程代理的任务，再把结果交回 Brain。
 
-主会话和任务会话基于 [pi-durable](https://www.npmjs.com/package/@earendil-works/pi-durable) 运行。设计细节见[架构总览](docs/architecture/overview.md)和 [52 份架构决策记录](docs/adr/)。
+主会话和任务会话基于 [pi-durable](https://www.npmjs.com/package/@earendil-works/pi-durable) 运行。设计细节见[架构总览](docs/architecture/overview.md)和 [54 份架构决策记录](docs/adr/)。
 
 <a name="benchmarks"></a>
 
@@ -102,7 +102,7 @@ flowchart LR
 
 ### 用 Mac App
 
-1. 在 Apple 芯片的 Mac 上[下载安装 Alter](https://alter.raymor.top/gateway/desktop/download/dmg)，打开并登录。官方 hub 目前凭邀请码注册，新账号使用官方试用额度。
+1. 在 Apple 芯片的 Mac 上[下载安装 Alter](https://alter.raymor.top/gateway/desktop/download/dmg)，打开并登录。官方 Hub 目前凭邀请码注册，新账号使用官方试用额度。
 2. 账号还没有 Brain 时，首次登录会在这台 Mac 上启用本机 Brain；已有 Brain 时，这台 Mac 作为节点连上去。
 3. 在「设置 → 模型」添加 OpenAI 兼容的供应商，分别给主模型和任务模型排好回退顺序，就可以开始对话。详见 [ADR-0038](docs/adr/0038-model-pool.md)。
 
@@ -110,7 +110,7 @@ Windows 节点见 [apps/node](apps/node/README.md)，安卓节点见 [apps/andro
 
 ### 自行部署
 
-用 Compose 示例启动 hub 和 Brain，首次启动无需预设账号或模型：
+用 Compose 示例启动 Hub 和 Brain，首次启动无需预设账号或模型：
 
 ```sh
 docker build -t alter:bootstrap .

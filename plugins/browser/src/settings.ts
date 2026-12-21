@@ -12,7 +12,7 @@ export function browserInstance(runner = runEgo, routing?: BrowserRouting, chang
   const plugin = createBrowserPlugin({ runner, routing });
   const onlineNodes = async () => routing && routing.mode !== "local" ? (await routing.nodes.all()).filter(node => node.online) : [];
   const providesBrowser = (node: Awaited<ReturnType<typeof onlineNodes>>[number]) =>
-    node.browser?.backend !== "off" && (node.browser || node.capabilities?.includes("browser"));
+    node.browser && node.browser.backend !== "off";
   const start = plugin.start;
   if (routing && routing.mode !== "local" && changed && start) plugin.start = async host => {
     const stop = await start(host);
@@ -47,15 +47,14 @@ export function browserInstance(runner = runEgo, routing?: BrowserRouting, chang
       if (online.length) {
         const reports = online.map(node => {
           const state = node.browser;
-          const legacyEgo = !state && node.capabilities?.includes("browser");
-          const backend = state?.backend ?? (legacyEgo ? "ego" : undefined);
+          const backend = state?.backend;
           const browser = isPlaywrightBackend(backend) ? (state?.browser ? browserDisplayName(state.browser) : "现有浏览器") : "ego-browser";
           const mode = backend === "existing" ? "Playwright (" + browser + ")" :
             backend === "profile" ? browser + " 独立配置" :
             backend === "ego" ? browser : backend === "off" ? "已关闭" : "未配置";
           const enabled = isPlaywrightBackend(backend) || backend === "ego";
           const failed = state?.checks.find(check => !check.ok);
-          const ok = enabled && (state ? state.available && !failed : !!legacyEgo);
+          const ok = enabled && !!state?.available && !failed;
           const issue = enabled && !ok ? failed?.detail ?? failed?.label ?? "浏览器尚未就绪，请检查这台电脑的浏览器设置" : undefined;
           const check = { id: node.id, label: node.name + " · " + mode, ok, ...(issue && { detail: issue }) };
           return { check, enabled, detail: ok ? node.name + " 上用 " + (backend === "profile" ? mode : browser) : issue && node.name + "：" + issue };

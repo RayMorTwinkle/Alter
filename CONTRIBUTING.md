@@ -72,5 +72,5 @@ git config commit.template .gitmessage
 ## 6. 里程碑与发布
 
 - 里程碑进度见 [路线图](docs/roadmap.md)。仓库的里程碑标签止于 `v0.4.0`。
-- 服务端按 PR 合并后的提交部署。`scripts/ship.sh <PR 编号> <获批 SHA>` 合并后默认启动 SM 部署，镜像以提交短 SHA 标识。详见 [SM 部署手册](deploy/sm/README.md)。
+- 服务端按 PR 合并后的提交部署。`scripts/ship.sh <PR 编号> <获批 SHA>` 合并后启动 SM 部署，镜像以提交短 SHA 标识。详见 [SM 部署手册](deploy/sm/README.md)。
 - Mac App 使用 `apps/desktop/package.json` 中独立的 `0.1.x` 版本，打包和发布流程见[桌面端说明](apps/desktop/README.md#打包)。

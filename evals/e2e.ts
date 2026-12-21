@@ -1,6 +1,7 @@
 import { loadRepoEnv } from "@alter/core";
 import { runTask, type Result } from "./runner.ts";
-import { cell, median, runDetails, runSuite } from "./suite.ts";
+import { cell, median, percent } from "./format.ts";
+import { runDetails, runSuite } from "./suite.ts";
 import { tasks } from "./tasks.ts";
 
 export function summary(rows: Result[]) {
@@ -18,7 +19,7 @@ export function summary(rows: Result[]) {
     const errors = group.filter(r => r.status === "error").length;
     const ran = group.length - skip - errors;
     const cost = (get: (r: Result) => number) => median(pass.map(get));
-    lines.push(`| ${category} | ${pass.length} / ${ran} | ${ran ? (100 * pass.length / ran).toFixed(1) + "%" : "—"} | ${skip} | ${errors} | ${cost(r => r.usage.main.tokens)} / ${cost(r => r.usage.task.tokens)} | ${cost(r => r.usage.total.calls)} | ${cost(r => r.latencyMs)} |`);
+    lines.push(`| ${category} | ${pass.length} / ${ran} | ${percent(ran ? pass.length / ran : null)} | ${skip} | ${errors} | ${cost(r => r.usage.main.tokens)} / ${cost(r => r.usage.task.tokens)} | ${cost(r => r.usage.total.calls)} | ${cost(r => r.latencyMs)} |`);
   }
   return lines.join("\n") + "\n" + runDetails(rows);
 }

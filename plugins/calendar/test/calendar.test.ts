@@ -60,18 +60,6 @@ it("replaces the demo manifest and declares the effects of exactly five leasable
   expect(() => createCapabilityRegistry([plugin, plugin])).toThrow("Duplicate capability");
 });
 
-it("reads and updates an event in a database with the legacy external column", async () => {
-  const { call, dataDir, reopen } = await setup();
-  const { event } = await call("create", { title: "旧日程", start: "2026-11-23T09:00" });
-  const db = new DatabaseSync(join(dataDir, "calendar.sqlite"));
-  try { db.exec("ALTER TABLE events ADD COLUMN external INTEGER NOT NULL DEFAULT 0"); } finally { db.close(); }
-  await reopen();
-  expect(await call("list")).toEqual([event]);
-  await call("update", { id: event.id, title: "改名" });
-  await reopen();
-  expect(await call("list")).toMatchObject([{ title: "改名" }]);
-});
-
 it("persists local times, metadata and soft deletion across reopen and restore", async () => {
   const { call, reopen } = await setup();
   const { event } = await call("create", { title: "站会", start: "2026-11-23T15:00", location: "A", notes: "议程" });

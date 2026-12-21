@@ -22,12 +22,13 @@ export async function receiveMailAttachment(store: AttachmentStore, client: Mail
   } finally { content.destroy(); }
 }
 
-export async function saveAttachment(client: MailConnection, dataDir: string, account: string, folder: string, uid: number, index: number, store?: AttachmentStore) {
+export async function saveAttachment(client: MailConnection, dataDir: string | undefined, account: string, folder: string, uid: number, index: number, store?: AttachmentStore) {
   const box = await client.mailboxOpen(folder, { readOnly: true });
   const msg = await selectedMessage(client, uid);
   const item = parts(msg.bodyStructure).attachments[index - 1];
   if (!item) throw new Error(`No attachment ${index} for UID ${uid}`);
   if (store) return receiveMailAttachment(store, client, uid, item);
+  if (!dataDir) throw new Error("Mail attachments require a store or data directory");
   const dir = resolve(dataDir, "attachments");
   await mkdir(dir, { recursive: true, mode: 0o700 });
   if (!(await lstat(dir)).isDirectory()) throw new Error("Invalid attachments directory");

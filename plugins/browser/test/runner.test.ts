@@ -86,7 +86,7 @@ it("reports a change when a browser computer comes online", async () => {
   list.push({ id: "mac", name: "Mac", online: true, capabilities: ["browser"] });
   report?.();
   expect(changed).toHaveBeenCalledTimes(1);
-  expect(await instance.status()).toMatchObject({ state: "ok", checks: [{ id: "mac", label: "Mac · ego-browser", ok: true }] });
+  expect(await instance.status()).toMatchObject({ state: "needs-config", checks: [{ id: "mac", label: "Mac · 未配置", ok: false }] });
   await stop?.();
 });
 

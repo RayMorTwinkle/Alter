@@ -1,6 +1,4 @@
-import { ImapFlow } from "imapflow";
-import { hasCapability } from "imapflow/lib/tools.js";
-import { folderPath, uids, type MailConnection } from "./client.ts";
+import { folderPath, supports, uids, type MailConnection } from "./client.ts";
 import { resultLimit } from "./read.ts";
 
 export async function folders(client: MailConnection) {
@@ -74,7 +72,6 @@ export async function move(client: MailConnection, folder: string, ids: number[]
   if (destination === folder || (folder.toUpperCase() === "INBOX" && destination.toUpperCase() === "INBOX")) throw new Error("Choose a different destination");
   await selectUids(client, folder, ids);
   // ImapFlow emulates MOVE with COPY + EXPUNGE. Only UID EXPUNGE preserves unrelated deleted messages.
-  const supports = (key: string) => client instanceof ImapFlow ? hasCapability(client, key) : client.capabilities.has(key);
-  if (!supports("MOVE") && !supports("UIDPLUS")) throw new Error("Moving specific UIDs requires MOVE or UIDPLUS");
+  if (!supports(client, "MOVE") && !supports(client, "UIDPLUS")) throw new Error("Moving specific UIDs requires MOVE or UIDPLUS");
   if (!await client.messageMove(ids, destination, { uid: true })) throw new Error("IMAP move failed; check both folders before retrying");
 }

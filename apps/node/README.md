@@ -1,6 +1,6 @@
 # Alter 节点
 
-在运行编码代理的电脑上启动 `alter-node`。节点主动连接自己的 Alter hub，可用内置 pi 或本机已有的代理，在授权的工作目录里接收任务。前台运行时请保持终端打开，也可以设置登录自启。
+在运行编码代理的电脑上启动 `alter-node`。节点通过 Hub 网关连接自己的 Brain，可用内置 pi 或本机已有的代理，在授权的工作目录里接收任务。前台运行时请保持终端打开，也可以设置登录自启。
 
 ## 安装和配对
 
@@ -12,14 +12,14 @@ npm install --global --offline --ignore-scripts ./apps/node
 alter-node --help
 ```
 
-在网页「设置 → 我的电脑 → 添加电脑」取得网关地址和配对 token，然后在节点电脑上运行。跨网络连接请使用 HTTPS。下例中的名称和目录可自行替换，Windows 目录可写成 `--root "D:\代码"`。
+在网页「节点 → 添加节点」取得网关地址和配对 token，然后在节点电脑上运行。跨网络连接请使用 HTTPS。下例中的名称和目录可自行替换，Windows 目录可写成 `--root "D:\代码"`。
 
 ```sh
 alter-node pair --server https://alter.example.org --token "<userId>.<secret>" --name "宿舍电脑" --root "/Users/me/代码"
 alter-node run
 ```
 
-配对命令保存配置，首次运行生成 UUID，连接时由 hub 校验 token。同一用户和网关可重新配对以更新 token，节点 ID 保持稳定。运行中的节点在下次连接时读取新凭据。配对 token 是密钥，请留意终端历史记录。
+配对命令保存配置，首次运行生成 UUID，连接时由 Brain 校验 token。同一用户和网关可重新配对以更新 token，节点 ID 保持稳定。运行中的节点在下次连接时读取新凭据。配对 token 是密钥，请留意终端历史记录。
 
 在另一终端查看状态或管理目录。
 
@@ -30,7 +30,7 @@ alter-node roots add "/Users/me/第二个项目"
 alter-node roots remove "/Users/me/第二个项目"
 ```
 
-`--root` 可重复。任务省略 cwd 时取第一个 root，未授权任何目录时拒绝启动任务。节点检查目录的真实路径，包含符号链接和 Windows junction。目录修改对下一项任务生效，下次连接时更新 hub 上的目录列表。roots 限制任务的起始目录，代理能访问的文件还取决于原生沙箱、工具权限和操作系统账户。
+`--root` 可重复。任务省略 cwd 时取第一个 root，未授权任何目录时拒绝启动任务。节点检查目录的真实路径，包含符号链接和 Windows junction。目录修改对下一项任务生效，下次连接时更新 Brain 上的目录列表。roots 限制任务的起始目录，代理能访问的文件还取决于原生沙箱、工具权限和操作系统账户。
 
 ## 登录自启
 
@@ -81,11 +81,11 @@ alter-node harness model dsh --clear
 
 | 任务档位 | Claude Code（Agent SDK） | Codex（app-server） | ACP（dsh、opencode） |
 | --- | --- | --- | --- |
-| restricted | default，转发 canUseTool 审批 | untrusted，read-only | 每个原生权限请求都问 hub |
-| auto | acceptEdits，原生规则可直接允许编辑 | on-request，workspace-write | read、search、fetch、edit 自动允许一次，其余问 hub |
+| restricted | default，转发 canUseTool 审批 | untrusted，read-only | 每个原生权限请求都问 Brain |
+| auto | acceptEdits，原生规则可直接允许编辑 | on-request，workspace-write | read、search、fetch、edit 自动允许一次，其余问 Brain |
 | full | bypassPermissions | never，workspace-write | 自动允许一次 |
 
-授权范围由 hub 记忆。ACP 只选择代理提供的一次性允许或拒绝选项；缺少对应选项时回复取消。ACP 的标准权限响应没有传回拒绝附注的字段。ACP 客户端未开放文件和终端服务，代理通过自身工具操作。代理提供 `reasoning_effort` 时，节点会应用任务的 thinking 档位；选项只有 low 和 high 两个相邻档位时，medium 取 low。
+授权范围由 Brain 记忆。ACP 只选择代理提供的一次性允许或拒绝选项；缺少对应选项时回复取消。ACP 的标准权限响应没有传回拒绝附注的字段。ACP 客户端未开放文件和终端服务，代理通过自身工具操作。代理提供 `reasoning_effort` 时，节点会应用任务的 thinking 档位；选项只有 low 和 high 两个相邻档位时，medium 取 low。
 
 同一任务的补充消息按到达顺序排队，本轮结束后在同一会话开始下一轮。每个任务只结算一次，先取最后一轮的 `finish({summary, refs})`，其次取本轮最后的非空助手正文。两者均为空时报告失败。中断、崩溃或超时优先报告原因及已有输出。单个任务的总时限为 4 小时，包含审批等待时间。
 
@@ -114,10 +114,10 @@ pi --version
 
 `config.json` 含 token。macOS / Linux 使用 0600。Windows 在写入 token 前，使用当前用户的 SID 和 icacls 收紧临时文件 ACL，再原子替换配置。每个配置目录同时运行一个节点。
 
-节点响应 hub 心跳，60 秒无消息即断线，重连间隔从 1 秒指数增长到 60 秒。任务可以继续在本机运行，等待审批的调用保持挂起。任务消息先写入 `outbox/*.jsonl`，重连按 hub 的 `welcome.ackSeq` 补发。尚待答复的审批会带原来的 requestId 和 seq 重发，hub 需要按任务和 seq 去重。收到终态确认后删除日志，保留小型 `.done` 文件防止重复派发。
+节点响应 Brain 心跳，60 秒无消息即断线，重连间隔从 1 秒指数增长到 60 秒。任务可以继续在本机运行，等待审批的调用保持挂起。任务消息先写入 `outbox/*.jsonl`，重连按 Brain 的 `welcome.ackSeq` 补发。尚待答复的审批会带原来的 requestId 和 seq 重发，Brain 需要按任务和 seq 去重。收到终态确认后删除日志，保留小型 `.done` 文件防止重复派发。
 
 Ctrl+C 或 SIGTERM 会停止活跃任务并保存中断报告。POSIX 平台结束代理进程组，Windows 使用 `taskkill /T /F`。如果操作系统强杀节点，恢复时对未结算的任务报告「执行结果未知」，避免再次执行原指令。强杀宿主或代理自行脱离进程组时，操作系统可能留下子进程。
 
 ## 验证范围
 
-`pnpm -C apps/node test` 使用临时配置、本地 WebSocket hub 和假代理进程，经过真实 SDK、stdio 和 MCP 工具调用。macOS 已验证这些路径，包括进程树退出。此前 Claude Code 与 Codex 已在 Windows 11 x64 实机验证 npm 命令探测、中文目录、junction、配置 ACL、进程树退出和报告回传。登录自启和真实账号任务的验证范围见[归档的 Windows 验证记录](../../docs/archive/windows.md#本机验证记录)。
+`pnpm -C apps/node test` 使用临时配置、本地 WebSocket Brain 和假代理进程，经过真实 SDK、stdio 和 MCP 工具调用。macOS 已验证这些路径，包括进程树退出。此前 Claude Code 与 Codex 已在 Windows 11 x64 实机验证 npm 命令探测、中文目录、junction、配置 ACL、进程树退出和报告回传。登录自启和真实账号任务的验证范围见[归档的 Windows 验证记录](../../docs/archive/windows.md#本机验证记录)。

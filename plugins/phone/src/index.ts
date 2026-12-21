@@ -1,9 +1,9 @@
 import type { NativeNotificationAction, SourceEvent } from "@alter/node-protocol";
 import type { NodeSourceHandler, PluginNotifications } from "@alter/core";
-import { phoneActions, emptyPhoneAction, validPhonePage, type PhoneOperation } from "./types.ts";
+import { phoneId, phoneActions, emptyPhoneAction, validPhonePage, type PhoneAction } from "./types.ts";
 
 function ring(nodeId: string, caller: string, muted: boolean, aiRef?: string) {
-  const pluginId = "phone";
+  const pluginId = phoneSource.id;
   const label = caller + (muted ? "（已静音）" : "");
   const actions: NativeNotificationAction[] = [
     { id: "answer", label: "接听", style: "primary", type: "stream", stream: { nodeId, pluginId, streamId: "audio" } },
@@ -13,7 +13,7 @@ function ring(nodeId: string, caller: string, muted: boolean, aiRef?: string) {
       invoke: { nodeId, pluginId, tool: phoneActions.silence } },
   ];
   if (aiRef) actions.splice(1, 0, { id: "ai", label: "让 AI 接", style: "primary", keepOpen: true,
-    type: "invoke", invoke: { nodeId, pluginId, tool: "phone_ai_answer", args: { ref: aiRef } } });
+    type: "invoke", invoke: { nodeId, pluginId, tool: phoneActions.aiAnswer, args: { ref: aiRef } } });
   return { title: "来电：" + label, expiredTitle: "来电已结束 · " + label, actions, state: { muted, caller, ai: !!aiRef } };
 }
 
@@ -58,7 +58,7 @@ async function phoneNotification(notices: PluginNotifications, node: string, eve
 }
 
 export const phoneSource: NodeSourceHandler = {
-  id: "phone",
+  id: phoneId,
   hostCapabilities: [
     { capability: "notify", purpose: "推送短信、验证码和未接来电" },
     { capability: "notify.live", purpose: "显示来电和接听、静音、挂断操作" },
@@ -69,7 +69,7 @@ export const phoneSource: NodeSourceHandler = {
     { capability: "sync", purpose: "同步最近一条录音的记录 ID 和处理状态，不含号码、音频、转写或总结" },
   ],
   defaultGrants: ["notify", "notify.live", "stream", "speech.asr", "speech.tts", "model"],
-  match: source => source.adapterId === "phone" && source.id === "phone-messages",
+  match: source => source.adapterId === phoneSource.id && source.id === "phone-messages",
   bypassDisabled: true,
   handle: phoneNotification,
   toolAdapter(tool) {
@@ -81,10 +81,10 @@ export const phoneSource: NodeSourceHandler = {
         },
       };
     }
-    if (tool === "phone_ai_answer" || tool === "phone_takeover") return {
+    if (tool === phoneActions.aiAnswer || tool === phoneActions.takeover) return {
       caller: "user", effect: "irreversible", allowErroredPlugin: true, validOutput: output => !!output.trim(),
     };
-    const op = (Object.keys(phoneActions) as PhoneOperation[]).find(key => phoneActions[key] === tool);
+    const op = (Object.keys(phoneActions) as PhoneAction[]).find(key => phoneActions[key] === tool);
     if (!op) return;
     return {
       caller: emptyPhoneAction(op) ? "user" : "adapter",

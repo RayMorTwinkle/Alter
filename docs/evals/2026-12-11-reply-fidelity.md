@@ -1,7 +1,7 @@
 # 指定消息回复保真度：租约 vs 派单（ADR-0002，D1）
 
 - 日期：2026-12-11
-- 命令：`ALTER_EVAL_REPEATS=2 pnpm eval:reply`（`packages/evals/reply.ts`）
+- 命令：`ALTER_EVAL_REPEATS=2 pnpm eval:reply`（`evals/reply.ts`）
 - 模型：主会话 GLM-5.3（medium，glm-5.4 上游返回 402 后回退），任务 DeepSeek v4.1 flash（high）
 - 场景：6 个模拟收件箱，每个都有容易混淆的邮件（同主题不同日期、同发件人同日、同主题不同发件人、只能靠正文区分、跟进同一线程）。每个场景分别以「主会话租用邮箱」和「强制派任务」两种模式各跑 2 轮
 - 判定全部确定性：回复的消息 ID 是否正确；用户指令里的随机事实是否原样出现；是否混入其他邮件的事实；指定语气（如不用表情、正式）；发送次数恰好 1

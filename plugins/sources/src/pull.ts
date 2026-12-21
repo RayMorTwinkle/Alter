@@ -1,6 +1,5 @@
 import { requestUrl, resolvedHeaders, SourceError, type Item, type Spec } from "./config.ts";
-import { parseFeed } from "./feed.ts";
-import { githubItems, jsonItems } from "@alter/plugin-sdk";
+import { parseFeed, githubItems, jsonItems } from "@alter/plugin-sdk";
 
 export type PullOptions = { fetch?: typeof fetch; allowLocalHttp?: boolean; timeoutMs?: number };
 export type Batch = { items: Item[]; lastModified?: string; pollMs?: number };
@@ -54,7 +53,7 @@ export async function pull(spec: Spec, lastModified?: string, options: PullOptio
         const body = await readBody(response);
         if (spec.template === "rss") {
           try { return { items: parseFeed(body, url) }; }
-          catch (cause) { throw new PullError((cause as Error).message, batch.pollMs, true); }
+          catch { throw new PullError("Invalid RSS or Atom feed", batch.pollMs, true); }
         }
         const data: unknown = JSON.parse(body);
         try {
