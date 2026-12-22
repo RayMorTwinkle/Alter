@@ -458,7 +458,7 @@ function Line({ item }: { item: TranscriptItem }) {
         <Markdown text={item.text} />
       </details>
     );
-    case "status": return <p className="notice">{item.text} <time>{clock(item.at)}</time></p>;
+    case "status": return <p className="chat-note">{item.text} <time>{clock(item.at)}</time></p>;
     default: return null;
   }
 }
