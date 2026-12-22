@@ -9,14 +9,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
-import android.os.SystemClock
 import android.provider.Settings
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import top.raymor.alter.node.hit.HitConnection
-import top.raymor.alter.node.hit.HitWire
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -25,21 +20,16 @@ private val limitKeys = setOf("doze", "RUN_ANY_IN_BACKGROUND", "RUN_IN_BACKGROUN
 internal fun keepAliveLimitChecks(app: String, checks: List<KeepAliveCheck>): List<KeepAliveCheck> =
     checks.filter { it.id.substringBefore('.') == app && it.id.substringAfter('.') in limitKeys }
 
-internal class KeepAlive(private val context: Context) {
-    private val user = android.os.Process.myUserHandle().hashCode()
-    private val packages = linkedMapOf("node" to context.packageName, "hit" to HitWire.HIT)
+internal class KeepAlive(private val context: Context, extra: Map<String, String> = emptyMap(),
+    private val labels: Map<String, String> = emptyMap()) {
+    val user = android.os.Process.myUserHandle().hashCode()
+    private val packages = mapOf("node" to context.packageName) + extra
     private val operations = listOf("RUN_ANY_IN_BACKGROUND", "RUN_IN_BACKGROUND")
-    private val waking = Mutex()
-    private val hitWakeBackoff = ReconnectBackoff(initial = 60_000, max = 900_000)
-    private var nextWake = 0L
-    private var lastWake = -60_000L
-    private var lastResult: String? = null
-
-    private data class ShellResult(val code: Int, val output: String) {
+    data class ShellResult(val code: Int, val output: String) {
         val ok get() = code == 0 && !output.contains("Error:", true) && !output.contains("Exception", true)
     }
 
-    private fun shell(command: String): ShellResult {
+    fun shell(command: String): ShellResult {
         var process: Process? = null
         val output = runCatching { File.createTempFile("shell-", ".txt", context.cacheDir) }.getOrNull()
             ?: return ShellResult(-1, "")
@@ -54,9 +44,9 @@ internal class KeepAlive(private val context: Context) {
         }
     }
 
-    private fun available() = shell("id -u").let { it.ok && it.output.trim() == "0" }
+    fun available() = shell("id -u").let { it.ok && it.output.trim() == "0" }
 
-    private fun installed(pkg: String): Boolean = runCatching { context.packageManager.getPackageUid(pkg, 0) }.isSuccess
+    fun installed(pkg: String): Boolean = runCatching { context.packageManager.getPackageUid(pkg, 0) }.isSuccess
 
     suspend fun checks(): List<KeepAliveCheck> = withContext(Dispatchers.IO) {
         val root = available()
@@ -65,7 +55,7 @@ internal class KeepAlive(private val context: Context) {
         val power = context.getSystemService(PowerManager::class.java)
         val whitelist = if (root) shell("dumpsys deviceidle whitelist") else null
         for ((key, pkg) in packages) {
-            val label = if (key == "node") "Alter" else "哈工大"
+            val label = if (key == "node") "Alter" else labels.getValue(key)
             if (!installed(pkg)) {
                 list += KeepAliveCheck("$key.installed", "$label 已安装", false, "当前 Android 用户下未找到 $pkg", "none")
                 continue
@@ -179,36 +169,6 @@ internal class KeepAlive(private val context: Context) {
         val intent = settings(id) ?: return false
         if (runCatching { context.startActivity(intent) }.isSuccess) return true
         return vivo && runCatching { context.startActivity(appDetails(packages.getValue(id.substringBefore('.')))) }.isSuccess
-    }
-
-    suspend fun hitConnected() = waking.withLock {
-        hitWakeBackoff.reset()
-        nextWake = 0L
-    }
-
-    suspend fun wakeHit(urgent: Boolean = false): String? = withContext(Dispatchers.IO) {
-        waking.withLock {
-            val pkg = HitWire.HIT
-            if (HitConnection.state.value.bridge != null) return@withLock "running"
-            val now = SystemClock.elapsedRealtime()
-            if (now - lastWake < 25_000 || (!urgent && now < nextWake)) return@withLock lastResult
-            if (!installed(pkg)) return@withLock "未安装"
-            lastWake = now
-            nextWake = now + hitWakeBackoff.take()
-            lastResult = wake(pkg)
-            lastResult
-        }
-    }
-
-    private fun wake(pkg: String): String? {
-        if (!available()) return "无 root，请手动打开"
-        fun running(): Boolean = shell("pidof $pkg").output.trim().matches(Regex("\\d+(\\s+\\d+)*"))
-        if (running()) return "running"
-        // ImService belongs to :push. Resolving the read-only provider separately starts the main process.
-        shell("am startservice --user $user -n $pkg/com.huawei.push.ImService")
-        if (!running()) shell("content query --user $user --uri content://$pkg.provider.MessageProvider --projection _id --where 1=0")
-        if (!running()) shell("am startservice --user $user -n $pkg/com.huawei.hwespace.module.media.ui.VoipNotificationService")
-        return if (running()) "已后台启动主进程" else "系统未确认主进程启动"
     }
 
     suspend fun wakeNode(): Boolean = withContext(Dispatchers.IO) {

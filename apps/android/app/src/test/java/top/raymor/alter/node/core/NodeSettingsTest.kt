@@ -8,7 +8,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import top.raymor.alter.node.hit.HitInventory
+import top.raymor.alter.node.hit.*
+import top.raymor.alter.node.phone.PhoneSettings
+import top.raymor.alter.node.phone.phoneSettings
 import top.raymor.alter.node.ui.strings
 import java.util.Locale
 
@@ -26,10 +28,10 @@ class NodeSettingsTest {
     )
     private val state = NodeState(name = "平板", connection = Connection.Online, onlineRatio24h = 0.99,
         outages = (4 downTo 1).map { Outage(it * 60_000L, null, "reason $it") },
-        plugins = listOf(PluginState(HitInventory.ID, "哈工大", true, "error", "hook error", MirrorStats(2, 6, 3, 4096))))
+        plugins = listOf(PluginState(HitInventory.ID, "哈工大", true, "error", "hook error")))
 
     @Test fun describesReadOnlyConnectionAndEditableSettingsInTheWireShape() {
-        val settings = hans.describe(state, checks, setOf("node.vivo_background"))
+        val settings = hans.describeWithPlugins(state, checks, setOf("node.vivo_background"))
         assertEquals(listOf("connection", "keepalive", "plugin.hit", "plugin.phone", "device"), settings.groups.map { it.id })
         val connection = settings.groups[0].items
         assertEquals(listOf("connection.status", "connection.online24h", "connection.outage.1",
@@ -42,6 +44,9 @@ class NodeSettingsTest {
         assertTrue(settings.item("hit.limits")!!.actions.isEmpty())
         assertEquals(OPEN_SETTINGS, settings.item("node.notifications")!!.actions.single().id)
         assertEquals(SettingControl.Toggle(true), settings.item("node.vivo_background")!!.control)
+        assertNull(settings.owner("hit.vivo_background"))
+        assertEquals("hit", settings.owner(HIT_MIRROR))
+        assertEquals("phone", settings.owner("phone.permissions"))
         assertEquals(SettingControl.Toggle(false), settings.item("hit.vivo_background")!!.control)
         assertEquals("error", settings.item("hit.status")!!.state)
         assertEquals("hook error", settings.item("hit.status")!!.detail)
@@ -71,15 +76,15 @@ class NodeSettingsTest {
             KeepAliveCheck("node.doze", "", false, null, "settings") +
             KeepAliveCheck("hit.installed", "", false, null, "none")
         val hant = SettingsText(Locale.forLanguageTag("zh-Hant-CN"))
-        val settings = hant.describe(state, noRoot, emptySet())
+        val settings = hant.describeWithPlugins(state, noRoot, emptySet())
         assertEquals("後台保活", settings.groups[1].title)
         assertEquals("近 24 小時在線率", settings.item("connection.online24h")!!.title)
         assertEquals(SettingAction(OPEN_SETTINGS, "去設置", "plain", local = true),
             settings.item("node.limits")!!.actions.single())
         assertEquals("當前 Android 用戶下未安裝", settings.item("hit.limits")!!.detail)
         assertNull(settings.item("node.vivo_background"))
-        assertEquals("后台保活", hans.describe(state, null, emptySet()).groups[1].title)
-        val unknown = hans.describe(NodeState(), null, emptySet())
+        assertEquals("后台保活", hans.describeWithPlugins(state, null, emptySet()).groups[1].title)
+        val unknown = hans.describeWithPlugins(NodeState(), null, emptySet())
         assertEquals("unknown", unknown.item("root")!!.state)
         assertEquals("unknown", unknown.item("node.limits")!!.state)
         assertNotNull(unknown.item("connection.outages"))
@@ -88,7 +93,7 @@ class NodeSettingsTest {
     @Test fun webPreferenceOverridesSystemLocaleInSettingsAndNativeUi() {
         fun verify(system: String, preference: String?, expected: String) {
             val locale = Locale.forLanguageTag(system)
-            val settings = SettingsText(locale, preference).describe(state, checks, emptySet())
+            val settings = SettingsText(locale, preference).describeWithPlugins(state, checks, emptySet())
             assertEquals(expected, settings.groups.first().title)
             assertEquals(expected, strings(locale, preference).connection)
         }
@@ -116,7 +121,7 @@ class NodeSettingsTest {
         fun set(tag: String) = preference.update(tag, refresh = { current = current.copy(locale = it) }, reportSettings = {
             assertEquals(persisted, current.locale)
             val text = SettingsText(Locale.SIMPLIFIED_CHINESE, current.locale)
-            reports += NodeProtocol.settingsState(text.describe(current, checks, emptySet()))
+            reports += NodeProtocol.settingsState(text.describeWithPlugins(current, checks, emptySet()))
         })
 
         set("hant")
@@ -139,13 +144,13 @@ class NodeSettingsTest {
 
     @Test fun appliesControlsAndRemoteActionAndPreservesThePairingIdentityOnRename() = runTest {
         val pairing = Pairing("device-id", "https://alter.test", "平板", "user.token", "session=abc", "brain-id")
-        val settings = hans.describe(state, checks, emptySet())
+        val settings = hans.describeWithPlugins(state, checks, emptySet())
         val toggles = mutableMapOf<String, Boolean>()
         var cleared = 0
         suspend fun apply(raw: String) = applyNodeSetting(NodeProtocol.decode(raw) as HubFrame.SettingsApply, settings, hans,
             setToggle = { item, value -> toggles[item] = value },
             rename = { pairing.withMetadata(name = it) },
-            clearMirror = { cleared++ })
+            runAction = { _, _ -> cleared++ })
 
         assertNull(apply("""{"type":"settings.apply","seq":1,"item":"hit.enabled","value":false}""").error)
         assertNull(apply("""{"type":"settings.apply","seq":2,"item":"node.vivo_autostart","value":true}""").error)
@@ -164,7 +169,7 @@ class NodeSettingsTest {
     }
 
     @Test fun rejectsRemoteLocalActionsReadOnlySettingsAndMalformedChanges() = runTest {
-        val settings = hans.describe(state, checks, emptySet())
+        val settings = hans.describeWithPlugins(state, checks, emptySet())
         val invalid = listOf(
             HubFrame.SettingsApply(1, "node.limits", null, FIX),
             HubFrame.SettingsApply(2, "node.notifications", null, OPEN_SETTINGS),
@@ -181,7 +186,7 @@ class NodeSettingsTest {
             val result = applyNodeSetting(request, settings, hans,
                 setToggle = { _, _ -> throw AssertionError("unexpected toggle") },
                 rename = { throw AssertionError("unexpected rename") },
-                clearMirror = { throw AssertionError("unexpected clear") })
+                runAction = { _, _ -> throw AssertionError("unexpected clear") })
             assertNotNull(result.error)
             val reply = NodeProtocol.settingsResult(request.seq, result.error)
             assertEquals("settings.result", reply.getString("type"))
@@ -195,11 +200,17 @@ class NodeSettingsTest {
     }
 
     @Test fun reportsPersistenceFailures() = runTest {
-        val settings = hans.describe(state, checks, emptySet())
+        val settings = hans.describeWithPlugins(state, checks, emptySet())
         val result = applyNodeSetting(HubFrame.SettingsApply(1, HIT_ENABLED, false, null), settings, hans,
             setToggle = { _, _ -> error("write failed") },
             rename = { throw AssertionError("unexpected rename") },
-            clearMirror = { throw AssertionError("unexpected clear") })
+            runAction = { _, _ -> throw AssertionError("unexpected clear") })
         assertNotNull(result.error)
     }
 }
+
+private fun SettingsText.describeWithPlugins(node: NodeState, checks: List<KeepAliveCheck>?, confirmed: Set<String>) =
+    describe(node, checks, confirmed, listOf(
+        hitSettings(node.plugins.find { it.id == HitInventory.ID }, MirrorStats(2, 6, 3, 4096)),
+        phoneSettings(null, checks, PhoneSettings(false, false, "", "", "0")),
+    ), mapOf(HitInventory.ID to "哈工大"))

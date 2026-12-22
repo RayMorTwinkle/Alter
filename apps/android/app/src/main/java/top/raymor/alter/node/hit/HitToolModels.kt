@@ -45,7 +45,7 @@ internal object HitInventory {
                 "chat" to chat, "type" to string("Batch file category: ${types.joinToString()}."), *filters)),
     ))
 
-    fun report(enabled: Boolean, link: HitLink, detail: String?) = JSONArray().put(json(
+    fun report(enabled: Boolean, link: HitLink, detail: String?) = json(
         "id" to ID, "name" to "哈工大",
         "enabled" to enabled, "state" to when {
             !enabled -> "off"
@@ -54,7 +54,7 @@ internal object HitInventory {
             else -> "ok"
         }, "detail" to detail,
         "tools" to tools(),
-    ))
+    )
 }
 
 internal sealed interface ChatMatch {

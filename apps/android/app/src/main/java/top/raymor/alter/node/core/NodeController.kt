@@ -2,7 +2,7 @@ package top.raymor.alter.node.core
 
 import kotlinx.coroutines.flow.StateFlow
 
-/** Boundary between node logic (core/, hit/) and the UI (ui/). The UI only talks to this. */
+/** Boundary between node logic (core/) and the UI (ui/). The UI only talks to this. */
 interface NodeController {
     val state: StateFlow<NodeState>
 
@@ -22,7 +22,6 @@ interface NodeController {
     suspend fun fixKeepAlive(id: String): String?
 
     suspend fun setPluginEnabled(id: String, enabled: Boolean)
-    suspend fun clearHitMirror()
 }
 
 data class NodeState(
@@ -55,16 +54,7 @@ data class PluginState(
     /** ok | needs_setup | error | off */
     val status: String,
     val detail: String?,
-    /** HIT: messages and files in the local mirror. */
-    val mirror: MirrorStats? = null,
-    val recording: Boolean = false,
-    val aiAnswer: Boolean = false,
-    val greeting: String = "",
-    val instructions: String = "",
-    val autoSeconds: String = "0",
 )
-
-data class MirrorStats(val chats: Int, val messages: Int, val files: Int, val bytes: Long)
 
 data class KeepAliveCheck(
     val id: String,

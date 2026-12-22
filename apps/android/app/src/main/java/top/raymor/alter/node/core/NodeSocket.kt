@@ -18,7 +18,6 @@ import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import top.raymor.alter.node.BuildConfig
-import top.raymor.alter.node.hit.HIT_SOURCE_LOG
 import java.util.concurrent.TimeUnit
 
 internal interface NodeStream {
@@ -296,8 +295,8 @@ internal class NodeSocket(
             else -> if (frame is HubFrame.SourceAck && (active.online || active.renaming)) {
                 database.outbox.acknowledge(frame.seq)
                 val code = frame.errorCode
-                if (code == null) Log.i(HIT_SOURCE_LOG, "Brain ACK seq=${frame.seq}")
-                else Log.w(HIT_SOURCE_LOG, "Brain ACK seq=${frame.seq} [${code.take(48)}]")
+                if (code == null) Log.i("AlterSource", "Brain ACK seq=${frame.seq}")
+                else Log.w("AlterSource", "Brain ACK seq=${frame.seq} [${code.take(48)}]")
             } else if (active.online) when (frame) {
                 is HubFrame.StreamStart -> streams[frame.pluginId to frame.stream]?.start(frame) { send(active, it) }
                     ?: send(active, json("type" to "stream.started", "streamId" to frame.id,

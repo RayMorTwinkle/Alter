@@ -16,7 +16,7 @@ class NodeProtocolTest {
     @Test fun helloAdvertisesAndroidNativeReadToolsAndHitSource() {
         val source = json("id" to HIT_SOURCE_ID, "name" to "哈工大新消息", "adapterId" to HitInventory.ID)
         val hello = NodeProtocol.hello("local-id", "Tablet", "1.2.3",
-            HitInventory.report(true, HitLink(), "等待哈工大桥接"), JSONArray().put(source))
+            JSONArray().put(HitInventory.report(true, HitLink(), "等待哈工大桥接")), JSONArray().put(source))
         val decoded = JSONObject(hello.toString())
         assertEquals("hello", decoded.getString("type"))
         assertEquals(1, decoded.getInt("protocol"))
@@ -29,7 +29,7 @@ class NodeProtocolTest {
         assertFalse(decoded.has("adapters"))
         assertEquals("connecting", plugin.getString("state"))
         assertEquals("等待哈工大桥接", plugin.getString("detail"))
-        assertEquals("error", HitInventory.report(true, HitLink(kind = "hook_error"), "自检失败").getJSONObject(0).getString("state"))
+        assertEquals("error", HitInventory.report(true, HitLink(kind = "hook_error"), "自检失败").getString("state"))
         assertEquals(listOf("hit_chats", "hit_messages", "hit_search", "hit_files", "hit_download"),
             plugin.getJSONArray("tools").objects().map { it.getString("name") })
         assertTrue(plugin.getJSONArray("tools").objects().all { it.getString("effect") == "read" &&

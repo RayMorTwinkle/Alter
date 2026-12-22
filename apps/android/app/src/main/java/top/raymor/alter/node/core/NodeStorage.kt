@@ -175,20 +175,14 @@ internal class NodeStorage(context: Context) {
         return { uiPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    var phoneEnabled: Boolean
-        get() = prefs.getBoolean("phone_enabled", false)
-        set(value) { check(prefs.edit().putBoolean("phone_enabled", value).commit()) }
+    fun pluginEnabled(id: String, default: Boolean) = prefs.getBoolean("${id}_enabled", default)
+    fun sourceGeneration(id: String) = prefs.getLong("${id}_source_generation", 0)
 
-    var hitEnabled: Boolean
-        get() = prefs.getBoolean("hit_enabled", true)
-        set(value) {
-            if (hitEnabled == value) return
-            val edit = prefs.edit().putBoolean("hit_enabled", value)
-            if (!value) edit.putLong("hit_source_generation", hitSourceGeneration + 1)
-            check(edit.commit())
-        }
-
-    val hitSourceGeneration: Long get() = prefs.getLong("hit_source_generation", 0)
+    fun setPluginEnabled(id: String, enabled: Boolean, invalidate: Boolean) {
+        val edit = prefs.edit().putBoolean("${id}_enabled", enabled)
+        if (invalidate) edit.putLong("${id}_source_generation", sourceGeneration(id) + 1)
+        check(edit.commit())
+    }
 
     fun updateOutages(online: Boolean, reason: NodeMessage?, now: Long = System.currentTimeMillis(), issue: ConnectionIssue? = null): Pair<List<RecordedOutage>, Double?> {
         // Tracking starts at the first successful connection; connecting before that is not an outage.

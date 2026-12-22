@@ -10,7 +10,7 @@ internal suspend fun applyNodeSetting(
     text: SettingsText,
     setToggle: suspend (String, Boolean) -> Unit,
     rename: suspend (String) -> Pairing?,
-    clearMirror: suspend () -> Unit,
+    runAction: suspend (String, String) -> Unit,
     setText: suspend (String, String) -> Unit = { _, _ -> error("unknown setting") },
 ): SettingsApplyResult {
     val item = settings.item(request.item)
@@ -21,8 +21,7 @@ internal suspend fun applyNodeSetting(
             if (request.value != null) return SettingsApplyResult(invalid)
             val action = item.actions.find { it.id == request.action } ?: return SettingsApplyResult(invalid)
             if (action.local) return SettingsApplyResult(text.text("请在这台设备的 Alter App 里操作", "請在這台設備的 Alter App 裡操作"))
-            if (item.id != HIT_MIRROR || action.id != CLEAR) return SettingsApplyResult(invalid)
-            clearMirror()
+            runAction(item.id, action.id)
         } else when (item.control) {
             is SettingControl.Toggle -> setToggle(item.id, request.value as? Boolean ?: return SettingsApplyResult(invalid))
             is SettingControl.Text -> {

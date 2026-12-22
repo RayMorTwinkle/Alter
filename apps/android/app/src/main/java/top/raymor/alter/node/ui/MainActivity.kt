@@ -13,7 +13,7 @@ import top.raymor.alter.node.core.NativeNotices
 import top.raymor.alter.node.core.Node
 
 class MainActivity : ComponentActivity() {
-    override fun onResume() { super.onResume(); NativeNotices.foreground(true); Node.refreshPhone(this) }
+    override fun onResume() { super.onResume(); NativeNotices.foreground(true); Node.permissionsChanged(this) }
     override fun onPause() { NativeNotices.foreground(false); super.onPause() }
 
     override fun onCreate(savedInstanceState: Bundle?) {

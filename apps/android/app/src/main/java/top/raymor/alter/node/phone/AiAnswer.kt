@@ -1,6 +1,7 @@
 @file:Suppress("DEPRECATION")
 package top.raymor.alter.node.phone
 
+import top.raymor.alter.node.core.nodeHash
 import android.content.Context
 import android.telecom.TelecomManager
 import android.os.SystemClock.elapsedRealtime
@@ -13,7 +14,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import top.raymor.alter.node.core.*
-import top.raymor.alter.node.hit.hitHash
 
 internal class AiAnswer(private val scope: CoroutineScope, private val audio: CallAudio,
                         private val source: PhoneSource, private val paired: () -> Pairing?) {
@@ -24,14 +24,14 @@ internal class AiAnswer(private val scope: CoroutineScope, private val audio: Ca
     private var active: Job? = null
     private var current: String? = null
 
-    fun enabled() = paired()?.let { prefs.getString("owner", null) == hitHash(it.token) } == true
+    fun enabled() = paired()?.let { prefs.getString("owner", null) == nodeHash(it.token) } == true
     fun greeting() = prefs.getString("phone.greeting", null) ?: "机主现在不方便接听，请问有什么事需要转达？"
     fun instructions() = prefs.getString("phone.instructions", null).orEmpty()
     fun seconds() = prefs.getString("phone.autoSeconds", "0")!!
 
     fun toggle(key: String, on: Boolean): Boolean {
         if (key != "phone.aiAnswer") return false
-        prefs.edit().putString("owner", if (on) hitHash(requireNotNull(paired()).token) else null).apply()
+        prefs.edit().putString("owner", if (on) nodeHash(requireNotNull(paired()).token) else null).apply()
         if (!on) cancel()
         return true
     }
