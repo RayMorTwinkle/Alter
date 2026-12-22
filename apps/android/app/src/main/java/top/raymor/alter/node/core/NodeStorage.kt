@@ -62,15 +62,15 @@ internal fun origin(input: String): String {
         else -> trimmed
     }
     val url = normalized.toHttpUrlOrNull() ?: throw InvalidOrigin(NodeMessage(
-        "请输入网关地址，例如 https://alter.example.com", "請輸入網關地址，例如 https://alter.example.com"))
+        "请输入服务器地址，例如 https://alter.example.com", "請輸入伺服器地址，例如 https://alter.example.com"))
     if (url.encodedUsername.isNotEmpty() || url.encodedPassword.isNotEmpty() || url.encodedPath != "/" ||
         url.query != null || url.fragment != null) {
-        throw InvalidOrigin(NodeMessage("网关地址只应包含协议、主机和端口", "網關地址只應包含協議、主機和端口"))
+        throw InvalidOrigin(NodeMessage("服务器地址只应包含协议、主机和端口", "伺服器地址只應包含協議、主機和端口"))
     }
     if (!url.isHttps && url.host !in setOf("127.0.0.1", "::1", "localhost")) {
         throw InvalidOrigin(NodeMessage(
-            "明文连接仅允许本机回环地址（127.0.0.1、localhost 或 [::1]），请使用 HTTPS 网关地址重新配对",
-            "明文連接僅允許本機回環地址（127.0.0.1、localhost 或 [::1]），請使用 HTTPS 網關地址重新配對"))
+            "明文连接仅允许本机回环地址（127.0.0.1、localhost 或 [::1]），请使用 HTTPS 服务器地址重新配对",
+            "明文連接僅允許本機回環地址（127.0.0.1、localhost 或 [::1]），請使用 HTTPS 伺服器地址重新配對"))
     }
     return url.toString().removeSuffix("/")
 }
@@ -129,21 +129,21 @@ internal class NodeStorage(context: Context) {
             if (!response.isSuccessful) error(when (response.code) {
                 400 -> s.text("配对码无效、已过期或已使用，请在网页重新生成", "配對碼無效、已過期或已使用，請在網頁重新生成")
                 429 -> s.text("配对尝试过多，请稍后再试", "配對嘗試過多，請稍後再試")
-                else -> s.text("网关配对失败（HTTP ${response.code}）", "網關配對失敗（HTTP ${response.code}）")
+                else -> s.text("服务器配对失败（HTTP ${response.code}）", "伺服器配對失敗（HTTP ${response.code}）")
             })
             val result = JSONObject(response.body?.string().orEmpty())
-            val token = result.string("nodeToken") ?: error(s.text("网关未发放节点令牌，请先完成 Brain 初始化",
-                "網關未發放節點令牌，請先完成 Brain 初始化"))
+            val token = result.string("nodeToken") ?: error(s.text("服务器未发放节点令牌，请先完成 Brain 初始化",
+                "伺服器未發放節點令牌，請先完成 Brain 初始化"))
             val user = result.optJSONObject("user")?.string("id")
             require(user != null && token.substringBefore('.') == user && token.substringAfter('.', "").isNotEmpty()) {
-                s.text("网关返回的节点凭证无效", "網關返回的節點憑證無效")
+                s.text("服务器返回的节点凭证无效", "伺服器返回的節點憑證無效")
             }
             val cookie = response.headers("Set-Cookie").firstOrNull { value ->
                 value.substringBefore(';').substringAfter('=', "") == result.string("sessionToken")
-            } ?: error(s.text("网关未返回网页会话 Cookie", "網關未返回網頁會話 Cookie"))
+            } ?: error(s.text("服务器未返回网页会话 Cookie", "伺服器未返回網頁會話 Cookie"))
             val responseOrigin = origin(result.getString("server"))
             require(!base.startsWith("https://") || responseOrigin.startsWith("https://")) {
-                s.text("网关返回了降级的协议", "網關返回了降級的協議")
+                s.text("服务器返回了降级的协议", "伺服器返回了降級的協議")
             }
             Pairing(identity, responseOrigin, device, token, cookie, result.string("nodeId"))
         }

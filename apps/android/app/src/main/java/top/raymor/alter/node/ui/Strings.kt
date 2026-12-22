@@ -75,11 +75,11 @@ private val Hant = Strings(
     unpairConfirm = "斷開後這台設備不再是節點，需要重新配對。",
     hitName = "哈工大",
     needsAttention = { "$it 需要處理" },
-    hubUnreachable = ConnectionCopy("無法連接 Hub", "檢查這台設備的網路和 Hub 地址，再試一次。"),
+    hubUnreachable = ConnectionCopy("無法連接伺服器", "檢查這台設備的網路和伺服器地址，再試一次。"),
     noNetwork = ConnectionCopy("這台設備沒有聯網", "連上 Wi-Fi 或熱點後會自動重連。"),
     brainOffline = "Brain 離線",
     brainLead = { brain -> brainLead(brain, false) },
-    pairingRejected = ConnectionCopy("配對已失效", "Hub 或 Brain 已拒絕這台設備的憑證，請重新配對。"),
+    pairingRejected = ConnectionCopy("配對已失效", "伺服器或 Brain 已拒絕這台設備的憑證，請重新配對。"),
     protocolMismatch = ConnectionCopy("Alter 協議版本不兼容", "按提示升級節點或伺服器，然後重試。"),
     connectionFailed = ConnectionCopy("節點連接失敗", "查看下方的錯誤資訊，然後重試。"),
     loadFailed = ConnectionCopy("網頁打不開", "查看下方的網頁錯誤，然後重試。"),
@@ -113,11 +113,11 @@ private val Hans = Strings(
     unpairConfirm = "断开后这台设备不再是节点，需要重新配对。",
     hitName = "哈工大",
     needsAttention = { "$it 需要处理" },
-    hubUnreachable = ConnectionCopy("无法连接 Hub", "检查这台设备的网络和 Hub 地址，再试一次。"),
+    hubUnreachable = ConnectionCopy("无法连接服务器", "检查这台设备的网络和服务器地址，再试一次。"),
     noNetwork = ConnectionCopy("这台设备没有联网", "连上 Wi-Fi 或热点后会自动重连。"),
     brainOffline = "Brain 离线",
     brainLead = { brain -> brainLead(brain, true) },
-    pairingRejected = ConnectionCopy("配对已失效", "Hub 或 Brain 已拒绝这台设备的凭证，请重新配对。"),
+    pairingRejected = ConnectionCopy("配对已失效", "服务器或 Brain 已拒绝这台设备的凭证，请重新配对。"),
     protocolMismatch = ConnectionCopy("Alter 协议版本不兼容", "按提示升级节点或服务器，然后重试。"),
     connectionFailed = ConnectionCopy("节点连接失败", "查看下方的错误信息，然后重试。"),
     loadFailed = ConnectionCopy("网页打不开", "查看下方的网页错误，然后重试。"),
@@ -151,7 +151,7 @@ fun Strings.connectionCopy(state: NodeState, loadError: String?) = when (state.c
 fun Strings.lastSeen(at: Long, locale: Locale): String = brainLastSeen(DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, locale).format(Date(at)))
 
 private fun brainLead(brain: BrainLink?, hans: Boolean): String {
-    val reachable = "Hub " + if (hans) "已连通。" else "已連通。"
+    val reachable = if (hans) "服务器已连通。" else "伺服器已連通。"
     if (brain?.location == "none") return reachable + if (hans) "请先为此账号设置 Brain。" else "請先為此帳號設置 Brain。"
     if (brain?.location == "cloud") return reachable + if (hans) "云端 Brain 暂时不可用，请稍后重试。" else "雲端 Brain 暫時不可用，請稍後重試。"
     val platform = when (brain?.platform) { "darwin" -> "Mac"; "win32" -> "Windows"; "linux" -> "Linux"; else -> null }

@@ -9,10 +9,10 @@ const selectionFile = (dir: string) => join(dir, "desktop-hub.json");
 
 export function hubOrigin(input: unknown) {
   const url = typeof input === "string" && URL.parse(input.trim());
-  if (!url || url.username || url.password) throw new Error("请输入有效的网关网址");
+  if (!url || url.username || url.password) throw new Error("请输入有效的服务器网址");
   const loopback = ["localhost", "[::1]"].includes(url.hostname) || /^127\.\d+\.\d+\.\d+$/.test(url.hostname);
   if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
-    throw new Error("网关网址必须使用 HTTPS，只有本机回环地址可以使用 HTTP");
+    throw new Error("服务器网址必须使用 HTTPS，只有本机回环地址可以使用 HTTP");
   }
   return url.origin;
 }
@@ -20,7 +20,7 @@ export function hubOrigin(input: unknown) {
 export function loadHub(dir: string): string | undefined {
   try { return hubOrigin(JSON.parse(readFileSync(selectionFile(dir), "utf8")).server); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("无法读取已保存的网关网址", (error as Error).message);
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("无法读取已保存的服务器网址", (error as Error).message);
   }
 }
 

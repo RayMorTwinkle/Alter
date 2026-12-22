@@ -71,8 +71,8 @@ description: 关于 Alter 自身的一切。用户问 Alter 怎么运作（为�
 技能是给 Alter 自己看的做事步骤，主会话目录里只有一行描述，用到时 `read_skill` 读正文。
 
 - 实例的 `skills/` 平铺所有技能，每个名字对应一个 `<名字>/SKILL.md`，同目录可放附属文件和脚本。文件开头的 frontmatter 写 `name` 和 `description`，正文写步骤。
-- 内置技能 `alter` 的源文件在仓库 `packages/core/skills/alter/`。内置技能和插件技能在实例中只读，不能同名覆盖。要定制时，在「能力 → 技能」复制为 `<name>-mine`，再编辑副本。
+- 内置技能 `alter` 的源文件在仓库 `packages/core/skills/alter/`。内置技能和插件技能在实例中只读，不能同名覆盖。要定制时，在「插件 → 技能」复制为 `<name>-mine`，再编辑副本。
 - 用户技能可修改，停用列表保存在 `config/user.yaml` 的 `skills.disabled`。
 - 和 Brain 同一位置的云端节点只读一份生效技能的副本，技能只在这里改。
 
-用户说「以后这类事这样做」、纠正了某个技能里的步骤，或同一套流程反复出现时，可以把做法记在技能里。用 `brain_bash` 执行 `cat` 看现状，用 heredoc 写 `skills/<名字>/SKILL.md`（新建先 `mkdir -p skills/<名字>`）。`description` 写清什么时候用，正文写步骤，短而具体。每次写入系统会自动保留上一版，用户可在网页「能力 → 技能」查看、编辑、停用或恢复。根据写入回执告诉用户改了哪个技能、改了什么。
+用户说「以后这类事这样做」、纠正了某个技能里的步骤，或同一套流程反复出现时，可以把做法记在技能里。用 `brain_bash` 执行 `cat` 看现状，用 heredoc 写 `skills/<名字>/SKILL.md`（新建先 `mkdir -p skills/<名字>`）。`description` 写清什么时候用，正文写步骤，短而具体。每次写入系统会自动保留上一版，用户可在网页「插件 → 技能」查看、编辑、停用或恢复。根据写入回执告诉用户改了哪个技能、改了什么。

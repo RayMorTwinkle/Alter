@@ -193,7 +193,7 @@ export async function openAccounts(path: string, basePort: number, adminName: st
     const saved = db.prepare("SELECT setupCodeHash FROM gatewaySettings WHERE id=1").get()?.setupCodeHash;
     if (typeof saved !== "string" || !pairingPattern.test(normalized) ||
         !timingSafeEqual(Buffer.from(saved, "hex"), Buffer.from(digest(normalized.replace("-", "")), "hex"))) {
-      throw new HttpError(403, "首次设置码无效，请查看网关日志获取当前设置码");
+      throw new HttpError(403, "首次设置码无效，请查看服务器日志获取当前设置码");
     }
   }
   function inviteView(row: Record<string, unknown>) { return { ...row, revoked: !!row.revoked } as Invite; }
@@ -209,7 +209,7 @@ export async function openAccounts(path: string, basePort: number, adminName: st
     settings,
     patchSettings(input: Record<string, unknown>): HubSettings {
       if (!Object.keys(input).length || Object.keys(input).some(key => key !== "registration" && key !== "defaultPlanId")) {
-        throw new HttpError(400, "无效的网关设置");
+        throw new HttpError(400, "无效的服务器设置");
       }
       return transaction(() => {
         const current = settings();

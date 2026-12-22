@@ -50,7 +50,7 @@ class NodeService : Service() {
         val s = SettingsText(preference = preference)
         val title = s.text("Alter 节点", "Alter 節點")
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, title, NotificationManager.IMPORTANCE_LOW))
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(title, s.text("等待解锁或连接网关", "等待解鎖或連接網關")),
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(title, s.text("等待解锁或连接服务器", "等待解鎖或連接伺服器")),
             when {
                 Build.VERSION.SDK_INT >= 34 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 Build.VERSION.SDK_INT >= 30 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -127,8 +127,8 @@ class NodeService : Service() {
                 val line = when {
                     !state.paired -> s.text("等待配对", "等待配對")
                     state.lastError != null -> state.lastError
-                    state.connection == Connection.Online -> s.text("已连接网关", "已連接網關")
-                    state.connection == Connection.Connecting -> s.text("正在连接网关", "正在連接網關")
+                    state.connection == Connection.Online -> s.text("已连接服务器", "已連接伺服器")
+                    state.connection == Connection.Connecting -> s.text("正在连接服务器", "正在連接伺服器")
                     else -> s.text("节点离线", "節點離線")
                 }
                 notifications.notify(NOTIFICATION_ID, notification(title, line))

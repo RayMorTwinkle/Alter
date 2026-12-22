@@ -94,11 +94,11 @@ it("validates, persists and navigates to a new hub after signing out and unpairi
   await f.open();
   expect(f.invoke("hub")).toEqual({ server: "https://gateway.example", official: false });
   expect(() => f.invoke("set-hub", "http://remote.example")).toThrow(/HTTPS/);
-  expect(() => f.invoke("set-hub", "https://alter.raymor.top")).toThrow(/解除原网关的节点配对/);
+  expect(() => f.invoke("set-hub", "https://alter.raymor.top")).toThrow(/解除原服务器的节点配对/);
   f.loadBrain.mockReturnValueOnce({ server: "https://gateway.example", userId: "user" }).mockReturnValueOnce({
     server: "https://gateway.example", userId: "user",
   }).mockReturnValueOnce({ server: "https://gateway.example", userId: "user" });
-  expect(() => f.invoke("set-hub", "https://alter.raymor.top")).toThrow(/停用原网关的本地 Brain/);
+  expect(() => f.invoke("set-hub", "https://alter.raymor.top")).toThrow(/停用原服务器的本地 Brain/);
   f.loadBrain.mockReset().mockReturnValue(undefined);
   await f.invoke("sign-out");
   expect(loadConfig(f.dir).token).toBe("");

@@ -202,7 +202,7 @@ internal class NodeSocket(
                     val mismatch = NodeProtocol.protocolClose(code, reason)
                     val failure = NodeProtocol.brainClose(code, reason) ?: mismatch?.let {
                         ConnectionFailure(ConnectionIssue.ProtocolMismatch, it)
-                    } ?: ConnectionFailure(ConnectionIssue.Other, NodeMessage("网关关闭节点连接（$code）", "網關關閉節點連接（$code）"))
+                    } ?: ConnectionFailure(ConnectionIssue.Other, NodeMessage("服务器关闭节点连接（$code）", "伺服器關閉節點連接（$code）"))
                     disconnect(active, failure)
                 }
             }
@@ -221,7 +221,7 @@ internal class NodeSocket(
             while (session === active) {
                 val remaining = 60_000 - (SystemClock.elapsedRealtime() - active.lastFrame)
                 if (remaining <= 0) {
-                    disconnect(active, NodeMessage("60 秒未收到网关消息", "60 秒未收到網關消息"))
+                    disconnect(active, NodeMessage("60 秒未收到服务器消息", "60 秒未收到伺服器消息"))
                     return@launch
                 }
                 delay(remaining)
@@ -257,7 +257,7 @@ internal class NodeSocket(
 
     private fun receive(active: Session, raw: String) {
         val frame = try { NodeProtocol.decode(raw) } catch (_: Exception) {
-            disconnect(active, NodeMessage("网关发送了无效的节点协议消息", "網關發送了無效的節點協議消息"))
+            disconnect(active, NodeMessage("服务器发送了无效的节点协议消息", "伺服器發送了無效的節點協議消息"))
             return
         }
         if (active.renaming && frame !is HubFrame.SourceAck) return
@@ -265,13 +265,13 @@ internal class NodeSocket(
         if (active.online) database.heartbeat(System.currentTimeMillis())
         when (frame) {
             is HubFrame.Rejected -> disconnect(active, frame.protocolMessage
-                ?: NodeMessage("网关拒绝配对，请重新配对", "網關拒絕配對，請重新配對"),
+                ?: NodeMessage("服务器拒绝配对，请重新配对", "伺服器拒絕配對，請重新配對"),
                 if (frame.protocolMessage != null) ConnectionIssue.ProtocolMismatch else ConnectionIssue.PairingRejected)
             is HubFrame.Ping -> send(active, NodeProtocol.pong(frame.at))
             is HubFrame.Welcome -> {
                 if (active.online) return
                 if (frame.userId != active.pairing.userId) {
-                    disconnect(active, NodeMessage("网关返回的用户与节点凭证不符", "網關返回的用戶與節點憑證不符"), ConnectionIssue.PairingRejected)
+                    disconnect(active, NodeMessage("服务器返回的用户与节点凭证不符", "伺服器返回的用戶與節點憑證不符"), ConnectionIssue.PairingRejected)
                     return
                 }
                 active.online = true

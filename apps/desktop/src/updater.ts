@@ -240,7 +240,7 @@ export function createUpdater(options: UpdaterOptions) {
       return available;
     } catch (error) {
       console.error("检查桌面更新失败", error);
-      return update({ status: "error", checkedAt: Date.now(), error: knownError(error, "无法检查更新，请检查网关连接") });
+      return update({ status: "error", checkedAt: Date.now(), error: knownError(error, "无法检查更新，请检查服务器连接") });
     }
   }
 
