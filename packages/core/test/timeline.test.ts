@@ -35,5 +35,9 @@ it("shows the gateway's quota refusal as its sentence, other model errors with t
   const entry = (errorMessage: string) => ({ id: 9, kind: "pi.turn",
     model: [{ role: "assistant", content: [], model: "p/m", errorMessage, timestamp: 42 }] }) as unknown as Entry;
   expect(timelineEntries(entry(quota), {}).find(item => item.kind === "notice")?.text).toBe("本月模型额度已用完（已用 52424 / 额度 1000 tokens）。");
+  const cloudflare = '520 {"type":"https://example.com/520","title":"Error 520: Web server is returning an unknown error","status":520,"error_code":520}';
+  expect(timelineEntries(entry(cloudflare), {}).find(item => item.kind === "notice")?.text)
+    .toBe("[模型错误] p/m · 520：Error 520: Web server is returning an unknown error");
+  expect(timelineEntries(entry("x".repeat(400)), {}).find(item => item.kind === "notice")?.text).toHaveLength("[模型错误] p/m · ".length + 301);
   expect(timelineEntries(entry("500: upstream down"), {}).find(item => item.kind === "notice")?.text).toBe("[模型错误] p/m · 500: upstream down");
 });

@@ -22,6 +22,7 @@ const timeline: TimelineItem[] = [
   { id: "2", kind: "tool", tool: "dispatch_task", args: '{"brief":"整理筆記"}', text: "", isError: true, errorDetail: 'Invalid arguments for tool "dispatch_task": missing required arguments "context" and "permission" when creating a new task without "continue_from" or "runner"', at: now - 3_599_000 },
   { id: "2b", kind: "assistant", text: "好的，我派一個任務去讀取 welcome 筆記。", at: now - 3_598_000, model: "opencode-go/glm-5.3" },
   { id: "3", kind: "report", taskId: "task-14", text: "task task-14 finished: 已讀取筆記「welcome」，內容為：**Remember the planning meeting.**", at: now - 3_590_000 },
+  { id: "3e", kind: "notice", text: "[模型错误] hub/main · 520：Error 520: Web server is returning an unknown error https://developers.example.com/troubleshooting/http-status-codes/5xx-errors/error-520/", at: now - 3_589_000 },
   { id: "4", kind: "assistant", text: "welcome 筆記只有一句話：\n\n> Remember the planning meeting.\n\n意思是「記得規劃會議」。需要我幫你在日曆上找時間嗎？", at: now - 3_588_000, model: "opencode-go/glm-5.3" },
 ];
 const tasks: Task[] = [{

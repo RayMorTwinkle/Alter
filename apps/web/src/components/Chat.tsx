@@ -208,7 +208,7 @@ function Item({ item, tasks, pending, onAnswer, onOpenTask }: {
         return <>{open.map(request => <ApprovalCard key={request.id} request={request} onAnswer={onAnswer} inline />)}</>;
       }
       return (
-        <p className="notice resolved"><HandPalm /> {item.text} · {t.resolved} <time>{clock(item.at)}</time></p>
+        <p className="chat-note resolved"><HandPalm /> {item.text} · {t.resolved} <time>{clock(item.at)}</time></p>
       );
     }
     case "notice":
@@ -218,7 +218,7 @@ function Item({ item, tasks, pending, onAnswer, onOpenTask }: {
           <Markdown text={item.text} />
         </details>
       );
-      return <p className="notice">{item.text} <time>{clock(item.at)}</time></p>;
+      return <p className="chat-note">{item.text} <time>{clock(item.at)}</time></p>;
   }
 }
 

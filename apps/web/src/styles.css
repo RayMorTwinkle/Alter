@@ -360,13 +360,13 @@ a.btn { color: inherit; text-decoration: none; display: inline-flex; align-items
 .report.failed header { color: var(--accent); }
 .report .link { justify-self: start; font-size: 13px; margin-top: 2px; }
 
-.notice.resolved { color: var(--faint); }
+.chat-note.resolved { color: var(--faint); }
 .compacted { color: var(--muted); font-size: 13px; }
 .compacted > summary { cursor: pointer; text-align: center; list-style: none; display: flex; gap: 6px; justify-content: center; align-items: center; }
 .compacted > summary::before, .compacted > summary::after { content: ""; flex: 1; border-top: 1px solid var(--fill); }
 .compacted[open] > summary { margin-bottom: 8px; }
 .compacted > :not(summary) { background: var(--paper); border-radius: var(--radius); padding: 10px 12px; color: var(--ink-2); }
-.notice { margin: 0; text-align: center; color: var(--muted); font-size: 13px; display: flex; gap: 6px; align-items: center; justify-content: center; flex-wrap: wrap; }
+.chat-note { margin: 0; min-width: 0; overflow-wrap: anywhere; text-align: center; color: var(--muted); font-size: 13px; display: flex; gap: 6px; align-items: center; justify-content: center; flex-wrap: wrap; }
 
 .composer {
   max-width: 760px; width: calc(100% - 40px); margin: 0 auto 16px; display: flex; align-items: flex-end; gap: 8px;
@@ -459,7 +459,7 @@ a.attachment:hover { background: var(--fill-strong); }
 .funnel i { font-style: normal; margin-right: 10px; color: var(--faint); }
 .funnel-label { color: var(--ink-2); font-weight: 550; }
 .funnel-precision { margin-left: auto; }
-.notice { text-align: left; color: var(--ink); background: var(--paper); border-radius: var(--radius); padding: 10px 12px; border-left: 3px solid transparent; }
+.notice { margin: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; font-size: 13px; text-align: left; color: var(--ink); background: var(--paper); border-radius: var(--radius); padding: 10px 12px; border-left: 3px solid transparent; }
 .notice.unread { border-left-color: var(--accent); }
 .notice-title { font-size: 14px; font-weight: 550; overflow-wrap: anywhere; }
 .notice-body { font-size: 14px; color: var(--ink-2); white-space: pre-wrap; }

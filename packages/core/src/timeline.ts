@@ -324,11 +324,24 @@ export function timelineEntries(entry: EntryRecord, turn: Turn): TimelineItem[] 
     }
     if (msg.errorMessage) {
       // The gateway's quota refusal already reads as a sentence for the user; show it without the raw JSON.
-      const quota = /"code":"quota_exceeded"/.test(msg.errorMessage) && /"message":"((?:[^"\\]|\\.)*)"/.exec(msg.errorMessage)?.[1];
-      items.push({ kind: "notice", id: `${id}-error`, at, text: quota ? JSON.parse(`"${quota}"`) as string : `[模型错误] ${msg.model} · ${msg.errorMessage}` });
+      const { text, code } = readableError(msg.errorMessage);
+      items.push({ kind: "notice", id: `${id}-error`, at, text: code === "quota_exceeded" ? text : `[模型错误] ${msg.model} · ${text}` });
     }
   }
   return items;
+}
+
+/** Upstream errors often arrive as "<status> <JSON body>". Keep the sentence; the full body stays in the debug trace. */
+function readableError(raw: string): { text: string; code?: string } {
+  const [, status = "", body] = /^(?:(\d{3}):? *)?(\{.*\})\s*$/s.exec(raw) ?? [];
+  let text = raw, code: string | undefined;
+  if (body) try {
+    const value = JSON.parse(body), error = value.error && typeof value.error === "object" ? value.error : value;
+    const message = [error.message, error.title, error.detail].find(part => typeof part === "string" && part.trim());
+    if (typeof error.code === "string") code = error.code;
+    if (message) text = status && code !== "quota_exceeded" ? `${status}：${message}` : message;
+  } catch { /* not JSON after all */ }
+  return { text: text.length > 300 ? text.slice(0, 300) + "…" : text, code };
 }
 
 export function queuedItem(item: Exclude<InboxState["items"][number], { mode: "write" }>) {
