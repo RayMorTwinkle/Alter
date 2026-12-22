@@ -79,12 +79,13 @@ internal class PhonePlugin(private val host: PluginHost) : NodePlugin {
     private suspend fun configureSource() = phoneSource.configure(enabled, pairing?.token?.let(::nodeHash))
 
     override suspend fun pairingChanged() {
-        ai.reset()
+        ai.forgetPairing()
         recording.configure(null, false)
         phoneSource.configure(enabled && pairing != null, pairing?.token?.let(::nodeHash))
     }
 
     override suspend fun setEnabled(enabled: Boolean) {
+        if (!enabled) ai.take()
         host.storeEnabled(id, enabled)
         if (!enabled) {
             phoneAudio.stop("phone_disabled")
@@ -94,9 +95,9 @@ internal class PhonePlugin(private val host: PluginHost) : NodePlugin {
         configureSource()
     }
 
-    override fun online() { scope.launch { flushPhone() } }
+    override fun online() { ai.flush(); scope.launch { flushPhone() } }
 
-    override suspend fun poll() = flushPhone()
+    override suspend fun poll() { ai.flush(); flushPhone() }
 
     private var lastPhonePermissions = PhonePermissions.missing(app)
     override fun refreshPermissions(force: Boolean) {
@@ -120,6 +121,8 @@ internal class PhonePlugin(private val host: PluginHost) : NodePlugin {
                 phoneAudio.stop("call_ended")
                 phoneTools.releaseSpeaker()
             }
+            if (intent.action == TelephonyManager.ACTION_PHONE_STATE_CHANGED &&
+                intent.getStringExtra(TelephonyManager.EXTRA_STATE) == TelephonyManager.EXTRA_STATE_RINGING) ai.newRing()
             if (!enabled || pairing == null) return@launch
             if (!host.running) Node.start(app)
             configureSource()

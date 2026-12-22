@@ -8,8 +8,8 @@ import java.nio.ByteOrder
 
 /** Single Rx producer. 20 ms frames, 100 ms lookback, 60 ms onset, 300 ms hangover. */
 internal class AnswerPcm(private val scope: CoroutineScope,
+                         val playback: Channel<ByteArray> = Channel(4),
                          private val respond: suspend (ByteArray, suspend (ByteArray) -> Unit) -> Unit) {
-    val playback = Channel<ByteArray>(4)
     private val recent = ArrayDeque<ByteArray>()
     private val sentence = ByteArrayOutputStream()
     private var voiced = 0
@@ -28,17 +28,7 @@ internal class AnswerPcm(private val scope: CoroutineScope,
     }
 
     private suspend fun emit(audio: ByteArray) {
-        require(audio.size % 2 == 0)
-        val input = ByteBuffer.wrap(audio).order(ByteOrder.LITTLE_ENDIAN)
-        while (input.hasRemaining()) {
-            currentCoroutineContext().ensureActive()
-            val frame = ByteBuffer.allocate(minOf(FRAME_BYTES, input.remaining() * 2)).order(ByteOrder.LITTLE_ENDIAN)
-            while (frame.hasRemaining()) {
-                val sample = input.short
-                frame.putShort(sample).putShort(sample)
-            }
-            playback.send(frame.array())
-        }
+        upsample(audio) { playback.send(it) }
     }
 
     fun rx(frame: ByteArray) {
@@ -69,5 +59,19 @@ internal class AnswerPcm(private val scope: CoroutineScope,
             quiet = 0
             reply = scope.launch { respond(audio, ::emit) }
         }
+    }
+}
+
+internal suspend fun upsample(audio: ByteArray, send: suspend (ByteArray) -> Unit) {
+    require(audio.size % 2 == 0)
+    val input = ByteBuffer.wrap(audio).order(ByteOrder.LITTLE_ENDIAN)
+    while (input.hasRemaining()) {
+        currentCoroutineContext().ensureActive()
+        val frame = ByteBuffer.allocate(minOf(FRAME_BYTES, input.remaining() * 2)).order(ByteOrder.LITTLE_ENDIAN)
+        while (frame.hasRemaining()) {
+            val sample = input.short
+            frame.putShort(sample).putShort(sample)
+        }
+        send(frame.array())
     }
 }
