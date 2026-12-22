@@ -1,8 +1,9 @@
+import { NodePluginRegistry, type NodePlugin } from "./node-plugin.ts";
 import { NodeBrowserRuntime, type BrowserRuntime } from "./browser.ts";
 import { runEgo, screenshotView, type EgoRunner } from "@alter/plugin-browser/ego";
 import path from "node:path";
 import WebSocket from "ws";
-import { brainOfflineCode, connectionErrorCode, hubUnreachableCode, pairingRejectedCode, parseBrainClose, protocolMismatchCode } from "@alter/node-protocol";
+import { desktopPluginVersion, protocolVersionNumber, brainOfflineCode, connectionErrorCode, hubUnreachableCode, pairingRejectedCode, parseBrainClose, protocolMismatchCode } from "@alter/node-protocol";
 import { browserFileOutputLimit, browserFilesCapability, browserOutputLimit, browserTimeoutMs, connectPath, parseNodeToken, protocolVersion, protocolVersionHeader, sessionsReadCapability, sessionTranscriptMaxBytes, validNodeId, validSettingsApply, type BrowserCall, type BrowserState, type HubMessage, type NodeMessage, type ProtocolUpgrade } from "@alter/node-protocol";
 import { detectBrowsers } from "./browser-detect.ts";
 import { readBrowserOutput } from "./browser-files.ts";
@@ -32,7 +33,7 @@ async function executeBrowser({ operation, timeoutMs }: BrowserCall, runner: Ego
   return runner(operation.script, { command: operation.command, timeoutMs, signal });
 }
 
-export function runNode(dir: string, detected: Detected[] | undefined, options: { retryMs?: number; idleMs?: number; timeoutMs?: number; listTimeoutMs?: number; egoRunner?: EgoRunner; browserRuntime?: Partial<BrowserRuntime>; ghVersion?: string; registry?: ExecutorRegistry } = {}) {
+export function runNode(dir: string, detected: Detected[] | undefined, options: { plugins?: () => NodePlugin[]; retryMs?: number; idleMs?: number; timeoutMs?: number; listTimeoutMs?: number; egoRunner?: EgoRunner; browserRuntime?: Partial<BrowserRuntime>; ghVersion?: string; registry?: ExecutorRegistry } = {}) {
   const release = lock(dir, "run");
   const harnesses = detected ?? [];
   const registry = options.registry ?? executors;
@@ -86,13 +87,18 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     if (localBrain) {
       headers["X-Alter-Gateway-Secret"] = brain.trustSecret;
     }
-    const ws = new WebSocket(url, { headers, handshakeTimeout: 15000 });
-    socket = ws;
     let failed: NodeFailure | undefined;
     let opened = false;
     const disconnected = new AbortController();
     const browserCalls = new Map<string, AbortController>();
     const socketSignal = AbortSignal.any([shutdown.signal, disconnected.signal]);
+    let pluginsReady = false;
+    const plugins = new NodePluginRegistry(cloud ? [] : options.plugins?.() ?? [], message => {
+      if (pluginsReady && !socketSignal.aborted && socket === ws) send(message);
+    });
+    const ws = new WebSocket(url, { headers, handshakeTimeout: 15000 });
+    socket = ws;
+    socketSignal.addEventListener("abort", () => plugins.stop(), { once: true });
     let browserState: BrowserState | undefined, browserRpc = false;
     let browserPoll: NodeJS.Timeout | undefined;
     let refreshing = false;
@@ -149,6 +155,7 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
         if (signal.aborted) return;
         if (agents !== harnesses) harnesses.splice(0, harnesses.length, ...agents);
         send({ type: "hello", protocol: protocolVersion, nodeId: config.nodeId, name: config.name, platform: process.platform as Platform,
+          ...(!cloud && { desktopPluginVersion, plugins: plugins.inventory() }),
           ...(cloud && { cloud: true }), capabilities: [sessionsReadCapability,
             ...(!cloud ? [browserFilesCapability] : []), ...(browser?.egoAvailable ? ["browser"] : [])],
           ...(browserState && { browser: browserState, ...(secureManagement && { browserTokenWrite: true }) }),
@@ -174,10 +181,21 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
         if (mismatch) { void stop(mismatch).catch(() => {}); return; }
         if (m.protocol !== protocolVersion || m.userId !== parseNodeToken(config.token)?.userId ||
           !validNodeId(m.nodeId) ||
+          (m.requiredDesktopPluginVersion !== undefined && !protocolVersionNumber(m.requiredDesktopPluginVersion)) ||
           !m.ackSeq || typeof m.ackSeq !== "object" || Array.isArray(m.ackSeq)) {
           void stop(new Error("welcome 的协议、用户、节点 ID 或确认序号无效")).catch(() => {}); return;
         }
-        online = true; delay = initial; lastFailure = undefined; status("在线"); tasks.replay(m.ackSeq);
+        online = true; delay = initial; lastFailure = undefined;
+        const upgrade = !cloud && (m.requiredDesktopPluginVersion ?? 0) > desktopPluginVersion;
+        if (upgrade) status("本机在线，桌面插件需要升级节点", "node");
+        else status("在线");
+        if (!cloud && !upgrade && m.requiredDesktopPluginVersion !== undefined) {
+          plugins.start();
+          pluginsReady = true;
+          const current = plugins.inventory();
+          if (current.length) send({ type: "plugins.state", plugins: current });
+        }
+        tasks.replay(m.ackSeq);
         browserRpc = m.browserRpc === true;
         if (browserRpc && browser) browserPoll = setInterval(() => void refreshBrowser().catch(() => {}), 10_000).unref();
         refreshSettings = reportCurrentSettings;
@@ -187,6 +205,14 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
       }
       if (!online) { ws.close(1002); return; }
       switch (m.type) {
+        case "tool.call":
+          if (!validNodeId(m.callId)) { ws.close(1002); return; }
+          if (pluginsReady) void plugins.execute(m).catch(() => ws.close(1011));
+          else send({ type: "tool.result", callId: m.callId, ok: false, error: "桌面插件不可用" });
+          break;
+        case "tool.cancel":
+          plugins.cancel(m.callId);
+          break;
         case "settings.apply": {
           if (!validSettingsApply(m)) { ws.close(1002); return; }
           const reply = { type: "settings.result", seq: m.seq } as const;

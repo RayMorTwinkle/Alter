@@ -10,6 +10,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { nodeModelPath, protocolMismatch, protocolVersion, protocolVersionHeader, type ApprovalRequest, type HarnessId, type Hello, type HubMessage, type NodeMessage, type TaskEnd, type TaskStart } from "@alter/node-protocol";
 import { brainCloseReason, brainOfflineCloseCode } from "@alter/node-protocol";
 import type { EgoRunner } from "@alter/plugin-browser/ego";
+import type { NodePlugin } from "../src/node-plugin.ts";
 import { runNode } from "../src/connection.ts";
 import { configDir, directory, loadConfig, loadRunConfig, pair, readNodeStatus, saveConfig, unpair } from "../src/config.ts";
 import { script, workspace, until } from "./helpers.ts";
@@ -27,7 +28,8 @@ function processExited(pid: number) {
   }
 }
 const noEgo: EgoRunner = async () => { throw new Error("ego-browser unavailable"); };
-async function setup(timeoutMs?: number, retryMs = 30, listTimeoutMs?: number, prepare?: (dir: string) => void, egoRunner = noEgo, ghVersion?: string, registry?: ExecutorRegistry) {
+async function setup(timeoutMs?: number, retryMs = 30, listTimeoutMs?: number, prepare?: (dir: string) => void, egoRunner = noEgo, ghVersion?: string, registry?: ExecutorRegistry,
+  desktop?: { plugins: () => NodePlugin[]; required: number }) {
   const f = workspace();
   const hub = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(hub, "listening");
@@ -41,11 +43,11 @@ async function setup(timeoutMs?: number, retryMs = 30, listTimeoutMs?: number, p
     connections.push({ path: req.url, auth: req.headers.authorization });
     socket.on("message", raw => {
       const m: NodeMessage = JSON.parse(raw.toString()); messages.push(m);
-      if (m.type === "hello") send({ type: "welcome", protocol: 1, userId: "user", nodeId: "brain-id", ackSeq, browserRpc: true });
+      if (m.type === "hello") send({ type: "welcome", protocol: 1, userId: "user", nodeId: "brain-id", ackSeq, browserRpc: true, requiredDesktopPluginVersion: desktop?.required });
     });
   });
   prepare?.(f.dir);
-  const node = runNode(f.dir, registry ? undefined : f.harnesses, { retryMs, timeoutMs, listTimeoutMs, egoRunner, ghVersion, registry });
+  const node = runNode(f.dir, registry ? undefined : f.harnesses, { retryMs, timeoutMs, listTimeoutMs, egoRunner, ghVersion, registry, plugins: desktop?.plugins });
   cleanup.push(async () => {
     await node.stop();
     for (const s of hub.clients) s.terminate();
@@ -668,4 +670,105 @@ test("a timed out sessions.list replies with an error and releases its process",
   const pid = await until(() => existsSync(path.join(f.root, "listing.pid")) ? Number(readFileSync(path.join(f.root, "listing.pid"), "utf8")) : undefined);
   expect(await until(() => f.messages.find(m => m.type === "sessions.result"))).toMatchObject({ requestId: "slow", sessions: [], error: "列出会话超时" });
   await until(() => processExited(pid) || undefined);
+});
+
+function desktopConnection(plugins: () => NodePlugin[], required = 1) {
+  return setup(undefined, 30, undefined, undefined, noEgo, undefined, undefined, { plugins, required });
+}
+
+test("desktop registry exchanges shared frames, cancels once and isolates reconnects", async () => {
+  const frames = JSON.parse(readFileSync(new URL("../../../packages/node-protocol/test/fixtures/plugin-frames.json", import.meta.url), "utf8"));
+  const signals: AbortSignal[] = [];
+  const pending = Promise.withResolvers<{ content: string }>();
+  const stop = vi.fn();
+  const reports: (() => void)[] = [];
+  const f = await desktopConnection(() => {
+    let ready = false;
+    return [{
+      id: "probe", name: "探针",
+      report: () => ({ state: ready ? "ok" : "connecting", enabled: true,
+        tools: [{ name: "echo", effect: "read", defaultEffect: "read", description: "Echo" }] }),
+      start(report) { reports.push(report); ready = true; report(); },
+      async execute(call, signal) {
+        signals.push(signal);
+        if (call.callId !== "sample") return pending.promise;
+        return { content: (call.args as { text: string }).text };
+      },
+      stop,
+    }];
+  });
+  expect(f.hello).toMatchObject({ desktopPluginVersion: 1, plugins: [{ id: "probe", state: "connecting" }] });
+  const states = () => f.messages.filter(m => m.type === "plugins.state");
+  expect(await until(() => states()[0])).toEqual(frames.inventory);
+  const results = () => f.messages.filter(m => m.type === "tool.result");
+  f.send(frames.call);
+  expect(await until(() => results()[0])).toEqual(frames.result);
+  f.send({ ...frames.call, callId: "bad", expectedEffect: "write" });
+  expect(await until(() => results()[1])).toMatchObject({ isError: true });
+  expect(signals).toHaveLength(1);
+  const call = { ...frames.call, callId: "pending" };
+  f.send(call);
+  f.send(call);
+  f.send(frames.cancel);
+  expect(await until(() => results()[2])).toEqual(frames.cancelled);
+  expect(signals).toHaveLength(2);
+  expect(signals[1]!.aborted).toBe(true);
+  f.send({ ...call, callId: "lost" });
+  await until(() => signals[2]);
+  f.reconnect({});
+  await until(() => states()[1]);
+  expect(signals[2]!.aborted).toBe(true);
+  expect(stop).toHaveBeenCalledTimes(1);
+  reports[0]!();
+  pending.resolve({ content: "too late" });
+  reports[1]!();
+  await until(() => states()[2]);
+  f.send({ type: "ping", at: 123 });
+  await until(() => f.messages.find(m => m.type === "pong"));
+  expect(results()).toHaveLength(3);
+  expect(states()).toHaveLength(3);
+  await f.node.stop();
+  expect(stop).toHaveBeenCalledTimes(2);
+});
+
+test("desktop plugin upgrade warning keeps the session online without executing tools", async () => {
+  const start = vi.fn(), execute = vi.fn();
+  const f = await desktopConnection(() => [{ id: "probe", name: "Probe", start, execute, stop() {},
+    report: () => ({ enabled: true, state: "ok", tools: [{ name: "echo", effect: "read" }] }) }], 2);
+  await until(() => f.messages.find(m => m.type === "settings.state"));
+  expect(readNodeStatus(f.dir)).toMatchObject({ upgrade: "node", state: "本机在线，桌面插件需要升级节点" });
+  f.send({ type: "tool.call", callId: "c", adapterId: "probe", toolName: "echo", expectedEffect: "read", args: {} });
+  expect(await until(() => f.messages.find(m => m.type === "tool.result"))).toMatchObject({ ok: false });
+  expect(start).not.toHaveBeenCalled();
+  expect(execute).not.toHaveBeenCalled();
+  f.send({ type: "ping", at: 123 });
+  await until(() => f.messages.find(m => m.type === "pong"));
+});
+
+test("one plugin failing to start does not block its peer and disabled tools stop executing", async () => {
+  let enabled = true;
+  let report!: () => void;
+  const execute = vi.fn(async () => ({ content: "done" }));
+  const f = await desktopConnection(() => ["broken", "working"].map(id => ({
+    id, name: id, execute, stop() {},
+    report: () => ({ enabled, state: enabled ? "ok" : "off", tools: [{ name: "run", effect: "read" }] }),
+    start(notify) {
+      if (id === "broken") throw new Error("initialization failed");
+      report = notify;
+    },
+  })));
+  const states = () => f.messages.filter(m => m.type === "plugins.state");
+  expect(await until(() => states()[0])).toMatchObject({ plugins: [{ state: "error" }, { state: "ok" }] });
+  const call = (adapterId: string) => f.send({ type: "tool.call", adapterId, toolName: "run",
+    callId: adapterId + enabled, expectedEffect: "read", args: {} });
+  call("broken");
+  call("working");
+  const results = () => f.messages.filter(m => m.type === "tool.result");
+  expect(await until(() => results()[1])).toMatchObject({ content: "done" });
+  enabled = false;
+  report();
+  expect(await until(() => states()[1])).toMatchObject({ plugins: [{ state: "error" }, { state: "off" }] });
+  call("working");
+  expect(await until(() => results()[2])).toMatchObject({ isError: true });
+  expect(execute).toHaveBeenCalledTimes(1);
 });

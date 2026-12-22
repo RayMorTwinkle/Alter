@@ -3,7 +3,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDocFamily } from "@earendil-works/pi-durable";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import {
-  parseNodeToken, protocolVersion,
+  parseNodeToken, protocolVersion, desktopPluginVersion,
   type ApprovalRequest, type BrowserOperation, type BrowserRequest, type HarnessId, type Hello,
   type HubMessage, type NativeNotification, type NodeAttachment, type NodeMessage, type NodePluginReport,
   type NodePluginToolReport, type StreamEvent, type SessionsRead, type SettingsChange,
@@ -54,6 +54,7 @@ export class NodeHub {
   readonly userId = process.env.ALTER_USER_ID?.trim() || "admin";
   readonly plugins: NodePlugins;
   private peers = new Map<string, NodePeer>();
+  private readonly desktopVersions = new WeakMap<NodePeer, number>();
   private readonly nativePeers = new WeakSet<NodePeer>();
   private nativeNotices: NativeNotification[] = [];
   private readonly sessionsRpc = new NodeSessionsRpc();
@@ -281,9 +282,13 @@ export class NodeHub {
       const { hash: _h, deviceId: _d, plugins: _p, sourceAckSeq: _a, disabledSources: _ds, enabledSources: _es, sourceStats: _ss, sourceErrors: _se, sources, ...node } = record;
       const online = this.online(node.id);
       const inventory = this.plugins.inventory(node.id);
+      const version = online ? this.desktopVersions.get(this.peers.get(node.id)!) : undefined;
       const capabilities = online ? this.advertised.get(node.id) : undefined;
       const harnesses = node.harnesses.map(h => ({ ...h, ...(h.models && { models: [...h.models] }) }));
       return {
+        ...(version !== undefined && { desktopPlugins: {
+          version, required: desktopPluginVersion, upgradeRequired: version < desktopPluginVersion,
+        } }),
         ...node, online, roots: [...node.roots], harnesses,
         ...this.settingsHub.get(node.id),
         ...(capabilities?.length && { capabilities: [...capabilities] }),
@@ -454,12 +459,15 @@ export class NodeHub {
       const main = this.main();
       const remote = new Map(hello.tasks.map(t => [t.taskId, t]));
       const ended = new Set(hello.tasks.filter(t => t.state === "ended").map(t => t.taskId));
-      const { label, cloud, replies } = await main.commit(async tx => {
+      const { label, cloud, replies, version, plugins } = await main.commit(async tx => {
         const node = (await tx.doc(Nodes, main.id)).records.find(n => n.id === id);
         if (!node || (node.deviceId && node.deviceId !== hello.nodeId)) throw new PairingError("Invalid pairing");
         if (node.deviceId && node.name !== hello.name) node.name = hello.name;
         Object.assign(node, { deviceId: hello.nodeId, platform: hello.platform, harnesses: hello.harnesses, roots: hello.roots, lastSeen: this.now() });
-        node.plugins = (hello.plugins ?? []) as StoredPlugin[];
+        const desktop = hello.platform !== "android" && !node.cloud && !hello.cloud;
+        const version = desktop ? hello.desktopPluginVersion ?? 0 : undefined;
+        const plugins = version !== undefined && version < desktopPluginVersion ? [] : hello.plugins;
+        node.plugins = (plugins ?? []) as StoredPlugin[];
         await initializeGrants(tx, node.plugins.map(p => this.applicant(id, p)), this.now());
         if (hello.sources) node.sources = hello.sources.map(({ id, name, adapterId, defaultEnabled }) =>
           ({ id, name, adapterId, ...(defaultEnabled === false && { defaultEnabled }) }));
@@ -498,9 +506,10 @@ export class NodeHub {
           }
         }
         return {
-          label: node.name, cloud: node.cloud,
+          label: node.name, cloud: node.cloud, version, plugins,
           replies: [{
             type: "welcome",
+            ...(desktop && { requiredDesktopPluginVersion: desktopPluginVersion }),
             ...(!node.cloud && hello.browser && { browserRpc: true }),
             userId: this.userId, nodeId: node.id, protocol: protocolVersion, ackSeq,
             ...(hello.sources && { sourceAckSeq: node.sourceAckSeq ?? 0 }),
@@ -510,6 +519,7 @@ export class NodeHub {
       if (!peer.open()) return;
       const previous = this.peers.get(id);
       if (previous) { this.disconnectPeer(previous); previous.close(); }
+      if (version !== undefined) this.desktopVersions.set(peer, version);
       this.peers.set(id, peer);
       this.advertised.set(id, [...new Set(hello.capabilities)].filter(cap => !cloud || cap !== "browser"));
       this.browserHub.onHello(id, peer, hello, cloud, this.advertised);
@@ -521,7 +531,7 @@ export class NodeHub {
         peer.send({ type: "notifications.sync", items: this.nativeNotices.filter(n => (n.expiresAt ?? n.at + 120_000) > this.now()) });
       }
       this.reconcileBrowserOverrides();
-      await this.plugins.update(id, label, peer, hello.plugins);
+      await this.plugins.update(id, label, peer, plugins);
       this.reportSources();
       await this.browserHub.report();
       if (hello.platform !== "android") await this.drain(id, ended);
@@ -615,6 +625,8 @@ export class NodeHub {
       if (msg.type === "settings.result") return this.settingsHub.onResult(peer, msg);
       const main = this.main();
       if (msg.type === "plugins.state") {
+        const version = this.desktopVersions.get(peer);
+        if (version !== undefined && version < desktopPluginVersion) return;
         const previous = await main.commit(async tx => {
           const node = (await tx.doc(Nodes, main.id)).records.find(node => node.id === id)!;
           const previous = (node.plugins ?? []).map(plugin => ({

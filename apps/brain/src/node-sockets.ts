@@ -5,7 +5,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { parseNodeStreamRoute } from "./node-routes.ts";
 import { nodeStreams } from "./streams.ts";
 import { validHostDeclarations, validRtcSignal, validStreamId, browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeAuthenticatedHeader, nodeBearer, protocolMismatch,
-  validBrowserToolName, protocolVersion, validNodePluginTool, validNodePluginId, validNodeAttachmentId, validNodeId, validSettingsResult, validSettingsState,
+  validBrowserToolName, protocolVersion, protocolVersionNumber, validNodePluginTool, validNodePluginId, validNodeAttachmentId, validNodeId, validSettingsResult, validSettingsState,
   type HubMessage, type NodeMessage, type NodePluginReport } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
 
@@ -63,6 +63,7 @@ function valid(m: unknown): m is NodeMessage {
   if (m.type === "rtc.signal") return validStreamId(m.streamId) && only(m, ["type", "streamId", "signal"]) && validRtcSignal(m.signal);
   if (m.type === "stream.ended") return validStreamId(m.streamId) && string(m.reason) && m.reason.length <= 1024;
   if (m.type === "hello") return m.protocol === protocolVersion && validNodeId(m.nodeId) && id(m.name) && (m.plugins === undefined || validPlugins(m.plugins)) &&
+    (m.desktopPluginVersion === undefined || protocolVersionNumber(m.desktopPluginVersion)) &&
     (m.browser === undefined || validBrowser(m.browser)) &&
     (m.browserTokenWrite === undefined || m.browserTokenWrite === true && m.browser !== undefined) &&
     (m.cloud === undefined || typeof m.cloud === "boolean") &&

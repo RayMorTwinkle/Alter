@@ -986,6 +986,8 @@ type NodeSourceView = {
 
 离线派单在 `/api/state`、SSE tasks 和 `task_status` 中显示为 `queued`。节点任务的 transcript 包含正文、思考、工具调用、工具结果及状态。报告沿用 Ledger 和主会话的报告唤醒；`interrupted` 表示中断。节点审批能力名为 `node:<harness>`。断线期间仍可处理审批，节点重连后收到已有决定。
 
+在线桌面节点在 `GET /api/nodes` 和 `nodes` SSE 中返回 `desktopPlugins: { version: number, required: number, upgradeRequired: boolean }`。版本号 0 表示节点没有声明桌面插件能力。仅当 `upgradeRequired` 为真时提示升级节点，节点仍在线，其他功能照常使用。离线、安卓和云端节点没有此字段，刷新时清除旧提示。
+
 `runner.node` 保存配对记录 ID，`runner.harness` 保存实际选定的代理。新派发的节点任务在 `runner.reason` 写入选择理由。支持能力上报的在线电脑可在 `GET /api/nodes` 和 `nodes` SSE 事件的 `capabilities` 中标出，例如 `["browser"]`。
 
 安卓节点报告 `platform: "android"` 和空 `harnesses`，不会收到任务。节点的 `nativeAdapters` 可在离线后读取，工具调用会返回上次在线时间。

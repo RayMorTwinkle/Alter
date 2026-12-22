@@ -655,3 +655,26 @@ it("turns browsing off through PUT and browser_setup, retains detect, and reconc
   expect(restored.status).toBe(200);
   await expect.poll(state, { timeout: 5000 }).toMatchObject({ backend: "ego", override: false, available: true });
 }, 15_000);
+
+it("runs a registered desktop plugin over the same connection as the original browser", async () => {
+  const web = await fixture("node", false);
+  const { id, token } = (await web.app.nodes.create("Desktop"))!;
+  const dir = join(web.dir, "desktop");
+  pair(dir, web.base, token, "Desktop", [web.dir]);
+  const node = runNode(dir, [], {
+    egoRunner: fakeEgo().runner,
+    plugins: () => [{
+      id: "probe", name: "Probe", start() {}, stop() {},
+      report: () => ({ enabled: true, state: "ok", tools: [{
+        name: "echo", effect: "read", defaultEffect: "read", directCallers: ["user"],
+        inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+      }] }),
+      async execute(call) { return { content: (call.args as { text: string }).text }; },
+    }],
+  });
+  cleanup.push(node.stop);
+  await expect.poll(web.locations).toEqual({ server: false, nodes: [id] });
+  await expect.poll(() => web.app.nodes.plugins.inventory(id).map(p => p.id)).toEqual(["probe"]);
+  expect(await web.app.nodes.invokePluginTool(id, "probe", "echo", { text: "online" }))
+    .toEqual({ output: "online", attachmentIds: [] });
+});
