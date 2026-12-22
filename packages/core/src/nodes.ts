@@ -14,7 +14,7 @@ import { findTask } from "./history.ts";
 import { NodeBrowserHub } from "./node-browser-hub.ts";
 import type { NodeBinding } from "./node-bindings.ts";
 import { type createHostAI } from "./host-ai.ts";
-import { checkGrant, forgetGrants, grantLedger, initializeGrants, listGrants, nodeApplicant, setGrant, type Applicant } from "./host-grants.ts";
+import { checkGrant, checkStorage, forgetGrants, grantLedger, initializeGrants, listGrants, nodeApplicant, setGrant, type Applicant } from "./host-grants.ts";
 import { NodePlugins } from "./node-plugins.ts";
 import { buildNodesPrompt, buildNodesStatus, findNode, selectNodeRunner, unavailableRunnerMessage, usageWindow } from "./node-selection.ts";
 import { NodeRpcError, NodeSessionsRpc, NodeSettingsHub } from "./node-sessions-hub.ts";
@@ -175,7 +175,7 @@ export class NodeHub {
   authorizeStorage(pluginId: string, nodeId: string | null, capability: "records" | "schedule") {
     return this.main().commit(async tx => {
       const applicant = (await this.applicants(tx)).find(p => p.enabled && p.id === pluginId && (!nodeId || p.nodeId === nodeId));
-      return checkGrant(tx, pluginId, capability, nodeId, this.now(), applicant);
+      return checkStorage(tx, pluginId, capability, nodeId, this.now(), applicant);
     }, context);
   }
 

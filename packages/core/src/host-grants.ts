@@ -90,12 +90,31 @@ export async function forgetGrants(tx: Tx, id: string, at: number) {
   doc.decisions = doc.decisions.filter(d => d.pluginId !== id);
 }
 
+function denial(doc: State, id: string, cap: HostCapability, applicant?: Applicant) {
+  return !applicant?.enabled ? "plugin_disabled" :
+    !applicant.declarations.some(d => d.capability === cap) ? "undeclared" :
+    !decision(doc, id, cap)?.granted ? "not_granted" : null;
+}
+
+// Uploads and job polls run every few seconds and their outcome is visible in the records themselves,
+// so only a new refusal reaches the ledger. Logging each call would push out the metered ones.
+export async function checkStorage(tx: Tx, pluginId: string, capability: "records" | "schedule", nodeId: string | null,
+  at: number, applicant?: Applicant) {
+  const doc = await state(tx);
+  const reason = denial(doc, pluginId, capability, applicant);
+  if (!reason) return null;
+  const last = doc.entries.findLast(e => e.pluginId === pluginId && e.capability === capability);
+  if (last?.result !== "deny" || last.reason !== reason || last.nodeId !== nodeId) {
+    record(doc, at, pluginId, capability, nodeId, "deny", reason);
+    doc.entries.at(-1)!.errorCode = denialCode(reason);
+  }
+  return reason;
+}
+
 export async function checkGrant(tx: Tx, pluginId: string, capability: HostCapability, nodeId: string | null,
   at: number, applicant?: Applicant, unavailable?: string, usage?: Entry["usage"], callId: string = randomUUID(), thread?: string) {
   const doc = await state(tx);
-  const reason = !applicant?.enabled ? "plugin_disabled" :
-    !applicant.declarations.some(d => d.capability === capability) ? "undeclared" :
-    !decision(doc, pluginId, capability)?.granted ? "not_granted" : unavailable ?? null;
+  const reason = denial(doc, pluginId, capability, applicant) ?? unavailable ?? null;
   record(doc, at, pluginId, capability, nodeId, reason ? "deny" : "allow", reason);
   const entry = doc.entries.at(-1)!;
   entry.callId = callId;

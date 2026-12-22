@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { checkGrant, grantLedger, initializeGrants, listGrants, nodeApplicant, setGrant } from "../src/host-grants.ts";
+import { checkGrant, checkStorage, grantLedger, initializeGrants, listGrants, nodeApplicant, setGrant } from "../src/host-grants.ts";
 import type { Tx } from "../src/runtime.ts";
 
 it("starts without implicit grants, shares decisions and bounds the ledger independently", async () => {
@@ -28,4 +28,17 @@ it("starts without implicit grants, shares decisions and bounds the ledger indep
   expect(await grantLedger(tx, 5, 1)).toEqual({ items: [
     { id: 4, at: 5, callId: expect.any(String), errorCode: "revoked", pluginId: "meter", nodeId: "another", capability: "stream", result: "deny", reason: "not_granted" },
   ], nextBefore: null });
+});
+
+it("logs only new storage refusals", async () => {
+  const state = { sequence: 0, decisions: [], entries: [] as object[] };
+  const tx = { doc: async () => state } as unknown as Tx;
+  const plugin = nodeApplicant("phone", { id: "p", name: "P", enabled: true, hostCapabilities: [{ capability: "records", purpose: "产出" }] });
+  for (let i = 0; i < 3; i++) expect(await checkStorage(tx, "p", "records", "phone", i, plugin)).toBe("not_granted");
+  expect(state.entries).toMatchObject([{ result: "deny", reason: "not_granted", errorCode: "revoked" }]);
+  await setGrant(tx, [plugin], "p", "records", true, 4);
+  for (let i = 0; i < 3; i++) expect(await checkStorage(tx, "p", "records", "phone", i, plugin)).toBeNull();
+  await setGrant(tx, [plugin], "p", "records", false, 5);
+  await checkStorage(tx, "p", "records", "phone", 6, plugin);
+  expect(state.entries).toHaveLength(4);
 });
