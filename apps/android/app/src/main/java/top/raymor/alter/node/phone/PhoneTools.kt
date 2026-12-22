@@ -95,7 +95,10 @@ internal class PhoneTools(private val app: Context) {
                 "phone_hangup" -> {
                     permission(Manifest.permission.ANSWER_PHONE_CALLS)
                     @Suppress("DEPRECATION")
-                    val ended = enabled() && app.getSystemService(TelecomManager::class.java).endCall()
+                    val ended = withContext(Dispatchers.Main.immediate) {
+                        ai.cancel(takeover = true)
+                        enabled() && app.getSystemService(TelecomManager::class.java).endCall()
+                    }
                     if (ended) json("status" to "ok", "message" to "状态：已请求挂断或拒接当前电话。")
                     else json("status" to "unavailable", "message" to "状态：未挂断。当前无通话，或系统不允许此操作。")
                 }

@@ -152,6 +152,50 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
         if (call.state != CALL_STATE_OFFHOOK) throw Failure("call_ended")
     }
 
+    // A ringing call has no active telephony route yet. Never play or record during preflight.
+    private fun probe() {
+        for (permission in listOf("MODIFY_AUDIO_ROUTING", "ANSWER_PHONE_CALLS")) {
+            if (!PhonePermissions.has(app, "android.permission.$permission")) throw SecurityException()
+        }
+        if (adapter.rx.none { runCatching { recorder(it).release() }.isSuccess }) throw Failure("capture_failed")
+        if (adapter.tx.none { runCatching { track(it).release() }.isSuccess }) throw Failure("tx_missing")
+    }
+
+    fun humanRoute() = call.onSpeaker || !audio.isMicrophoneMute
+
+    // Only from the failure callback under the hardware lock. The normal writer is already joined.
+    suspend fun playApology(pcm: ByteArray) {
+        requireCall()
+        if (humanRoute()) throw Failure("speaker_active")
+        val (output, format) = routedTrack()
+        try {
+            fun checkRoute() {
+                requireCall()
+                if (humanRoute()) throw Failure("speaker_active")
+                if (output.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY) throw Failure("tx_route_lost")
+            }
+            output.pause()
+            output.flush()
+            output.play()
+            val start = output.playbackHeadPosition
+            upsample(pcm) { frame ->
+                checkRoute()
+                write(output, format.encode(frame))
+                recording?.tx(frame)
+            }
+            // Each 24 kHz 16-bit mono sample becomes two 48 kHz frames.
+            while (output.playbackHeadPosition - start < pcm.size) {
+                checkRoute()
+                delay(10)
+            }
+        } finally { discard(output) }
+    }
+
+    private fun discard(output: AudioTrack) {
+        runCatching { output.pause(); output.flush() }
+        output.release()
+    }
+
     private suspend fun answerCall() {
         if (call.state != CALL_STATE_RINGING) throw Failure("not_ringing")
         currentCoroutineContext().ensureActive()
@@ -167,6 +211,7 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
         val stream = AudioManager.STREAM_VOICE_CALL
         val volume = audio.getStreamVolume(stream)
         val low = minOf(volume, maxOf(1, audio.getStreamMinVolume(stream)))
+        val previous = if (Build.VERSION.SDK_INT >= 31) audio.communicationDevice else null
         var selected = false
         var muted = false
         try {
@@ -191,97 +236,117 @@ internal class CallAudio(val app: Context, private val releaseSpeaker: () -> Uni
                 if (low != volume && audio.getStreamVolume(stream) == low) audio.setStreamVolume(stream, volume, 0)
             }
             if (selected) runCatching {
-                if (Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice()
+                if (Build.VERSION.SDK_INT >= 31) {
+                    if (audio.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                        if (previous == null || previous.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE ||
+                            !audio.setCommunicationDevice(previous)) audio.clearCommunicationDevice()
+                    }
+                }
                 else if (call.state == CALL_STATE_OFFHOOK) audio.isSpeakerphoneOn = true
             }
         }
     }
 
-    suspend fun run(acceptRinging: Boolean, input: ReceiveChannel<ByteArray>, ready: suspend () -> Unit,
+    suspend fun run(acceptRinging: Boolean, input: ReceiveChannel<ByteArray>, ready: suspend CoroutineScope.() -> Unit,
                     counts: () -> String = { "" },
                     privateMic: Boolean = false,
                     beforeAnswer: (suspend () -> Unit)? = null, accepted: () -> Unit = {},
+                    onFailure: (suspend (Exception) -> Unit)? = null,
                     downlink: (ByteArray) -> Unit) = exclusive {
         val start = elapsedRealtime()
         fun mark(stage: String) = Log.i(TAG, "phone $stage ms=${elapsedRealtime() - start}")
         for (name in required) {
-            if (!PhonePermissions.has(app, "android.permission.$name")) throw Failure("missing_$name")
+            if (!PhonePermissions.has(app, "android.permission.$name")) {
+                if (privateMic) throw SecurityException()
+                throw Failure("missing_$name")
+            }
         }
         if (telephony(AudioManager.GET_DEVICES_OUTPUTS) == null) throw Failure("tx_missing")
-        beforeAnswer?.invoke()
+        if (privateMic) probe()
         if (acceptRinging && (beforeAnswer != null || call.state == CALL_STATE_RINGING)) {
-            answerCall()
-            accepted()
+            withContext(Dispatchers.Main.immediate) {
+                beforeAnswer?.invoke()
+                answerCall()
+                accepted()
+            }
         } else requireCall()
         mark("offhook")
         val isolate = privateMic || adapter.isolateMic
         remoteMode(isolate) {
-            mark("mode")
-            val (record, source) = capture()
-            mark("capture")
             try {
-                val (output, format) = routedTrack()
+                mark("mode")
+                val (record, source) = capture()
+                mark("capture")
                 try {
-                    requireCall()
-                    if (call.onSpeaker) throw Failure("speaker_active")
-                    mark("tx")
-                    ready()
-                    coroutineScope {
-                        val txWrites = AtomicLong()
-                        launch {
-                            for (frame in input) {
-                                if (output.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY) throw Failure("tx_route_lost")
-                                if (frame.isEmpty()) {
-                                    output.pause()
-                                    output.flush()
-                                    output.play()
-                                    continue
+                    val (output, format) = routedTrack()
+                    try {
+                        requireCall()
+                        if (call.onSpeaker) throw Failure("speaker_active")
+                        mark("tx")
+                        coroutineScope {
+                            ready()
+                            val txWrites = AtomicLong()
+                            launch {
+                                for (frame in input) {
+                                    if (output.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY) throw Failure("tx_route_lost")
+                                    if (frame.isEmpty()) {
+                                        output.pause()
+                                        output.flush()
+                                        output.play()
+                                        continue
+                                    }
+                                    write(output, format.encode(frame))
+                                    recording?.tx(frame)
+                                    txWrites.incrementAndGet()
                                 }
-                                write(output, format.encode(frame))
-                                recording?.tx(frame)
-                                txWrites.incrementAndGet()
                             }
-                        }
-                        launch {
-                            fun route(device: AudioDeviceInfo?) = device?.let { "${it.type}/${it.id}" } ?: "none"
+                            launch {
+                                fun route(device: AudioDeviceInfo?) = device?.let { "${it.type}/${it.id}" } ?: "none"
+                                while (isActive) {
+                                    delay(5000)
+                                    Log.i(TAG, "PCM ${counts()} txWrites=$txWrites txUnderruns=${output.underrunCount} " +
+                                        "recordHz=${record.sampleRate} txHz=${output.sampleRate} source=$source " +
+                                        "rx=${route(record.routedDevice)} tx=${route(output.routedDevice)}")
+                                }
+                            }
+                            val frame = ByteArray(SIZE)
+                            var offset = 0
+                            var last = elapsedRealtime()
+                            var checkAt = last
                             while (isActive) {
-                                delay(5000)
-                                Log.i(TAG, "PCM ${counts()} txWrites=$txWrites txUnderruns=${output.underrunCount} " +
-                                    "recordHz=${record.sampleRate} txHz=${output.sampleRate} source=$source " +
-                                    "rx=${route(record.routedDevice)} tx=${route(output.routedDevice)}")
+                                val now = elapsedRealtime()
+                                if (now >= checkAt) {
+                                    requireCall()
+                                    if (isolate && !audio.isMicrophoneMute) throw Failure("mute_lost")
+                                    if (call.onSpeaker) throw Failure("speaker_active")
+                                    if (output.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY) throw Failure("tx_route_lost")
+                                    if (record.activeRecordingConfiguration?.isClientSilenced == true) throw Failure("capture_silenced")
+                                    checkAt = now + 200
+                                }
+                                val n = record.read(frame, offset, SIZE - offset, AudioRecord.READ_NON_BLOCKING)
+                                if (n < 0 || now - last > 1500) throw Failure("capture_stalled")
+                                if (n == 0) { delay(4); continue }
+                                offset += n
+                                if (offset == SIZE) {
+                                    // DEFAULT is safe only while routed to Telephony Rx.
+                                    if (source == Source.RX && record.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY)
+                                        throw Failure("rx_route_lost")
+                                    recording?.rx(frame)
+                                    downlink(frame)
+                                    offset = 0
+                                    last = now
+                                }
                             }
                         }
-                        val frame = ByteArray(SIZE)
-                        var offset = 0
-                        var last = elapsedRealtime()
-                        var checkAt = last
-                        while (isActive) {
-                            val now = elapsedRealtime()
-                            if (now >= checkAt) {
-                                requireCall()
-                                if (isolate && !audio.isMicrophoneMute) throw Failure("mute_lost")
-                                if (call.onSpeaker) throw Failure("speaker_active")
-                                if (output.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY) throw Failure("tx_route_lost")
-                                if (record.activeRecordingConfiguration?.isClientSilenced == true) throw Failure("capture_silenced")
-                                checkAt = now + 200
-                            }
-                            val n = record.read(frame, offset, SIZE - offset, AudioRecord.READ_NON_BLOCKING)
-                            if (n < 0 || now - last > 1500) throw Failure("capture_stalled")
-                            if (n == 0) { delay(4); continue }
-                            offset += n
-                            if (offset == SIZE) {
-                                // DEFAULT is safe only while routed to Telephony Rx.
-                                if (source == Source.RX && record.routedDevice?.type != AudioDeviceInfo.TYPE_TELEPHONY)
-                                    throw Failure("rx_route_lost")
-                                recording?.rx(frame)
-                                downlink(frame)
-                                offset = 0
-                                last = now
-                            }
-                        }
-                    }
-                } finally { output.release() }
-            } finally { record.release() }
+                    } finally { discard(output) }
+                } finally { record.release() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (onFailure == null) throw e
+                onFailure(e)
+            }
         }
     }
 
