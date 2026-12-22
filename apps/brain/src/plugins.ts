@@ -1,4 +1,3 @@
-import { calendarDescription, calendarInstance, createCalendarPlugin } from "@alter/plugin-calendar";
 import { createMailPlugin, mailDescription, mailInstance } from "@alter/plugin-mail";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -23,7 +22,7 @@ export type WebPluginManager = PluginManager & {
   adapters?: ReturnType<typeof openAdapters>;
 };
 
-export const nativePluginSettings = [browserDescription, calendarDescription, feishuDescription, mailDescription,
+export const nativePluginSettings = [browserDescription, feishuDescription, mailDescription,
   ...repository.plugins.filter(s => !s.manifest.node).map(describeManaged)];
 
 const brainPlacement = { type: "brain" } as const;
@@ -144,8 +143,6 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
   const mode = env.ALTER_BROWSER === "node" ? "node" : env.ALTER_BROWSER === "local" ? "local" : "auto";
   const secrets = openSecrets(dataDir);
   const definitions: PluginDefinition[] = [
-    { description: calendarDescription, open: () => calendarInstance(dataDir, app.timeZone),
-      declareTools: () => pluginTools(createCalendarPlugin({ dataDir, timeZone: app.timeZone })) },
     { description: feishuDescription, statusHint: feishuOneBrainHint, setupWeb: feishuSetupWeb, open: (config, changed) => feishuInstance(config, dataDir, changed),
       // The constructor reads any saved OAuth account. Use an absent directory for declarations.
       declareTools: () => pluginTools(createFeishuConnector({ dataDir: join(tmpdir(), "alter-tool-metadata-" + randomUUID()),

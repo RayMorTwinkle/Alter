@@ -23,12 +23,12 @@
     "@alter/plugin-sdk": "workspace:*",
     "@alter/task-workspace": "workspace:*",
     "ws": "8.23.0",
-    "@alter/plugin-mail": "workspace:*",
-    "@alter/plugin-calendar": "workspace:*"
+    "@alter/plugin-mail": "workspace:*"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "@types/ws": "8.18.1",
-    "@alter/plugin-sources": "workspace:*"
+    "@alter/plugin-sources": "workspace:*",
+    "@alter/plugin-calendar": "workspace:*"
   }
 }

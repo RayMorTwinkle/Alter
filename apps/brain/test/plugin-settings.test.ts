@@ -3,13 +3,14 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { AllowedCapabilities, context, type PluginView } from "@alter/core";
 import { browserDescription } from "@alter/plugin-browser";
-import { calendarDescription, calendarInstance } from "@alter/plugin-calendar";
+import { calendarWeb, createCalendarPlugin } from "@alter/plugin-calendar/test";
 import { feishuDescription, feishuSetupWeb } from "@alter/plugin-feishu";
-import { mailDescription } from "@alter/plugin-mail";
 import { say, toolCall } from "../../../packages/core/test/fixtures/gateway.ts";
 import { createPluginManager } from "../src/plugin-manager.ts";
-import { installedPlugins } from "../src/plugins.ts";
+import { installedPlugins, nativePluginSettings } from "../src/plugins.ts";
 import { setup, stream } from "./web-fixture.ts";
+
+import { mailDescription } from "@alter/plugin-mail";
 
 it("serves all installed plugins with partial credentials and changes the live calendar registration", async () => {
   const start = new Date(Date.now() + 3_600_000).toISOString();
@@ -66,7 +67,10 @@ it("serializes reloads, checks and masks saved and environment credentials on ev
         starts.push(secret); return async () => { stops.push(secret); };
       } }, status() { checks++; return { state: "ok" }; } };
     } },
-    { description: calendarDescription, open: () => calendarInstance(dir, app.timeZone) },
+    { description: nativePluginSettings.find(p => p.id === "calendar")!, open() {
+      const plugin = createCalendarPlugin({ dataDir: dir, timeZone: app.timeZone });
+      return { plugin, ...calendarWeb(plugin), status: () => ({ state: "ok" }) };
+    } },
     { description: mailDescription, open() { throw new Error("Missing credentials"); } },
     { description: browserDescription, enabled: false, open() { throw new Error("Disabled"); } },
   ], { ALTER_FEISHU_APP_ID: "old", ALTER_FEISHU_APP_SECRET: fallback }));

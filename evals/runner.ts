@@ -8,7 +8,7 @@ import {
   type AlterApp, type AlterPlugin,
 } from "@alter/core";
 import { createBrowserPlugin } from "@alter/plugin-browser";
-import { createCalendarPlugin } from "@alter/plugin-calendar";
+import { createCalendarPlugin } from "@alter/plugin-calendar/test";
 import { createMailPlugin, type MailConfig } from "@alter/plugin-mail";
 import { mailSeed } from "@alter/plugin-mail/scripts/eval-seed";
 import { events, fixtures, startPages } from "./fixtures.ts";

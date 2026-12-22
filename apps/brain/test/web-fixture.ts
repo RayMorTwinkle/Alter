@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { afterEach, expect } from "vitest";
 import { createGatewayModels, gatewayConfig, openAlter, openNodeSqliteStorage,
   type HeartbeatEvent, type MemoryEntry, type PluginWebExtensions, type SurfaceEvent } from "@alter/core";
-import { calendarWeb, createCalendarPlugin } from "@alter/plugin-calendar";
+import { calendarWeb, createCalendarPlugin } from "@alter/plugin-calendar/test";
 import { feishuSetupWeb, feishuWeb, type createFeishuConnector, type FeishuPairing } from "@alter/plugin-feishu";
+
 import { fakeGateway, say } from "../../../packages/core/test/fixtures/gateway.ts";
 import { externalPlugins } from "../src/ext-plugins.ts";
 import { openSecrets } from "../src/secrets.ts";

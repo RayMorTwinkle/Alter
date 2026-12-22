@@ -39,9 +39,6 @@ importers:
       '@alter/plugin-browser':
         specifier: workspace:*
         version: link:../../plugins/browser
-      '@alter/plugin-calendar':
-        specifier: workspace:*
-        version: link:../../plugins/calendar
       '@alter/plugin-feishu':
         specifier: workspace:*
         version: link:../../plugins/feishu
@@ -61,6 +58,9 @@ importers:
         specifier: 8.23.0
         version: 8.23.0
     devDependencies:
+      '@alter/plugin-calendar':
+        specifier: workspace:*
+        version: link:../../plugins/calendar
       '@alter/plugin-sources':
         specifier: workspace:*
         version: link:../../plugins/sources
@@ -312,6 +312,10 @@ importers:
 
   plugins/calendar:
     dependencies:
+      '@alter/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+    devDependencies:
       '@alter/core':
         specifier: workspace:*
         version: link:../../packages/core

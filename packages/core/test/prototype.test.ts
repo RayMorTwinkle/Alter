@@ -11,7 +11,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage as say, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, expect, it, vi } from "vitest";
 import { answerUserPermission, Audit, Requests } from "../src/broker.ts";
-import { createCalendarPlugin } from "../../../plugins/calendar/src/index.ts";
+import { createCalendarPlugin } from "../../../plugins/calendar/test/fixture.ts";
 import { readTranscript, submitMessage, submitWake } from "../src/timeline.ts";
 import { createBrowserPlugin } from "../../../plugins/browser/src/index.ts";
 import { fakeEgo } from "../../../plugins/browser/test/fake.ts";

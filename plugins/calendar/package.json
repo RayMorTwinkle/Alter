@@ -9,9 +9,12 @@
     "live": "node scripts/live.ts"
   },
   "dependencies": {
-    "@alter/core": "workspace:*"
+    "@alter/plugin-sdk": "workspace:*"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts", "./test": "./test/fixture.ts"
+  },
+  "devDependencies": {
+    "@alter/core": "workspace:*"
   }
 }

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { context, createCapabilityRegistry, type ToolRegistration } from "@alter/core";
 import { afterEach, expect, it } from "vitest";
-import { createCalendarPlugin } from "../src/index.ts";
+import { createCalendarPlugin } from "../test/fixture.ts";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
