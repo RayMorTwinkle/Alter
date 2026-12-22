@@ -64,7 +64,7 @@ async function* events(reply: Response) {
 }
 
 // Retry only the recognition request. Never replay audio already sent to a caller.
-async function upstream(url: URL, headers: Record<string, string>, body: string, asr: boolean, signal: AbortSignal) {
+async function upstream(url: URL, headers: Record<string, string>, body: string, asr: boolean, realtime: boolean, signal: AbortSignal) {
   for (let attempt = 0; ; attempt++) {
     if (attempt) await delay(250 * attempt, undefined, { signal });
     const timeout = AbortSignal.any([signal, AbortSignal.timeout(asr ? 30000 : 90000)]);
@@ -79,7 +79,7 @@ async function upstream(url: URL, headers: Record<string, string>, body: string,
       return { reply, timeout, transcript: asr ? await reply.text() : undefined };
     } catch (error) {
       if (error instanceof HttpError) throw error;
-      if (!asr || attempt >= 2 || signal.aborted) throw new HttpError(502, "Speech unavailable");
+      if (realtime || !asr || attempt >= 2 || signal.aborted) throw new HttpError(502, "Speech unavailable");
     }
   }
 }
@@ -100,7 +100,7 @@ export async function serveSpeech(req: IncomingMessage, res: ServerResponse, kin
   const url = modelEndpoint(base.href, "/chat/completions");
   const headers = { "content-type": "application/json", [asr ? "authorization" : "api-key"]: asr ? "Bearer " + key : key };
   const body = JSON.stringify({ model, ...input });
-  const { reply, timeout, transcript } = await upstream(url, headers, body, asr, signal);
+  const { reply, timeout, transcript } = await upstream(url, headers, body, asr, req.headers["x-alter-realtime"] === "1", signal);
   const trailers = req.headers.te === "trailers";
   function settle(tokens?: TokenUsage) {
     const billed = tokens && tokens.inputTokens + tokens.outputTokens > 0 ? tokens : { inputTokens: estimate, outputTokens: 0 };

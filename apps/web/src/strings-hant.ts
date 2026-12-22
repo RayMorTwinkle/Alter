@@ -492,6 +492,7 @@ export const hant = {
     revoke: "撤銷",
   },
   pluginGrants: {
+    tokens: "每日 token 上限",
     quota: "每日次數上限",
     used: (n: number, tokens: number) => `今天已用 ${n} 次 · ${tokens.toLocaleString()} token。模型、語音和同步共用，每輪生成、每段轉寫、每次合成或每次同步寫入算一次。`,
     title: "插件權限",

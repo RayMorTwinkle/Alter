@@ -1,4 +1,5 @@
-import { hostCapabilities, type HostCapability, type HostDeclaration, type NodePluginReport } from "@alter/node-protocol";
+import { randomUUID } from "node:crypto";
+import { hostCapabilities, type HostErrorCode, type HostCapability, type HostDeclaration, type NodePluginReport } from "@alter/node-protocol";
 import { nodeSourceHandlers } from "./node-source-handlers.ts";
 import { conversationDoc, ROOT_CONVERSATION_ID, type Tx } from "./runtime.ts";
 
@@ -8,7 +9,8 @@ export const meteredCapabilities = new Set<HostCapability>(["model", "sync", "sp
 type Decision = { pluginId: string; capability: HostCapability; granted: boolean };
 type Entry = {
   id: number; at: number; pluginId: string; capability: HostCapability; nodeId: string | null;
-  usage?: { date: string; used: number; dailyLimit: number };
+  callId?: string; thread?: string; errorCode?: HostErrorCode;
+  usage?: { date: string; usedCalls: number; usedTokens: number; dailyCallLimit: number; dailyTokenLimit: number };
   result: "grant" | "revoke" | "allow" | "deny"; reason: string | null;
 };
 type State = { sequence: number; decisions: Decision[]; entries: Entry[] };
@@ -89,13 +91,17 @@ export async function forgetGrants(tx: Tx, id: string, at: number) {
 }
 
 export async function checkGrant(tx: Tx, pluginId: string, capability: HostCapability, nodeId: string | null,
-  at: number, applicant?: Applicant, unavailable?: string, usage?: Entry["usage"]) {
+  at: number, applicant?: Applicant, unavailable?: string, usage?: Entry["usage"], callId: string = randomUUID(), thread?: string) {
   const doc = await state(tx);
   const reason = !applicant?.enabled ? "plugin_disabled" :
     !applicant.declarations.some(d => d.capability === capability) ? "undeclared" :
     !decision(doc, pluginId, capability)?.granted ? "not_granted" : unavailable ?? null;
   record(doc, at, pluginId, capability, nodeId, reason ? "deny" : "allow", reason);
-  if (usage) doc.entries.at(-1)!.usage = { ...usage, used: usage.used + (reason ? 0 : 1) };
+  const entry = doc.entries.at(-1)!;
+  entry.callId = callId;
+  if (thread) entry.thread = thread;
+  if (reason) entry.errorCode = denialCode(reason);
+  if (usage) entry.usage = { ...usage, usedCalls: usage.usedCalls + (reason ? 0 : 1) };
   return reason;
 }
 
@@ -109,4 +115,15 @@ export async function grantLedger(tx: Tx, before: number, limit: number) {
     items.push({ ...entry, ...(entry.usage && { usage: { ...entry.usage } }) });
   }
   return { items, nextBefore: null };
+}
+
+export function denialCode(reason: string): HostErrorCode {
+  if (reason === "quota_exceeded" || reason === "storage_exceeded") return "quota";
+  if (["not_granted", "plugin_disabled", "undeclared"].includes(reason)) return "revoked";
+  return "unavailable";
+}
+
+export async function failGrant(tx: Tx, callId: string, code: HostErrorCode) {
+  const row = (await state(tx)).entries.findLast(e => e.callId === callId);
+  if (row) row.errorCode = code;
 }

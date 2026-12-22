@@ -45,10 +45,16 @@ export function PluginGrants() {
             {p.hostCapabilities.some(c => ["model", "sync", "speech.asr", "speech.tts"].includes(c.capability)) && (() => {
               const u = usage?.plugins.find(x => x.pluginId === p.pluginId);
               if (!u) return null;
-              return <SettingRow title={t.quota} hint={t.used(u.used, u.inputTokens + u.outputTokens)}>
-                <input className="input grant-limit" type="number" min={0} defaultValue={u.dailyLimit} aria-label={t.quota}
-                  onBlur={e => { const n = Math.max(0, Math.floor(Number(e.target.value))); if (n !== u.dailyLimit) void setPolicy({ pluginId: u.pluginId, dailyLimit: n }); }} />
-              </SettingRow>;
+              return (["dailyTokenLimit", "dailyCallLimit"] as const).map(field => {
+                const title = field === "dailyTokenLimit" ? t.tokens : t.quota;
+                return <SettingRow key={field} title={title} hint={field === "dailyTokenLimit" ? t.used(u.usedCalls, u.usedTokens) : undefined}>
+                  <input className="input grant-limit" type="number" min={0} defaultValue={u[field]} aria-label={title}
+                    onBlur={e => {
+                      const n = Math.max(0, Math.floor(Number(e.target.value)));
+                      if (n !== u[field]) void setPolicy({ pluginId: u.pluginId, dailyTokenLimit: u.dailyTokenLimit, dailyCallLimit: u.dailyCallLimit, [field]: n });
+                    }} />
+                </SettingRow>;
+              });
             })()}
           </ul>
         </div>

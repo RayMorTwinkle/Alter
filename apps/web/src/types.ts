@@ -331,13 +331,13 @@ export type PluginGrant = { pluginId: string; capability: HostCapability; grante
 export type PluginGrants = {
   pluginId: string; name: string; enabled: boolean; hostCapabilities: (HostDeclaration & { granted: boolean })[];
 };
-export type PluginAIPolicy = { pluginId: string; dailyLimit: number };
+export type PluginAIPolicy = { pluginId: string; dailyTokenLimit: number; dailyCallLimit: number };
 export type PluginAIUsage = {
-  plugins: (PluginAIPolicy & { date: string; used: number; inputTokens: number; outputTokens: number })[];
+  plugins: (PluginAIPolicy & { date: string; usedCalls: number; usedTokens: number; inputTokens: number; outputTokens: number })[];
 };
 export type PluginGrantLedger = {
   items: { id: number; at: number; pluginId: string; capability: HostCapability; nodeId: string | null;
-    usage?: { date: string; used: number; dailyLimit: number };
+    usage?: { date: string; usedCalls: number; usedTokens: number; dailyTokenLimit: number; dailyCallLimit: number };
     result: "grant" | "revoke" | "allow" | "deny"; reason: string | null }[];
   nextBefore: number | null;
 };

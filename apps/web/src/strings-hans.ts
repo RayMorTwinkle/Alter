@@ -488,6 +488,7 @@ export const hans: Strings = {
     revoke: "撤销",
   },
   pluginGrants: {
+    tokens: "每日 token 上限",
     quota: "每日次数上限",
     used: (n: number, tokens: number) => `今天已用 ${n} 次 · ${tokens.toLocaleString()} token。模型、语音和同步共用，每轮生成、每段转写、每次合成或每次同步写入算一次。`,
     title: "插件权限",

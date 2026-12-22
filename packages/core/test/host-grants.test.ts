@@ -26,6 +26,6 @@ it("starts without implicit grants, shares decisions and bounds the ledger indep
   for (let i = 0; i < 2000; i++) await checkGrant(tx, "meter", "stream", "another", 5 + i, another);
   expect(state.entries).toHaveLength(2000);
   expect(await grantLedger(tx, 5, 1)).toEqual({ items: [
-    { id: 4, at: 5, pluginId: "meter", nodeId: "another", capability: "stream", result: "deny", reason: "not_granted" },
+    { id: 4, at: 5, callId: expect.any(String), errorCode: "revoked", pluginId: "meter", nodeId: "another", capability: "stream", result: "deny", reason: "not_granted" },
   ], nextBefore: null });
 });

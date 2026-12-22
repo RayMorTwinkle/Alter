@@ -398,10 +398,11 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin)
         throw new HttpError(403, "Cross-origin plugin policy");
       const input = await body(req);
-      const { pluginId, dailyLimit } = input;
-      if (typeof pluginId !== "string" || typeof dailyLimit !== "number" || !Number.isSafeInteger(dailyLimit) || dailyLimit < 0 ||
-          Object.keys(input).length !== 2) throw new HttpError(400, "Invalid plugin policy");
-      const result = await app.pluginAI.configure(pluginId, dailyLimit);
+      const { pluginId, dailyTokenLimit, dailyCallLimit } = input;
+      const limit = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+      if (typeof pluginId !== "string" || !limit(dailyTokenLimit) || !limit(dailyCallLimit) ||
+          Object.keys(input).length !== 3) throw new HttpError(400, "Invalid plugin policy");
+      const result = await app.pluginAI.configure(pluginId, dailyTokenLimit, dailyCallLimit);
       if (result === "unknown") throw new HttpError(404, "Unknown plugin or undeclared capability");
       return mutation(200, input);
     } else if (method === "GET" && path === "/api/plugin-grants") {

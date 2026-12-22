@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { Ajv } from "ajv";
 import { contentText } from "@earendil-works/pi-ai";
 import type { Models } from "@earendil-works/pi-ai/models";
-import { validModelInput, validSyncInput, type HostJson,
+import { validThread, type HostErrorCode, validModelInput, validSyncInput, type HostJson,
   type ModelInput, type StructuredInput, type SyncInput, type SyncSnapshot } from "@alter/node-protocol";
 import type { inputClock } from "./clock.ts";
 import type { calendarTime } from "./calendar-time.ts";
-import { checkGrant, meteredCapabilities, type Applicant, type SpeechCapability } from "./host-grants.ts";
+import { checkGrant, denialCode, failGrant, meteredCapabilities, type Applicant, type SpeechCapability } from "./host-grants.ts";
 import { forgetDocuments, syncDocuments } from "./host-sync.ts";
 import { tagRequest } from "./models.ts";
 import { context, conversationDoc, ROOT_CONVERSATION_ID, type Conversation,
@@ -18,12 +18,23 @@ export type PluginAI = {
   model(input: ModelInput, signal?: AbortSignal, onChunk?: (chunk: string) => void): Promise<string>;
   sync(input: SyncInput, signal?: AbortSignal, onSnapshot?: (snapshot: SyncSnapshot) => void): Promise<SyncSnapshot>;
 };
-type Policy = { pluginId: string; dailyLimit: number; date: string; used: number };
+type Policy = { pluginId: string; dailyTokenLimit: number; dailyCallLimit: number; date: string; usedCalls: number; usedTokens: number };
 const Policies = conversationDoc<{ rows: Policy[] }>("plugin-ai", () => ({ rows: [] }));
 const policies = (tx: Tx) => tx.doc(Policies, ROOT_CONVERSATION_ID);
-const defaults = (pluginId: string, date: string): Policy => ({ pluginId, date, dailyLimit: 100, used: 0 });
+const defaults = (pluginId: string, date: string): Policy => ({ pluginId, date, dailyTokenLimit: 2_000_000, dailyCallLimit: 2000, usedCalls: 0, usedTokens: 0 });
 
-export class HostAIError extends Error {}
+export class HostAIError extends Error {
+  readonly code: HostErrorCode;
+  readonly retryable: boolean;
+  constructor(message: string, code: HostErrorCode = message.startsWith("invalid_") ? "invalid" :
+    message === "cancelled" ? "revoked" : message === "timeout" ? "timeout" :
+    message.startsWith("structured_") || message === "model_failed" || message === "host_failed" ? "upstream" : denialCode(message),
+    retryable = code === "timeout" || code === "upstream") {
+    super(message);
+    this.code = code;
+    this.retryable = retryable;
+  }
+}
 export function publicAIError(error: unknown) {
   return error instanceof HostAIError ? error.message : "host_failed";
 }
@@ -65,52 +76,72 @@ export function createHostAI(deps: {
     const { rows } = await policies(tx);
     let row = rows.find(p => p.pluginId === pluginId);
     if (!row) { rows.push(defaults(pluginId, date)); row = rows.at(-1)!; }
-    if (row.date !== date) Object.assign(row, { date, used: 0 });
+    if (row.date !== date) Object.assign(row, { date, usedCalls: 0, usedTokens: 0 });
     return row;
   }
 
-  async function admit(tx: Tx, pluginId: string, nodeId: string | null, capability: "model" | "sync" | SpeechCapability, unavailable?: string) {
+  async function admit(tx: Tx, pluginId: string, nodeId: string | null, capability: "model" | "sync" | SpeechCapability, unavailable?: string, callId?: string, thread?: string) {
     const { date, at } = clock();
     const applicant = (await deps.applicants(tx)).find(p => p.id === pluginId && p.nodeId === nodeId);
     const row = applicant && await policy(tx, pluginId, date);
-    const usage = row && { date, used: row.used, dailyLimit: row.dailyLimit };
+    const usage = row && { date, usedCalls: row.usedCalls, usedTokens: row.usedTokens, dailyCallLimit: row.dailyCallLimit, dailyTokenLimit: row.dailyTokenLimit };
     const error = await checkGrant(tx, pluginId, capability, nodeId, at, applicant,
-      row && row.used >= row.dailyLimit ? "quota_exceeded" : unavailable, usage);
+      row && (row.usedCalls >= row.dailyCallLimit || row.usedTokens >= row.dailyTokenLimit) ? "quota_exceeded" : unavailable, usage, callId, thread);
     if (error || !row) return error ?? "plugin_disabled";
-    row.used++;
+    row.usedCalls++;
   }
 
   async function run<T>(pluginId: string, nodeId: string | null, capability: "model" | SpeechCapability,
-    caller: AbortSignal | undefined, invoke: (signal: AbortSignal) => Promise<T>) {
-    const controller = new AbortController();
+    caller: AbortSignal | undefined, thread: string | undefined,
+    invoke: (signal: AbortSignal, callId: string, report: (count: number) => void) => Promise<T>) {
+    if (thread !== undefined && !validThread(thread)) throw new HostAIError("invalid_thread");
+    const controller = new AbortController(), callId = randomUUID();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000), ...(caller ? [caller] : [])]);
+    let date = "", tokens = 0, failure: HostErrorCode | undefined;
     pending.set(controller, { pluginId, nodeId, capability });
     try {
       signal.throwIfAborted();
-      const error = await main().commit(tx => admit(tx, pluginId, nodeId, capability), context);
+      const error = await main().commit(tx => {
+        date = clock().date;
+        return admit(tx, pluginId, nodeId, capability, undefined, callId, thread);
+      }, context);
       if (error) throw new HostAIError(error);
       signal.throwIfAborted();
-      const result = await invoke(signal);
+      const result = await invoke(signal, callId, n => { tokens += n; });
       signal.throwIfAborted();
       return result;
     } catch (error) {
-      const reason = signal.aborted ? "cancelled" : publicAIError(error);
-      controller.abort();
-      throw new HostAIError(reason);
-    } finally { pending.delete(controller); }
+      const fault = signal.aborted ? new HostAIError(signal.reason?.name === "TimeoutError" ? "timeout" : "cancelled") :
+        error instanceof HostAIError ? error : new HostAIError("host_failed");
+      failure = fault.code;
+      throw fault;
+    } finally {
+      pending.delete(controller);
+      if (date && (failure || tokens)) await main().commit(async tx => {
+        const row = (await policies(tx)).rows.find(p => p.pluginId === pluginId && p.date === date);
+        if (row) row.usedTokens += tokens;
+        if (failure) await failGrant(tx, callId, failure);
+      }, context);
+    }
   }
 
   function runSpeech<T>(pluginId: string, nodeId: string | null, capability: SpeechCapability, caller: AbortSignal,
-    invoke: (signal: AbortSignal, report: (inputTokens: number, outputTokens: number) => void) => Promise<T>) {
-    return run(pluginId, nodeId, capability, caller, async signal => {
+    invoke: (signal: AbortSignal, report: (inputTokens: number, outputTokens: number) => void) => Promise<T>, thread?: string) {
+    return run(pluginId, nodeId, capability, caller, thread, async (signal, callId, report) => {
       const start = clock().at;
+      let failure: HostErrorCode | undefined;
       let tokens: { inputTokens: number; outputTokens: number } | undefined, ok = false;
       try {
         const result = await invoke(signal, (inputTokens, outputTokens) => { tokens = { inputTokens, outputTokens }; });
         ok = true;
         return result;
+      } catch (error) {
+        failure = signal.aborted ? (signal.reason?.name === "TimeoutError" ? "timeout" : "revoked") :
+          error instanceof HostAIError ? error.code : "upstream";
+        throw error;
       } finally {
-        if (dir) await appendUsage(dir, { at: new Date(start).toISOString(), pluginId, role: "plugin",
+        if (tokens) report(tokens.inputTokens + tokens.outputTokens);
+        if (dir) await appendUsage(dir, { at: new Date(start).toISOString(), pluginId, nodeId, thread, callId, errorCode: failure, role: "plugin",
           model: capability === "speech.asr" ? "hub/asr" : "hub/tts", attempt: 1, outcome: ok ? "ok" : "error",
           latencyMs: clock().at - start, ...tokens });
       }
@@ -124,21 +155,32 @@ export function createHostAI(deps: {
       if (!validModelInput(input) || input.stream && !onChunk || input.schema && onChunk)
         throw new HostAIError("invalid_input");
       const { chain, prompt, instructions, schema } = input;
-      return run(pluginId, nodeId, "model", caller, async signal => {
+      return run(pluginId, nodeId, "model", caller, input.thread, async (signal, callId, report) => {
         const output = schema && outputValidator(schema);
         const systemPrompt = output ? [instructions, "Return only JSON matching this JSON Schema: " + output.json].filter(Boolean).join("\n") : instructions;
         const ref = chain === "main" ? deps.mainModel : deps.taskModel;
         const client = deps.models();
         const selected = client.getModel(ref.provider, ref.modelId);
         if (!selected) throw new HostAIError("model_unavailable");
-        const request = tagRequest([{ role: "user", content: prompt, timestamp: clock().at }],
-          { conversation: chain, conversationId: randomUUID(), pluginId, role: "plugin", defaultThinking: deps.thinking[chain] ?? "off" });
+        const messages = input.messages ?? [{ role: "user" as const, content: prompt! }];
+        let modelError: HostErrorCode | undefined;
+        const request = tagRequest(messages.map(m => m.role === "user"
+          ? { role: "user", content: m.content, timestamp: clock().at }
+          : { role: "assistant", content: [{ type: "text", text: m.content }], timestamp: clock().at,
+            api: selected.api, provider: selected.provider, model: selected.id, stopReason: "stop",
+            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }),
+          { conversation: chain, conversationId: callId, pluginId, callId, nodeId, thread: input.thread,
+            reportUsage: line => {
+              modelError = line.errorCode;
+              report(totalInput(line) + (line.outputTokens ?? 0));
+            }, role: "plugin", defaultThinking: deps.thinking[chain] ?? "off" });
         const events = client.streamSimple(selected, { ...request, systemPrompt }, { signal, maxRetries: 0, disableContinuation: true });
         let text = "";
         for await (const event of events) {
           if (event.type === "text_delta" && !signal.aborted) onChunk?.(event.delta);
           if (event.type === "done" && event.reason === "stop") text = contentText(event.message.content);
-          if (event.type === "error") throw new HostAIError("model_failed");
+          if (event.type === "error") throw new HostAIError("model_failed", modelError);
         }
         if (!text.trim()) throw new HostAIError("model_failed");
         if (!output) return text;
@@ -194,12 +236,12 @@ export function createHostAI(deps: {
     const doc = await policies(tx);
     doc.rows = doc.rows.filter(row => row.pluginId !== pluginId);
   }
-  function configure(pluginId: string, dailyLimit: number) {
+  function configure(pluginId: string, dailyTokenLimit: number, dailyCallLimit: number) {
     return main().commit(async tx => {
       const grants = (await deps.applicants(tx)).filter(p => p.id === pluginId).flatMap(p => p.declarations);
       if (!grants.some(g => meteredCapabilities.has(g.capability))) return "unknown";
       const row = await policy(tx, pluginId, clock().date);
-      row.dailyLimit = dailyLimit;
+      Object.assign(row, { dailyTokenLimit, dailyCallLimit });
       return "ok";
     }, context);
   }
@@ -211,7 +253,7 @@ export function createHostAI(deps: {
       const { rows } = await policies(tx);
       return [...ids].map(id => {
         const row = rows.find(r => r.pluginId === id) ?? defaults(id, date);
-        return { pluginId: id, dailyLimit: row.dailyLimit, date, used: row.date === date ? row.used : 0, inputTokens: 0, outputTokens: 0 };
+        return { pluginId: id, dailyTokenLimit: row.dailyTokenLimit, dailyCallLimit: row.dailyCallLimit, date, usedCalls: row.date === date ? row.usedCalls : 0, usedTokens: row.date === date ? row.usedTokens : 0, inputTokens: 0, outputTokens: 0 };
       });
     }, context);
     const byId = new Map(plugins.map(p => [p.pluginId, p]));

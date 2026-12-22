@@ -13,7 +13,7 @@ import type { ExternalEvent } from "./capabilities.ts";
 import { findTask } from "./history.ts";
 import { NodeBrowserHub } from "./node-browser-hub.ts";
 import { nodeSourceHandlers } from "./node-source-handlers.ts";
-import { publicAIError, type createHostAI } from "./host-ai.ts";
+import { type createHostAI } from "./host-ai.ts";
 import { checkGrant, forgetGrants, grantLedger, initializeGrants, listGrants, nodeApplicant, setGrant, type Applicant } from "./host-grants.ts";
 import { NodePlugins } from "./node-plugins.ts";
 import { buildNodesPrompt, buildNodesStatus, findNode, selectNodeRunner, unavailableRunnerMessage, usageWindow } from "./node-selection.ts";
@@ -53,7 +53,6 @@ type NodeServices = {
 export class NodeHub {
   readonly userId = process.env.ALTER_USER_ID?.trim() || "admin";
   readonly plugins: NodePlugins;
-  private hostCalls = new WeakMap<NodePeer, Map<string, AbortController>>();
   private peers = new Map<string, NodePeer>();
   private readonly nativePeers = new WeakSet<NodePeer>();
   private nativeNotices: NativeNotification[] = [];
@@ -397,8 +396,6 @@ export class NodeHub {
   }
 
   private disconnectPeer(peer: NodePeer) {
-    for (const call of this.hostCalls.get(peer)?.values() ?? []) call.abort();
-    this.hostCalls.delete(peer);
     this.plugins.disconnect(peer);
     this.browserHub.disconnect(peer);
     this.sessionsRpc.disconnect(peer);
@@ -555,32 +552,6 @@ export class NodeHub {
   receive(id: string, peer: NodePeer, msg: Exclude<NodeMessage, Hello | StreamEvent>) {
     return this.serial(async () => {
       if (this.peers.get(id) !== peer) throw new Error("Stale connection");
-      if (msg.type === "host.cancel") {
-        this.hostCalls.get(peer)?.get(msg.callId)?.abort();
-        return;
-      }
-      if (msg.type === "host.call") {
-        const { callId, pluginId } = msg;
-        const calls = this.hostCalls.get(peer) ?? new Map<string, AbortController>();
-        if (calls.has(callId) || calls.size >= 64) return peer.close();
-        this.hostCalls.set(peer, calls);
-        const controller = new AbortController();
-        calls.set(callId, controller);
-        const { signal } = controller;
-        const host = this.pluginAI(id, pluginId);
-        const send = (frame: HubMessage) => {
-          if (this.peers.get(id) === peer && peer.open()) peer.send(frame);
-        };
-        // Never block the socket queue on a subscription or model call.
-        const work = msg.capability === "sync" ? host.sync(msg.input, signal, msg.input.op === "subscribe"
-          ? snapshot => send({ type: "host.snapshot", callId, snapshot }) : undefined)
-          : msg.input.schema ? host.model({ ...msg.input, schema: msg.input.schema }, signal)
-          : host.model(msg.input, signal, msg.input.stream ? chunk => send({ type: "host.chunk", callId, chunk }) : undefined);
-        void work.then(result => send({ type: "host.result", callId, ok: true, result }),
-          error => send({ type: "host.result", callId, ok: false, error: publicAIError(error) }))
-          .finally(() => calls.delete(callId)).catch(() => peer.close());
-        return;
-      }
       if (msg.type === "settings.state") return this.settingsHub.onState(id, msg.settings, this.now());
       if (msg.type === "settings.result") return this.settingsHub.onResult(peer, msg);
       const main = this.main();

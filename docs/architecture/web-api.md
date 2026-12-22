@@ -534,35 +534,25 @@ GET 和 Brain 调用别名前刷新 Hub 目录，失败沿用最近快照。`cap
 沿用上述鉴权和同源写入规则。设置页按 pluginId 与授权列表合并。转写、合成、模型和同步分别授权，修改额度不会授予能力。
 
 - `GET /api/plugin-grants/usage`（`api.pluginAIUsage()`）返回声明过 sync、speech.asr、speech.tts、model 的插件及额度。
-- `POST /api/plugin-grants/usage`（`api.setPluginAIPolicy(body)`）完整替换 `{"pluginId":"ext-example","dailyLimit":100}`，200 回显。dailyLimit 为非负安全整数，0 停用，默认 100。格式错误 400，跨源 403，未声明四项中的任意一项或未知插件 404。调额不清零，下一次扣额生效。
+- `POST /api/plugin-grants/usage`（`api.setPluginAIPolicy(body)`）完整替换 `{"pluginId":"ext-example","dailyTokenLimit":2000000,"dailyCallLimit":2000}`，200 回显。两项为非负安全整数，0 停用，默认值如上。格式错误 400，跨源 403，未声明四项中的任意一项或未知插件 404。调额不清零，下一次扣额生效。
 
 ```json
-{"plugins":[{"pluginId":"ext-example","date":"2026-12-14","dailyLimit":100,"used":3,"inputTokens":240,"outputTokens":60}]}
+{"plugins":[{"pluginId":"ext-example","date":"2026-12-14","dailyTokenLimit":2000000,"dailyCallLimit":2000,"usedCalls":3,"usedTokens":300,"inputTokens":240,"outputTokens":60}]}
 ```
 
-date 是 Brain 时区的自然日。used 合计已准入的同步请求（含订阅，推送免费）、转写分段数、合成请求数以及 model 的生成轮数，每轮最多扣一次，失败不退。token 汇总当日模型报告的用量（输入含缓存）和 Hub 回传的语音结算量。语音流中断或中间代理丢弃尾部字段时，插件统计可能缺少本次 token。账本的调用记录可带 `usage: {date, used, dailyLimit}`，数值为本次判定后的快照。撤销 model 中止在途模型调用。
+date 是 Brain 时区的自然日。准入检查两项已用量，结束后结算 token，不预留，并发请求可能超限。usedCalls 合计已准入的同步请求（含订阅，推送免费）、转写分段数、合成请求数以及 model 的生成轮数，每轮最多扣一次，失败不退。token 汇总当日模型报告的用量（输入含缓存）和 Hub 回传的语音结算量。语音流中断或中间代理丢弃尾部字段时，插件统计可能缺少本次 token。账本的调用记录可带 `usage: {date, usedCalls, usedTokens, dailyCallLimit, dailyTokenLimit}`，数值为本次判定后的快照。撤销 model 中止在途模型调用。
 
 ### 插件侧调用
 
 同步和模型输出见 [ADR-0053](../adr/0053-host-sync-model.md)。只有显式订阅的连接会收到同步快照。
 
-内置插件用 start 收到的 host，外部 worker 用 ctx。两者均提供 `await ctx.model({chain:"task", prompt})` 返回文本。chain 只接受 main 或 task，prompt 非空且最多 128000 个 UTF-16 码元。model 可另传非空 instructions（上限 4096），作为独立系统指令，调用超时 120 秒。模型调用不接受密钥、模型 ID、工具或历史记录。worker 仍受清单 timeoutMs 限制，模型与同步返回宿主错误码，隐藏上游详情。
+内置插件用 start 收到的 host，外部 worker 用 ctx。两者均提供 `await ctx.model({chain:"task", prompt})` 返回文本。chain 只接受 main 或 task，prompt 非空且最多 128000 个 UTF-16 码元。model 可另传非空 instructions（上限 4096），作为独立系统指令，调用超时 120 秒。模型调用不接受密钥、模型 ID、工具。prompt 与 messages 二选一，messages 接受 user 和 assistant 的文本，thread 用于关联账本及用量。worker 仍受清单 timeoutMs 限制，模型与同步返回宿主错误码，隐藏上游详情。
 
 - `ctx.model(input, signal, onChunk)` 逐块回调文本并返回全文。传入 AbortSignal 取消。结构化调用 `ctx.model({...input, schema}, signal)` 直接返回 JSON 值，不能同时流式输出。schema 使用 Ajv 严格模式的 JSON Schema draft-07 对象，上限 16 KiB。错误码为 invalid_schema、structured_invalid_json、structured_schema_mismatch。已准入失败也扣额。
 - `ctx.sync({op:"set",key,value})`、`ctx.sync({op:"delete",key})`、`ctx.sync({op:"read"})` 返回 `{version,documents}`。键为 1 至 128 个英数字、点、下划线或短横线。值可为 null。每插件最多 64 个键，documents 的 JSON 最多 32 KiB。Brain 按提交顺序覆盖。
 - `ctx.sync({op:"subscribe"}, signal, onSnapshot)` 先回调当前完整快照，变更时整份替换。订阅保持到取消或撤权，Promise 以 cancelled 拒绝。worker 返回后订阅结束。电话插件 latestRecording 为 `{id,status}`，status 为 ready、asr_failed 或 summary_failed。
 
-节点在已认证连接的 hello 或 plugins.state 声明 hostCapabilities，按 callId 匹配异步响应。等待期间继续处理 tool.call。示例帧如下。
-
-```json
-{"type":"host.call","callId":"m1","pluginId":"example","capability":"model","input":{"chain":"task","prompt":"总结以下转写…"}}
-{"type":"host.result","callId":"m1","ok":true,"result":"明早回电"}
-{"type":"host.result","callId":"a2","ok":false,"error":"quota_exceeded"}
-```
-
-模型 input 增加 `stream:true` 时先收多帧 `{type:"host.chunk",callId,chunk}`，最终 host.result 携带全文。input 增加 schema 时仅返回已校验 JSON。sync 的 input 同上，订阅收 `{type:"host.snapshot",callId,snapshot}`，重连重新订阅。用 `{type:"host.cancel",callId}` 取消。每连接最多 64 个在途调用，重复使用在途 ID 或超出上限断开连接。
-
-响应只发回原连接。callId 用于关联，断线不自动重放，重发会产生新的调用。插件身份信任已配对节点的上报。
+节点仅通过插件路由、来源与流连接 Brain 半边，宿主能力由 Brain 调用。
 
 ### 在线语音（ADR-0049）
 

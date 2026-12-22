@@ -10,7 +10,7 @@ import type { PluginRoute } from "@alter/core";
 
 const NODE_ID = "eval-node";
 const MAX_AUDIO = 640000;
-type ModelInput = { chain: "main" | "task"; prompt: string; instructions?: string };
+import type { ModelInput } from "@alter/node-protocol";
 type Failure = { stage: string; message: string; status?: number };
 type Scenario = { id: string; title: string; lines: string[]; expected: string[]; interruption?: boolean };
 const instructions = "机主没有授权透露任何个人信息，也不能替机主承诺或执行操作。";
@@ -77,8 +77,9 @@ class Model {
   private readonly env: NodeJS.ProcessEnv;
   constructor(fake: boolean, env: NodeJS.ProcessEnv) { this.fake = fake; this.env = env; }
   async answer(input: ModelInput, signal: AbortSignal) {
-    if (this.fake) return fakeAnswer(input.prompt);
-    return this.chat(input.instructions ?? "", input.prompt, signal);
+    const prompt = input.prompt ?? input.messages.map(m => m.content).join("\n");
+    if (this.fake) return fakeAnswer(prompt);
+    return this.chat(input.instructions ?? "", prompt, signal);
   }
   async judge(scenario: Scenario, call: Transcript, signal: AbortSignal, errors: Failure[]): Promise<Review> {
     if (this.fake) return heuristicReview(scenario, call);

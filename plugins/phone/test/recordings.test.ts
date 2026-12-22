@@ -58,7 +58,7 @@ it("merges 5m12s in order, stopping at a quiet boundary and resuming only the fa
       if (seconds.length === 2) throw Error("offline");
       return seconds.length === 1 ? "开始" : "结束";
     },
-    host: () => ({ async model({ prompt }) { return prompt; } }),
+    host: () => ({ async model({ prompt }) { return prompt!; } }),
   });
   const id = randomUUID(), start = Date.now(), path = "/api/phone/recordings/" + id;
   const call = requests(db, path);

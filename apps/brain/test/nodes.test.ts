@@ -1945,15 +1945,15 @@ it("links an authenticated recording upload to its device and runs online ASR an
   await expect.poll(async () => (await web.read(path)).json()).toMatchObject({ nodeId: node.id, summary: "约定明天见面" });
   expect((await (await web.read(path + "/audio")).arrayBuffer()).byteLength).toBe(1004);
   const usage = (await web.app.pluginAI.usage()).plugins.find(p => p.pluginId === "phone")!;
-  expect(usage.used).toBe(2);
+  expect(usage.usedCalls).toBe(2);
   expect(usage.inputTokens).toBeGreaterThanOrEqual(12);
   expect(usage.outputTokens).toBeGreaterThanOrEqual(4);
   const owner = { pluginId: "phone", nodeId: node.id, capability: "model" };
   expect((await web.app.nodes.grantLedger(100, 10)).items).toEqual(expect.arrayContaining([
     expect.objectContaining({ ...owner, result: "grant", reason: "default" }),
     expect.objectContaining({ ...owner, capability: "speech.asr", result: "grant", reason: "default" }),
-    expect.objectContaining({ ...owner, capability: "speech.asr", result: "allow", usage: expect.objectContaining({ used: 1 }) }),
-    expect.objectContaining({ ...owner, result: "allow", usage: expect.objectContaining({ used: 2 }) }),
+    expect.objectContaining({ ...owner, capability: "speech.asr", result: "allow", usage: expect.objectContaining({ usedCalls: 1 }) }),
+    expect.objectContaining({ ...owner, result: "allow", usage: expect.objectContaining({ usedCalls: 2 }) }),
   ]));
 
   await web.app.nodes.setGrant("phone", "model", false);
@@ -1964,14 +1964,13 @@ it("links an authenticated recording upload to its device and runs online ASR an
   await expect.poll(async () => (await web.read(retry)).json(), { timeout: 10000 })
     .toMatchObject({ status: "summary_failed", transcript: "明天见" });
   expect((await web.app.nodes.grantLedger(100, 1)).items).toMatchObject([
-    { ...owner, result: "deny", reason: "not_granted", usage: { used: 3 } },
+    { ...owner, result: "deny", reason: "not_granted", usage: { usedCalls: 3 } },
   ]);
   await web.app.nodes.setGrant("phone", "model", true);
   await web.app.nodes.setGrant("phone", "sync", true);
   expect((await web.post(retry + "/retry", {})).status).toBe(202);
   await expect.poll(async () => (await web.read(retry)).json()).toMatchObject({ status: "ready", summary: "约定明天见面" });
-  await expect.poll(async () => (await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", used: 5 }));
-  expect(client.frames.some(frame => frame.type === "host.snapshot")).toBe(false);
+  await expect.poll(async () => (await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", usedCalls: 5 }));
   expect(await web.app.nodes.pluginAI(node.id, "phone").sync({ op: "read" })).toEqual({
     version: 1, documents: { latestRecording: { id: second, status: "ready" } },
   });
@@ -1984,22 +1983,6 @@ it("binds host AI calls to the sending device and enforces grants on each call",
     { capability: "model" as const, purpose: "摘要" },
   ] };
   await node.hello([], { plugins: [plugin] });
-  const call = async (capability: "model") => {
-    const frame = { type: "host.call" as const, pluginId: plugin.id, callId: randomUUID() };
-    node.send({ ...frame, capability, input: { chain: "main", prompt: "测试" } });
-    await expect.poll(() => node.frames.some(m => m.type === "host.result" && m.callId === frame.callId), { timeout: 10000 }).toBe(true);
-    const result = await node.take("host.result");
-    expect(result.callId).toBe(frame.callId);
-    return result;
-  };
-  for (const capability of ["model"] as const) {
-    expect(await call(capability)).toMatchObject({ ok: false, error: "not_granted" });
-    await web.app.nodes.setGrant(plugin.id, capability, true);
-    expect(await call(capability)).toMatchObject({ ok: true, result: "收到" });
-    await web.app.nodes.setGrant(plugin.id, capability, false);
-    expect(await call(capability)).toMatchObject({ ok: false, error: "not_granted" });
-  }
-  expect((await web.app.nodes.grantLedger(100, 20)).items.filter(i => i.result === "deny")).toHaveLength(2);
   await web.app.nodes.setGrant(plugin.id, "model", true);
   const host = web.app.nodes.pluginAI(web.created.id, plugin.id);
   const summarize = () => host.model({ chain: "main", instructions: "只做摘要", prompt: "转写内容" });
@@ -2008,7 +1991,7 @@ it("binds host AI calls to the sending device and enforces grants on each call",
     { role: "system", content: "只做摘要" }, { role: "user", content: "转写内容" },
   ]);
   node.send({ type: "plugins.state", plugins: [{ ...plugin, enabled: false }] });
-  expect(await call("model")).toMatchObject({ ok: false, error: "plugin_disabled" });
+  await expect.poll(async () => (await web.app.nodes.all()).find(n => n.id === web.created.id)?.plugins?.[0]?.enabled).toBe(false);
   await expect(summarize()).rejects.toThrow("plugin_disabled");
 }, 20000);
 
@@ -2040,7 +2023,7 @@ it("requires a distinct speech grant and cancels the PCM request on revocation",
   const grant = (granted: boolean) => web.post("/api/plugin-grants", { pluginId: native.id, capability: "speech.tts", granted });
   await expect(speech.synthesize(web.created.id, { text: "你好" }, signal)).rejects.toThrow("not_granted");
   expect((await grant(true)).ok).toBe(true);
-  expect(await web.app.pluginAI.configure(native.id, 1)).toBe("ok");
+  expect(await web.app.pluginAI.configure(native.id, 2000000, 1)).toBe("ok");
   const received: number[] = [];
   await expect(speech.streamPcm(web.created.id, { text: "你好" }, signal, async bytes => {
     received.push(...bytes);
@@ -2051,12 +2034,12 @@ it("requires a distinct speech grant and cancels the PCM request on revocation",
   expect((await grant(true)).ok).toBe(true);
   await expect(speech.synthesize(web.created.id, { text: "你好" }, signal)).rejects.toThrow("quota_exceeded");
   expect((await web.app.nodes.grantLedger(100, 1)).items).toMatchObject([
-    { capability: "speech.tts", result: "deny", reason: "quota_exceeded", usage: { dailyLimit: 1, used: 1 } },
+    { capability: "speech.tts", result: "deny", reason: "quota_exceeded", usage: { dailyCallLimit: 1, usedCalls: 1 } },
   ]);
-  expect(await web.app.pluginAI.configure(native.id, 2)).toBe("ok");
+  expect(await web.app.pluginAI.configure(native.id, 2000000, 2)).toBe("ok");
   await speech.streamPcm(web.created.id, { text: "你好" }, signal, async () => {});
   expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({
-    pluginId: native.id, dailyLimit: 2, used: 2, inputTokens: 3, outputTokens: 7,
+    pluginId: native.id, dailyCallLimit: 2, usedCalls: 2, inputTokens: 3, outputTokens: 7,
   }));
   expect(calls).toBe(2);
 });
@@ -2146,71 +2129,7 @@ it("answers a ring through metered speech, streams the first PCM before EOF and 
   });
   expect(toolsSeen).toEqual([]);
   await expect.poll(async () => (await web.state()).notifications.some(n => !n.ongoing && n.body?.includes("待办"))).toBe(true);
-  expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", used: 5 }));
+  expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", usedCalls: 5 }));
   await web.app.nodes.setGrant("phone", "speech.tts", false);
   expect((await upload("prepare")).status).toBe(403);
 }, 15000);
-
-it("syncs two subscribed nodes, replaces offline state and enforces revocation", async () => {
-  const web = await setup(({ messages }, res) => {
-    if (messages.at(-1)?.content === "wait") return delta(res, { content: "first" });
-    if (messages[0]?.content.includes("JSON Schema")) return say(res, '{"inScope":true}');
-    delta(res, { content: "收" });
-    say(res, "到");
-  });
-  const first = (await web.app.nodes.create("first"))!;
-  const other = (await web.app.nodes.create("second"))!;
-  const a = await socket(web, first.token);
-  let b = await socket(web, other.token);
-  const pluginId = native.id;
-  const plugins = [{ ...native, hostCapabilities: (["sync", "model"] as const).map(capability => ({ capability, purpose: "test" })) }];
-  const second = { nodeId: randomUUID(), plugins };
-  await a.hello([], { plugins });
-  await b.hello([], second);
-  for (const capability of ["sync", "model"]) await web.app.nodes.setGrant(pluginId, capability, true);
-  const call = { type: "host.call", pluginId, capability: "sync" } as const;
-  const subscribe = { ...call, callId: "watch", input: { op: "subscribe" } } as const;
-  for (const node of [a, b]) {
-    node.send(subscribe);
-    expect((await node.take("host.snapshot")).snapshot).toEqual({ version: 0, documents: {} });
-  }
-  for (const [i, writer] of [a, b].entries()) {
-    writer.send({ ...call, callId: "write", input: { op: "set", key: "x", value: i } });
-    expect(await writer.take("host.result")).toMatchObject({ ok: true });
-    for (const node of [a, b]) expect((await node.take("host.snapshot")).snapshot)
-      .toEqual({ version: i + 1, documents: { x: i } });
-  }
-  await b.close();
-  a.send({ ...call, callId: "remove", input: { op: "delete", key: "x" } });
-  expect(await a.take("host.result")).toMatchObject({ ok: true });
-  b = await socket(web, other.token);
-  await b.hello([], second);
-  b.send(subscribe);
-  expect((await b.take("host.snapshot")).snapshot).toEqual({ version: 3, documents: {} });
-  await web.app.nodes.setGrant(pluginId, "sync", false);
-  for (const node of [a, b]) expect(await node.take("host.result")).toMatchObject({ error: "cancelled", callId: "watch" });
-  b.send(subscribe);
-  expect(await b.take("host.result")).toMatchObject({ error: "not_granted" });
-  expect((await web.app.nodes.grantLedger(100, 1)).items[0]).toMatchObject({ result: "deny", nodeId: other.id, usage: { used: 6 } });
-  const model = { ...call, capability: "model", callId: "text" } as const;
-  a.send({ ...model, input: { chain: "main", prompt: "hi", stream: true } });
-  expect(await a.take("host.chunk")).toMatchObject({ chunk: "收" });
-  expect(await a.take("host.chunk")).toMatchObject({ chunk: "到" });
-  expect(await a.take("host.result")).toMatchObject({ result: "收到" });
-  expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({
-    pluginId, used: 7, inputTokens: 8, outputTokens: 3,
-  }));
-  a.send({ ...model, input: { chain: "main", prompt: "wait", stream: true } });
-  expect(await a.take("host.chunk")).toMatchObject({ chunk: "first" });
-  a.send({ type: "host.cancel", callId: model.callId });
-  expect(await a.take("host.result")).toMatchObject({ error: "cancelled" });
-  a.send({ ...model, input: { chain: "task", prompt: "hi", schema: { type: "object", required: ["inScope"], properties: { inScope: { type: "boolean" } } } } });
-  expect(await a.take("host.result")).toMatchObject({ result: { inScope: true } });
-  await web.app.nodes.setGrant(pluginId, "sync", true);
-  b.send(subscribe);
-  expect((await b.take("host.snapshot")).snapshot.version).toBe(3);
-  b.send({ type: "plugins.state", plugins: plugins.map(p => ({ ...p, enabled: false })) });
-  expect(await b.take("host.result")).toMatchObject({ error: "cancelled", callId: "watch" });
-  b.send(subscribe);
-  expect(await b.take("host.result")).toMatchObject({ error: "plugin_disabled" });
-}, 30000);
