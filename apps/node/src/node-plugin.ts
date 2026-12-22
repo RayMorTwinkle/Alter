@@ -13,6 +13,7 @@ export interface NodePlugin {
   stop(): void;
 }
 
+type Send = (message: ToolResult | { type: "plugins.state"; plugins: NodePluginReport[] }) => void;
 const failure = (content: string): Output => ({ content, isError: true });
 
 // One instance per connection. Never forward reports or completions to a replacement socket.
@@ -22,8 +23,10 @@ export class NodePluginRegistry {
   private readonly lifetime = new AbortController();
   private readonly failed = new Set<string>();
 
-  constructor(plugins: NodePlugin[], private readonly send: (message: ToolResult |
-    { type: "plugins.state"; plugins: NodePluginReport[] }) => void) {
+  private readonly send: Send;
+
+  constructor(plugins: NodePlugin[], send: Send) {
+    this.send = send;
     for (const plugin of plugins) {
       if (!validNodePluginId(plugin.id) || !plugin.name.trim() || plugin.name.length > 256 || this.plugins.has(plugin.id))
         throw new Error("Invalid or duplicate node plugin: " + plugin.id);

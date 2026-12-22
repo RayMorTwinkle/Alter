@@ -380,6 +380,7 @@ export const hans: Strings = {
   nodes: {
     empty: "还没有添加节点。", name: "节点名称", namePlaceholder: "节点名称，例如：宿舍台式", create: "生成配对命令",
     online: "在线", offline: "离线", lastSeen: "最近在线", never: "从未连接", noPlugins: "没有插件",
+    updateApp: "App 需要更新", updateAppHint: "请更新这台电脑上的 Alter App。旧版不能运行节点插件，其他功能照常。",
     noRoots: "未授权目录，任务会被拒绝", harnesses: "可用代理", none: "未探测到",
     remove: "移除", removeConfirm: (name: string) => `移除“${name}”？这台设备上的节点会断开，未完成的任务记为失败。`,
     onceWarning: "配对令牌只显示这一次。关闭后无法再查看，丢了就移除后重新添加。",

@@ -1,4 +1,4 @@
-import { CaretLeft, CaretRight, Cloud, Desktop, DeviceTabletCamera, GearSix, Laptop, Plus, TerminalWindow } from "@phosphor-icons/react";
+import { CaretLeft, CaretRight, Cloud, Desktop, DeviceTabletCamera, GearSix, Laptop, Plus, TerminalWindow, Warning } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { clock } from "../format.ts";
@@ -131,6 +131,7 @@ function ComputerRow({ node, local, brain, running, onOpen }: { node: Node; loca
       agents.length > 3 ? s.someAgents(agents.slice(0, 3).join("、"), agents.length) : agents.join("、") || t.none,
       node.roots.length ? s.folders(node.roots.length) : s.noFolders]),
     !node.online ? `${t.lastSeen} ${node.lastSeen ? clock(node.lastSeen) : t.never}` : running ? s.runningTasks(running) : s.idleComputer,
+    ...(node.desktopPlugins?.upgradeRequired ? [t.updateApp] : []),
   ];
   return (
     <li className="list-row">
@@ -229,6 +230,7 @@ export function ComputersPage({ liveNodes, onNodesChanged, onOpenTasks, onOpenLo
             !selected.online && `${all.nodes.lastSeen} ${selected.lastSeen ? clock(selected.lastSeen) : all.nodes.never}`].filter(Boolean).join(" · ")}</p>
         </header>
         <div className="page-body">
+          {selected.desktopPlugins?.upgradeRequired && <p className="ext-warning"><Warning weight="fill" /><span>{all.nodes.updateAppHint}</span></p>}
           <NodeDetailBody node={selected} agents={<NodeDetails node={selected} onOpenTasks={onOpenTasks} />} onRemoved={() => { setOpen(null); load(); }} />
         </div>
       </section>

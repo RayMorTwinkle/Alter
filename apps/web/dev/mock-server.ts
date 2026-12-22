@@ -324,7 +324,7 @@ createServer(async (req, res) => {
   }
   if (path === "/api/service") return json(res, 200, { supported: false, autostart: false, keepAlive: false, preventSleep: false, managed: false });
   if (path === "/api/nodes") return json(res, 200, [
-    { id: "node-mac", name: "MacBook Pro", platform: "darwin", online: true, createdAt: now - 86_400_000, lastSeen: now,
+    { id: "node-mac", name: "MacBook Pro", platform: "darwin", online: true, desktopPlugins: { version: 0, required: 1, upgradeRequired: true }, createdAt: now - 86_400_000, lastSeen: now,
       roots: ["/Users/Ray/Documents"], harnesses: [{ id: "codex", version: "0.166.0", state: "ready", available: true }],
       plugins: [{ id: "github", name: "GitHub", capabilityId: "node-github-demo", enabled: true, state: "ok",
         tools: [{ name: "list_issues", description: "列出倉庫 Issue", effect: "read", defaultEffect: "read" }] }] },

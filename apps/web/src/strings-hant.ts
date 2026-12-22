@@ -384,6 +384,7 @@ export const hant = {
   nodes: {
     empty: "還沒有添加節點。", name: "節點名稱", namePlaceholder: "節點名稱，例如：宿舍台式", create: "生成配對命令",
     online: "在線", offline: "離線", lastSeen: "最近在線", never: "從未連接", noPlugins: "沒有插件",
+    updateApp: "App 需要更新", updateAppHint: "請更新這台電腦上的 Alter App。舊版不能運行節點插件，其他功能照常。",
     noRoots: "未授權目錄，任務會被拒絕", harnesses: "可用代理", none: "未探測到",
     remove: "移除", removeConfirm: (name: string) => `移除「${name}」？這台設備上的節點會斷開，未完成的任務記為失敗。`,
     onceWarning: "配對令牌只顯示這一次。關閉後無法再查看，丟了就移除後重新添加。",
