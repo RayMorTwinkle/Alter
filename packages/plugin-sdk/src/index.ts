@@ -185,3 +185,72 @@ export function githubItems(rows: unknown): (Item & { url: string })[] {
   });
 }
 
+
+// Shared by both runners. The transport owns authentication and cancellation.
+export type Transport = (method: string, data: unknown, signal?: AbortSignal,
+  emit?: (event: unknown) => void) => Promise<unknown>;
+
+export type Scope = { pluginId: string; nodeId: string | null; streams?: string[] };
+
+export function createContext(scope: Scope, signal: AbortSignal, transport: Transport): Context {
+  async function rpc<T>(method: string, data: unknown, cancel?: AbortSignal, emit?: (event: unknown) => void): Promise<T> {
+    signal.throwIfAborted();
+    return await transport(method, data, cancel ? AbortSignal.any([signal, cancel]) : signal, emit) as T;
+  }
+  const { nodeId, pluginId } = scope;
+  const ctx: Context = {
+    pluginId, nodeId, signal,
+    granted: capability => rpc("granted", { capability }),
+    model: ((input: ModelInput, cancel?: AbortSignal, chunk?: (text: string) => void) =>
+      rpc("model", chunk ? { ...input, stream: true } : input, cancel,
+        chunk && (value => chunk(String(value))))) as Context["model"],
+    sync: (input, cancel, snapshot) => rpc("sync", input, cancel, snapshot && (v => snapshot(v as SyncSnapshot))),
+    speech: {
+      asr: ({ wav, ...input }, cancel) => rpc("speech.asr", { ...input, wav: Buffer.from(wav).toString("base64") }, cancel),
+      async *tts(input, cancel) {
+        const stop = new AbortController();
+        const queue: Uint8Array[] = [];
+        let done = false, failure: unknown, wake: (() => void) | undefined;
+        const active = cancel ? AbortSignal.any([cancel, stop.signal]) : stop.signal;
+        const work = rpc("speech.tts", input, active, value => {
+          if (queue.length >= 64) {
+            failure = Object.assign(new Error("Slow speech consumer"), { code: "unavailable", retryable: false });
+            stop.abort();
+            return;
+          }
+          queue.push(Buffer.from(String(value), "base64"));
+          wake?.();
+        }).catch(error => { failure ??= error; }).finally(() => { done = true; wake?.(); });
+        try {
+          while (!done || queue.length) {
+            if (failure) throw failure;
+            if (queue.length) yield queue.shift()!;
+            else await new Promise<void>(resolve => { wake = resolve; });
+          }
+          if (failure) throw failure;
+        } finally { stop.abort(); await work; }
+      },
+    },
+    notifications: {
+      publish: item => rpc("notifications.publish", item),
+      get: async id => (await rpc<Notice | null>("notifications.get", { id })) ?? undefined,
+      end: id => rpc("notifications.end", { id }),
+    },
+    secrets: {
+      get: async name => (await rpc<string | null>("secrets.get", { name })) ?? undefined,
+      list: () => rpc("secrets.list", {}),
+    },
+    http: { request: request => rpc("http.request", request) },
+    kv: {
+      get: key => rpc("kv.get", { key }), set: (key, value) => rpc("kv.set", { key, value }),
+      delete: key => rpc("kv.delete", { key }), list: () => rpc("kv.list", {}),
+    },
+    borrow: (tool, args) => rpc("borrow", { tool, args }),
+    log: message => rpc("log", { message }),
+  };
+  if (nodeId) Object.assign(ctx, { stream: { target(streamId: string) {
+    if (!scope.streams?.includes(streamId)) throw Object.assign(new Error("Undeclared stream"), { code: "invalid", retryable: false });
+    return { nodeId, pluginId, streamId };
+  } } });
+  return Object.freeze(ctx);
+}

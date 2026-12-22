@@ -1,10 +1,11 @@
+import { pluginSpeech } from "./speech.ts";
 import { withAbortSignal, actionEffect, permitsBorrow, defineTool, reply, type AlterApp, type AlterPlugin, type PluginView } from "@alter/core";
 import { openRuntime, PluginError, check, fields, record, type Version } from "@alter/plugin-runtime";
 import type { openSecrets } from "@alter/adapters";
 
 const capability = (id: string) => "ext-" + id;
 const secretKey = (id: string, name: string) => "ext:" + id + ":" + name;
-export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<typeof openSecrets>) {
+export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<typeof openSecrets>, env = process.env) {
   const listeners = new Set<() => void>();
   const registered = new Map<string, string>();
   const pluginEnabled = (version: Version) => version.userApproved === true && (version.status === "enabled" || version.status === "disabled") &&
@@ -21,6 +22,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     for (const fn of listeners) fn();
     if (!closed) void ordered(reconcile).catch(() => console.error("External plugin registration failed"));
   }
+  const speech = new Map<string, ReturnType<typeof pluginSpeech>>();
   const runtime = openRuntime(dir, {
     enabled: pluginEnabled,
     secrets(id, names) {
@@ -36,8 +38,14 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       check(actionEffect(app.capabilities.toolActions.get(name), args) === "read", "Sources can only borrow enabled read tools");
       return app.borrowSource(id, name, args as Parameters<typeof app.borrowSource>[2], signal);
     },
-    ai: id => app.pluginHost(capability(id)),
-    notifications: id => app.pluginHost(capability(id)).notifications!,
+    identity: capability,
+    ai: (id, node) => node ? app.nodes.pluginAI(node, id) : app.pluginHost(id),
+    notifications: (id, node) => node ? app.nodes.pluginNotifications(node, id) : app.pluginHost(id).notifications!,
+    granted: async (id, cap) => !!(await app.nodes.grants()).find(p => p.pluginId === id)?.hostCapabilities.some(c => c.capability === cap && c.granted),
+    speech: id => {
+      if (!speech.has(id)) speech.set(id, pluginSpeech(app.nodes, env, id));
+      return speech.get(id)!;
+    },
     notify: (id, reason) => app.notifications.alert("ext-plugin:" + id, reason),
   }, { timeZone: app.timeZone });
   const { store } = runtime;

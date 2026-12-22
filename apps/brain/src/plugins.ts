@@ -158,7 +158,7 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
       setupWeb: () => sourcesWeb(sources), open: () => ({ plugin: sources.plugin, status: sources.status }) },
   ];
   const manager = createPluginManager(app, dataDir, definitions, env, secrets);
-  const ext = externalPlugins(app, dataDir, secrets);
+  const ext = externalPlugins(app, dataDir, secrets, env);
   const adapters = openAdapters(app, dataDir, secrets);
 
   const builtinIds = new Set(definitions.map(def => def.description.id));

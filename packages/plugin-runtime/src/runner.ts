@@ -1,0 +1,76 @@
+import { HostAIError } from "@alter/core";
+import { createContext, type Plugin, type Scope } from "@alter/plugin-sdk";
+import { readFileSync, readdirSync, realpathSync, existsSync } from "node:fs";
+import { join, sep } from "node:path";
+import { pathToFileURL } from "node:url";
+import { check, parseManifest, type Manifest } from "./manifest.ts";
+import type { HostCall, Invoke } from "./process.ts";
+
+export type Builtin = { manifest: Manifest; entry: string };
+export function discover(root: string): Builtin[] {
+  const ids = new Set<string>();
+  const found: Builtin[] = [];
+  for (const dir of readdirSync(root, { withFileTypes: true })) {
+    if (!dir.isDirectory() || dir.name.startsWith("_")) continue;
+    const base = realpathSync(join(root, dir.name)), file = join(base, "alter-plugin.json");
+    if (!existsSync(file)) continue;
+    const manifest = parseManifest(JSON.parse(readFileSync(file, "utf8")), "builtin");
+    check(!ids.has(manifest.id) && !manifest.id.startsWith("ext-"), "Duplicate or reserved plugin id " + manifest.id);
+    ids.add(manifest.id);
+    const entry = realpathSync(join(base, manifest.brain.entry));
+    check(entry.startsWith(base + sep), "Entry escapes plugin");
+    found.push({ manifest, entry });
+  }
+  return found;
+}
+
+export function declarations(m: Manifest) {
+  return {
+    tools: m.tools.map(t => t.name), sources: m.sources.map(s => s.name),
+    nodeSources: m.node?.sources?.map(s => s.name) ?? [],
+    nodeRoutes: m.node?.routes?.map(r => r.name) ?? [], web: m.web?.map(r => r.name) ?? [],
+    validators: [...new Set(m.node?.tools?.flatMap(t => t.validator ? [t.validator] : []))],
+  };
+}
+
+export function inProcess({ manifest, entry }: Builtin) {
+  const lifetime = new AbortController();
+  let loading: Promise<Plugin> | undefined;
+  async function invoke(call: Invoke, host: HostCall, signal: AbortSignal, scope: Scope) {
+    const stop = new AbortController();
+    const active = AbortSignal.any([signal, stop.signal, lifetime.signal, AbortSignal.timeout(manifest.resources.timeoutMs)]);
+    active.throwIfAborted();
+    const ctx = createContext(scope, active, async (...args) => {
+      try { return await host(...args); }
+      catch (error) { throw error instanceof HostAIError ? error : new HostAIError("Host request refused", "invalid"); }
+    });
+    const execute = async () => {
+      loading ??= import(pathToFileURL(entry).href).then(async module => {
+        const plugin: Plugin = module.default();
+        for (const [key, names] of Object.entries(declarations(manifest))) {
+          const group = plugin[key as keyof Plugin] ?? {};
+          check(Object.keys(group).length === names.length && names.every(n => Object.hasOwn(group, n) && typeof Reflect.get(group, n) === "function"),
+            "Manifest mismatch: " + key);
+        }
+        try { await plugin.init?.(ctx); } catch (error) { await plugin.close?.(); throw error; }
+        return plugin;
+      });
+      const plugin = await loading;
+      active.throwIfAborted();
+      if (call.kind === "init") return;
+      const group = plugin[call.kind];
+      check(group && Object.hasOwn(group, call.name), "Undeclared handler");
+      const handler = Reflect.get(group as object, call.name);
+      return call.kind === "sources" ? handler(ctx) : handler(call.args, ctx);
+    };
+    try {
+      return await Promise.race([execute(), new Promise<never>((_, reject) =>
+        active.addEventListener("abort", () => reject(active.reason), { once: true }))]);
+    } finally { stop.abort(); }
+  }
+  return { invoke, async close() {
+    if (lifetime.signal.aborted) return;
+    lifetime.abort();
+    await (await loading?.catch(() => undefined))?.close?.();
+  } };
+}

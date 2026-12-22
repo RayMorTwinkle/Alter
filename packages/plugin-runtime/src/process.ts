@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import type { Scope } from "@alter/plugin-sdk";
 import { HostAIError } from "@alter/core";
 import { spawn } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
@@ -8,8 +10,8 @@ import { check, record, type Manifest } from "./manifest.ts";
 
 const worker = readFileSync(new URL("./worker.mjs", import.meta.url), "utf8");
 let sdk: string | undefined;
-export type Invoke = { kind: "sources" | "tools"; name: string; args: unknown };
-export type HostCall = (method: string, params: unknown, cancel?: AbortSignal, emit?: (value: unknown) => void) => Promise<unknown>;
+export type Invoke = { kind: "init" | "sources" | "tools" | "nodeRoutes" | "nodeSources" | "validators" | "web"; name: string; args: unknown; nodeId?: string };
+export type HostCall = (method: string, params: unknown, cancel?: AbortSignal, emit?: (value: unknown) => void | Promise<void>) => Promise<unknown>;
 const limit = 4 * 1024 * 1024;
 function frame(msg: Record<string, unknown>) {
   const line = JSON.stringify({ jsonrpc: "2.0", ...msg });
@@ -81,7 +83,7 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
       call.active.get(m.id)?.abort();
       return;
     }
-    check(typeof m.method === "string" && m.id === ++call.requests && call.requests <= 512, "Invalid RPC request");
+    check(typeof m.method === "string" && m.id === ++call.requests && call.requests <= 512 && call.active.size < 8, "Invalid RPC request");
     const controller = new AbortController();
     call.active.set(call.requests, controller);
     let response: string;
@@ -96,7 +98,8 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
           withholdCredentials(text, secrets);
           text = text.slice(-Math.max(...secrets.map(s => s.length)));
         } else withholdCredentials(event, secrets);
-        child.stdin.write(frame({ callId: m.callId, id: m.id, event }));
+        if (!child.stdin.write(frame({ callId: m.callId, id: m.id, event })) && m.method === "speech.tts")
+          return once(child.stdin, "drain", { signal: controller.signal }).then(() => {});
       })) ?? null;
       if (m.method === "secrets.get") {
         check(record(m.params) && typeof m.params.name === "string" && secretNames.includes(m.params.name)
@@ -104,8 +107,8 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
       } else withholdCredentials(result, secrets);
       response = frame({ callId: m.callId, id: m.id, result });
     } catch (error) {
-      const message = error instanceof HostAIError ? error.message : "Host request refused";
-      response = frame({ callId: m.callId, id: m.id, error: { code: -32001, message } });
+      const fault = error instanceof HostAIError ? error : new HostAIError("Host request refused", "invalid");
+      response = frame({ callId: m.callId, id: m.id, error: { code: fault.code, message: fault.message, retryable: fault.retryable } });
     } finally { call.active.delete(m.id as number); }
     if (available && calls.has(m.callId)) child.stdin.write(response);
   }
@@ -134,12 +137,12 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
   }));
   child.on("error", () => kill(new Error("Unable to start plugin process")));
   child.stdin.on("error", () => child.kill("SIGKILL"));
-  function invoke(call: Invoke, host: HostCall, signal: AbortSignal) {
+  function invoke(call: Invoke, host: HostCall, signal: AbortSignal, scope: Scope = { pluginId: "test", nodeId: null }, expected?: Record<string, string[]>) {
     signal.throwIfAborted();
     check(available, "Worker closed");
     withholdCredentials(call, secrets);
     const callId = String(++seq);
-    const first = frame({ callId, method: "invoke", params: call });
+    const first = frame({ callId, method: "invoke", params: call, scope, expected });
     return new Promise<unknown>((resolve, reject) => {
       // A cancelled plugin can still execute native/user code. Revoke its RPCs
       // immediately and retain its original deadline until it actually returns.
