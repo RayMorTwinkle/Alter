@@ -51,7 +51,7 @@ class ConnectionFailureTest {
         assertEquals(offline, nodeFailure(null, ConnectException(), established = true, hasValidatedInternet = false))
 
         val reachable = nodeFailure(null, dns, hasValidatedInternet = true)
-        assertEquals("无法连接 Hub（DNS）", reachable.reason.hans)
+        assertEquals("无法连接服务器（DNS）", reachable.reason.hans)
         assertFalse(reachable.noNetwork)
         assertEquals(ConnectionIssue.PairingRejected, nodeFailure(403, dns, hasValidatedInternet = false).issue)
         assertEquals(ConnectionIssue.ProtocolMismatch, nodeFailure(426, dns, hasValidatedInternet = false).issue)
@@ -66,7 +66,7 @@ class ConnectionFailureTest {
         assertEquals("連上 Wi-Fi 或熱點後會自動重連。", hant.connectionCopy(state, null).lead)
         assertEquals("这台设备没有联网", hans.connectionCopy(state, null).title)
         assertEquals("连上 Wi-Fi 或热点后会自动重连。", hans.connectionCopy(state, null).lead)
-        assertEquals("无法连接 Hub", hans.connectionCopy(state.copy(noNetwork = false), null).title)
+        assertEquals("无法连接服务器", hans.connectionCopy(state.copy(noNetwork = false), null).title)
     }
 
     @Test fun usesLocalePreferenceAndKeepsBrainOfflineVisibleWhileRetrying() {
@@ -83,7 +83,7 @@ class ConnectionFailureTest {
     @Test fun recordsBrainAndDeviceOutagesSeparatelyWithoutChangingTotalDowntime() {
         val outages = mutableListOf<RecordedOutage>()
         val brain = NodeMessage("Brain 离线", "Brain 離線")
-        val hub = NodeMessage("无法连接 Hub", "無法連接 Hub")
+        val hub = NodeMessage("无法连接服务器", "無法連接伺服器")
         outages.recordOutage(false, brain, ConnectionIssue.BrainOffline, 1000)
         outages.recordOutage(false, null, null, 2000) // retrying
         outages.recordOutage(false, hub, ConnectionIssue.HubUnreachable, 3000)
