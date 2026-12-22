@@ -259,6 +259,8 @@ it.each([
     defaultAt: expect.any(Number), expiresAt: expect.any(Number) });
   expect(request.expiresAt).toBeGreaterThan(task.createdAt);
   expect(feed.events).toContainEqual({ event: "tasks", data: [task] });
+  // This case asserts a separate report wake. Earlier approval can deliver the report inline.
+  await web.app.main.waitForIdle(context);
   const decide = () => web.post("/api/permissions/" + request.id, { decision: "once", note: "OK" });
   const decisions = await Promise.all([decide(), decide()]);
   expect(decisions.map(r => r.status).sort()).toEqual([204, 409]);
