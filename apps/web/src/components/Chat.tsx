@@ -149,7 +149,7 @@ function Item({ item, tasks, pending, onAnswer, onOpenTask }: {
   const t = useT();
   switch (item.kind) {
     case "user": {
-      const label = item.source === "feishu" ? t.viaFeishu : item.sourceLabel;
+      const label = item.sourceLabel && (t.pluginNames[item.source ?? ""] ?? item.sourceLabel);
       return (
         <article className="msg user">
           {item.text && <Markdown text={item.text} />}

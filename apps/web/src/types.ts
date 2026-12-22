@@ -135,6 +135,7 @@ export type ScheduledTask = {
 
 export type Notification = {
   category?: string; // v1.20 external event kind.
+  delivery?: { channel: string; status: "unconfirmed" }; // sent to a channel, but it never confirmed
   ongoing?: boolean; dismissed?: boolean; expiresAt?: number;
   state?: import("@alter/node-protocol").NativeNotification["state"]; expiredTitle?: string; nativePush?: true;
   nodeId?: string; actions?: import("@alter/node-protocol").NativeNotificationAction[];
@@ -219,9 +220,6 @@ export type Snapshot = {
   busy: boolean;
   more?: Partial<Record<HistoryKind, string>>;
 };
-
-export type FeishuPairing = ({ paired: true } | { paired: false; code: string; expiresAt: number })
-  & { account: { connected: boolean; name?: string } };
 
 export type AgendaEvent = { id: string; title: string; start: number; end: number; allDay: boolean; location?: string; notes?: string };
 
@@ -321,9 +319,11 @@ export type PluginField = {
   required: boolean; help: string; options?: string[]; default?: string | boolean;
 };
 export type PluginDescription = {
-  id: string; name: string; provides: { channels: string[]; capabilities: string[]; sources: string[]; skills?: string[] }; settings: PluginField[];
+  id: string; name: string; guide?: true; provides: { channels: string[]; capabilities: string[]; sources: string[]; skills?: string[] }; settings: PluginField[];
 };
-export type PluginCheck = { id: string; label: string; ok: boolean; detail?: string };
+export type PluginCheck = { id: string; label: string; ok: boolean; detail?: string;
+  code?: { value: string; expiresAt: number };
+  action?: { label: string; confirm?: string } & ({ href: string } | { route: string }) };
 export type PluginStatus = { state: "off" | "needs-config" | "connecting" | "ok" | "error"; detail?: string; hint?: string; checks?: PluginCheck[] };
 export type PluginView = PluginDescription & {
   enabled: boolean; values: Record<string, string | boolean | null | { set: boolean }>; status: PluginStatus;
@@ -350,7 +350,7 @@ export type PluginRecordType = { pluginId: string; name: string; records: Record
 export type PluginRecordPage = { rawRetentionDays: number | "forever"; types: PluginRecordType[]; items: PluginRecordInfo[] };
 export type PluginPatch = { enabled?: boolean; settings?: Record<string, string | boolean | null> };
 export type { CapabilityTool, CapabilityTools, CatalogItem } from "@alter/core";
-export type FeishuGuide = { permissionsJson: string; redirectUri: string; eventsMode: "long-connection"; steps: string[] };
+export type PluginGuide = { fields: { label: string; value: string }[]; steps: string[] };
 
 export type SourceItem = {
   id: string; title: string; url: string; body?: string; publishedAt?: string; repo?: string; type?: string;

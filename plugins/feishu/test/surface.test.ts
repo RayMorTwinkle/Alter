@@ -238,6 +238,8 @@ it.each([true, false])("interrupts the first reply and delivers only the new rep
   expect(notifications.filter(item => item.kind === "message")).toMatchObject([
     { body: "second answer", channel: webFirst ? "feishu" : "web" },
   ]);
+  // Delivery follows the committed reply. Closing first would leave it for the next start.
+  if (webFirst) await expect.poll(() => notificationTexts(f.transport)).toEqual(["second answer"]);
   await f.close();
   expect(f.transport.sendText).toHaveBeenCalledExactlyOnceWith("private", "配对成功");
   expect(notificationTexts(f.transport)).toEqual(webFirst ? ["second answer"] : []);

@@ -73,6 +73,7 @@ export function NotificationsSheet({ items, onClose, onFeedback, onReply, onOlde
                 <span className="chip">{t.noticeLevels[item.level]}</span>
                 <span>{t.noticeSources[item.source] ?? item.source}</span>
                 <time>{clock(item.at)}</time>
+                {item.delivery && <span>{t.deliveryUnconfirmed(t.pluginNames[item.delivery.channel] ?? item.delivery.channel)}</span>}
                 {onReply && <button className="text-btn notice-reply" onClick={() => onReply(item)}>{t.reply}</button>}
               </div>
               {/* Only the first reply after an inspection asks; older votes stay visible. */}

@@ -33,9 +33,9 @@ export function checks(config:FeishuConfig,transport:FeishuTransport & {connecti
     const account = await user.status();
     const checks = [{ id: "credentials", label: "应用凭证有效", ok: !credentialError, ...(credentialError && { detail: credentialError }) },
       { id: "connection", label: "长连接已连上", ok: connection === "connected" },
-      { id: "pairing", label: "机器人已配对", ok: paired, ...(!pair.paired && {code:{value:pair.code,expiresAt:pair.expiresAt}}) }, { id: "account", label: "用户账号已授权", ok: account.connected,
-        action:account.connected ? {label:"断开账号",route:"/account/disconnect",confirm:"确定断开飞书账号？"} :
-          {label:"连接飞书账号",href:"/oauth/start"}, ...((account.detail || account.name) && { detail: account.detail ?? account.name }) }];
+      { id: "pairing", label: "机器人已配对", ok: paired, ...(!pair.paired && {detail:"在飞书里把配对码私聊发给机器人。",code:{value:pair.code,expiresAt:pair.expiresAt}}) }, { id: "account", label: "用户账号已授权", ok: account.connected,
+        action:account.connected ? {label:"断开账号",route:"/account/disconnect",confirm:"断开后 Alter 不能再读取或发送你的飞书消息。确定断开？"} :
+          {label:"连接飞书账号",href:"/oauth/start"}, detail: account.detail ?? account.name ?? (account.connected ? undefined : "授权 Alter 以你的身份读取和发送飞书消息，发送前都会先问你。") }];
     if (credentialError) return { state: "error", detail: credentialError, checks };
     if (connection !== "connected") return { state: connection === "failed" ? "error" : "connecting", detail: "飞书长连接尚未建立。", checks };
     return paired && account.connected ? { state: "ok", checks } : { state: "needs-config", detail: account.detail ?? "请完成机器人配对和用户账号授权。", checks };

@@ -168,9 +168,6 @@ button.card:hover { box-shadow: 0 0 0 1px var(--fill-strong), 0 4px 16px rgba(0,
   background: transparent; box-shadow: inset 0 0 0 1.5px var(--fill-strong); }
 .add-card svg { font-size: 22px; }
 .add-card:hover { color: var(--ink); }
-.plugin-extra { display: grid; gap: 4px; justify-items: start; }
-.plugin-extra small { color: var(--muted); font-size: 12px; }
-.plugin-extra .pairing-code-value { font-size: 22px; }
 
 /* Settings page: section list on the left, one section at a time */
 .settings-layout { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 32px; align-items: start; }
@@ -706,8 +703,11 @@ a.attachment:hover { background: var(--fill-strong); }
 .toggle-field small { grid-column: 2; }
 .form-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
-.checks li { display: grid; grid-template-columns: 18px 1fr; gap: 2px 6px; align-items: center; }
-.checks li small { grid-column: 2; color: var(--muted); font-size: 12px; }
+.checks li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 2px 6px; align-items: center; min-height: 28px; }
+.checks li > :is(.btn, .text-btn) { grid-column: 3; }
+.checks li > small, .check-code { grid-column: 2 / -1; }
+.check-code { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin: 2px 0; }
+.checks li small { color: var(--muted); font-size: 12px; }
 .checks li.bad svg { color: var(--accent); }
 label.switch { position: relative; width: 36px; height: 22px; flex: none; }
 .switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
@@ -916,7 +916,7 @@ button.list-main:hover .list-title b { text-decoration: underline; text-underlin
 .list-trail .text-btn { font-size: 13px; padding: 4px 8px; }
 .list-detail { padding: 2px 14px 14px 33px; display: grid; gap: 12px; min-width: 0; }
 .list-detail .field input[type=text], .list-detail .field input[type=password], .list-detail .field select { background: var(--paper); border-color: transparent; }
-.list .plugin-extra { padding: 0 14px 12px 33px; }
+.list > li > .checks { padding: 0 14px 12px 33px; }
 .list-fold > summary { cursor: pointer; list-style: none; padding: 10px 14px 10px 33px; font-size: 12px; color: var(--muted); }
 .list-fold > summary::-webkit-details-marker { display: none; }
 .list-fold[open] > summary { border-bottom: 1px solid var(--fill); }
@@ -941,7 +941,7 @@ button.list-main:hover .list-title b { text-decoration: underline; text-underlin
 .list-plain > li + li, .list-plain + .list-fold { border-top: 1px solid var(--fill); }
 .list-empty { padding: 12px 14px; }
 .settings-block h3 { font-size: 13px; color: var(--ink-2); }
-.list .plugin-extra .btn { padding: 5px 12px; font-size: 13px; }
+.checks .btn { padding: 5px 12px; font-size: 13px; }
 .page-group .empty { padding: 4px 0; font-size: 13px; }
 .field input[inputmode=numeric] { max-width: 200px; }
 
@@ -1073,7 +1073,7 @@ button.list-main:hover .list-title b { text-decoration: underline; text-underlin
 .item-icon.alert > i, .item-icon.live > i { background: var(--accent); }
 .item-icon.live > i { animation: pulse 1.6s ease-in-out infinite; }
 .list-row:has(> .item-icon) { gap: 14px; padding-top: 10px; padding-bottom: 10px; }
-li:has(> .list-row > .item-icon) > .list-detail, li:has(> .list-row > .item-icon) > .plugin-extra { padding-left: 60px; }
+li:has(> .list-row > .item-icon) > .list-detail, li:has(> .list-row > .item-icon) > .checks { padding-left: 60px; }
 .setting-row:not(:has(.setting-hint)) { padding-top: 9px; padding-bottom: 9px; }
 .setting-row:not(:has(.setting-hint)) .list-title b { font-weight: 500; }
 .session-readonly { text-align: center; padding: 12px 20px 20px; }
