@@ -1,13 +1,56 @@
-import type { ModelInput, StructuredInput, SyncInput, SyncSnapshot } from "@alter/node-protocol";
+import type { NativeNotificationAction, SourceEvent, StreamTarget, HostCapability, HostDeclaration, ModelInput, StructuredInput, SyncInput, SyncSnapshot } from "@alter/node-protocol";
+export type { SourceEvent, NativeNotificationAction, HostCapability, HostDeclaration, ModelInput, StructuredInput, SyncInput, SyncSnapshot };
 export type Item = { id: string; title: string; url?: string; body?: string; publishedAt?: string; repo?: string; type?: string };
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type HttpRequest = { url: string; method: string; headers?: Record<string,string>; body?: string; secretHeaders?: Record<string,string> };
+export type Effect = "read" | "write" | "irreversible";
+export type Schema = {
+  type: "object" | "array" | "string" | "number" | "integer" | "boolean" | "null";
+  description?: string; properties?: Record<string, Schema>; required?: string[]; additionalProperties?: boolean;
+  items?: Schema; enum?: (string | number | boolean | null)[];
+};
+export type Manifest = {
+  apiVersion: 1; id: string; version: string; name: string; description: string;
+  tools: { name: string; description: string; effect: Effect; inputSchema: Schema; outputSchema?: Schema }[];
+  sources: { name: string; minIntervalSeconds: number }[];
+  hostCapabilities?: HostDeclaration[];
+  requires?: string[];
+  network?: { host: string; methods: string[]; pathPrefixes: string[] }[];
+  secrets: { name: string; purpose: string }[]; borrows: string[];
+  brain: { entry: string }; node?: NodeDeclaration; web?: Route[];
+  resources?: { memoryMB: number; timeoutMs: number; storageKB: number };
+};
+
+export type Route = { name: string; method: "GET" | "POST" | "DELETE"; path: string; maxBodyBytes?: number };
+export type NodePolicy = { name: string; caller: "adapter" | "user"; effect: Effect; allowErroredPlugin?: boolean; errorSuffix?: string; validator?: string };
+export type NodeDeclaration = {
+  sources?: { name: string; sourceId: string; bypassDisabled?: boolean }[];
+  tools?: NodePolicy[];
+  routes?: Route[];
+  streams?: string[];
+};
+export type HostFailure = { code: "quota" | "revoked" | "unavailable" | "invalid" | "timeout" | "upstream"; retryable: boolean; message: string };
+export type Notice = { id: string; title: string; body?: string; ongoing?: boolean; expiresAt?: number; expiredTitle?: string;
+  level?: "now" | "digest" | "silent"; state?: JsonObject; actions?: NativeNotificationAction[] };
+export type JsonObject = Record<string, Json>;
+export type RouteRequest = { params: Record<string,string>; query: Record<string,string>; body: Json };
+export type RouteReply = { status: number; body: Json } | { status: number; contentType: string; body: AsyncIterable<Uint8Array> };
+export type NodeContext = Context & { readonly nodeId: string; stream: { target(id: string): StreamTarget } };
 export type Context = {
+  readonly pluginId: string;
+  readonly nodeId: string | null;
+  readonly signal: AbortSignal;
+  granted(capability: HostCapability): Promise<boolean>;
+  speech: {
+    asr(input: { wav: Uint8Array; realtime?: boolean; thread?: string }, signal?: AbortSignal): Promise<string>;
+    tts(input: { text: string; style?: string; thread?: string }, signal?: AbortSignal): AsyncIterable<Uint8Array>;
+  };
   model(input: StructuredInput, signal?: AbortSignal): Promise<Json>;
   model(input: ModelInput, signal?: AbortSignal, onChunk?: (chunk: string) => void): Promise<string>;
   sync(input: SyncInput, signal?: AbortSignal, onSnapshot?: (snapshot: SyncSnapshot) => void): Promise<SyncSnapshot>;
   notifications: {
-    publish(item: { id: string; title: string; body?: string; ongoing?: boolean; expiresAt?: number; level?: "now" | "digest" | "silent" }): Promise<void>;
+    get(id: string): Promise<(Notice & { dismissed?: boolean }) | undefined>;
+    publish(item: Notice): Promise<void>;
     end(id: string): Promise<void>;
   };
   secrets: { get(name: string): Promise<string | undefined>; list(): Promise<string[]> };
@@ -15,13 +58,17 @@ export type Context = {
   kv: { get(key: string): Promise<Json>; set(key: string, value: Json): Promise<void>; delete(key: string): Promise<void>; list(): Promise<string[]> };
   borrow(tool: string, args: Record<string,Json>): Promise<Json>; log(message: string): Promise<void>;
 };
-type Plugin = {
+export type Plugin = {
+  nodeSources?: Record<string, (input: { event: SourceEvent; receivedAt: number }, ctx: NodeContext) => Promise<"consume" | "triage">>;
+  nodeRoutes?: Record<string, (input: RouteRequest, ctx: NodeContext) => Promise<RouteReply>>;
+  web?: Record<string, (input: RouteRequest, ctx: Context) => Promise<RouteReply>>;
+  validators?: Record<string, (output: string) => boolean>;
   init?(ctx: Context): void | Promise<void>;
   close?(): void | Promise<void>;
   tools?: Record<string,(args: Record<string,Json>, ctx: Context) => Json | Promise<Json>>;
   sources?: Record<string,(ctx: Context) => Item[] | Promise<Item[]>>;
 };
-export const definePlugin = <T extends Plugin>(plugin: T): T => plugin;
+export const definePlugin = (create: () => Plugin) => create;
 
 const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 function decode(s: string) {

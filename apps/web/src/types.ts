@@ -375,7 +375,7 @@ export type ExtPluginTool = {
 };
 export type ExtPluginManifest = {
   hostCapabilities?: HostDeclaration[];
-  schemaVersion: 1; id: string; version: string; displayName: string; description: string;
+  apiVersion: 1; brain: { entry: string }; id: string; version: string; name: string; description: string;
   tools: ExtPluginTool[];
   sources: { name: string; minIntervalSeconds: number }[];
   requires?: string[];

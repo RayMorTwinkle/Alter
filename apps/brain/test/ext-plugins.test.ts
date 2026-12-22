@@ -8,8 +8,8 @@ import { setup, stream } from "./web-fixture.ts";
 it("approves the proposed bytes only via authenticated plugin management and preserves the generic plugin list", async () => {
   const web = await setup(undefined, false, undefined, Date.now, (app, dir) => installedPlugins(app, dir, { ALTER_BROWSER: "off" }));
   const path = join(web.dir, "local");
-  mkdirSync(path); writeFileSync(join(path, "index.mjs"), "export default {tools:{get:()=>1}}");
-  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ schemaVersion: 1, id: "demo", version: "1", displayName: "Demo", description: "test",
+  mkdirSync(path); writeFileSync(join(path, "index.mjs"), "export default () => ({tools:{get:()=>1}})");
+  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ apiVersion: 1, brain: { entry: "./index.mjs" }, id: "demo", version: "1", name: "Demo", description: "test",
     tools: [{ name: "get", description: "get", effect: "read", inputSchema: { type: "object" } }], sources: [], network: [], borrows: [],
     secrets: [], resources: { memoryMB: 128, storageKB: 10, timeoutMs: 1000 } }));
   const base = "/api/ext-plugins", endpoint = base + "/demo";
@@ -51,7 +51,7 @@ it("approves the proposed bytes only via authenticated plugin management and pre
   expect(web.app.capabilities.toolActions.has("ext-demo_get")).toBe(false);
   expect(await (await web.read("/api/plugins")).json()).toContainEqual(expect.objectContaining({ id: "ext-demo", status: { state: "off", detail: "disabled" } }));
   expect((await web.post(endpoint + "/enable")).status).toBe(204);
-  writeFileSync(join(path, "index.mjs"), "export default {tools:{get:()=>2}}");
+  writeFileSync(join(path, "index.mjs"), "export default () => ({tools:{get:()=>2}})");
   const next = await (await web.post(base + "/install", { path })).json();
   expect((await web.post(endpoint + "/reject")).status).toBe(204);
   expect((await web.post(endpoint + "/approve", {sha:next.sha})).status).toBe(400);
@@ -65,7 +65,7 @@ it("approves the proposed bytes only via authenticated plugin management and pre
 
 it("lists external plugin status without calculating source history", async () => {
   const web = await setup(undefined, false, undefined, Date.now, (app, dir) => {
-    const manifest = { id: "fixture", displayName: "Fixture", version: "1", tools: [], secrets: [], borrows: [], sources: [{ name: "feed" }] };
+    const manifest = { id: "fixture", name: "Fixture", version: "1", tools: [], secrets: [], borrows: [], sources: [{ name: "feed" }] };
     const day = new Intl.DateTimeFormat("en-CA", { timeZone: app.timeZone }).format(new Date());
     const version = { manifest, sha: "fixture", status: "disabled", userApproved: true, sources: { feed: { baseline: true, count: 1, day } } };
     mkdirSync(join(dir, "plugins"));
@@ -99,10 +99,10 @@ it("publishes external source checkpoints over HTTP and SSE and awaits graceful 
   mkdirSync(path);
   writeFileSync(join(path, "index.mjs"), `
     import { writeFileSync } from "node:fs";
-    export default { sources: { feed: () => [{id:"old", title:"baseline"}] },
-      close: () => writeFileSync(${JSON.stringify(marker)}, "closed") };
+    export default () => ({ sources: { feed: () => [{id:"old", title:"baseline"}] },
+      close: () => writeFileSync(${JSON.stringify(marker)}, "closed") });
   `);
-  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ schemaVersion: 1, id: "feed", version: "1", displayName: "Feed", description: "test",
+  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ apiVersion: 1, brain: { entry: "./index.mjs" }, id: "feed", version: "1", name: "Feed", description: "test",
     tools: [], sources: [{ name: "feed", minIntervalSeconds: 60 }], secrets: [], borrows: [],
     resources: { memoryMB: 128, storageKB: 0, timeoutMs: 5000 } }));
   await web.login();
@@ -124,13 +124,13 @@ it("checks worker notifications under the installed plugin identity on every pub
   await web.login();
   const path = join(web.dir, "notifier");
   mkdirSync(path);
-  writeFileSync(join(path, "index.mjs"), `export default {tools:{run: async (_, ctx) => {
+  writeFileSync(join(path, "index.mjs"), `export default () => ({tools:{run: async (_, ctx) => {
     try { await ctx.notifications.publish({ id: "activity", title: "worker notice", ongoing: true }); }
     catch (err) { return err.message; }
     return "published";
-  }}}`);
-  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ schemaVersion: 1, id: "notifier", version: "1",
-    displayName: "Notifier", description: "test", hostCapabilities: [{ capability: "notify.live", purpose: "activity" }],
+  }}})`);
+  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ apiVersion: 1, brain: { entry: "./index.mjs" }, id: "notifier", version: "1",
+    name: "Notifier", description: "test", hostCapabilities: [{ capability: "notify.live", purpose: "activity" }],
     tools: [{ name: "run", description: "run", effect: "read", inputSchema: { type: "object" } }], sources: [], borrows: [],
     secrets: [], resources: { memoryMB: 128, storageKB: 10, timeoutMs: 5000 } }));
   const { sha } = await (await web.post("/api/ext-plugins/install", { path })).json();
@@ -157,13 +157,13 @@ it("runs a real worker through model and notification grants and a shared daily 
   await web.login();
   const path = join(web.dir, "assistant");
   mkdirSync(path);
-  writeFileSync(join(path, "index.mjs"), `export default {tools:{run: async (_, ctx) => {
+  writeFileSync(join(path, "index.mjs"), `export default () => ({tools:{run: async (_, ctx) => {
     const text = await ctx.model({chain:"main",prompt:"总结转写：明早回电话"});
     await ctx.model({chain:"task",prompt:"总结转写：明早回电话"});
     return ctx.notifications.publish({id:"done",title:text,body:"done"});
-  }}}`);
-  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ schemaVersion: 1, id: "assistant", version: "1",
-    displayName: "Assistant", description: "test", hostCapabilities: ["model", "notify"].map(capability => ({ capability, purpose: "来电处理" })),
+  }}})`);
+  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ apiVersion: 1, brain: { entry: "./index.mjs" }, id: "assistant", version: "1",
+    name: "Assistant", description: "test", hostCapabilities: ["model", "notify"].map(capability => ({ capability, purpose: "来电处理" })),
     tools: [{ name: "run", description: "run", effect: "read", inputSchema: { type: "object" } }], sources: [], borrows: [],
     secrets: [], resources: { memoryMB: 256, storageKB: 10, timeoutMs: 15000 } }));
   const { sha } = await (await web.post("/api/ext-plugins/install", { path })).json();
@@ -251,7 +251,7 @@ it("streams to a real worker before completion and delivers validated JSON and s
   await web.login();
   const path = join(web.dir, "consumer");
   mkdirSync(path);
-  writeFileSync(join(path, "index.mjs"), `export default {tools:{run: async (_, ctx) => {
+  writeFileSync(join(path, "index.mjs"), `export default () => ({tools:{run: async (_, ctx) => {
     const input = {chain:"main",prompt:"wait"};
     const stop = new AbortController();
     let text = "";
@@ -263,10 +263,10 @@ it("streams to a real worker before completion and delivers validated JSON and s
     let seen;
     await ctx.sync({op:"subscribe"}, end.signal, s => { seen=s.documents.x; end.abort(); }).catch(() => {});
     return ctx.notifications.publish({id:"done",title:JSON.stringify([text,error,seen])});
-  }}}`);
+  }}})`);
   const caps = ["model", "sync", "notify"];
-  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ schemaVersion: 1, id: "consumer", version: "1",
-    displayName: "Consumer", description: "test", hostCapabilities: caps.map(capability => ({ capability, purpose: "test" })),
+  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ apiVersion: 1, brain: { entry: "./index.mjs" }, id: "consumer", version: "1",
+    name: "Consumer", description: "test", hostCapabilities: caps.map(capability => ({ capability, purpose: "test" })),
     tools: [{ name: "run", description: "run", effect: "read", inputSchema: { type: "object" } }], sources: [], borrows: [],
     secrets: [], resources: { memoryMB: 256, storageKB: 10, timeoutMs: 15000 } }));
   const { sha } = await (await web.post("/api/ext-plugins/install", { path })).json();

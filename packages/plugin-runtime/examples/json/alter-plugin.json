@@ -1,8 +1,9 @@
 {
-  "schemaVersion": 1,
+  "apiVersion": 1,
+  "brain": { "entry": "./index.mjs" },
   "id": "json",
   "version": "1.0.0",
-  "displayName": "JSON 消息",
+  "name": "JSON 消息",
   "description": "轮询JSON 消息",
   "tools": [],
   "sources": [

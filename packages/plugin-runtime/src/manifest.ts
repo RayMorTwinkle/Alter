@@ -2,22 +2,9 @@ import { validHostDeclarations, type HostDeclaration } from "@alter/core";
 import { isIP } from "node:net";
 import { toolArgumentError } from "@alter/core/tool-validation";
 
-export type Effect = "read" | "write" | "irreversible";
-export type Schema = {
-  type: "object" | "array" | "string" | "number" | "integer" | "boolean" | "null";
-  description?: string; properties?: Record<string, Schema>; required?: string[]; additionalProperties?: boolean;
-  items?: Schema; enum?: (string | number | boolean | null)[];
-};
-export type Manifest = {
-  schemaVersion: 1; id: string; version: string; displayName: string; description: string;
-  tools: { name: string; description: string; effect: Effect; inputSchema: Schema; outputSchema?: Schema }[];
-  sources: { name: string; minIntervalSeconds: number }[];
-  hostCapabilities?: HostDeclaration[];
-  requires?: string[];
-  network?: { host: string; methods: string[]; pathPrefixes: string[] }[];
-  secrets: { name: string; purpose: string }[]; borrows: string[];
-  resources: { memoryMB: number; timeoutMs: number; storageKB: number };
-};
+import type { Manifest as Declaration, Schema, Effect } from "@alter/plugin-sdk";
+export type { Schema, Effect };
+export type Manifest = Declaration & Required<Pick<Declaration, "resources">>;
 export class PluginError extends Error {
   status: number;
   constructor(message: string, status = 400) { super(message); this.status = status; }
@@ -86,12 +73,19 @@ export function matches(s: Schema, value: unknown): boolean {
   return s.type === "null" ? value === null : typeof value === s.type;
 }
 
-export function parseManifest(v: unknown): Manifest {
-  fields(v, "schemaVersion id version displayName description tools sources network requires secrets borrows resources hostCapabilities");
+export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker"): Manifest {
+  fields(v, "apiVersion id version name description tools sources network requires secrets borrows resources hostCapabilities brain node web");
   if ("hostCapabilities" in v) check(validHostDeclarations(v.hostCapabilities), "Invalid hostCapabilities");
-  check(v.schemaVersion === 1, "Unsupported schemaVersion");
+  check(v.apiVersion === 1, "Unsupported apiVersion");
   check(typeof v.id === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(v.id) && !Object.hasOwn(Object.prototype, v.id), "Invalid plugin id");
-  label(v.version); label(v.displayName); label(v.description);
+  fields(v.brain, "entry");
+  check(typeof v.brain.entry === "string" && /^\.\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.(mjs|ts)$/.test(v.brain.entry) &&
+    (origin === "builtin" || v.brain.entry.endsWith(".mjs")), "Invalid Brain entry");
+  v = { tools: [], sources: [], secrets: [], borrows: [], ...(origin === "builtin" ? {
+    resources: { memoryMB: 128, timeoutMs: 30000, storageKB: 1024 } } : {}), ...v };
+  check(record(v), "Invalid manifest");
+  validateExtensions(v);
+  label(v.version); label(v.name); label(v.description);
   array(v.tools, t => {
     fields(t, "name description effect inputSchema outputSchema");
     identifier(t.name); label(t.description); check(effects.includes(t.effect as Effect), "Unsupported effect");
@@ -112,7 +106,7 @@ export function parseManifest(v: unknown): Manifest {
   fields(v.resources, "memoryMB timeoutMs storageKB");
   bounded(v.resources.memoryMB, 32, 1024); bounded(v.resources.timeoutMs, 1, 300_000); bounded(v.resources.storageKB, 0, 16384);
   const m = v as Manifest;
-  check(m.sources.length || m.tools.length, "Expected at least one tool or source");
+  check(m.sources.length || m.tools.length || m.node || m.web?.length, "Expected at least one tool or source");
   return m;
 }
 
@@ -140,4 +134,42 @@ export function expanded(old: Manifest | undefined, next: Manifest) {
     }
   }
   return permissions(next).filter(p => !previous.has(p));
+}
+
+function validateExtensions(v: Record<string, unknown>) {
+  function routes(value: unknown, node: boolean) {
+    const paths = new Set<string>();
+    array(value, r => {
+      fields(r, "name method path maxBodyBytes");
+      identifier(r.name);
+      check(r.method === "POST" || (!node && (r.method === "GET" || r.method === "DELETE")), "Invalid route method");
+      check(typeof r.path === "string" && /^(\/(?:[a-z0-9_-]+|:[a-z][a-z0-9_]*))+$/.test(r.path), "Invalid route path");
+      const key = r.method + r.path.replace(/:[^/]+/g, ":");
+      check(!paths.has(key), "Duplicate route");
+      paths.add(key);
+      if ("maxBodyBytes" in r) bounded(r.maxBodyBytes, 1, 2_097_152);
+    }, nameOf);
+  }
+  if ("web" in v) routes(v.web, false);
+  if (!("node" in v)) return;
+  const n = v.node;
+  fields(n, "sources tools streams routes");
+  if ("routes" in n) routes(n.routes, true);
+  if ("streams" in n) array(n.streams, identifier, self);
+  const ids = new Set<string>();
+  if ("sources" in n) array(n.sources, s => {
+    fields(s, "name sourceId bypassDisabled");
+    identifier(s.name);
+    check(typeof s.sourceId === "string" && /^[a-z0-9_-]{1,96}$/.test(s.sourceId) && !ids.has(s.sourceId), "Invalid node source");
+    ids.add(s.sourceId);
+    if ("bypassDisabled" in s) check(typeof s.bypassDisabled === "boolean", "Invalid bypassDisabled");
+  }, nameOf);
+  if ("tools" in n) array(n.tools, t => {
+    fields(t, "name caller effect allowErroredPlugin errorSuffix validator");
+    identifier(t.name);
+    check((t.caller === "user" || t.caller === "adapter") && effects.includes(t.effect as Effect), "Invalid tool policy");
+    if ("validator" in t) identifier(t.validator);
+    if ("errorSuffix" in t) label(t.errorSuffix);
+    if ("allowErroredPlugin" in t) check(typeof t.allowErroredPlugin === "boolean", "Invalid policy");
+  }, nameOf);
 }

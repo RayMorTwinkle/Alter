@@ -1,8 +1,9 @@
 {
-  "schemaVersion": 1,
+  "apiVersion": 1,
+  "brain": { "entry": "./index.mjs" },
   "id": "github",
   "version": "1.0.0",
-  "displayName": "GitHub 通知",
+  "name": "GitHub 通知",
   "description": "轮询GitHub 通知",
   "tools": [],
   "sources": [

@@ -153,7 +153,7 @@ export function MeshPage({ liveNodes, extPlugins = [], brain, hub, tasks, timeli
         jump: { tab: "sources" as const }, jumpLabel: m.openTab })),
       ...extPlugins.flatMap(p => p.sources.map(s => ({ id: `source:${p.id}:${s.name}`, label: s.name, level: 2, icon: Rss, kind: m.kinds.source,
         state: stateOf(p.status === "enabled" && !s.paused, !!s.error), children: [] as MNode[],
-        facts: [[m.f.from, p.manifest.displayName || p.id], [m.f.today, String(s.todayCount)], ...(s.error ? [[m.f.detail, s.error] as Fact] : [])] as Fact[],
+        facts: [[m.f.from, p.manifest.name || p.id], [m.f.today, String(s.todayCount)], ...(s.error ? [[m.f.detail, s.error] as Fact] : [])] as Fact[],
         jump: { tab: "sources" as const }, jumpLabel: m.openTab }))),
     ];
 

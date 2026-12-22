@@ -88,7 +88,8 @@ lines.on("line", async line => {
     calls.set(msg.callId, call);
     await current.run(call, async () => {
       try {
-        loading ??= import(pathToFileURL(process.cwd() + "/index.mjs")).then(async ({ default: plugin }) => {
+        loading ??= import(pathToFileURL(process.cwd() + "/" + process.argv[3])).then(async ({ default: create }) => {
+          const plugin = create();
           await plugin.init?.(ctx);
           return plugin;
         }).catch(() => process.exit(1));

@@ -29,11 +29,11 @@
 
 ## 安装与热重载 Brain 自写包
 
-1. 按 `packages/plugin-runtime/examples/rss/` 写 `alter-plugin.json` 和 `index.mjs`。清单用 `schemaVersion: 1`，声明 `tools`、`sources`、`secrets`、`borrows`、`resources`，至少有一个工具或来源。`index.mjs` 从 `@alter/plugin-sdk` 导入 `definePlugin`，用 `export default definePlugin({...})` 导出插件对象。工具签名为 `(args, ctx)`，轮询来源为 `(ctx)`。有 npm 依赖时附 `package-lock.json`，宿主执行 `npm ci --ignore-scripts`。见 `packages/plugin-runtime/src/manifest.ts`、`packages/plugin-sdk/src/index.ts`、`packages/plugin-runtime/src/packages.ts`。
+1. 复制 `plugins/_template` 到独立目录，修改清单的 id、name、version、description 和工具。用 `apiVersion: 1`，brain.entry 为包内相对 .mjs 路径。外部包须声明 resources。有 npm 依赖时附 package-lock.json，安装使用 npm ci --ignore-scripts。入口从 @alter/plugin-sdk 导入 definePlugin，默认导出 definePlugin(() => ({ tools: { async echo(args, ctx) { return args } } }))。轮询见 packages/plugin-runtime/examples/rss，sources 中的 name 对应实现同名函数 (ctx) => Item[]。每次启用创建新实例，init(ctx) 初始化，close() 释放资源。不要缓存某次请求的 ctx。
 2. 用已登录的 Brain Web API 提交 `POST /api/ext-plugins/install`，请求体为 `{"path":"/absolute/package"}`，路径必须在 Brain 所在机器可读。请用户在网页核对权限和结果并批准待审 SHA-256。插件以宿主进程的用户权限运行，子进程提供崩溃隔离。声明所需密钥，由用户在设置里填写。见 [自写插件 Web API](../../../../docs/architecture/web-api.md#自写插件) 和 [ADR-0016 修订](../../../../docs/adr/0016-self-written-plugins.md)。
 3. Brain 从实例数据目录（`ALTER_DATA_DIR`）下的 `plugins/registry.json` 恢复已批准版本，代码存于 `plugins/packages/<sha>/`。批准新版本、启停或回滚后，宿主停止旧 worker 并重新注册，无需重启 Brain。改源目录后重新提交安装提案。见 `packages/core/src/config.ts`、`packages/plugin-runtime/src/store.ts`、`apps/brain/src/ext-plugins.ts`。
 
-Brain 自写包的兼容检查用清单 `schemaVersion`，SDK 和原生 `AlterPlugin` 当前均无独立的 `apiVersion`。清单的 `version` 记录插件自身版本。自写包的清单目前只注册工具和轮询来源，渠道、能力命令和通用设置描述走对应的原生入口。
+工具声明副作用和 inputSchema。network、secrets、borrows、hostCapabilities 逐项申请，安装后仍需授权宿主能力。开发测试从 @alter/plugin-sdk/testing 导入 mockContext(overrides)，用返回的 ctx 调用工具并检查 calls。未提供的能力会抛错。
 
 ## 接入节点执行器
 

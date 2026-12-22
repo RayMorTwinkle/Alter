@@ -316,7 +316,7 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
         {pairingError && <div className="toast" role="alert" onClick={() => go("computers")}>{pairingError}</div>}
         {awaiting && view !== "capabilities" && (
           <div className="install-banner" role="status">
-            <span>{t.ext.pendingBanner(awaiting.pending!.manifest.displayName)}</span>
+            <span>{t.ext.pendingBanner(awaiting.pending!.manifest.name)}</span>
             <button className="text-btn" onClick={() => go("capabilities")}>{t.ext.review}</button>
           </div>
         )}

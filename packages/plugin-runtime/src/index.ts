@@ -195,7 +195,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         let result: unknown;
         if (adapters.run) result = await adapters.run(dir, m.resources, call, dispatch, signal, values, names);
         else {
-          if (!session.worker?.available) session.worker = createWorkerHost(dir, m.resources, values, names);
+          if (!session.worker?.available) session.worker = createWorkerHost(dir, m.resources, values, names, m.brain.entry);
           result = await session.worker.invoke(call, dispatch, signal);
         }
         signal.throwIfAborted();

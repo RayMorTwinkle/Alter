@@ -225,7 +225,7 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
         const enabled = status === "enabled";
         const tools = currentApp.capabilities.manifests.find(cap => cap.id === id)?.actions.length ?? 0;
         return {
-          item: { id, name: manifest.displayName, description: manifest.description, kind: "community" as const, placement: brainPlacement,
+          item: { id, name: manifest.name, description: manifest.description, kind: "community" as const, placement: brainPlacement,
             enabled, state, registers: state === "ok" ? registers(tools, manifest.sources.length) : registers(),
             ...(state !== "ok" && { detail: view?.status.detail ?? status }) },
           listTools: () => declaredTools(id, manifest.tools),

@@ -24,11 +24,11 @@ type Pending = {
 };
 export class WorkerReset extends Error {}
 
-export function createWorkerHost(directory: string, resources: Manifest["resources"], secrets: string[], secretNames: string[] = []) {
+export function createWorkerHost(directory: string, resources: Manifest["resources"], secrets: string[], secretNames: string[] = [], entry = "./index.mjs") {
   sdk ??= "data:text/javascript;base64," + Buffer.from(stripTypeScriptTypes(
     readFileSync(new URL(import.meta.resolve("@alter/plugin-sdk")), "utf8"))).toString("base64");
   const child = spawn(process.execPath, ["--max-old-space-size=" + resources.memoryMB,
-    "--input-type=module", "-e", worker, "--", sdk, String(resources.memoryMB)], {
+    "--input-type=module", "-e", worker, "--", sdk, String(resources.memoryMB), entry], {
     cwd: realpathSync(directory), env: pluginEnvironment(secretNames, secrets), stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
   });
   const calls = new Map<string, Pending>();
