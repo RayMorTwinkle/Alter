@@ -1,3 +1,4 @@
+import { upload, retry, processRecord, cleanup } from "./recordings.ts";
 import { definePlugin, type Context, type NativeNotificationAction, type SourceEvent } from "@alter/plugin-sdk";
 import { phoneId, phoneActions, validPhonePage, type PhoneResource } from "./types.ts";
 
@@ -63,6 +64,9 @@ function page(resource: PhoneResource) {
 }
 
 export default definePlugin(() => ({
+  tasks: { process: processRecord, cleanup },
+  nodeRoutes: { upload },
+  web: { retry },
   nodeSources: {
     async messages({ event, receivedAt }, ctx) {
       return await phoneNotification(ctx.notifications, ctx.nodeId, event, receivedAt) ? "consume" : "triage";
@@ -74,4 +78,4 @@ export default definePlugin(() => ({
 }));
 
 export { phoneId };
-export { openRecordings } from "./recordings.ts";
+export { openRecordings } from "./legacy.ts";

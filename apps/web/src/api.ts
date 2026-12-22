@@ -84,13 +84,22 @@ export const gatewayApi = {
   revokeInvite: (code: string) => request<void>(`/gateway/admin/invites/${encodeURIComponent(code)}`, { method: "DELETE", body: {} }),
 };
 
+type RecordingRow = Pick<PhoneRecordingInfo, "id" | "nodeId" | "bytes" | "status"> & {
+  at: number; meta: { callId?: string; processed?: number }; raw?: { transcript?: string; summary?: string }; expired: boolean;
+};
+function recording(row: RecordingRow): PhoneRecording {
+  return { ...row, start: row.at, callId: row.meta.callId ?? null, processed: row.meta.processed ?? 0,
+    transcript: row.raw?.transcript ?? "", summary: row.raw?.summary ?? null };
+}
 export const api = {
-  phoneRecordings: (nodeId: string, callId?: string) => request<PhoneRecordingInfo[]>(
-    "/api/phone/recordings?" + new URLSearchParams({ nodeId, ...(callId && { callId }) }), { method: "GET" }),
-  phoneRecording: (id: string) => request<PhoneRecording>(`/api/phone/recordings/${encodeURIComponent(id)}`, { method: "GET" }),
-  phoneRecordingAudio: (id: string) => `/api/phone/recordings/${encodeURIComponent(id)}/audio`,
-  retryPhoneRecording: (id: string) => request<{ ok: true }>(`/api/phone/recordings/${encodeURIComponent(id)}/retry`, { body: {} }),
-  deletePhoneRecording: (id: string) => request<{ ok: true }>(`/api/phone/recordings/${encodeURIComponent(id)}`, { method: "DELETE", body: {} }),
+  async phoneRecordings(nodeId: string, callId?: string): Promise<PhoneRecordingInfo[]> {
+    const { items } = await request<{ items: RecordingRow[] }>("/api/records?" + new URLSearchParams({ pluginId: "phone", nodeId }));
+    return items.filter(item => !item.expired && (!callId || item.meta.callId === callId)).map(recording);
+  },
+  phoneRecording: async (id: string) => recording((await request<{ item: RecordingRow }>(`/api/records/phone/${encodeURIComponent(id)}`)).item),
+  phoneRecordingAudio: (id: string) => `/api/records/phone/${encodeURIComponent(id)}/attachment`,
+  retryPhoneRecording: (id: string) => request<{ ok: true }>(`/api/plugins/phone/records/${encodeURIComponent(id)}/retry`, { body: {} }),
+  deletePhoneRecording: (id: string) => request<{ ok: true }>(`/api/records/phone/${encodeURIComponent(id)}`, { method: "DELETE", body: {} }),
   phoneSms: (id: string, query: SmsQuery = {}) => phonePage<PhoneSms>(id, "sms", query),
   phoneContacts: (id: string, query: ContactQuery = {}) => phonePage<PhoneContact>(id, "contacts", query),
   phoneCalls: (id: string, query: PhoneQuery = {}) => phonePage<PhoneCall>(id, "calls", query),

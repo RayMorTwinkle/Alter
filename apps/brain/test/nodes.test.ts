@@ -1914,6 +1914,7 @@ it("revokes live notices across restarts, audits refusal and allows the next rin
     { capability: "notify", granted: true }, { capability: "notify.live", granted: false }, { capability: "stream", granted: true },
     { capability: "speech.asr", granted: true }, { capability: "model", granted: true },
     { capability: "speech.tts", granted: true }, { capability: "sync", granted: false },
+    { capability: "records", granted: true }, { capability: "schedule", granted: true },
   ] }]);
   const peer = await socket(next, web.created.token);
   await peer.hello([], hello);
@@ -1953,20 +1954,20 @@ it("links an authenticated recording upload to its device and runs online ASR an
   const node = (await web.app.nodes.create("recorder"))!;
   const client = await socket(web, node.token);
   await client.hello([], { ...android, sources: [], plugins: [{ ...native, id: "phone" }] });
-  const id = randomUUID(), path = "/api/phone/recordings/" + id;
+  const id = randomUUID(), path = "/api/records/phone/" + id;
   const upload = (id: string) => fetch(web.base + "/api/node/plugins/phone/upload", { method: "POST",
     headers: { authorization: "Bearer " + node.token, "Content-Type": "application/json" },
     body: JSON.stringify({ id, start: Date.now(), callId: "1", index: 0, last: true, pcm: Buffer.alloc(960).toString("base64") }) });
   expect((await upload(id)).status).toBe(200);
   expect((await fetch(web.base + path, { headers: { authorization: "Bearer " + node.token } })).status).toBe(401);
-  await expect.poll(async () => (await web.read(path)).json()).toMatchObject({ nodeId: node.id, summary: "约定明天见面" });
-  expect((await (await web.read(path + "/audio")).arrayBuffer()).byteLength).toBe(1004);
+  await expect.poll(async () => (await web.read(path)).json()).toMatchObject({ item: { nodeId: node.id, raw: { summary: "约定明天见面" } } });
+  expect((await (await web.read(path + "/attachment")).arrayBuffer()).byteLength).toBe(1004);
   const usage = (await web.app.pluginAI.usage()).plugins.find(p => p.pluginId === "phone")!;
   expect(usage.usedCalls).toBe(2);
   expect(usage.inputTokens).toBeGreaterThanOrEqual(12);
   expect(usage.outputTokens).toBeGreaterThanOrEqual(4);
   const owner = { pluginId: "phone", nodeId: node.id, capability: "model" };
-  expect((await web.app.nodes.grantLedger(100, 10)).items).toEqual(expect.arrayContaining([
+  expect((await web.app.nodes.grantLedger(100, 80)).items).toEqual(expect.arrayContaining([
     expect.objectContaining({ ...owner, result: "grant", reason: "default" }),
     expect.objectContaining({ ...owner, capability: "speech.asr", result: "grant", reason: "default" }),
     expect.objectContaining({ ...owner, capability: "speech.asr", result: "allow", usage: expect.objectContaining({ usedCalls: 1 }) }),
@@ -1975,18 +1976,18 @@ it("links an authenticated recording upload to its device and runs online ASR an
 
   await web.app.nodes.setGrant("phone", "model", false);
   client.send({ type: "plugins.state", plugins: [{ ...native, id: "phone" }] });
-  const second = randomUUID(), retry = "/api/phone/recordings/" + second;
+  const second = randomUUID(), retry = "/api/records/phone/" + second;
   expect((await upload(second)).status).toBe(200);
   // The transcription queue spaces consecutive uploads by 6.1 seconds.
   await expect.poll(async () => (await web.read(retry)).json(), { timeout: 10000 })
-    .toMatchObject({ status: "summary_failed", transcript: "明天见" });
-  expect((await web.app.nodes.grantLedger(100, 1)).items).toMatchObject([
+    .toMatchObject({ item: { status: "summary_failed", raw: { transcript: "明天见" } } });
+  expect((await web.app.nodes.grantLedger(100, 80)).items.filter(i => i.capability === "model").slice(0, 1)).toMatchObject([
     { ...owner, result: "deny", reason: "not_granted", usage: { usedCalls: 3 } },
   ]);
   await web.app.nodes.setGrant("phone", "model", true);
   await web.app.nodes.setGrant("phone", "sync", true);
-  expect((await web.post(retry + "/retry", {})).status).toBe(202);
-  await expect.poll(async () => (await web.read(retry)).json()).toMatchObject({ status: "ready", summary: "约定明天见面" });
+  expect((await web.post("/api/plugins/phone/records/" + second + "/retry", {})).status).toBe(202);
+  await expect.poll(async () => (await web.read(retry)).json()).toMatchObject({ item: { status: "ready", raw: { summary: "约定明天见面" } } });
   await expect.poll(async () => (await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", usedCalls: 5 }));
   expect(await web.app.nodes.pluginAI(node.id, "phone").sync({ op: "read" })).toEqual({
     version: 1, documents: { latestRecording: { id: second, status: "ready" } },

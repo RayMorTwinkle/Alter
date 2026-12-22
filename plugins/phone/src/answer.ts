@@ -3,7 +3,7 @@ import { once } from "node:events";
 import type { DatabaseSync } from "node:sqlite";
 import { PluginHttpError, type PluginNotifications, type PluginRouteContext } from "@alter/core";
 import { monoPcm16Header } from "@alter/core/audio";
-import type { Processing } from "./recordings.ts";
+import type { Processing } from "./legacy.ts";
 
 export type AnswerHost = {
   notices(nodeId: string): PluginNotifications;

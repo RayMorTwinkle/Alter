@@ -35,6 +35,14 @@
     {
       "capability": "sync",
       "purpose": "同步最近一条录音的记录 ID 和处理状态，不含号码、音频、转写或总结"
+    },
+    {
+      "capability": "records",
+      "purpose": "保存通话录音、转写和代接产出"
+    },
+    {
+      "capability": "schedule",
+      "purpose": "后台整理通话并清理中断上传"
     }
   ],
   "defaultGrants": [
@@ -43,7 +51,9 @@
     "stream",
     "speech.asr",
     "model",
-    "speech.tts"
+    "speech.tts",
+    "records",
+    "schedule"
   ],
   "node": {
     "sources": [
@@ -128,6 +138,30 @@
         "allowErroredPlugin": true,
         "validator": "receipt"
       }
+    ],
+    "routes": [
+      {
+        "name": "upload",
+        "method": "POST",
+        "path": "/upload",
+        "maxBodyBytes": 1000000
+      }
     ]
-  }
+  },
+  "tasks": [
+    {
+      "name": "process"
+    },
+    {
+      "name": "cleanup",
+      "everyMs": 3600000
+    }
+  ],
+  "web": [
+    {
+      "name": "retry",
+      "method": "POST",
+      "path": "/records/:id/retry"
+    }
+  ]
 }

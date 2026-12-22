@@ -65,9 +65,9 @@ export type ChainEntry = { provider: string; model: string; thinking?: ThinkingL
 export type ModelPool = { providers: ModelProvider[]; chains: { main: ChainEntry[]; task: ChainEntry[] } };
 export type ServiceState = { supported: boolean; autostart: boolean; keepAlive: boolean; preventSleep: boolean; managed: boolean; runtime?: "container"; failedNode?: string };
 export type ServiceFlag = "autostart" | "keepAlive" | "preventSleep";
-export type Settings = { compactAtTokens: number; approvalModel: "on" | "off"; heartbeat: HeartbeatSettings & Partial<HeartbeatCadence>; workspaceRoot: string;
+export type Settings = { rawRetentionDays?: 14 | 30 | "forever"; compactAtTokens: number; approvalModel: "on" | "off"; heartbeat: HeartbeatSettings & Partial<HeartbeatCadence>; workspaceRoot: string;
   config?: { systemPath: string; userPath: string }; configError?: string };
-export type SettingsPatch = { compactAtTokens?: number; approvalModel?: Settings["approvalModel"]; heartbeat?: Partial<HeartbeatSettings & HeartbeatCadence>; workspaceRoot?: string };
+export type SettingsPatch = { rawRetentionDays?: Settings["rawRetentionDays"]; compactAtTokens?: number; approvalModel?: Settings["approvalModel"]; heartbeat?: Partial<HeartbeatSettings & HeartbeatCadence>; workspaceRoot?: string };
 export type ApprovalStats = { modelAllowed: number; askedUser: number; userApproved: number; userDenied: number };
 export type PermissionItem = { tool: string; target: string; purpose: string; isNew: boolean };
 
