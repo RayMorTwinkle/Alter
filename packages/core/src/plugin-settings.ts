@@ -28,7 +28,7 @@ export type CapabilityTool = {
 export type CapabilityTools = { id: string; tools: CapabilityTool[] };
 
 /** A configuration error whose message is safe to display in settings. */
-export class PluginConfigError extends Error {}
+export { PluginConfigError } from "@alter/plugin-sdk";
 
 export function isPrivatePluginField(field: PluginField) {
   return field.type === "secret" ||

@@ -122,10 +122,10 @@ it("discovers special-use folders, falls back to 163 names, and appends a MIME d
 it("files the bytes delivered by SMTP once per pi tool task and skips a repeated call", async () => {
   const app = setup();
   const { text: id } = await app.call("mail_send", outgoing);
-  expect(id).toMatch(/^<alter\..+\.12@example\.test>$/);
+  expect(id).toMatch(/^<alter\.[a-f0-9-]+@example\.test>$/);
   expect(app.sent.get(id)).toEqual(app.clients.smtp.mock.calls[0]![2]);
   expect(app.sessions[0]!.selected).toBe("custom/sent");
-  expect(app.docs.receipts).toMatchObject({ "12": { address: config.address, to: outgoing.to, phase: "filed" } });
+  expect(app.state.all("send")).toMatchObject([{ address: config.address, to: outgoing.to, phase: "filed" }]);
   await expect(app.call("mail_send", { ...outgoing, to: "other@example.invalid" })).rejects.toThrow("Recipient changed");
   expect((await app.call("mail_send", outgoing)).text).toBe(id);
   expect(app.clients.smtp).toHaveBeenCalledTimes(1);
@@ -137,9 +137,9 @@ it("files the bytes delivered by SMTP once per pi tool task and skips a repeated
 it("keeps pre-recipient receipts readable without inferring historical delivery", async () => {
   const app = setup();
   const id = "<legacy@example.test>";
-  Object.assign(app.docs.receipts, { "12": { messageId: id, address: config.address, created: 123, phase: "filed" } });
+  app.state.put("send",JSON.stringify(["mail","2","12"]),{ messageId: id, address: config.address, created: 123, phase: "filed" });
   expect((await app.call("mail_send", outgoing)).text).toBe(id);
-  expect(app.docs.receipts).not.toHaveProperty("12.to");
+  expect(app.state.all("send")[0]).not.toHaveProperty("to");
   expect(app.clients.smtp).not.toHaveBeenCalled();
 });
 
@@ -206,7 +206,7 @@ it("coalesces EXISTS, catches up by UID after reconnect, and stops during backof
     arrive(9);
     await expect.poll(() => emit.mock.calls.length, { timeout: 3000 }).toBe(3);
     expect(emit.mock.calls).toEqual([4, 8, 9].map(uid => [{
-      source: "mail", kind: "new-message", contact: "a@b.test", ref: `INBOX/11/${uid}`,
+      source: "mail", kind: "new-message", contact: "a@b.test", deliveryKey: expect.stringMatching(/^[a-f0-9]{64}$/), ref: `INBOX/11/${uid}`,
       title: `邮件 · Message ${uid}`, summary: `a@b.test — Message ${uid}`, at: expect.any(Number), untrusted: true,
     }]));
     app.sessions[1]!.emit("close");
@@ -233,7 +233,8 @@ it("polls servers without IDLE and finds the cursor when SELECT omits UIDNEXT", 
   function arrive(uid: number) { app.inbox.set(uid, { uid, seq: uid, envelope: { subject: "Message " + uid, from: [{ address: "a@b.test" }] } }); }
   arrive(3);
   const emit = vi.fn(async (_event: ExternalEvent) => {});
-  const stop = await watchInbox(config, app.clients, { emit }, 20);
+  const {stop,ready} = watchInbox(config, app.clients, { emit }, 20);
+  await ready;
   try {
     arrive(7);
     await expect.poll(() => emit.mock.calls.map(([event]) => event.ref)).toEqual(["INBOX/11/7"]);
@@ -312,7 +313,8 @@ it("archives new IMAP attachments and reports oversize parts without publishing 
   const emit = vi.fn(async () => {});
   const receivedAttachments = vi.fn<NonNullable<import("@alter/core").PluginHost["receivedAttachments"]>>();
   const attachments = openAttachments({ root: () => root, timeZone: "UTC", now: () => at });
-  const stop = await watchInbox(config, f.clients, { emit, attachments, receivedAttachments });
+  const {stop,ready} = watchInbox(config, f.clients, { emit, attachments, receivedAttachments });
+  await ready;
   try {
     f.parts.set("2", Buffer.from("small"));
     f.parts.set("3", Buffer.alloc(maxAttachmentBytes + 1));

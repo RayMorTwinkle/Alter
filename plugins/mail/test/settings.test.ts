@@ -23,3 +23,15 @@ it("authenticates to IMAP and verifies SMTP without delivering a message", async
     expect(send).not.toHaveBeenCalled();
   } finally { vi.restoreAllMocks(); }
 });
+
+it("passes abort to Nodemailer during the SMTP handshake without opening a network socket", async () => {
+  const { config } = await import("./fake.ts");
+  const controller = new AbortController();
+  let start!: () => void;
+  const started = new Promise<void>(resolve => { start = resolve; });
+  const smtp = { ...config.smtp, getSocket() { start(); } };
+  const sending = defaultClients.smtp({...config,smtp},config.address,Buffer.from("test"),controller.signal);
+  await started;
+  controller.abort();
+  await expect(sending).rejects.toMatchObject({ name:"AbortError" });
+});

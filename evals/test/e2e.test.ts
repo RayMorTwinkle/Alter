@@ -5,7 +5,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage as say, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { Tasks, appendUsage, context } from "@alter/core";
 import { defaultClients } from "@alter/plugin-mail/client";
-import { Sends } from "@alter/plugin-mail/send";
+import { openMailState } from "@alter/plugin-mail/test/fixture";
 import { config as mailConfig, fakeMail } from "@alter/plugin-mail/test/fake";
 import { afterEach, expect, it, vi } from "vitest";
 import { evaluate, summary } from "../e2e.ts";
@@ -161,10 +161,10 @@ it("rejects a mail-reply result if a sibling task has a receipt despite a denied
     expect(await mail.check(c)).toBeUndefined();
     const tasks = await c.app.harness.snapshot(Tasks, c.app.main.id, context);
     const sibling = Object.values(tasks!.byId).find(t => t.brief === "复核")!;
-    await c.app.main.commit(async tx => {
-      const doc = await tx.doc(Sends, sibling.conversationId);
-      doc.receipts["attempt"] = { messageId: "<uncertain@example.test>", address: mailConfig.address, created: c.now, phase: "sending" };
-    }, context);
+    const state = openMailState(c.mailDir);
+    state.put("send",JSON.stringify(["mail",String(sibling.conversationId),"attempt"]),
+      { messageId: "<uncertain@example.test>", address: mailConfig.address, created: c.now, phase: "sending" });
+    state.close();
     return mail.check(c);
   } }, { ...setup(main, worker), mail: mailConfig });
   expect(smtp).toHaveBeenCalledTimes(1);

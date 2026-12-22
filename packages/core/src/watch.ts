@@ -62,14 +62,15 @@ export function createWatches(main: () => Conversation, host: () => Harness, get
     const watch = task.watch;
     if (!watch || task.status !== "running" || !matchesWatch(watch, task.createdAt, event)) return;
     const buffer = await tx.doc(BufferDoc, task.conversationId);
-    if (buffer.seen.includes(event.ref)) return;
-    buffer.seen.push(event.ref);
+    const key = event.deliveryKey ?? event.ref;
+    if (buffer.seen.includes(key)) return;
+    buffer.seen.push(key);
     buffer.pending.push({ ...event });
     if (buffer.due === undefined) {
       buffer.due = now() + batchMs;
       await tx.signal(task.worker, changed, String(watch.wakes.length), true);
     }
-    await claim(tx, event.ref);
+    await claim(tx, key);
   }
   async function receive(tx: Tx, event: ExternalEvent) {
     for (const task of Object.values((await tx.doc(Tasks, root)).byId)) {

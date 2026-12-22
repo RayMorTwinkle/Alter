@@ -1,8 +1,8 @@
-import { migrateLegacyData } from "./migrate.ts";
-import type { Scope } from "@alter/plugin-sdk";
+import { checkInput, transfers } from "./messages.ts";
+import { AttachmentError, type Scope, type LocalAttachment } from "@alter/plugin-sdk";
 import { monoPcm16Header } from "@alter/core/audio";
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { declarations, inProcess, type Builtin } from "./runner.ts";
 export { discover, type Builtin } from "./runner.ts";
 import { type AlterApp, HostError, isPrivatePluginField, validSyncInput, validModelInput, externalEventTitle, type PluginAI, type ExternalEvent, type PluginNotifications } from "@alter/core";
@@ -25,6 +25,10 @@ type Host = {
     get(key: string): unknown;
     patch(values: Record<string, string | null>): void;
   };
+  events?: AlterApp["events"];
+  attachments?: AlterApp["attachments"];
+  sourceNames?(owner: string): string[];
+  statusChanged?(owner: string): void;
   check?: AlterApp["pluginAI"]["check"];
   records?: AlterApp["records"];
   authorize?: AlterApp["nodes"]["authorizeStorage"];
@@ -45,7 +49,7 @@ type Host = {
   changed(): void;
 };
 export type { Invoke };
-export type Caller = { setupOnly?: boolean; callId?: string; signal?: AbortSignal; write?(chunk: unknown): Promise<void>; borrow?(name: string, args: Record<string, unknown>, effect: Effect, signal: AbortSignal): Promise<unknown> };
+export type Caller = { file?: LocalAttachment; setupOnly?: boolean; callId?: string; signal?: AbortSignal; write?(chunk: unknown): Promise<void>; borrow?(name: string, args: Record<string, unknown>, effect: Effect, signal: AbortSignal): Promise<unknown> };
 
 class InvalidItems extends Error {}
 function items(value: unknown) {
@@ -147,6 +151,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
     }
     const owner = builtin ? id : host.identity?.(id) ?? id;
     const values = protectedValues(owner,m,secrets), names = m.secrets.map(s => s.name);
+    let transfer: ReturnType<typeof transfers> | undefined;
     async function request(method: string, p: unknown, rpcSignal: AbortSignal, emit?: (value: unknown) => void | Promise<void>,
       node = call.nodeId ?? null, bound = false): Promise<unknown> {
       signal.throwIfAborted();
@@ -154,7 +159,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       if (caller?.setupOnly) check(["publishSources","private.get","private.patch","route.write","log"].includes(method), "Setup only");
       if (method === "publishSources" || method === "publishAgenda") {
         const agenda = method === "publishAgenda";
-        check(host.publish && (agenda ? m.agenda : m.dynamicSources) && record(p) && Array.isArray(p.items), "Invalid publication");
+        checkInput(host.publish && (agenda ? m.agenda : m.dynamicSources) && record(p) && Array.isArray(p.items), "Invalid publication");
         return host.publish(owner, agenda ? "agenda" : "sources", p.items);
       }
       if (method === "private.get" || method === "private.patch") {
@@ -170,12 +175,37 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
           return [key(k),v];
         })));
       }
-      if (method === "emit") {
-        check(m.dynamicSources && record(p) && typeof p.source === "string" && p.source.startsWith("feed:") &&
-          typeof p.ref === "string" && p.ref.startsWith("feed:") && typeof p.summary === "string" &&
-          typeof p.at === "number" && Number.isFinite(p.at), "Invalid feed event");
-        return host.emit({ source: p.source, ref: p.ref, at: p.at, summary: p.summary, title: typeof p.title === "string" ? p.title : undefined,
-          kind: "new-message", author: "external", untrusted: true });
+      if (method === "statusChanged") return host.statusChanged?.(owner);
+      if (method.startsWith("attachments.")) {
+        checkInput(host.attachments && (m.attachments || (m.fileDelivery && caller?.file && method === "attachments.read" &&
+          record(p) && p.path === "")), "Attachments undeclared");
+        transfer ??= transfers(host.attachments,builtin ? rpcSignal : signal,owner,caller?.file);
+        return transfer(method,p,emit);
+      }
+      if (method === "receivedAttachments") {
+        checkInput(m.attachments && host.events?.receivedAttachments && record(p) && p.source === owner &&
+          m.eventSources?.includes(owner) && typeof p.ref === "string" && Array.isArray(p.files) &&
+          typeof p.rejected === "number" && typeof p.summary === "string", "Invalid attachment delivery");
+        checkInput(host.attachments && Number.isSafeInteger(p.rejected) && p.rejected >= 0, "Invalid attachment count");
+        for (const file of p.files) {
+          checkInput(record(file) && file.source === owner && typeof file.path === "string", "Invalid attachment");
+          const saved = await host.attachments.read(file.path);
+          checkInput(file.name === basename(file.path) && typeof file.type === "string" && file.size === saved.content.length &&
+            file.sha256 === createHash("sha256").update(saved.content).digest("hex"), "Invalid attachment receipt");
+        }
+        return host.events.receivedAttachments(owner,p.ref,p.files,p.rejected,p.summary);
+      }
+      if (method === "emit" || method === "watching") {
+        if (!record(p) || typeof p.source !== "string" || !(m.eventSources?.includes(p.source) ||
+          (m.dynamicSources && host.sourceNames?.(owner).includes(p.source))))
+          throw new HostError("Undeclared source. Declare eventSources or publish the dynamic source first.","invalid");
+        checkInput(typeof p.ref === "string" && p.ref && typeof p.summary === "string" &&
+          typeof p.at === "number" && Number.isFinite(p.at), "Invalid event: expected ref, summary and finite at.");
+        const optional = Object.fromEntries(["title","contact","contactName","chatId","text","deliveryKey"]
+          .flatMap(k => typeof p[k] === "string" ? [[k,p[k]]] : []));
+        const event = { ...optional, source:p.source, ref:p.ref, at:p.at, summary:p.summary,
+          kind:typeof p.kind === "string" ? p.kind : "new-message", author:"external" as const, untrusted:true as const };
+        return method === "emit" ? host.emit(event) : host.events?.watching?.(event);
       }
       if (method === "route.write") {
         check((call.kind === "web" || call.kind === "nodeRoutes") && caller?.write, "No active route");
@@ -318,6 +348,9 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       } catch (error) {
         failure(owner, method, error, values);
         if (error instanceof HostError) throw new HostError(error.message, error.code, error.retryable);
+        if (error instanceof AttachmentError) throw new HostError(error.message,"invalid");
+        if (method === "attachments.read" && ["ENOENT","ENOTDIR","EACCES","ELOOP"].includes((error as NodeJS.ErrnoException)?.code ?? ""))
+          throw new HostError("附件不存在或不在当前工作区。","invalid");
         if (error instanceof Error && ["plugin_disabled", "not_granted", "undeclared"].includes(error.message)) throw new HostError(error.message, "revoked");
         throw error;
       }
@@ -327,8 +360,6 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
   function builtin(spec: Builtin) {
     const { manifest } = spec;
     const runner = inProcess(spec);
-    migrateLegacyData(data, manifest.id);
-    store.kv.scope(manifest.id).importFile();
     async function invoke(call: Invoke, signal: AbortSignal, caller?: Caller) {
       const id = manifest.id, tool = manifest.tools.find(t => t.name === call.name);
       if (call.kind === "tools") { check(tool, "Unknown tool"); validateToolInput(tool, call.args); }
@@ -391,7 +422,8 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
           const worker = session.worker;
           await session.ready;
           signal.throwIfAborted();
-          if (call.kind !== "init") result = await worker.invoke(call, dispatch, signal, scope(pluginId, m, call, caller));
+          if (call.kind !== "init") result = await worker.invoke(call, dispatch, signal, scope(pluginId, m, call, caller), undefined,
+            effect !== "read" || call.kind === "fileDelivery");
         }
         signal.throwIfAborted();
         withholdCredentials(result, values);

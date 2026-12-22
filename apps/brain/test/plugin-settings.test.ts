@@ -10,7 +10,8 @@ import { createPluginManager } from "../src/plugin-manager.ts";
 import { installedPlugins, nativePluginSettings } from "../src/plugins.ts";
 import { setup, stream } from "./web-fixture.ts";
 
-import { mailDescription } from "@alter/plugin-mail";
+const mailDescription = nativePluginSettings.find(p => p.id === "mail")!;
+
 
 it("serves all installed plugins with partial credentials and changes the live calendar registration", async () => {
   const start = new Date(Date.now() + 3_600_000).toISOString();

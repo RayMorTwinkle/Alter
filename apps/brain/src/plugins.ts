@@ -1,4 +1,3 @@
-import { createMailPlugin, mailDescription, mailInstance } from "@alter/plugin-mail";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +21,7 @@ export type WebPluginManager = PluginManager & {
   adapters?: ReturnType<typeof openAdapters>;
 };
 
-export const nativePluginSettings = [browserDescription, feishuDescription, mailDescription,
+export const nativePluginSettings = [browserDescription, feishuDescription,
   ...repository.plugins.filter(s => !s.manifest.node).map(describeManaged)];
 
 const brainPlacement = { type: "brain" } as const;
@@ -147,8 +146,6 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
       // The constructor reads any saved OAuth account. Use an absent directory for declarations.
       declareTools: () => pluginTools(createFeishuConnector({ dataDir: join(tmpdir(), "alter-tool-metadata-" + randomUUID()),
         config: { appId: "tool-metadata", appSecret: "tool-metadata", domain: "feishu", redirectUri: "" } }).plugin) },
-    { description: mailDescription, open: mailInstance,
-      declareTools: () => pluginTools(createMailPlugin({ address: "", authCode: "", imap: { host: "", port: 993 }, smtp: { host: "", port: 465 } })) },
     { description: browserDescription, catalog: browserCatalog, disabled: env.ALTER_BROWSER === "off", declareTools: () => pluginTools(createBrowserPlugin()),
       open: (_env, changed) => browserInstance(undefined, { mode, nodes: app.nodes }, changed) },
   ];

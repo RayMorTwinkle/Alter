@@ -1,13 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { check, record } from "./manifest.ts";
+import { check } from "./manifest.ts";
 
 export function openKV(root: string) {
   const db = new DatabaseSync(join(root, "kv.sqlite"));
   db.exec(`CREATE TABLE IF NOT EXISTS kv(
-    owner TEXT, version TEXT, key TEXT, value TEXT NOT NULL, PRIMARY KEY(owner,version,key));
-    CREATE TABLE IF NOT EXISTS imported(owner TEXT,version TEXT,PRIMARY KEY(owner,version))`);
+    owner TEXT, version TEXT, key TEXT, value TEXT NOT NULL, PRIMARY KEY(owner,version,key));`);
   function transaction(work: () => void) {
     db.exec("BEGIN IMMEDIATE");
     try { work(); db.exec("COMMIT"); }
@@ -22,21 +20,7 @@ export function openKV(root: string) {
     function put(key: string, value: unknown) {
       db.prepare("INSERT OR REPLACE INTO kv VALUES(?,?,?,?)").run(...keys, key, JSON.stringify(value));
     }
-    function migrate(values: unknown) {
-      check(record(values), "Invalid legacy KV");
-      transaction(() => {
-        if (!db.prepare("INSERT OR IGNORE INTO imported VALUES(?,?)").run(...keys).changes) return;
-        for (const [key,value] of Object.entries(values)) put(key, value);
-      });
-    }
     return {
-      migrate,
-      importFile() {
-        const path = join(root, owner + ".kv.json");
-        if (!existsSync(path)) return;
-        migrate(JSON.parse(readFileSync(path, "utf8")));
-        unlinkSync(path);
-      },
       inherit(previous: string, limit: number) {
         transaction(() => {
           db.prepare("DELETE FROM kv WHERE owner=? AND version=?").run(...keys);
@@ -58,7 +42,6 @@ export function openKV(root: string) {
   return { scope, close: () => db.close(), remove(owner: string) {
     transaction(() => {
       db.prepare("DELETE FROM kv WHERE owner=? AND version<>''").run(owner);
-      db.prepare("DELETE FROM imported WHERE owner=? AND version<>''").run(owner);
     });
   } };
 }

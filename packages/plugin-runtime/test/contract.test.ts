@@ -116,3 +116,31 @@ it("accepts the same management declarations in either transport", async () => {
     expect(() => parseManifest({ ...spec, local: {} }, origin)).toThrow();
   }
 });
+
+it.each(["direct","worker"])("explains invalid publications and interrupted writes via %s", async mode => {
+  const f = fixture(), entry = join(f.pkg,"index.mjs");
+  const spec = { ...manifest, sources:[], secrets:[], resources:{...manifest.resources,timeoutMs:500},
+    tools: (["read","write","irreversible"] as const).map(effect => ({...manifest.tools[0]!,name:effect,effect})) };
+  f.write(spec);
+  writeFileSync(entry,`
+    const hang = () => new Promise(() => {});
+    export default () => ({tools:{
+      read: (_,ctx) => ctx.emit({source:"other",ref:"1",at:1,summary:"test"}),
+      write: hang, irreversible:hang,
+    }});
+  `);
+  const runtime = openRuntime(f.data,{secrets:()=>({}),changed(){},async notify(){},async emit(){}});
+  const local = runtime.builtin({entry,manifest:spec});
+  try {
+    const {sha} = await runtime.store.propose(f.pkg);
+    await runtime.store.approve(spec.id,sha);
+    const invoke = (name:string) => {
+      const call = {kind:"tools" as const,name,args:{}};
+      return mode === "worker" ? runtime.invoke(spec.id,sha,call) : local.invoke(call,new AbortController().signal);
+    };
+    await expect(invoke("read")).rejects.toMatchObject({code:"invalid",message:expect.stringContaining("Undeclared source")});
+    for (const effect of ["write","irreversible"]) await expect(invoke(effect)).rejects.toMatchObject({
+      code:"timeout",retryable:false,message:expect.stringMatching(/timeout.*结果未确认.*先核实/),
+    });
+  } finally { await local.close();await runtime.close(); }
+});

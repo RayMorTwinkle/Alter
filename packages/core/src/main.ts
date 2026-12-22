@@ -405,7 +405,7 @@ export async function openAlter(
   }
   const host: PluginHost = { main, snapshot: (doc, id) => harness.snapshot(doc, id, context),
     attachments, receivedAttachments, watching: watches.watching,
-    emit: (event, accept) => emitEvent(main, event, watches.receive, accept) };
+    emit: event => emitEvent(main, event, watches.receive) };
   const pluginHost = (id: string) => ({
     ...host, ...ai.bind(id), notifications: pluginNotifications(id, now, work => main.commit(work, context), () => brainApplicants().find(p => p.id === id)),
   });
@@ -420,6 +420,7 @@ export async function openAlter(
     finally {
       await skills.settled();
       traceObserver?.detach();
+      attachments.close();
       records.close();
       traces?.close();
     }

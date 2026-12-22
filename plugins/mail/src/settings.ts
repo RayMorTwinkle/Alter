@@ -1,24 +1,13 @@
-import type { NativePluginDescription, PluginStatus } from "@alter/core";
+import type { Status } from "@alter/plugin-sdk";
 import { defaultClients, smtpTransport, withImap } from "./client.ts";
 import { mailConfigFromEnv } from "./config.ts";
-import { createMailPlugin } from "./index.ts";
-
-export const mailDescription: NativePluginDescription = { id: "mail", name: "邮件",
-  provides: { channels: [], capabilities: ["mail"], sources: ["mail"] }, settings: [
-    { key: "ALTER_MAIL_ADDRESS", label: "邮箱地址", type: "text", required: true, help: "用于登录和发信的邮箱地址。" },
-    { key: "ALTER_MAIL_AUTH_CODE", label: "授权码", type: "secret", required: true, help: "邮箱服务商签发的客户端授权码。" },
-    { key: "ALTER_MAIL_IMAP", label: "IMAP 服务器", type: "text", required: false, help: "收信服务器及端口。", default: "imap.163.com:993" },
-    { key: "ALTER_MAIL_SMTP", label: "SMTP 服务器", type: "text", required: false, help: "发信服务器及端口。", default: "smtp.163.com:465" },
-  ] };
-
 export function mailInstance(env: NodeJS.ProcessEnv, changed: () => void) {
   const config = mailConfigFromEnv(env)!;
   let imap = false;
   let smtp = false;
-  const plugin = createMailPlugin(config, defaultClients, ok => {
+  return { connection(ok: boolean) {
     if (imap !== ok) { imap = ok; changed(); }
-  });
-  return { plugin, async status(probe = true): Promise<PluginStatus> {
+  }, async status(probe = true): Promise<Status> {
     if (probe) {
       const transport = smtpTransport(config, true);
       try {

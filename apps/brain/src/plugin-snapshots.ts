@@ -1,8 +1,12 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { agendaIndex, type AlterApp } from "@alter/core";
+import { HostError, agendaIndex, type AlterApp } from "@alter/core";
 import type { AgendaEvent, DynamicSource } from "@alter/plugin-sdk";
-import { check, record } from "@alter/plugin-runtime";
+import { record } from "@alter/plugin-runtime";
+
+function check(valid: unknown, reason: string): asserts valid {
+  if (!valid) throw new HostError(reason,"invalid");
+}
 
 export function openSnapshots(dir: string, app: AlterApp) {
   const db = new DatabaseSync(join(dir, "plugin-index.sqlite"));
@@ -38,7 +42,7 @@ export function openSnapshots(dir: string, app: AlterApp) {
     subscribe(fn: (owner: string) => void) { listeners.add(fn); return () => { listeners.delete(fn); }; },
     publish(id: string, kind: "agenda" | "sources", items: unknown[]) {
       const body = JSON.stringify(items);
-      check(items.length <= 10000 && Buffer.byteLength(body) <= 3 * 1024 * 1024, "Snapshot too large");
+      check(items.length <= 10000 && Buffer.byteLength(body) <= 3 * 1024 * 1024, "Snapshot too large: maximum 10000 items and 3 MiB");
       const seen = new Set<string>();
       for (const row of items) {
         check(record(row) && typeof row.id === "string" && row.id && !seen.has(row.id), "Invalid or duplicate id");

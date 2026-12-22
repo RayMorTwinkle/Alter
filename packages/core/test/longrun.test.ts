@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { createMailPlugin } from "../../../plugins/mail/src/index.ts";
+import { createMailPlugin } from "../../../plugins/mail/test/fixture.ts";
 import { config, fakeMail } from "../../../plugins/mail/test/fake.ts";
 import { Audit, Reviews } from "../src/broker.ts";
 import { archiveHistory, findTask, readApprovalHistory, readLedger } from "../src/history.ts";
@@ -147,7 +147,7 @@ it("catches up from an IMAP cursor across restarts and deduplicates the UIDVALID
   function arrive(uid: number, id: string, age = 0) {
     mail.inbox.set(uid, { uid, seq: uid, internalDate: new Date(Date.now() - age), envelope: { messageId: `<${id}>`, subject: id } });
   }
-  const restart = () => open({ plugins: [createMailPlugin(config, mail.clients)] });
+  const restart = () => open({ plugins: [createMailPlugin({...config,dataDir:db+".mail"}, mail.clients)] });
   const events = async (app: Awaited<ReturnType<typeof restart>>) =>
     (await app.harness.snapshot(Events, app.main.id, context))?.entries.map(row => row.ref);
   arrive(1, "old", 3 * day);

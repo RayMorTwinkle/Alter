@@ -54,7 +54,7 @@ function rpc(method, params, signal, onEvent) {
   }
   return work;
 }
-const { createContext, sendRoute } = await import(sdk["@alter/plugin-sdk"]);
+const { createContext, dispatchMessage, validateHandlers, sendRoute } = await import(sdk["@alter/plugin-sdk"]);
 function cancel(call) {
   call.cancelled = true;
   call.controller.abort();
@@ -82,19 +82,16 @@ lines.on("line", async line => {
       try {
         loading ??= import(pathToFileURL(process.cwd() + "/" + process.argv[3])).then(async ({ default: create }) => {
           const plugin = create();
-          for (const [key, names] of Object.entries(msg.expected ?? {})) {
-            const group = plugin[key] ?? {};
-            if (Object.keys(group).length !== names.length || names.some(n => !Object.hasOwn(group, n) || typeof group[n] !== "function"))
-              throw new Error("Manifest mismatch");
-          }
+          validateHandlers(plugin,msg.expected ?? {});
           try { await plugin.init?.(ctx); } catch (error) { await plugin.close?.(); throw error; }
           return plugin;
         });
         const plugin = await loading;
         if (closing || call.cancelled) throw new Error();
         const { kind, name, args } = msg.params;
-        if (!["init","check","describe"].includes(kind) && !Object.hasOwn(plugin[kind], name)) throw new Error();
-        let result = kind === "init" ? null : kind === "check" ? await plugin.check?.(ctx) ?? { state: "ok" }
+        const message = ["watchSource","ownMessages","fileDelivery"].includes(kind);
+        if (!message && !["init","check","describe"].includes(kind) && !Object.hasOwn(plugin[kind], name)) throw new Error();
+        let result = kind === "init" ? null : message ? await dispatchMessage(plugin,kind,name,args,ctx) : kind === "check" ? await plugin.check?.(ctx,args !== false) ?? { state: "ok" }
           : kind === "describe" ? await plugin.describe?.(args, ctx) : kind === "sources" ? await plugin.sources[name](ctx) : await plugin[kind][name](args, ctx);
         if (kind === "web" || kind === "nodeRoutes") result = await sendRoute(result, rpc, ctx.signal);
         await Promise.allSettled(call.running);

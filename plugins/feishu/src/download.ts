@@ -39,10 +39,10 @@ async function* resourceBytes({ stream, disposition, mime }: FeishuResource) {
   yield* buffered;
 }
 
-export async function receiveResource(store: AttachmentStore, resource: FeishuResource, fallback: string, at?: number) {
+export async function receiveResource(store: AttachmentStore, resource: FeishuResource, fallback: string, at?: number, idempotencyKey?: string) {
   try {
     return await store.receive({ source: "feishu", name: filename(resource.disposition, fallback),
-      type: resource.mime, at, bytes: resourceBytes(resource) });
+      type: resource.mime, at, idempotencyKey, bytes: resourceBytes(resource) });
   } finally { resource.stream.destroy(); }
 }
 

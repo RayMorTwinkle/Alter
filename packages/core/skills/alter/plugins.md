@@ -39,7 +39,11 @@
 - init(ctx) 在启动时运行一次，其 ctx 在 close 前有效。web 项可标 setup 为 true，停用后仍允许用户打开该配置接口。此时 ctx.setupOnly 为 true，一次请求一个临时实例，只允许发布来源、访问私有配置、写响应和日志，不启动轮询。
 - command 填 name、description 和按工具短名索引的 examples。宿主按工具声明生成子命令。describe 为 true 时实现 describe({tool, arguments}, ctx)，只返回审批所需的字符串字段。skills 列出包内 skills/ 下的目录名。
 - ctx.callId 在同一次工具调用重放时不变。ctx.dataDir 保存插件自己的数据库，ctx.kv 适合小状态。ctx.privateState.get(key) 和 patch({key: value}) 读写加密字符串，null 删除。键使用小写字母开头，可含数字、点、短横线、下划线。
-- dynamicSources 为 true 时用 ctx.publishSources 发布整个列表，每项含 id、name、enabled、status。ctx.emit({source,ref,at,title,summary}) 只接受 feed: 前缀的外部来源和引用，宿主标记为不可信。agenda 为 true 时在 init 和每次修改后调用 ctx.publishAgenda，包含全部未删除项，每项有 id、title、start、end、allDay，时间用毫秒，可附 location、notes。快照最多 10000 项和 3 MiB。
+- dynamicSources 为 true 时用 ctx.publishSources 发布整个列表，每项含 id、name、enabled、status。ctx.emit({source,ref,at,title,summary}) 只接受已声明或已发布的来源，宿主标记为不可信。agenda 为 true 时在 init 和每次修改后调用 ctx.publishAgenda，包含全部未删除项，每项有 id、title、start、end、allDay，时间用毫秒，可附 location、notes。快照最多 10000 项和 3 MiB。
+
+消息来源用 `eventSources` 声明运行时 ID 或 `运行时ID:子名`。例如安装包 post 可声明 `["ext-post"]`。动态来源使用已经发布的 `feed:名称`。调用 `await ctx.emit({source,ref,at,summary,deliveryKey})` 后再推进游标。ref 给用户和工具定位消息，deliveryKey 可省略，默认使用 ref。多账号插件应在投递键中加入账号身份。宿主按来源保留最近 8192 次投递的去重记录。
+
+清单按需设置 `watchSource`、`ownMessages`、`fileDelivery` 为 true 并实现同名处理函数。监听提供 authorize 和 poll，轮询结果与实时消息使用相同投递键。fileDelivery 收到文件内容和可选收件人，重放使用 ctx.callId。声明 `attachments: true` 后可调用 `ctx.attachments.read(path)` 读取工作区文件，或 `ctx.attachments.receive({name,source:ctx.pluginId,bytes,idempotencyKey})` 传入异步字节流，单文件上限 25 MiB。参见 plugins/mail。连接状态变化调用 ctx.statusChanged()，宿主用 check(ctx,false) 读取当前状态。
 
 工具声明副作用和 inputSchema。network、secrets、borrows、hostCapabilities 逐项申请，安装后仍需授权宿主能力。开发测试从 @alter/plugin-sdk/testing 导入 mockContext(overrides)，用返回的 ctx 调用工具并检查 calls。未提供的能力会抛错。
 

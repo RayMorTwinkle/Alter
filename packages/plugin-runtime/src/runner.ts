@@ -1,5 +1,5 @@
 import { HostError } from "@alter/core";
-import { createContext, sendRoute, type Plugin, type Scope } from "@alter/plugin-sdk";
+import { createContext, dispatchMessage, validateHandlers, sendRoute, type Plugin, type Scope } from "@alter/plugin-sdk";
 import { readFileSync, readdirSync, realpathSync, existsSync } from "node:fs";
 import { join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -40,6 +40,8 @@ export function discover(root: string, failed?: (id: string, cause: unknown) => 
 
 export function declarations(m: Manifest) {
   return {
+    watchSource: m.watchSource ? ["authorize","poll"] : [],
+    handlers: [...(m.ownMessages ? ["ownMessages"] : []), ...(m.fileDelivery ? ["fileDelivery"] : [])],
     tasks: m.tasks?.map(t => t.name) ?? [],
     tools: m.tools.map(t => t.name), sources: m.sources.map(s => s.name),
     nodeSources: m.node?.sources?.map(s => s.name) ?? [],
@@ -52,12 +54,22 @@ export function deadline(kind: Invoke["kind"], fallback: number) {
   return kind === "tasks" ? 900_000 : kind === "web" || kind === "nodeRoutes" ? 120_000 : fallback;
 }
 
+// Expiry cannot roll back an external side effect, even when the worker is killed.
+export function interrupted(write: boolean, timeout: boolean) {
+  const reason = timeout ? "Plugin timeout" : "Plugin invocation stopped";
+  return new HostError(write ? reason + ". Delivery uncertain. 结果未确认，请先核实操作是否已完成，勿直接重试。" : reason,
+    timeout ? "timeout" : "revoked", timeout && !write);
+}
+
 export function inProcess({ manifest, entry }: Builtin) {
   const lifetime = new AbortController();
   let loading: Promise<Plugin> | undefined;
   async function invoke(call: Invoke, host: HostCall, signal: AbortSignal, scope: Scope) {
     const stop = new AbortController();
-    const active = AbortSignal.any([signal, stop.signal, lifetime.signal, AbortSignal.timeout(deadline(call.kind, manifest.resources.timeoutMs))]);
+    const timer = AbortSignal.timeout(deadline(call.kind, manifest.resources.timeoutMs));
+    const active = AbortSignal.any([signal, stop.signal, lifetime.signal, timer]);
+    const write = call.kind === "fileDelivery" || (call.kind === "tools" &&
+      manifest.tools.some(tool => tool.name === call.name && tool.effect !== "read"));
     active.throwIfAborted();
     const ctx = createContext(scope, call.kind === "init" ? lifetime.signal : active, async (...args) => {
       try { return await host(...args); }
@@ -66,18 +78,16 @@ export function inProcess({ manifest, entry }: Builtin) {
     const execute = async () => {
       loading ??= import(pathToFileURL(entry).href).then(async module => {
         const plugin: Plugin = module.default();
-        for (const [key, names] of Object.entries(declarations(manifest))) {
-          const group = plugin[key as keyof Plugin] ?? {};
-          check(Object.keys(group).length === names.length && names.every(n => Object.hasOwn(group, n) && typeof Reflect.get(group, n) === "function"),
-            "Manifest mismatch: " + key);
-        }
+        validateHandlers(plugin,declarations(manifest));
         try { await plugin.init?.(ctx); } catch (error) { await plugin.close?.(); throw error; }
         return plugin;
       });
       const plugin = await loading;
       active.throwIfAborted();
       if (call.kind === "init") return;
-      if (call.kind === "check") return plugin.check?.(ctx) ?? { state: "ok" };
+      if (call.kind === "watchSource" || call.kind === "ownMessages" || call.kind === "fileDelivery")
+        return dispatchMessage(plugin, call.kind, call.name, call.args, ctx);
+      if (call.kind === "check") return plugin.check?.(ctx, call.args !== false) ?? { state: "ok" };
       if (call.kind === "describe") return plugin.describe?.(call.args as Parameters<NonNullable<Plugin["describe"]>>[0], ctx);
       const group = plugin[call.kind];
       check(group && Object.hasOwn(group, call.name), "Undeclared handler");
@@ -87,7 +97,10 @@ export function inProcess({ manifest, entry }: Builtin) {
     };
     try {
       return await Promise.race([execute(), new Promise<never>((_, reject) =>
-        active.addEventListener("abort", () => reject(active.reason), { once: true }))]);
+        active.addEventListener("abort", () => {
+          const timeout = active.reason?.name === "TimeoutError";
+          reject(write || timeout ? interrupted(write,timeout) : active.reason);
+        }, { once: true }))]);
     } finally { stop.abort(); }
   }
   return { invoke, async close() {

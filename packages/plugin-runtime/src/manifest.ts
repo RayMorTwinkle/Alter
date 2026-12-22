@@ -80,7 +80,7 @@ export function matches(s: Schema, value: unknown): boolean {
 }
 
 export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker"): Manifest {
-  fields(v, "apiVersion id version name description tools sources network requires secrets borrows resources hostCapabilities brain node web tasks records order settings skills command summary describe agenda dynamicSources" + (origin === "builtin" ? " defaultGrants" : ""));
+  fields(v, "apiVersion id version name description tools sources network requires secrets borrows resources hostCapabilities brain node web tasks records order settings skills command summary describe agenda dynamicSources eventSources watchSource ownMessages fileDelivery attachments" + (origin === "builtin" ? " defaultGrants" : ""));
   if ("hostCapabilities" in v) check(validHostDeclarations(v.hostCapabilities), "Invalid hostCapabilities");
   check(v.apiVersion === 1, "Unsupported apiVersion");
   check(typeof v.id === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(v.id) && !Object.hasOwn(Object.prototype, v.id), "Invalid plugin id");
@@ -92,9 +92,15 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
   check(record(v), "Invalid manifest");
   validateExtensions(v);
   {
-    for (const name of ["describe","agenda","dynamicSources"]) if (name in v) check(v[name] === true, "Invalid declaration");
+    for (const name of ["describe","agenda","dynamicSources","watchSource","ownMessages","fileDelivery","attachments"]) if (name in v) check(v[name] === true, "Invalid declaration");
     if ("order" in v) bounded(v.order, 0, 128);
     if ("summary" in v) label(v.summary);
+    if ("eventSources" in v) {
+      const owner = origin === "builtin" ? v.id : "ext-" + v.id;
+      array(v.eventSources, s => check(typeof s === "string" && (s === owner || s.startsWith(owner + ":")) &&
+        /^[a-z0-9_-]+(:[a-z0-9_-]+)?$/.test(s), "Event source must belong to this plugin"), self);
+    }
+    if (v.watchSource) check(Array.isArray(v.eventSources) && v.eventSources.includes(origin === "builtin" ? v.id : "ext-" + v.id), "Missing watch source");
     if ("settings" in v) array(v.settings, f => {
       fields(f, "key label type required help options default");
       check(typeof f.key === "string" && /^[A-Z][A-Z0-9_]+$/.test(f.key), "Invalid setting key");
@@ -154,7 +160,7 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
   fields(v.resources, "memoryMB timeoutMs storageKB");
   bounded(v.resources.memoryMB, 32, 1024); bounded(v.resources.timeoutMs, 1, 300_000); bounded(v.resources.storageKB, 0, 16384);
   const m = v as Manifest;
-  check(m.dynamicSources || m.agenda || m.settings?.length || m.skills?.length || m.tasks?.length || m.sources.length || m.tools.length || m.node?.routes?.length || m.node?.sources?.length ||
+  check(m.eventSources?.length || m.fileDelivery || m.ownMessages || m.dynamicSources || m.agenda || m.settings?.length || m.skills?.length || m.tasks?.length || m.sources.length || m.tools.length || m.node?.routes?.length || m.node?.sources?.length ||
     m.node?.streams?.length || m.node?.tools?.length || m.web?.length, "Empty plugin declaration");
   return m;
 }
@@ -170,6 +176,11 @@ export function permissions(m: Manifest) {
     ...(m.skills ?? []).map(name => "技能 " + name),
     ...(m.command ? ["命令 " + m.command.name] : []),
     ...(m.agenda ? ["发布日程"] : []),
+    ...(m.eventSources ?? []).map(s => "投递事件 " + s),
+    ...(m.attachments ? ["读写工作区附件"] : []),
+    ...(m.fileDelivery ? ["交付文件"] : []),
+    ...(m.watchSource ? ["监听消息"] : []),
+    ...(m.ownMessages ? ["提供本人消息"] : []),
     ...(m.dynamicSources ? ["发布消息来源和外部事件"] : []),
     ...(m.describe ? ["提供审批上下文"] : []),
     ...(m.node?.sources ?? []).map(s => "节点来源 " + s.sourceId + (s.bypassDisabled ? "（分诊关闭时仍处理）" : "")),

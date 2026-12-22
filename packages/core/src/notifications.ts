@@ -18,7 +18,7 @@ import { context, InboxDoc, type Cursor, type EntryId, defineTool, reply, conver
 
 export type Notification = {
   id: string; at: number; kind: "reminder" | "event" | "digest" | "goal" | "notify" | "message"; channel?: string; level: "now" | "digest" | "silent";
-  title: string; body?: string; source: string; category?: string; ref?: string; filtered?: "duplicate" | "mute" | "marketing";
+  title: string; body?: string; source: string; category?: string; ref?: string; deliveryKey?: string; filtered?: "duplicate" | "mute" | "marketing";
   status: "unread" | "read"; feedback?: "useful" | "useless"; feedbackAt?: number; actedAt?: number;
   ongoing?: boolean; dismissed?: boolean; expiresAt?: number; nativePush?: true; expiredTitle?: string;
   state?: NativeNotification["state"]; nodeId?: string; actions?: NativeNotificationAction[];
@@ -146,7 +146,7 @@ const Claims = defineDocFamily<{ claimed: boolean }, null>({ kind: "alter.notifi
 export async function claim(tx: Tx, ref: string) {
   (await tx.doc(Claims, ref, null)).claimed = true;
   for (const item of (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries) {
-    if (item.kind === "event" && item.ref === ref && item.level === "now" && item.pushedAt === undefined &&
+    if (item.kind === "event" && (item.deliveryKey ?? item.ref) === ref && item.level === "now" && item.pushedAt === undefined &&
       !(await tx.doc(Delivered, item.id, null)).seen) {
       item.level = "silent";
       item.filtered = "duplicate";

@@ -9,16 +9,26 @@ export type Schema = {
   description?: string; properties?: Record<string, Schema>; required?: string[]; additionalProperties?: boolean;
   items?: Schema; enum?: (string | number | boolean | null)[];
 };
+export class PluginConfigError extends Error {}
 export type PluginField = {
   key: string; label: string; type: "text" | "secret" | "toggle" | "select";
   required: boolean; help: string; options?: string[]; default?: string | boolean;
 };
-export type Status = { state: "ok" | "needs-config" | "error"; detail?: string };
+export type WatchWhere = { channel: string; chatId?: string; contact?: string };
+export type Message = { id: string; at: number; text: string };
+export type LocalAttachment = { name: string; type: string; content: Buffer };
+export type AttachmentStore = {
+  read(path: string): Promise<LocalAttachment>;
+  receive(input: { name: string; type?: string; at?: number; source: string; idempotencyKey?: string;
+    bytes: AsyncIterable<Uint8Array> }): Promise<Attachment>;
+};
+export type Status = { checks?: { id: string; label: string; ok: boolean }[]; state: "ok" | "needs-config" | "error"; detail?: string };
 export type AgendaEvent = { id: string; title: string; start: number; end: number; allDay: boolean; location?: string; notes?: string };
 export type DynamicSource = { id: string; name: string; enabled: boolean; status: { error?: string | null } };
-export type FeedEvent = { source: string; ref: string; at: number; title?: string; summary: string };
+export type FeedEvent = { kind?: string; deliveryKey?: string; chatId?: string; contact?: string; contactName?: string; text?: string; source: string; ref: string; at: number; title?: string; summary: string };
 export type Manifest = {
   order?: number; settings?: PluginField[]; skills?: string[]; summary?: string;
+  eventSources?: string[]; watchSource?: true; ownMessages?: true; fileDelivery?: true; attachments?: true;
   describe?: boolean; dynamicSources?: boolean; agenda?: boolean;
   command?: { name: string; description: string; examples?: Record<string, Record<string, Json>> };
   tasks?: { name: string; everyMs?: number }[];
@@ -67,6 +77,10 @@ export type Context = {
   now(): number;
   publishSources(items: DynamicSource[]): Promise<void>;
   publishAgenda(items: AgendaEvent[]): Promise<void>;
+  readonly attachments: AttachmentStore;
+  watching(event: FeedEvent): Promise<boolean>;
+  receivedAttachments(source: string, ref: string, files: Attachment[], rejected: number, summary: string): Promise<void>;
+  statusChanged(): Promise<void>;
   emit(event: FeedEvent): Promise<void>;
   privateState: {
     get(key: string): Promise<string | null>;
@@ -107,7 +121,13 @@ export type Context = {
   borrow(tool: string, args: Record<string,Json>): Promise<Json>; log(message: string): Promise<void>;
 };
 export type Plugin = {
-  check?(ctx: Context): Status | Promise<Status>;
+  watchSource?: {
+    authorize(where: WatchWhere, ctx: Context): Promise<void>;
+    poll(input: { where: WatchWhere; since: number; until: number }, ctx: Context): Promise<FeedEvent[]>;
+  };
+  ownMessages?(input: { since: number; until: number }, ctx: Context): Promise<Message[]>;
+  fileDelivery?(input: { file: LocalAttachment; recipient?: string }, ctx: Context): Promise<void>;
+  check?(ctx: Context, probe?: boolean): Status | Promise<Status>;
   describe?(input: { tool: string; arguments: Record<string, Json> }, ctx: Context): Json | undefined | Promise<Json | undefined>;
   tasks?: Record<string, (input: { key: string }, ctx: Context) => Promise<void>>;
   nodeSources?: Record<string, (input: { event: SourceEvent; receivedAt: number }, ctx: NodeContext) => Promise<"consume" | "triage">>;
@@ -267,6 +287,40 @@ export function createContext(scope: Scope, signal: AbortSignal, transport: Tran
     settings: Object.freeze({ ...scope.settings }),
     publishSources: items => rpc("publishSources", { items }),
     publishAgenda: items => rpc("publishAgenda", { items }),
+    statusChanged: () => rpc("statusChanged", {}),
+    watching: event => rpc("watching", event),
+    receivedAttachments: (source,ref,files,rejected,summary) => rpc("receivedAttachments",{source,ref,files,rejected,summary}),
+    attachments: {
+      async read(path) {
+        const chunks: Buffer[] = [];
+        const meta = await rpc<{ name: string; type: string }>("attachments.read", { path }, undefined,
+          data => chunks.push(Buffer.from(String(data),"base64")));
+        return { ...meta, content: Buffer.concat(chunks) };
+      },
+      async receive({ bytes, ...meta }) {
+        const id = await rpc<string>("attachments.open", meta);
+        try {
+          const frame = Buffer.allocUnsafe(262144);
+          let used = 0, size = 0;
+          const flush = () => rpc("attachments.write", { id, data: frame.toString("base64",0,used) });
+          for await (const chunk of bytes) {
+            if ((size += chunk.length) > maxAttachmentBytes) throw new AttachmentTooLarge();
+            for (let offset = 0; offset < chunk.length;) {
+              const n = Math.min(frame.length-used,chunk.length-offset);
+              frame.set(chunk.subarray(offset,offset+n),used);
+              offset += n;
+              used += n;
+              if (used === frame.length) { await flush(); used = 0; }
+            }
+          }
+          if (used) await flush();
+          return await rpc<Attachment>("attachments.end", { id });
+        } catch (error) {
+          await rpc("attachments.cancel", { id }).catch(() => {});
+          throw error;
+        }
+      },
+    },
     emit: event => rpc("emit", event),
     privateState: { get: key => rpc("private.get", { key }), patch: values => rpc("private.patch", { values }) },
     records: {
@@ -357,4 +411,40 @@ export function externalEventTitle(sourceName: string, itemTitle?: string) {
   const display = `${sourceName} · ${title}`;
   const limit = 200;
   return display.length <= limit ? display : display.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "") + "…";
+}
+
+export const maxAttachmentBytes = 25 * 1024 * 1024;
+export class AttachmentError extends Error {}
+export class AttachmentTooLarge extends AttachmentError {
+  constructor() { super("文件超过 25 MB，未接收。"); }
+}
+
+export type Attachment = { path: string; name: string; type: string; size: number; sha256: string; source: string };
+export function imageType(bytes: Buffer) {
+  if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "image/png";
+  if (bytes.subarray(0, 3).toString("hex") === "ffd8ff") return "image/jpeg";
+  if (/^GIF8[79]a$/.test(bytes.toString("ascii", 0, 6))) return "image/gif";
+  if (bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP") return "image/webp";
+}
+
+export function textResult(text: string, source?: string) {
+  return { type: "tool-text", text, ...(source && { source }) };
+}
+
+// Both runners dispatch these handlers identically. An empty path is reserved for the current delivery.
+export async function dispatchMessage(plugin: Plugin, kind: string, name: string, input: unknown, ctx: Context) {
+  const args = input as { where: WatchWhere; since: number; until: number; recipient?: string };
+  if (kind === "watchSource") return name === "authorize"
+    ? plugin.watchSource!.authorize(args.where,ctx) : plugin.watchSource!.poll(args,ctx);
+  if (kind === "ownMessages") return plugin.ownMessages!(args,ctx);
+  return plugin.fileDelivery!({ file: await ctx.attachments.read(""), recipient: args.recipient },ctx);
+}
+
+export function validateHandlers(plugin: Plugin, expected: Record<string,string[]>) {
+  for (const [key,names] of Object.entries(expected)) {
+    const group = key === "handlers" ? plugin : plugin[key as keyof Plugin] ?? {};
+    if ((key !== "handlers" && Object.keys(group).length !== names.length) ||
+        names.some(n => !Object.hasOwn(group,n) || typeof Reflect.get(group,n) !== "function"))
+      throw Error("Manifest mismatch: " + key);
+  }
 }

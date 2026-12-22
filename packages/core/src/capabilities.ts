@@ -30,7 +30,7 @@ export type Capability = {
 };
 
 export type ExternalEvent = {
-  source: string; kind: string; summary: string; ref: string; at: number; untrusted: true;
+  source: string; kind: string; summary: string; ref: string; deliveryKey?: string; at: number; untrusted: true;
   title?: string; author?: "external" | "user"; chatId?: string; contact?: string; contactName?: string; text?: string;
 };
 
@@ -47,7 +47,7 @@ export type PluginHost = Partial<import("./host-ai.ts").PluginAI> & { attachment
   snapshot?<T extends JsonObject>(doc: ConversationDocToken<T>, id: ConversationId): Promise<Readonly<T> | undefined>;
   receivedAttachments?(source: string, ref: string, files: Attachment[], rejected: number, summary: string): Promise<void>;
   watching?(event: ExternalEvent): Promise<boolean>;
-  emit(event: ExternalEvent, accept?: (tx: Tx) => Promise<boolean>): Promise<void> };
+  emit(event: ExternalEvent): Promise<void> };
 export type DescribeState = {
   conversationId: ConversationId;
   location?: string;
