@@ -719,12 +719,12 @@ type SkillVersion = { id: string; at: number; by: "user" | "alter" };
 
 | 方法 | 路径 | 请求与响应 |
 |---|---|---|
-| GET | `/api/sources/templates` | 返回 `SourceTemplate[]`。每个模板含 `template, name, fields`，字段使用 `PluginField` |
+| GET | `/api/plugins/sources/templates` | 返回 `SourceTemplate[]`。每个模板含 `template, name, fields`，字段使用 `PluginField` |
 | GET | `/api/sources` | 返回 `(SourceView \| NodeSourceView)[]`，包括已停用的实例 |
-| POST | `/api/sources/preview` | 提交 `template, params`，返回 `200 { samples }`，最多三条。试拉期间不保存配置、进度或消息 |
-| POST | `/api/sources` | 提交 `name, template, params, intervalMinutes?, enabled?`。试拉成功返回 `201 { source, samples }`，失败不创建实例 |
-| PATCH | `/api/sources/:id` | 可修改名称、启用状态、间隔及部分参数。返回更新后的 `SourceView`。模板类型固定 |
-| DELETE | `/api/sources/:id` | 删除实例、凭证和轮询进度，返回 204 |
+| POST | `/api/plugins/sources/preview` | 提交 `template, params`，返回 `200 { samples }`，最多三条。试拉期间不保存配置、进度或消息 |
+| POST | `/api/plugins/sources/items` | 提交 `name, template, params, intervalMinutes?, enabled?`。试拉成功返回 `201 { source, samples }`，失败不创建实例 |
+| PATCH | `/api/plugins/sources/items/:id` | 可修改名称、启用状态、间隔及部分参数。返回更新后的 `SourceView`。模板类型固定 |
+| DELETE | `/api/plugins/sources/items/:id` | 删除实例、凭证和轮询进度，返回 204 |
 
 `enabled` 默认 true，`intervalMinutes` 默认 30，最小 5。参数非法返回 400，实例不存在返回 404，试拉遇到网络、上游 HTTP 或内容格式错误返回 502。生产拉取只允许 HTTPS，拒绝 URL 内嵌凭证及 HTTP 重定向。每个响应最多 2 MiB，整个拉取限时 15 秒。
 

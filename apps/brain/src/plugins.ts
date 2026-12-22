@@ -1,15 +1,14 @@
+import { createMailPlugin, mailDescription, mailInstance } from "@alter/plugin-mail";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodePluginActionName, type AlterApp, type CatalogItem } from "@alter/core";
 import { isPlaywrightBackend } from "@alter/node-protocol";
 import { browserDescription, browserInstance, createBrowserPlugin } from "@alter/plugin-browser";
-import { calendarDescription, calendarInstance, createCalendarPlugin } from "@alter/plugin-calendar";
 import { createFeishuConnector, feishuDescription, feishuInstance, feishuOneBrainHint, feishuSetupWeb } from "@alter/plugin-feishu";
-import { createMailPlugin, mailDescription, mailInstance } from "@alter/plugin-mail";
-import { openSources, sourcesWeb } from "@alter/plugin-sources";
 import { openAdapters } from "./adapters.ts";
-import { externalPlugins } from "./ext-plugins.ts";
+import { describeManaged, managedDefinition } from "./managed-plugins.ts";
+import { externalPlugins, repository } from "./ext-plugins.ts";
 import { createPluginManager, type PluginDefinition, type PluginManager } from "./plugin-manager.ts";
 import { createPluginRegistry, type ListedNode, type PluginCatalogEntry, type PluginProvider, type PluginRegistry } from "./plugin-registry.ts";
 import { openSecrets } from "./secrets.ts";
@@ -18,12 +17,13 @@ import { browserNodeTools, declaredTools, pluginTools } from "./tools.ts";
 export type WebPluginManager = PluginManager & {
   registry: PluginRegistry;
   builtin?: PluginManager["list"];
-  sources?: ReturnType<typeof openSources>;
+  subscribeSources?(fn: () => void): () => void;
   ext?: ReturnType<typeof externalPlugins>;
   adapters?: ReturnType<typeof openAdapters>;
 };
 
-export const nativePluginSettings = [browserDescription, calendarDescription, feishuDescription, mailDescription];
+export const nativePluginSettings = [browserDescription, feishuDescription, mailDescription,
+  ...repository.plugins.filter(s => !s.manifest.node).map(describeManaged)];
 
 const brainPlacement = { type: "brain" } as const;
 const placementFor = (node: { id: string; name: string }) => ({ type: "node" as const, nodeId: node.id, nodeName: node.name });
@@ -68,12 +68,14 @@ export async function builtinCatalogEntries(app: AlterApp, manager: Pick<PluginM
     const tools = manifest?.actions.length ?? 0;
     const skills = enabled ? provides.skills.length : 0;
     const listTools = () => manager.tools(id);
-    const custom = definitions.find(def => def.description.id === id)?.catalog;
+    const definition = definitions.find(def => def.description.id === id);
+    const dynamic = definition?.dynamicSources?.();
+    const custom = definition?.catalog;
     if (custom && enabled && manifest) {
       entries.push(...await custom({ app, nodes, manifest, view, listTools, skills }));
       continue;
     }
-    const counts = enabled && manifest ? registers(tools, provides.sources.length, provides.channels.length, skills)
+    const counts = enabled && manifest ? registers(tools, dynamic ? 0 : provides.sources.length, provides.channels.length, skills)
       : registers(0, 0, 0, skills);
     if (manifest && app.capabilities.commandCapabilities.has(id)) counts.mainTools = manifest.actions.filter(action => action.mainOnly).length;
     entries.push({
@@ -84,6 +86,14 @@ export async function builtinCatalogEntries(app: AlterApp, manager: Pick<PluginM
       },
       listTools,
     });
+    for (const source of dynamic ?? []) {
+      const active = enabled && source.enabled;
+      const ready = active && status.state === "ok";
+      const detail = ready ? source.status.error : active ? status.detail : undefined;
+      entries.push({ item: { id: source.id, name: source.name, kind: "source", placement: brainPlacement, enabled: active,
+        state: !active ? "off" : !ready ? stateFor(status.state) : source.status.error ? "error" : "ok",
+        registers: registers(0, ready ? 1 : 0), ...(detail && { detail }) } });
+    }
   }
   return entries;
 }
@@ -129,32 +139,24 @@ export const nodeProvider: PluginProvider = {
   catalog: (_app, nodes) => nodeCatalogEntries(nodes),
 };
 
-export function installedPlugins(app: AlterApp, dataDir: string, env = process.env, options: Parameters<typeof openSources>[2] = {}): WebPluginManager {
+export function installedPlugins(app: AlterApp, dataDir: string, env = process.env): WebPluginManager {
   const mode = env.ALTER_BROWSER === "node" ? "node" : env.ALTER_BROWSER === "local" ? "local" : "auto";
   const secrets = openSecrets(dataDir);
-  const sources = openSources(secrets, app.timeZone, { now: app.now, ...options });
   const definitions: PluginDefinition[] = [
-    { description: calendarDescription, open: () => calendarInstance(dataDir, app.timeZone),
-      declareTools: () => createCalendarPlugin({ dataDir, timeZone: app.timeZone }) },
     { description: feishuDescription, statusHint: feishuOneBrainHint, setupWeb: feishuSetupWeb, open: (config, changed) => feishuInstance(config, dataDir, changed),
       // The constructor reads any saved OAuth account. Use an absent directory for declarations.
-      declareTools: () => createFeishuConnector({ dataDir: join(tmpdir(), "alter-tool-metadata-" + randomUUID()),
-        config: { appId: "tool-metadata", appSecret: "tool-metadata", domain: "feishu", redirectUri: "" } }).plugin },
+      declareTools: () => pluginTools(createFeishuConnector({ dataDir: join(tmpdir(), "alter-tool-metadata-" + randomUUID()),
+        config: { appId: "tool-metadata", appSecret: "tool-metadata", domain: "feishu", redirectUri: "" } }).plugin) },
     { description: mailDescription, open: mailInstance,
-      declareTools: () => createMailPlugin({ address: "", authCode: "", imap: { host: "", port: 993 }, smtp: { host: "", port: 465 } }) },
-    { description: browserDescription, catalog: browserCatalog, disabled: env.ALTER_BROWSER === "off", declareTools: () => createBrowserPlugin(),
+      declareTools: () => pluginTools(createMailPlugin({ address: "", authCode: "", imap: { host: "", port: 993 }, smtp: { host: "", port: 465 } })) },
+    { description: browserDescription, catalog: browserCatalog, disabled: env.ALTER_BROWSER === "off", declareTools: () => pluginTools(createBrowserPlugin()),
       open: (_env, changed) => browserInstance(undefined, { mode, nodes: app.nodes }, changed) },
-    { description: sources.description,
-      catalog: ({ view, skills, listTools }) => [{
-        item: { id: view.id, name: view.name, kind: "builtin", placement: brainPlacement, enabled: view.enabled,
-          state: stateFor(view.status.state), registers: registers(0, 0, 0, skills),
-          ...(view.status.detail && { detail: view.status.detail }) },
-        listTools,
-      }],
-      setupWeb: () => sourcesWeb(sources), open: () => ({ plugin: sources.plugin, status: sources.status }) },
   ];
-  const manager = createPluginManager(app, dataDir, definitions, env, secrets);
   const ext = externalPlugins(app, dataDir, secrets, env);
+  for (const spec of ext.managed.sort((a, b) => (a.manifest.order ?? 128) - (b.manifest.order ?? 128))) {
+    definitions.splice(spec.manifest.order ?? definitions.length, 0, managedDefinition(spec, ext));
+  }
+  const manager = createPluginManager(app, dataDir, definitions, env, secrets);
   const adapters = openAdapters(app, dataDir, secrets);
 
   const builtinIds = new Set(definitions.map(def => def.description.id));
@@ -170,24 +172,6 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
     subscribe: fn => manager.subscribe(fn),
     async start() { started = await manager.start(); },
     close: () => manager.close(),
-  };
-
-  const sourcesProvider: PluginProvider = {
-    id: "sources",
-    subscribe: fn => sources.subscribe(namesChanged => { if (namesChanged) fn(); }),
-    catalog: () => {
-      const sourceHost = manager.list().find(p => p.id === sources.description.id);
-      return sources.list().map(({ id, name, enabled, status }) => {
-        const active = enabled && sourceHost?.enabled === true;
-        const ready = active && sourceHost.status.state === "ok";
-        const state = !active ? "off" : !ready ? stateFor(sourceHost.status.state) : status.error ? "error" : "ok";
-        const detail = ready ? status.error : active ? sourceHost.status.detail : undefined;
-        return {
-          item: { id, name, kind: "source" as const, placement: brainPlacement, enabled: active, state,
-            registers: registers(0, ready ? 1 : 0), ...(detail && { detail }) },
-        };
-      });
-    },
   };
 
   const adaptersProvider: PluginProvider = {
@@ -208,7 +192,13 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
   const extProvider: PluginProvider = {
     id: "ext",
     list: () => ext.views(),
-    web: ext.web,
+    web: ext.web, subscribe: ext.subscribe,
+    tools(id) {
+      const m = ext.list().find(p => "ext-" + p.id === id)?.manifest;
+      const list = declaredTools(id, m?.tools ?? []);
+      if (m?.command) for (const tool of list) tool.usedBy = ["task"];
+      return list;
+    },
     owns: id => id.startsWith("ext-"),
     get: id => ext.get(id),
     start: () => ext.start(),
@@ -219,29 +209,40 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
         item: { id, name: id, kind: "builtin", placement: brainPlacement, enabled: true,
           state: "error", detail: "插件加载失败，请检查清单和入口", registers: registers() },
       }));
+      for (const view of community.values()) {
+        for (const source of ext.snapshots.sources(view.id)) {
+          const enabled = view.enabled && source.enabled;
+          errors.push({ item: { id: source.id, name: source.name, kind: "source", placement: brainPlacement, enabled,
+            state: !enabled ? "off" : source.status.error ? "error" : stateFor(view.status.state),
+            registers: registers(0, enabled ? 1 : 0), ...(source.status.error && { detail: source.status.error }) } });
+        }
+      }
       return errors.concat(ext.list().map(({ id: pluginId, status, manifest }) => {
         const id = "ext-" + pluginId;
         const view = community.get(id);
         const state = status === "pending" ? "pending" : stateFor(view?.status.state ?? "error");
         const enabled = status === "enabled";
         const tools = currentApp.capabilities.manifests.find(cap => cap.id === id)?.actions.length ?? 0;
+        const counts = state === "ok" ? registers(tools, manifest.sources.length, 0, manifest.skills?.length) : registers();
+        if (manifest.command) counts.mainTools = 0;
         return {
           item: { id, name: manifest.name, description: manifest.description, kind: "community" as const, placement: brainPlacement,
-            enabled, state, registers: state === "ok" ? registers(tools, manifest.sources.length) : registers(),
+            enabled, state, registers: counts,
             ...(state !== "ok" && { detail: view?.status.detail ?? status }) },
-          listTools: () => declaredTools(id, manifest.tools),
+          listTools: () => extProvider.tools!(id),
         };
       }));
     },
   };
 
-  const registry = createPluginRegistry([builtinProvider, sourcesProvider, adaptersProvider, extProvider, nodeProvider]);
+  const registry = createPluginRegistry([builtinProvider, adaptersProvider, extProvider, nodeProvider]);
 
   return {
     ...manager,
+    sourceList: () => [...manager.sourceList(), ...ext.workerSources()],
+    subscribeSources: ext.snapshots.subscribe,
     registry,
     builtin: manager.list,
-    sources,
     ext,
     adapters,
     web: () => registry.web(),

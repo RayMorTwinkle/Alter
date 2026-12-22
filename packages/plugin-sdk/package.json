@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./testing": "./src/testing.ts",
-    "./poller": "./src/poller.ts"
+    "./poller": "./src/poller.ts",
+    "./calendar-time": "./src/calendar-time.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

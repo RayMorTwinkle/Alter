@@ -9,11 +9,22 @@ export type Schema = {
   description?: string; properties?: Record<string, Schema>; required?: string[]; additionalProperties?: boolean;
   items?: Schema; enum?: (string | number | boolean | null)[];
 };
+export type PluginField = {
+  key: string; label: string; type: "text" | "secret" | "toggle" | "select";
+  required: boolean; help: string; options?: string[]; default?: string | boolean;
+};
+export type Status = { state: "ok" | "needs-config" | "error"; detail?: string };
+export type AgendaEvent = { id: string; title: string; start: number; end: number; allDay: boolean; location?: string; notes?: string };
+export type DynamicSource = { id: string; name: string; enabled: boolean; status: { error?: string | null } };
+export type FeedEvent = { source: string; ref: string; at: number; title?: string; summary: string };
 export type Manifest = {
+  order?: number; settings?: PluginField[]; skills?: string[]; summary?: string;
+  describe?: boolean; dynamicSources?: boolean; agenda?: boolean;
+  command?: { name: string; description: string; examples?: Record<string, Record<string, Json>> };
   tasks?: { name: string; everyMs?: number }[];
   records?: RecordKind[];
   apiVersion: 1; id: string; version: string; name: string; description: string;
-  tools: { name: string; description: string; effect: Effect; inputSchema: Schema; outputSchema?: Schema }[];
+  tools: { name: string; description: string; effect: Effect; replay?: "safe"; requireAny?: { keys: string[]; message: string }; inputSchema: Schema; outputSchema?: Schema }[];
   sources: { name: string; minIntervalSeconds: number }[];
   hostCapabilities?: HostDeclaration[];
   requires?: string[];
@@ -26,7 +37,7 @@ export type Manifest = {
 // How the generic outputs panel names a kind of record. `fields` lists the raw text fields to show, in order.
 export type RecordKind = { kind: string; name: string;
   statuses: { name: string; label: string; failed?: boolean }[]; fields: { name: string; label: string }[] };
-export type Route = { name: string; method: "GET" | "POST" | "DELETE"; path: string; maxBodyBytes?: number };
+export type Route = { setup?: true; name: string; method: "GET" | "POST" | "PATCH" | "DELETE"; path: string; maxBodyBytes?: number };
 export type NodePolicy = { name: string; caller: "adapter" | "user"; effect: Effect; allowErroredPlugin?: boolean; errorSuffix?: string; validator?: string };
 export type NodeDeclaration = {
   sources?: { name: string; sourceId: string; bypassDisabled?: boolean }[];
@@ -48,6 +59,19 @@ export type PluginRecord = RecordInput & { pluginId: string; nodeId: string | nu
   chunks: number; complete: boolean; expired: boolean; meta: JsonObject; raw: JsonObject; actions: RecordAction[] };
 export type RecordPatch = Partial<Pick<RecordInput, "meta" | "raw" | "status" | "actions">>;
 export type Context = {
+  readonly setupOnly: boolean;
+  readonly callId: string;
+  readonly dataDir: string;
+  readonly timeZone: string;
+  readonly settings: Readonly<Record<string,string | boolean>>;
+  now(): number;
+  publishSources(items: DynamicSource[]): Promise<void>;
+  publishAgenda(items: AgendaEvent[]): Promise<void>;
+  emit(event: FeedEvent): Promise<void>;
+  privateState: {
+    get(key: string): Promise<string | null>;
+    patch(values: Record<string, string | null>): Promise<void>;
+  };
   records: {
     create(input: RecordInput): Promise<PluginRecord>;
     get(id: string): Promise<PluginRecord | null>;
@@ -83,6 +107,8 @@ export type Context = {
   borrow(tool: string, args: Record<string,Json>): Promise<Json>; log(message: string): Promise<void>;
 };
 export type Plugin = {
+  check?(ctx: Context): Status | Promise<Status>;
+  describe?(input: { tool: string; arguments: Record<string, Json> }, ctx: Context): Json | undefined | Promise<Json | undefined>;
   tasks?: Record<string, (input: { key: string }, ctx: Context) => Promise<void>>;
   nodeSources?: Record<string, (input: { event: SourceEvent; receivedAt: number }, ctx: NodeContext) => Promise<"consume" | "triage">>;
   nodeRoutes?: Record<string, (input: RouteRequest, ctx: NodeContext) => Promise<RouteReply>>;
@@ -215,7 +241,8 @@ export function githubItems(rows: unknown): (Item & { url: string })[] {
 export type Transport = (method: string, data: unknown, signal?: AbortSignal,
   emit?: (event: unknown) => void) => Promise<unknown>;
 
-export type Scope = { pluginId: string; nodeId: string | null; streams?: string[] };
+export type Scope = { setupOnly?: boolean; callId?: string; dataDir?: string; timeZone?: string; now?: () => number;
+  settings?: Record<string,string | boolean>; pluginId: string; nodeId: string | null; streams?: string[] };
 
 export function createContext(scope: Scope, signal: AbortSignal, transport: Transport): Context {
   let activeCalls = 0;
@@ -235,7 +262,13 @@ export function createContext(scope: Scope, signal: AbortSignal, transport: Tran
   }
   const { nodeId, pluginId } = scope;
   const ctx: Context = {
-    pluginId, nodeId, signal,
+    pluginId, nodeId, signal, setupOnly: !!scope.setupOnly, callId: scope.callId ?? crypto.randomUUID(),
+    dataDir: scope.dataDir ?? "", timeZone: scope.timeZone ?? "UTC", now: scope.now ?? Date.now,
+    settings: Object.freeze({ ...scope.settings }),
+    publishSources: items => rpc("publishSources", { items }),
+    publishAgenda: items => rpc("publishAgenda", { items }),
+    emit: event => rpc("emit", event),
+    privateState: { get: key => rpc("private.get", { key }), patch: values => rpc("private.patch", { values }) },
     records: {
       create: input => rpc("records.create", input), get: id => rpc("records.get", { id }),
       update: (id, patch) => rpc("records.update", { id, patch }),
@@ -316,4 +349,12 @@ export async function sendRoute(reply: RouteReply, transport: Transport, signal:
         data: Buffer.from(bytes.subarray(i, i + 65536)).toString("base64") }, signal);
   }
   return { status: reply.status, body: null };
+}
+
+export function externalEventTitle(sourceName: string, itemTitle?: string) {
+  const title = itemTitle?.replace(/\s+/g, " ").trim();
+  if (!title) return undefined;
+  const display = `${sourceName} · ${title}`;
+  const limit = 200;
+  return display.length <= limit ? display : display.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "") + "…";
 }

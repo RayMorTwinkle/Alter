@@ -34,13 +34,7 @@ export type ExternalEvent = {
   title?: string; author?: "external" | "user"; chatId?: string; contact?: string; contactName?: string; text?: string;
 };
 
-export function externalEventTitle(sourceName: string, itemTitle?: string) {
-  const title = itemTitle?.replace(/\s+/g, " ").trim();
-  if (!title) return undefined;
-  const display = `${sourceName} · ${title}`;
-  const limit = 200;
-  return display.length <= limit ? display : display.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "") + "…";
-}
+export { externalEventTitle } from "@alter/plugin-sdk";
 
 export type WatchWhere = { channel: string; chatId?: string; contact?: string };
 export type WatchSource = {

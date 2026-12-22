@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { raceWithAbortSignal } from "@earendil-works/pi-ai/utils/abort";
 import type { Usage } from "@earendil-works/pi-ai";
-import type { calendarTime } from "./calendar-time.ts";
+import type { calendarTime } from "@alter/plugin-sdk/calendar-time";
 import { dataDirectory, loadRepoEnv } from "./config.ts";
 
 export type UsageLine = {

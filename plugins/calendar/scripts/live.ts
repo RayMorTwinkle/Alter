@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import {
   createGatewayModels, gatewayConfig, loadRepoEnv, observeSurface, openAlter, openNodeSqliteStorage, submitMessage,
 } from "@alter/core";
-import { createCalendarPlugin } from "../src/index.ts";
+import { createCalendarPlugin } from "../test/fixture.ts";
 
 type Event = { title: string; start: number; end: number; allDay: number; location: string | null };
 type Case = { name: string; turns: string[]; check(events: Event[], day: (offset: number, hour?: number) => number): string | undefined };

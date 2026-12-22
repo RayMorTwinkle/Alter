@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { arr, compile, nullable, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { calendarTime } from "./calendar-time.ts";
+import { calendarTime } from "@alter/plugin-sdk/calendar-time";
 import type { Capability } from "./capabilities.ts";
 import { createPluginCommand } from "./commands.ts";
 import { defaultTimeZone } from "./clock.ts";

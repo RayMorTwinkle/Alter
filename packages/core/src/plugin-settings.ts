@@ -1,7 +1,5 @@
-export type PluginField = {
-  key: string; label: string; type: "text" | "secret" | "toggle" | "select";
-  required: boolean; help: string; options?: string[]; default?: string | boolean;
-};
+import type { PluginField } from "@alter/plugin-sdk";
+export type { PluginField } from "@alter/plugin-sdk";
 export type PluginDescription = {
   id: string; name: string; provides: { channels: string[]; capabilities: string[]; sources: string[]; skills: string[] }; settings: PluginField[];
 };

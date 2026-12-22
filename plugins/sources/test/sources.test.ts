@@ -101,7 +101,7 @@ it("persists the GitHub validator, observes server polling intervals on 304 and 
   const check = async (code: number, count: number, next: number) => {
     at = reopened.list()[0]!.status.nextPollAt!;
     status = code;
-    const stop = await reopened.plugin.start!(host);
+    const stop = await reopened.start(host);
     try {
       await expect.poll(() => reopened.list()[0]!.status.lastPollAt).toBe(at);
       expect(polls).toBe(count);
@@ -130,7 +130,7 @@ it("baselines on first enable, keeps 1000 recent IDs, deduplicates a batch, and 
   let fail = false;
   const resume = async () => {
     at = sources.list()[0]!.status.nextPollAt!;
-    const stop = await sources.plugin.start!({ async emit(e) {
+    const stop = await sources.start({ async emit(e) {
       expect(e).toMatchObject({ source: "feed:local", author: "external", untrusted: true });
       const id = e.summary.split(" — ")[0]!;
       if (fail && id === "y") throw Error("temporary delivery failure");
@@ -169,7 +169,7 @@ it("schedules each source independently and stops polling removed or disabled in
     counts.set(path, count);
     return new Response('<rss><channel><item><guid>' + count + '</guid><title>Message</title></item></channel></rss>');
   } });
-  const stop = await sources.plugin.start!({ async emit(e) { events.push(e); } });
+  const stop = await sources.start({ async emit(e) { events.push(e); } });
   try {
     const add = (name: string, intervalMinutes: number) =>
       sources.create({ template: "rss", name, intervalMinutes, params: { url: "https://example.test/" + name } });
@@ -220,7 +220,7 @@ it("delivers a burst larger than the retained history and recognizes unchanged o
   const run = async () => {
     const sources = openSources(store, "UTC", opts);
     at = sources.list()[0]!.status.nextPollAt!;
-    const stop = await sources.plugin.start!({ async emit(e) { events.push(e); } });
+    const stop = await sources.start({ async emit(e) { events.push(e); } });
     try { await expect.poll(() => sources.list()[0]!.status.lastPollAt).toBe(at); } finally { await stop(); }
   };
   ids = Array.from({ length: 1250 }, (_, i) => i);

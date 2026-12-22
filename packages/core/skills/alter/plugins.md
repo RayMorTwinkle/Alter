@@ -4,7 +4,7 @@
 
 ## 选运行位置
 
-- **Brain 插件**在 Brain 所在机器运行，适合邮件、飞书、日历、RSS 等服务。私有工具和轮询来源优先用下文的自写包。要接入渠道或命令，参考 `apps/brain/src/plugins.ts` 的原生注册。
+- **Brain 插件**在 Brain 所在机器运行，适合邮件、飞书、日历、RSS 等服务。私有工具和轮询来源优先用下文的自写包。要接入渠道，参考 `apps/brain/src/plugins.ts` 的原生注册。
 - **节点插件**在配对设备运行，适合依赖本机浏览器、App、文件或编程代理的能力。桌面浏览器参考 `apps/node/src/browser.ts`，安卓原生工具参考 `apps/android/app/src/main/java/top/raymor/alter/node/hit/HitToolModels.kt`。
 
 一个插件可注册多项能力。MCP、CLI、HTTP 都是实现方式。分类见 [ADR-0035](../../../../docs/adr/0035-plugins-by-placement-and-registration.md) 和 [ADR-0037 § 插件](../../../../docs/adr/0037-open-source-shape.md#插件)。
@@ -18,8 +18,8 @@
 | 消息来源 | Brain 自写包在清单 `sources` 声明名称和 `minIntervalSeconds`，同名处理函数返回带稳定 `id`、`title` 的条目数组。首轮成功拉取建立基线。节点来源走下文的 `source.event`。见 `packages/plugin-runtime/examples/rss/`、`packages/plugin-runtime/src/index.ts`。 |
 | 对话渠道 | 原生插件实例提供 `surface`（`AlterSurface`），由管理器启动。渠道承接用户对话，来源条目进入分诊。见 `apps/brain/src/plugin-manager.ts`、`plugins/feishu/src/settings.ts`。 |
 | 执行器（harness） | 节点实现 `ExecutorPlugin`，在 `apps/node/src/executors.ts` 注册，通过 `hello.harnesses` 上报。 |
-| 能力命令 | 在 Brain 侧 `AlterPlugin` 提供 `command: { name, description, subcommands }`。详见下文。 |
-| 设置描述 | Brain 原生插件声明 `NativePluginDescription.settings`，自写包的 `secrets` 生成密钥设置项。节点以 `settings.state` 上报 `NodeSettings.groups`，插件分组用插件本地 ID 填 `pluginId`，用 `scope` 指定放在节点详情（`anywhere`）或设备的「本机」设置（`device`）。节点处理 `settings.apply` 后回 `settings.result`，再上报状态。`local: true` 动作由设备本地执行。见 `packages/core/src/plugin-settings.ts`、`packages/node-protocol/src/settings.ts`、`apps/node/src/settings.ts` 和 [ADR-0042](../../../../docs/adr/0042-node-settings.md)。 |
+| 能力命令 | 在清单顶层声明 `command`，宿主根据工具生成子命令。详见下文。 |
+| 设置描述 | Brain 清单顶层 `settings` 声明表单，`secrets` 生成独立的密钥设置项。节点以 `settings.state` 上报 `NodeSettings.groups`，插件分组用插件本地 ID 填 `pluginId`，用 `scope` 指定放在节点详情（`anywhere`）或设备的「本机」设置（`device`）。节点处理 `settings.apply` 后回 `settings.result`，再上报状态。`local: true` 动作由设备本地执行。见 `packages/core/src/plugin-settings.ts`、`packages/node-protocol/src/settings.ts`、`apps/node/src/settings.ts` 和 [ADR-0042](../../../../docs/adr/0042-node-settings.md)。 |
 
 ## 把 MCP / 命令行工具包成插件
 
@@ -32,6 +32,14 @@
 1. 复制 `plugins/_template` 到独立目录，修改清单的 id、name、version、description 和工具。用 `apiVersion: 1`，brain.entry 为包内相对 .mjs 路径。外部包须声明 resources。有 npm 依赖时附 package-lock.json，安装使用 npm ci --ignore-scripts。入口从 @alter/plugin-sdk 导入 definePlugin，默认导出 definePlugin(() => ({ tools: { async echo(args, ctx) { return args } } }))。轮询见 packages/plugin-runtime/examples/rss，sources 中的 name 对应实现同名函数 (ctx) => Item[]。每次启用创建新实例，init(ctx) 初始化，close() 释放资源。不要缓存某次请求的 ctx。
 2. 用已登录的 Brain Web API 提交 `POST /api/ext-plugins/install`，请求体为 `{"path":"/absolute/package"}`，路径必须在 Brain 所在机器可读。请用户在网页核对权限和结果并批准待审 SHA-256。插件以宿主进程的用户权限运行，子进程提供崩溃隔离。声明所需密钥，由用户在设置里填写。见 [自写插件 Web API](../../../../docs/architecture/web-api.md#自写插件) 和 [ADR-0016 修订](../../../../docs/adr/0016-self-written-plugins.md)。
 3. Brain 从实例数据目录（`ALTER_DATA_DIR`）下的 `plugins/registry.json` 恢复已批准版本，代码存于 `plugins/packages/<sha>/`。批准新版本、启停或回滚后，宿主停止旧 worker 并重新注册，无需重启 Brain。改源目录后重新提交安装提案。见 `packages/core/src/config.ts`、`packages/plugin-runtime/src/store.ts`、`apps/brain/src/ext-plugins.ts`。
+
+清单和处理函数的例子见 `plugins/calendar` 和 `plugins/sources`。仓库内和安装包使用同一个 Context。安装包的入口为 .mjs，可直接导入 @alter/plugin-sdk，也可导入其 /calendar-time 和 /poller 子路径。
+
+- settings 数组每项填写 key（大写英文和下划线）、label、help、required、type（text、secret、toggle、select）。select 另填 options，除 secret 外可填 default。ctx.settings 按 key 读取，保存后重开实例。check(ctx) 返回 {state, detail?}，state 可选 ok、needs-config、error。
+- init(ctx) 在启动时运行一次，其 ctx 在 close 前有效。web 项可标 setup 为 true，停用后仍允许用户打开该配置接口。此时 ctx.setupOnly 为 true，一次请求一个临时实例，只允许发布来源、访问私有配置、写响应和日志，不启动轮询。
+- command 填 name、description 和按工具短名索引的 examples。宿主按工具声明生成子命令。describe 为 true 时实现 describe({tool, arguments}, ctx)，只返回审批所需的字符串字段。skills 列出包内 skills/ 下的目录名。
+- ctx.callId 在同一次工具调用重放时不变。ctx.dataDir 保存插件自己的数据库，ctx.kv 适合小状态。ctx.privateState.get(key) 和 patch({key: value}) 读写加密字符串，null 删除。键使用小写字母开头，可含数字、点、短横线、下划线。
+- dynamicSources 为 true 时用 ctx.publishSources 发布整个列表，每项含 id、name、enabled、status。ctx.emit({source,ref,at,title,summary}) 只接受 feed: 前缀的外部来源和引用，宿主标记为不可信。agenda 为 true 时在 init 和每次修改后调用 ctx.publishAgenda，包含全部未删除项，每项有 id、title、start、end、allDay，时间用毫秒，可附 location、notes。快照最多 10000 项和 3 MiB。
 
 工具声明副作用和 inputSchema。network、secrets、borrows、hostCapabilities 逐项申请，安装后仍需授权宿主能力。开发测试从 @alter/plugin-sdk/testing 导入 mockContext(overrides)，用返回的 ctx 调用工具并检查 calls。未提供的能力会抛错。
 
@@ -95,9 +103,9 @@ export default definePlugin(() => ({
 
 ## 在 `brain_bash` 暴露能力命令
 
-为原生 `AlterPlugin.command` 取可执行名 `<name>`。`subcommands(tx, node?, name?)` 返回当前可用的子命令，每项声明 `name`、底层 `tool`、`description`、`parameters`、可选 `example` 和 `effect(args)`（`read`、`write` 或 `irreversible`）。主会话需先获准使用 `brain_bash`。Brain 生成命令目录和 `--help`，每次执行都回调 Brain，经 Broker 校验实际效果并审批。照 `plugins/browser/src/index.ts` 的 `browserCommand` 和 `packages/core/src/commands.ts` 实现。
+在清单 `command.name` 填可执行名。每个工具对应一个子命令，工具短名中的下划线换成短横线。参数、说明和副作用沿用工具声明。主会话需先获准使用 `brain_bash`。Brain 生成命令目录和 `--help`，每次执行都回调 Brain，经 Broker 校验实际效果并审批。
 
-内置命令包括 `memory`、`schedule`，插件按启用情况提供 `browser`、`cal`、`mail` 和 `feishu`。固定工具集可用 `createPluginCommand` 生成命令，参考 `plugins/calendar/src/index.ts`。在 `brain_bash` 里用 `browser --help` 或 `browser <子命令> --help` 看实参示例。默认简短回执，`--full` 输出完整纯文本，`--receipt json` 返回完整 JSON 回执，含 `status`、`exitCode` 和可用的 `message`、`nextStep`、`output`、`files`。[ADR-0040](../../../../docs/adr/0040-capabilities-as-commands.md) 记录命令设计。
+内置命令包括 `memory`、`schedule`，插件按启用情况提供 `browser`、`cal`、`mail` 和 `feishu`。清单示例见 `plugins/calendar/alter-plugin.json`。在 `brain_bash` 里用 `browser --help` 或 `browser <子命令> --help` 看实参示例。默认简短回执，`--full` 输出完整纯文本，`--receipt json` 返回完整 JSON 回执，含 `status`、`exitCode` 和可用的 `message`、`nextStep`、`output`、`files`。[ADR-0040](../../../../docs/adr/0040-capabilities-as-commands.md) 记录命令设计。
 
 ## 宿主能力
 

@@ -14,9 +14,11 @@ export type PluginDefinition = { description: NativePluginDescription; enabled?:
   catalog?(input: { app: AlterApp; nodes: ListedNode[]; manifest: AlterPlugin["capability"]; view: PluginView;
     listTools(): CapabilityTool[]; skills: number }): PluginCatalogEntry[] | Promise<PluginCatalogEntry[]>;
   /** Settings and setup endpoints may be used before the connection is configured. */
+  setup?(notify: () => void): Promise<() => Promise<void>>;
+  dynamicSources?(): { id: string; name: string; enabled: boolean; status: { error?: string | null } }[] | undefined;
   setupWeb?(view: () => PluginView): PluginWebExtensions;
   /** Construct tool declarations without starting the plugin or using account credentials. */
-  declareTools?(): Pick<AlterPlugin, "capability" | "tools">;
+  declareTools?(): CapabilityTool[];
   open(env: NodeJS.ProcessEnv, changed: () => void | Promise<void>): Instance };
 
 function pluginChanges({ id, settings }: NativePluginDescription, input: Record<string, unknown>) {
@@ -49,7 +51,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
   const notify = () => { for (const listener of listeners) listener(); };
   let closed = false;
 
-  function manage({ description, enabled = true, disabled = false, open, setupWeb, declareTools, statusHint }: PluginDefinition) {
+  function manage({ description, enabled = true, disabled = false, open, setup: initialize, setupWeb, declareTools, statusHint }: PluginDefinition) {
     const { id, settings, skills } = description;
     const skillNames = [...new Set(skills?.map(folder => basename(folder)))];
     let status: PluginStatus = { state: "connecting" };
@@ -86,7 +88,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
     }
     function tools(): CapabilityTool[] {
       if (!toolDetails && declareTools) {
-        try { toolDetails = pluginTools(declareTools()); }
+        try { toolDetails = declareTools(); }
         catch { return []; }
       }
       return toolDetails ?? [];
@@ -110,6 +112,12 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
       applied = configKey();
       let stage = "注册技能";
       try {
+        if (initialize && !dispose) {
+          stage = "加载入口";
+          dispose = await initialize(notify);
+          setup = setupWeb?.(view);
+        }
+        stage = "注册技能";
         if (skills?.length) await app.skills.setPluginSkills(id, isEnabled() ? skills : undefined);
         stage = "停止旧连接";
         await unload();
@@ -200,11 +208,12 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
         if (stage !== "停止旧连接") await unload().catch(() => {});
       }
     }
-    const setup = setupWeb?.(view);
-    return { view, tools, web: () => [activeWeb, setup].filter(web => web !== undefined), get current() { return current; },
+    let setup = initialize ? undefined : setupWeb?.(view);
+    let dispose: (() => Promise<void>) | undefined;
+    return { view, tools, web: () => [activeWeb, initialize && isEnabled() ? undefined : setup].filter(web => web !== undefined), get current() { return current; },
       close: () => ordered(async () => {
         try { await unload(); }
-        finally { if (skills?.length) await app.skills.setPluginSkills(id); }
+        finally { await dispose?.(); if (skills?.length) await app.skills.setPluginSkills(id); }
       }), start: () => ordered(() => reload(true)),
       sync: () => {
         if (applied === undefined || applied === configKey()) return;
@@ -232,6 +241,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
   const plugins = new Map(definitions.map(def => [def.description.id, manage(def)]));
   const stopSettings = app.subscribeSettings(async () => { await Promise.all([...plugins.values()].map(p => p.sync())); });
   return {
+    sourceList: () => definitions.flatMap(def => def.dynamicSources?.() ?? []),
     web: () => [...plugins.values()].flatMap(p => p.web()),
     active: (id: string) => plugins.get(id)?.current,
     tools: (id: string) => plugins.get(id)?.tools() ?? [],

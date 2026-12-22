@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { commandExampleArguments, context, withStrictToolArguments } from "@alter/core";
-import { createCalendarPlugin } from "@alter/plugin-calendar";
+import { createCalendarPlugin } from "@alter/plugin-calendar/test";
 import { createFeishuConnector } from "@alter/plugin-feishu";
 import { setup } from "./web-fixture.ts";
 

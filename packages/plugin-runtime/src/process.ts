@@ -11,7 +11,7 @@ import { check, record, type Manifest } from "./manifest.ts";
 
 const worker = readFileSync(new URL("./worker.mjs", import.meta.url), "utf8");
 let sdk: string | undefined;
-export type Invoke = { kind: "tasks" | "init" | "sources" | "tools" | "nodeRoutes" | "nodeSources" | "validators" | "web"; name: string; args: unknown; nodeId?: string };
+export type Invoke = { kind: "check" | "describe" | "tasks" | "init" | "sources" | "tools" | "nodeRoutes" | "nodeSources" | "validators" | "web"; name: string; args: unknown; nodeId?: string };
 export type HostCall = (method: string, params: unknown, cancel?: AbortSignal, emit?: (value: unknown) => void | Promise<void>) => Promise<unknown>;
 const limit = 4 * 1024 * 1024;
 function frame(msg: Record<string, unknown>) {
@@ -28,8 +28,9 @@ type Pending = {
 export class WorkerReset extends Error {}
 
 export function createWorkerHost(directory: string, resources: Manifest["resources"], secrets: string[], secretNames: string[] = [], entry = "./index.mjs", report?: (method: string, error: Error) => void) {
-  sdk ??= "data:text/javascript;base64," + Buffer.from(stripTypeScriptTypes(
-    readFileSync(new URL(import.meta.resolve("@alter/plugin-sdk")), "utf8"))).toString("base64");
+  sdk ??= JSON.stringify(Object.fromEntries(["@alter/plugin-sdk","@alter/plugin-sdk/calendar-time","@alter/plugin-sdk/poller"]
+    .map(name => [name,"data:text/javascript;base64," + Buffer.from(stripTypeScriptTypes(
+      readFileSync(new URL(import.meta.resolve(name)), "utf8"))).toString("base64")])));
   const child = spawn(process.execPath, ["--max-old-space-size=" + resources.memoryMB,
     "--input-type=module", "-e", worker, "--", sdk, String(resources.memoryMB), entry], {
     cwd: realpathSync(directory), env: pluginEnvironment(secretNames, secrets), stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
@@ -80,7 +81,10 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
       else {
         try { withholdCredentials(m.result, secrets); }
         catch { finish(m.callId, new Error("Credential withheld")); return; }
-        finish(m.callId, undefined, m.result);
+        if (call.method === "init.init") {
+          clearTimeout(call.timer);
+          call.finish(undefined, m.result);
+        } else finish(m.callId, undefined, m.result);
       }
       return;
     }
@@ -88,7 +92,7 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
       call.active.get(m.id)?.abort();
       return;
     }
-    check(typeof m.method === "string" && m.id === ++call.requests && (m.method === "route.write" || ++call.methods <= 512) && call.active.size < 8, "Invalid RPC request");
+    check(typeof m.method === "string" && m.id === ++call.requests && (m.method === "route.write" || call.method === "init.init" || ++call.methods <= 512) && call.active.size < 8, "Invalid RPC request");
     const controller = new AbortController();
     call.active.set(call.requests, controller);
     let response: string;

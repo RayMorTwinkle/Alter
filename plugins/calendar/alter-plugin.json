@@ -1,0 +1,180 @@
+{
+  "apiVersion": 1,
+  "id": "calendar",
+  "name": "日历",
+  "version": "1.0.0",
+  "description": "本地日历日程管理",
+  "brain": {
+    "entry": "./src/index.ts"
+  },
+  "tools": [
+    {
+      "name": "list",
+      "effect": "read",
+      "description": "List events overlapping [from, to), sorted by start. Defaults to seven local dates from today.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "ISO date-time with optional offset, or YYYY-MM-DD. Unqualified times use the configured time zone."
+          },
+          "to": {
+            "type": "string",
+            "description": "ISO date-time with optional offset, or YYYY-MM-DD. Unqualified times use the configured time zone."
+          },
+          "includeDeleted": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "replay": "safe"
+    },
+    {
+      "name": "create",
+      "effect": "write",
+      "description": "Create a calendar event. Default duration is one hour or one local date for all-day events. All-day end dates are exclusive.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "start": {
+            "type": "string",
+            "description": "ISO date-time with optional offset, or YYYY-MM-DD. Unqualified times use the configured time zone."
+          },
+          "end": {
+            "type": "string",
+            "description": "ISO date-time with optional offset, or YYYY-MM-DD. Unqualified times use the configured time zone."
+          },
+          "allDay": {
+            "type": "boolean"
+          },
+          "location": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "start"
+        ],
+        "additionalProperties": false
+      },
+      "replay": "safe"
+    },
+    {
+      "name": "update",
+      "effect": "write",
+      "description": "Edit at least one field of an event by ID. Set both start and end to replace the interval.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "start": {
+            "type": "string",
+            "description": "ISO date-time with optional offset, or YYYY-MM-DD. Unqualified times use the configured time zone."
+          },
+          "end": {
+            "type": "string",
+            "description": "ISO date-time with optional offset, or YYYY-MM-DD. Unqualified times use the configured time zone."
+          },
+          "allDay": {
+            "type": "boolean"
+          },
+          "location": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "requireAny": {
+        "keys": [
+          "title",
+          "start",
+          "end",
+          "allDay",
+          "location",
+          "notes"
+        ],
+        "message": "provide at least one updatable field: \"title\", \"start\", \"end\", \"allDay\", \"location\" or \"notes\""
+      }
+    },
+    {
+      "name": "delete",
+      "effect": "write",
+      "description": "Soft-delete an event by ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "restore",
+      "effect": "write",
+      "description": "Restore a soft-deleted event by ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "order": 0,
+  "summary": "calendar（日历，可管理标题、时间、地点、备注）",
+  "command": {
+    "name": "cal",
+    "description": "本地日历日程管理",
+    "examples": {
+      "list": {
+        "from": "2026-04-01",
+        "to": "2026-04-08"
+      },
+      "create": {
+        "title": "周会",
+        "start": "2026-04-02T10:00"
+      },
+      "update": {
+        "id": "evt_123",
+        "title": "项目周会"
+      }
+    }
+  },
+  "agenda": true,
+  "describe": true
+}

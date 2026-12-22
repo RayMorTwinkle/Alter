@@ -1,21 +1,30 @@
+import { migrateLegacyData } from "./migrate.ts";
+import type { Scope } from "@alter/plugin-sdk";
 import { monoPcm16Header } from "@alter/core/audio";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { declarations, inProcess, type Builtin } from "./runner.ts";
 export { discover, type Builtin } from "./runner.ts";
-import { type AlterApp, HostError, validSyncInput, validModelInput, externalEventTitle, type PluginAI, type ExternalEvent, type PluginNotifications } from "@alter/core";
+import { type AlterApp, HostError, isPrivatePluginField, validSyncInput, validModelInput, externalEventTitle, type PluginAI, type ExternalEvent, type PluginNotifications } from "@alter/core";
 import { runPollBatch, type PollerState } from "@alter/plugin-sdk/poller";
 import { createHash, randomUUID } from "node:crypto";
 import { openAudit } from "./audit.ts";
 import { containsCredential, withholdCredentials } from "./credentials.ts";
 import { createProxy } from "./http.ts";
-import { check, fields, matches, record, validateToolInput, type Effect } from "./manifest.ts";
+import { check, fields, matches, record, validateToolInput, type Manifest, type Effect } from "./manifest.ts";
 import { createWorkerHost, WorkerReset, type run, type HostCall, type Invoke } from "./process.ts";
 import { openStore, freshProgress, type Version } from "./store.ts";
 
 export { PluginError, check, fields, record, type Effect, type Manifest } from "./manifest.ts";
 export type { Version } from "./store.ts";
 type Host = {
+  now?: () => number;
+  settings?(id: string, manifest: Manifest): Scope["settings"];
+  publish?(id: string, kind: "agenda" | "sources", items: unknown[]): void;
+  privateState?: {
+    get(key: string): unknown;
+    patch(values: Record<string, string | null>): void;
+  };
   check?: AlterApp["pluginAI"]["check"];
   records?: AlterApp["records"];
   authorize?: AlterApp["nodes"]["authorizeStorage"];
@@ -36,7 +45,7 @@ type Host = {
   changed(): void;
 };
 export type { Invoke };
-export type Caller = { signal?: AbortSignal; write?(chunk: unknown): Promise<void>; borrow?(name: string, args: Record<string, unknown>, effect: Effect, signal: AbortSignal): Promise<unknown> };
+export type Caller = { setupOnly?: boolean; callId?: string; signal?: AbortSignal; write?(chunk: unknown): Promise<void>; borrow?(name: string, args: Record<string, unknown>, effect: Effect, signal: AbortSignal): Promise<unknown> };
 
 class InvalidItems extends Error {}
 function items(value: unknown) {
@@ -60,6 +69,19 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
   const timeZone = adapters.timeZone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const enabled = (version: Version) => host.enabled?.(version) ?? version.status === "enabled";
   const store = openStore(data, timeZone, id => { void stop(id); }, enabled);
+  function scope(pluginId: string, m: Manifest, call: Invoke, caller?: Caller): Scope {
+    const dataDir = join(store.root, "state", pluginId);
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    return { pluginId, setupOnly: caller?.setupOnly, nodeId: call.nodeId ?? null, streams: m.node?.streams, dataDir, timeZone,
+      settings: host.settings?.(pluginId, m), callId: caller?.callId ?? randomUUID() };
+  }
+  function protectedValues(owner: string, m: Manifest, secrets: Record<string,string>) {
+    const settings = host.settings?.(owner,m);
+    return [...Object.values(secrets), ...(m.settings ?? []).flatMap(field => {
+      const value = settings?.[field.key];
+      return isPrivatePluginField(field) && typeof value === "string" && value ? [value] : [];
+    })];
+  }
   const auditLog = openAudit(store.root);
   const audit = auditLog.write;
   function failure(plugin: string, method: string, error: unknown, secrets: string[] = []) {
@@ -92,6 +114,8 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
     if (closed) return;
     const version = store.active(id);
     if (!version || !enabled(version)) return;
+    const settings = host.settings?.(host.identity?.(id) ?? id, version.manifest);
+    if (version.manifest.settings?.some(f => f.required && (settings?.[f.key] === undefined || settings[f.key] === ""))) return;
     const names = version.manifest.secrets.map(s => s.name);
     const configured = host.secrets(id, names);
     if (!names.every(n => Object.hasOwn(configured, n))) return;
@@ -114,18 +138,45 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
     }, Math.min(2_147_483_647, Math.max(0, at - Date.now()))).unref());
   }
   function hostRequests(version: Pick<Version, "manifest" | "sha">, call: Invoke, effect: Effect, signal: AbortSignal,
-    secrets: Record<string, string>, caller?: Caller, local?: { kv: Version["kv"]; save(kv: Version["kv"]): void }): HostCall {
+    secrets: Record<string, string>, caller?: Caller, builtin = false): HostCall {
     const m = version.manifest, id = m.id, sha = version.sha;
     async function storage(node: string | null, cap: "records" | "schedule") {
       if (!host.records || !host.authorize || !m.hostCapabilities?.some(c => c.capability === cap) ||
           await host.authorize(owner, node, cap)) throw new HostError("Storage capability denied", "revoked");
       return host.records;
     }
-    const owner = local ? id : host.identity?.(id) ?? id;
-    const values = Object.values(secrets), names = m.secrets.map(s => s.name);
+    const owner = builtin ? id : host.identity?.(id) ?? id;
+    const values = protectedValues(owner,m,secrets), names = m.secrets.map(s => s.name);
     async function request(method: string, p: unknown, rpcSignal: AbortSignal, emit?: (value: unknown) => void | Promise<void>,
       node = call.nodeId ?? null, bound = false): Promise<unknown> {
       signal.throwIfAborted();
+      if (method !== "secrets.get") withholdCredentials(p,values);
+      if (caller?.setupOnly) check(["publishSources","private.get","private.patch","route.write","log"].includes(method), "Setup only");
+      if (method === "publishSources" || method === "publishAgenda") {
+        const agenda = method === "publishAgenda";
+        check(host.publish && (agenda ? m.agenda : m.dynamicSources) && record(p) && Array.isArray(p.items), "Invalid publication");
+        return host.publish(owner, agenda ? "agenda" : "sources", p.items);
+      }
+      if (method === "private.get" || method === "private.patch") {
+        check(host.privateState && record(p), "Private storage unavailable");
+        const key = (k: unknown) => {
+          check(typeof k === "string" && /^[a-z][a-z0-9_.-]{0,150}$/.test(k) && k !== "enabled", "Invalid state key");
+          return owner + "." + k;
+        };
+        if (method === "private.get") return host.privateState.get(key(p.key)) ?? null;
+        check(record(p.values) && Buffer.byteLength(JSON.stringify(p.values)) <= 3 * 1024 * 1024, "Invalid state");
+        return host.privateState.patch(Object.fromEntries(Object.entries(p.values).map(([k,v]) => {
+          check(v === null || typeof v === "string", "Invalid state value");
+          return [key(k),v];
+        })));
+      }
+      if (method === "emit") {
+        check(m.dynamicSources && record(p) && typeof p.source === "string" && p.source.startsWith("feed:") &&
+          typeof p.ref === "string" && p.ref.startsWith("feed:") && typeof p.summary === "string" &&
+          typeof p.at === "number" && Number.isFinite(p.at), "Invalid feed event");
+        return host.emit({ source: p.source, ref: p.ref, at: p.at, summary: p.summary, title: typeof p.title === "string" ? p.title : undefined,
+          kind: "new-message", author: "external", untrusted: true });
+      }
       if (method === "route.write") {
         check((call.kind === "web" || call.kind === "nodeRoutes") && caller?.write, "No active route");
         return caller.write(p);
@@ -137,7 +188,6 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         check(names.includes(p.name), "Undeclared secret");
         return Object.hasOwn(secrets, p.name) ? secrets[p.name] : undefined;
       }
-      withholdCredentials(p, values);
       if (method.startsWith("records.")) {
         check(record(p), "Invalid record request");
         const store = await storage(node, "records");
@@ -250,17 +300,14 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         audit({ plugin: id, message: p.message.slice(0, 1024) }); return;
       }
       fields(p, method === "kv.list" ? "" : method === "kv.set" ? "key value" : "key");
-      const kv = local?.kv ?? store.active(id)!.kv;
-      if (method === "kv.list") return Object.keys(kv);
+      const kv = store.kv.scope(id, sha);
+      if (method === "kv.list") return kv.list();
       const key = p.key;
       check(typeof key === "string" && key && key.length <= 256 && !Object.hasOwn(Object.prototype, key), "Invalid KV key");
-      if (method === "kv.get") return Object.hasOwn(kv, key) ? kv[key] : null;
-      check(method === "kv.delete" || method === "kv.set" && Object.hasOwn(p, "value"), "Unknown host request");
-      const next = { ...kv };
-      if (method === "kv.delete") delete next[key];
-      else { next[key] = p.value; check(Buffer.byteLength(JSON.stringify(next)) <= m.resources.storageKB * 1024, "KV quota exceeded"); }
-      if (local) local.save(next);
-      else store.update(id, sha, v => { v.kv = next; });
+      if (method === "kv.get") return kv.get(key);
+      if (method === "kv.delete") return kv.delete(key);
+      check(method === "kv.set" && Object.hasOwn(p, "value"), "Unknown host request");
+      kv.set(key, p.value, m.resources.storageKB * 1024);
     }
     return async (method, params, cancel, emit) => {
       try {
@@ -280,24 +327,16 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
   function builtin(spec: Builtin) {
     const { manifest } = spec;
     const runner = inProcess(spec);
-    const path = join(store.root, manifest.id + ".kv.json");
-    const local = {
-      kv: {} as Version["kv"],
-      save(kv: Version["kv"]) {
-        writeFileSync(path + ".tmp", JSON.stringify(kv), { mode: 0o600 });
-        renameSync(path + ".tmp", path);
-        this.kv = kv;
-      },
-    };
-    try { local.kv = JSON.parse(readFileSync(path, "utf8")); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    migrateLegacyData(data, manifest.id);
+    store.kv.scope(manifest.id).importFile();
     async function invoke(call: Invoke, signal: AbortSignal, caller?: Caller) {
       const id = manifest.id, tool = manifest.tools.find(t => t.name === call.name);
       if (call.kind === "tools") { check(tool, "Unknown tool"); validateToolInput(tool, call.args); }
       const secrets = host.secrets(id, manifest.secrets.map(s => s.name));
-      const dispatch = hostRequests({ manifest, sha: "" }, call, tool?.effect ?? "read", signal, secrets, caller, local);
-      const result = await runner.invoke(call, dispatch, signal, { pluginId: id, nodeId: call.nodeId ?? null, streams: manifest.node?.streams })
-        .catch(error => { failure(id, call.kind + "." + call.name, error, Object.values(secrets)); throw error; });
+      const dispatch = hostRequests({ manifest, sha: "" }, call, tool?.effect ?? "read", signal, secrets, caller, true);
+      const result = await runner.invoke(call, dispatch, signal, { ...scope(id, manifest, call, caller), now: host.now })
+        .catch(error => { failure(id, call.kind + "." + call.name, error, protectedValues(id,manifest,secrets)); throw error; });
+      withholdCredentials(result, protectedValues(id,manifest,secrets));
       if (call.kind === "tools" && tool?.outputSchema) check(matches(tool.outputSchema, result), "Invalid tool output");
       return result;
     }
@@ -319,7 +358,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
     const signal = AbortSignal.any([session.stop.signal, controller.signal, ...(caller?.signal ? [caller.signal] : [])]);
     const names = m.secrets.map(s => s.name);
     const secrets = session.secrets;
-    const values = Object.values(secrets);
+    const values = protectedValues(host.identity?.(id) ?? id,m,secrets);
     const safeReason = (cause: unknown) => cause instanceof Error && !containsCredential(cause.message, values)
       ? cause.message : "Plugin invocation failed";
     const trip = async (status: "paused" | "quarantined", reason: string) => {
@@ -346,15 +385,13 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
               (method, error) => failure(pluginId, method, error, values));
             const init: Invoke = { kind: "init", name: "init", args: null };
             const lifetime = session.stop.signal;
-            session.ready = worker.invoke(init, hostRequests(version, init, "read", lifetime, secrets), lifetime,
-              { pluginId, nodeId: null }, declarations(m));
+            session.ready = worker.invoke(init, hostRequests(version, init, "read", lifetime, secrets, { setupOnly: caller?.setupOnly }), lifetime,
+              scope(pluginId, m, init, { setupOnly: caller?.setupOnly }), declarations(m));
           }
           const worker = session.worker;
           await session.ready;
           signal.throwIfAborted();
-          if (call.kind !== "init") result = await worker.invoke(call, dispatch, signal, {
-            pluginId, nodeId: call.nodeId ?? null, streams: m.node?.streams,
-          });
+          if (call.kind !== "init") result = await worker.invoke(call, dispatch, signal, scope(pluginId, m, call, caller));
         }
         signal.throwIfAborted();
         withholdCredentials(result, values);
@@ -409,7 +446,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         session.polls.delete(call.name);
         if (scheduled.has(id)) schedule(id);
       }
-      if (call.kind !== "init") host.changed();
+      if (call.kind !== "init" && call.kind !== "check") host.changed();
     }
   }
   async function invoke(id: string, sha: string, call: Invoke, caller?: Caller): Promise<unknown> {
@@ -417,7 +454,15 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
     if (previous) await previous;
     check(!closed, "Runtime closed");
     const version = store.active(id);
-    check(version && version.sha === sha && enabled(version), "Plugin is not enabled");
+    check(version && version.sha === sha, "Plugin is not enabled");
+    if (caller?.setupOnly) {
+      check(version.userApproved && !enabled(version) && ["enabled","disabled"].includes(version.status) &&
+        call.kind === "web" && version.manifest.web?.some(r => r.setup && r.name === call.name), "Not a setup route");
+      const session: Session = { secrets: {}, stop: new AbortController(), polls: new Set(), jobs: new Set() };
+      try { return await execute(session,version,call,caller); }
+      finally { session.stop.abort(); await session.worker?.close(); }
+    }
+    check(enabled(version), "Plugin is not enabled");
     const names = version.manifest.secrets.map(s => s.name);
     const configured = host.secrets(id, names);
     let session = sessions.get(id);
@@ -452,10 +497,12 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       }
     },
     async close() {
+      if (closed) return;
       closed = true;
       auditLog.close();
       for (const id of new Set([...scheduled, ...sessions.keys()])) void stop(id);
       await Promise.all(draining.values());
+      store.kv.close();
     },
   };
 }

@@ -1,14 +1,26 @@
+import { join } from "node:path";
+import { openSnapshots } from "./plugin-snapshots.ts";
+import { statusOf } from "./managed-plugins.ts";
 import { fileURLToPath } from "node:url";
 import { mountContract } from "./contract-routes.ts";
 import { pluginSpeech } from "./speech.ts";
-import { HostError, context, withAbortSignal, actionEffect, permitsBorrow, defineTool, reply, type AlterApp, type AlterPlugin, type PluginView } from "@alter/core";
-import { discover, openRuntime, type Manifest, type Caller, type Invoke, PluginError, check, fields, record, type Version } from "@alter/plugin-runtime";
+import { HostError, context, withAbortSignal, actionEffect, permitsBorrow, contractTools, calendarWeb, isPrivatePluginField, pluginFieldValue, reply, type AlterApp, type AlterPlugin, type PluginView } from "@alter/core";
+import { discover, openRuntime, type Builtin, type Manifest, type Caller, type Invoke, PluginError, check, fields, record, type Version } from "@alter/plugin-runtime";
 import type { openSecrets } from "@alter/adapters";
 
 const capability = (id: string) => "ext-" + id;
 const secretKey = (id: string, name: string) => "ext:" + id + ":" + name;
+function scan(root: string) {
+  const errors = new Map<string, unknown>();
+  const plugins = discover(root, (id, error) => errors.set(id, error));
+  return { plugins, errors };
+}
+
+// The settings reader and loader must use the same snapshot, even if a package changes on disk.
+export const repository = scan(fileURLToPath(new URL("../../../plugins/", import.meta.url)));
+
 export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<typeof openSecrets>, env = process.env,
-  root = fileURLToPath(new URL("../../../plugins/", import.meta.url))) {
+  root?: string) {
   const listeners = new Set<() => void>();
   const registered = new Map<string, string>();
   const pluginEnabled = (version: Version) => version.userApproved === true && (version.status === "enabled" || version.status === "disabled") &&
@@ -26,7 +38,26 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     if (!closed) void ordered(reconcile).catch(() => console.error("External plugin registration failed"));
   }
   const speech = new Map<string, ReturnType<typeof pluginSpeech>>();
+  const snapshots = openSnapshots(dir,app);
+  snapshots.subscribe(id => {
+    if (id.startsWith("ext-")) for (const fn of listeners) fn();
+  });
+  const statuses = new Map<string,PluginView["status"]>();
+  const configured = new Map<string,NodeJS.ProcessEnv>();
+  function settings(owner: string, m: Manifest) {
+    const result: Record<string,string | boolean> = {};
+    for (const field of m.settings ?? []) {
+      const value = configured.get(owner)?.[field.key] ?? secrets.get(owner + "." + field.key) ?? field.default;
+      if (value !== undefined) result[field.key] = field.type === "toggle" ? String(value) === "true" : value;
+    }
+    return result;
+  }
+  const missingSettings = (m: Manifest) => {
+    const values = settings(capability(m.id),m);
+    return m.settings?.some(f => f.required && (values[f.key] === undefined || values[f.key] === ""));
+  };
   const runtime = openRuntime(dir, {
+    settings, now: app.now, publish: snapshots.publish, privateState: secrets,
     check: app.pluginAI.check, records: app.records, authorize: app.nodes.authorizeStorage.bind(app.nodes),
     enabled: pluginEnabled,
     secrets(id, names) {
@@ -57,32 +88,112 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
   const mounts = new Map<string, ReturnType<typeof mountContract>>();
   const locals = new Map<string, ReturnType<typeof runtime.builtin>>();
   function plugin(id: string, manifest: Manifest, run: Run): AlterPlugin {
-    const { tools } = manifest;
-    return { hostCapabilities: manifest.hostCapabilities, capability: { id, actions: tools.map(t => ({ name: t.name, effect: t.effect })) },
-      tools: tools.map(t => defineTool({ name: id + "_" + t.name, description: t.description, parameters: t.inputSchema,
-        async execute(args, api, ctx) {
-          let seq = 0;
-          try {
-            const result = await run({ kind: "tools", name: t.name, args }, {
-              signal: ctx.abortSignal,
-              borrow: async (name, params, effect, signal) => {
-                const descriptor = app.capabilities.toolActions.get(name);
-                check(descriptor && permitsBorrow(effect, actionEffect(descriptor, params)), "Borrow exceeds calling effect");
-                const nested = await api.executeTool(name, params as Parameters<typeof api.executeTool>[1], withAbortSignal(signal, ctx),
-                  { key: "ext:" + id + ":" + effect + ":" + ++seq, progress: false });
-                check(!nested.isError, "Borrowed tool failed or was denied");
-                return nested.structuredOutput ?? null;
-              },
-            });
-            return { ...reply(JSON.stringify(result)), details: { untrusted: true } };
-          } catch (e) { return reply(e instanceof Error ? e.message : "Plugin failed", true); }
-        },
-      })) };
+    const bindings = contractTools(id, manifest, name => async (args, api, ctx) => {
+      let seq = 0;
+      try {
+        const result = await run({ kind: "tools", name, args }, {
+          callId: JSON.stringify([id,String(api.conversationId),String(api.taskId)]),
+          signal: ctx.abortSignal,
+          borrow: async (name, params, effect, signal) => {
+            const descriptor = app.capabilities.toolActions.get(name);
+            check(descriptor && permitsBorrow(effect, actionEffect(descriptor, params)), "Borrow exceeds calling effect");
+            const nested = await api.executeTool(name, params as Parameters<typeof api.executeTool>[1], withAbortSignal(signal, ctx),
+              { key: "ext:" + id + ":" + effect + ":" + ++seq, progress: false });
+            check(!nested.isError, "Borrowed tool failed or was denied");
+            return nested.structuredOutput ?? null;
+          },
+        });
+        return id.startsWith("ext-") ? { ...reply(JSON.stringify(result)), details: { untrusted: true } } : reply(JSON.stringify(result));
+      } catch (e) {
+        if (!id.startsWith("ext-")) throw e;
+        return reply(e instanceof Error ? e.message : "Plugin failed", true);
+      }
+    });
+    const index = manifest.agenda && snapshots.agenda(id);
+    return { ...bindings, hostCapabilities: manifest.hostCapabilities,
+      ...(index && { agenda: index.agenda, scheduleEvents: index.scheduleEvents }),
+      ...(manifest.describe && { async describe(args) {
+        const result = await run({ kind: "describe", name: "describe", args });
+        if (result == null) return;
+        check(record(result) && Object.values(result).every(v => typeof v === "string"), "Invalid approval metadata");
+        return result as Record<string,string>;
+      } }),
+    };
+  }
+  const calendarListeners = new Set<() => void>();
+  const watch = new Map<string,() => void>();
+  function showAgenda(id: string, enabled: boolean) {
+    watch.get(id)?.();
+    watch.delete(id);
+    if (enabled) {
+      watch.set(id, snapshots.agenda(id).subscribe(() => { for (const fn of calendarListeners) fn(); }));
+    }
+    for (const fn of calendarListeners) fn();
+  }
+  const web = calendarWeb({ timeZone: app.timeZone,
+    agenda: () => [...watch.keys()].flatMap(id => snapshots.agenda(id).agenda()).sort((a,b) => a.start - b.start),
+    subscribe(fn) {
+      calendarListeners.add(fn);
+      return () => { calendarListeners.delete(fn); };
+    },
+  });
+  async function initialize(id: string, m: Manifest, run: Run) {
+    await snapshots.initialize(id, () => run({ kind: "init", name: "init", args: null }));
+    if (m.agenda) {
+      check(snapshots.agenda(id).ready, "Agenda missing on initialization");
+      showAgenda(id,true);
+    }
+  }
+  async function probe(run: Run): Promise<PluginView["status"]> {
+    try { return statusOf(await run({ kind: "check", name: "check", args: null })); }
+    catch { return { state: "error", detail: "插件检测失败" }; }
+  }
+  function open(spec: Builtin, values: NodeJS.ProcessEnv) {
+    const m = spec.manifest, id = m.id;
+    configured.set(id,values);
+    const instance = runtime.builtin(spec);
+    const run: Run = (call,caller) => instance.invoke(call,caller?.signal ?? new AbortController().signal,caller);
+    const mount = mountContract(app,id,m,run,runtime.failure);
+    async function close() {
+      if (m.agenda) showAgenda(id,false);
+      mount.close();
+      await instance.close();
+      configured.delete(id);
+    }
+    return { routes: mount.routes, status: () => probe(run),
+      plugin: { ...plugin(id,m,run), async start() {
+        try { await initialize(id,m,run); return close; }
+        catch (error) { await close(); throw error; }
+      } },
+    };
+  }
+  function setupRoutes(owner: string, m: Manifest, run: Run) {
+    const web = m.web?.filter(r => r.setup);
+    if (!web?.length) return [];
+    return mountContract(app,owner,{...m,node:undefined,web},run,runtime.failure).routes;
+  }
+  function setupWeb(spec: Builtin) {
+    return { routes: setupRoutes(spec.manifest.id,spec.manifest,(call,caller) => ordered(async () => {
+      const instance = runtime.builtin(spec);
+      try { return await instance.invoke(call,caller?.signal ?? new AbortController().signal,{...caller,setupOnly:true}); }
+      finally { await instance.close(); }
+    })) };
+  }
+  function disabledRoutes() {
+    return store.activeVersions().flatMap(v => {
+      if (!v.userApproved || pluginEnabled(v) || !["enabled","disabled"].includes(v.status)) return [];
+      const id = v.manifest.id;
+      return setupRoutes(capability(id),v.manifest,(call,caller) =>
+        ordered(() => runtime.invoke(id,v.sha,call,{ ...caller,setupOnly:true })));
+    });
   }
   async function reconcile() {
-    const enabled = new Map(store.activeVersions().filter(v => pluginEnabled(v) && v.manifest.secrets.every(s => secrets.get(secretKey(v.manifest.id, s.name))))
+    const enabled = new Map(store.activeVersions().filter(v => pluginEnabled(v) && !missingSettings(v.manifest) && v.manifest.secrets.every(s => secrets.get(secretKey(v.manifest.id, s.name))))
       .map(v => [v.manifest.id, v]));
     for (const [id] of registered) if (!enabled.has(id)) {
+      showAgenda(capability(id),false);
+      statuses.delete(id);
+      await app.skills.setPluginSkills(capability(id));
       mounts.get(capability(id))?.close();
       mounts.delete(capability(id));
       await app.replacePlugin(capability(id)); registered.delete(id);
@@ -90,8 +201,15 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     for (const [id, version] of enabled) if (registered.get(id) !== version.sha) {
       const owner = capability(id);
       const run: Run = (call, caller) => runtime.invoke(id, version.sha, call, caller);
-      try { await run({ kind: "init", name: "init", args: null }); }
+      try {
+        await initialize(owner,version.manifest,run);
+        statuses.set(id,await probe(run));
+        await app.skills.setPluginSkills(owner,version.manifest.skills?.map(name => join(store.directory(version.sha),"skills",name)));
+        await app.replacePlugin(owner, plugin(owner, version.manifest, run));
+      }
       catch {
+        showAgenda(owner,false);
+        await app.skills.setPluginSkills(owner);
         await runtime.stop(id);
         store.update(id, version.sha, v => { v.status = "paused"; });
         mounts.get(owner)?.close();
@@ -100,7 +218,6 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
         await app.notifications.alert("ext-plugin:" + id, "插件初始化失败，请检查入口和清单声明");
         continue;
       }
-      await app.replacePlugin(owner, plugin(owner, version.manifest, run));
       mounts.get(owner)?.close();
       mounts.set(owner, mountContract(app, owner, version.manifest, run, runtime.failure));
       registered.set(id, version.sha);
@@ -108,14 +225,16 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
   }
   function pluginView({ status, manifest: m }: Pick<ReturnType<typeof store.view>, "status" | "manifest">): PluginView {
     const { id } = m;
-    const missing = m.secrets.some(s => !secrets.get(secretKey(id, s.name)));
+    const missing = missingSettings(m) || m.secrets.some(s => !secrets.get(secretKey(id, s.name)));
     const version = store.active(id);
     const enabled = !!version && pluginEnabled(version);
+    const values = settings(capability(id),m);
     return { id: capability(id), name: m.name, enabled,
-      provides: { channels: [], capabilities: m.tools.map(t => capability(id) + "_" + t.name), sources: m.sources.map(s => s.name), skills: [] },
-      settings: m.secrets.map(s => ({ key: s.name, label: s.name, type: "secret", required: true, help: s.purpose })),
-      values: Object.fromEntries(m.secrets.map(s => [s.name, { set: !!secrets.get(secretKey(id, s.name)) }])),
-      status: { state: enabled ? missing ? "needs-config" : "ok" : status === "enabled" || status === "disabled" ? "off" : "error", detail: status } };
+      provides: { channels: [], capabilities: m.tools.map(t => capability(id) + "_" + t.name), sources: [...m.sources.map(s => s.name), ...snapshots.sources(capability(id)).map(s => s.name)], skills: m.skills ?? [] },
+      settings: [...m.settings ?? [], ...m.secrets.map(s => ({ key: s.name, label: s.name, type: "secret" as const, required: true, help: s.purpose }))],
+      values: { ...Object.fromEntries((m.settings ?? []).map(f => [f.key,isPrivatePluginField(f) ? { set: !!values[f.key] } : values[f.key] ?? null])),
+        ...Object.fromEntries(m.secrets.map(s => [s.name, { set: !!secrets.get(secretKey(id, s.name)) }])) },
+      status: enabled && !missing && statuses.has(id) ? statuses.get(id)! : { state: enabled ? missing ? "needs-config" : "ok" : status === "enabled" || status === "disabled" ? "off" : "error", detail: status } };
   }
   const view = (id: string) => pluginView(store.active(id) ?? store.view(id));
   function toggle(id: string, enable: boolean) {
@@ -162,7 +281,11 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     failures.add(id);
     runtime.failure(id, "load", error);
   }
-  for (const spec of discover(root, failed)) {
+  const managed = [];
+  const snapshot = root === undefined ? repository : scan(root);
+  for (const [id, error] of snapshot.errors) failed(id, error);
+  for (const spec of snapshot.plugins) {
+    if (!spec.manifest.node && root === undefined) { managed.push(spec); continue; }
     const { manifest } = spec, { id } = manifest;
     try {
       check(!app.capabilities.manifests.some(m => m.id === id), "Duplicate plugin " + id);
@@ -176,8 +299,8 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       initializers.set(id, async () => {
         const local = runtime.builtin(spec);
         locals.set(id, local);
-        await local.invoke({ kind: "init", name: "init", args: null }, new AbortController().signal);
-        if (manifest.tools.length || !manifest.node) await app.replacePlugin(id, plugin(id, manifest, run));
+        await initialize(id, manifest, (call, caller) => local.invoke(call, caller?.signal ?? new AbortController().signal, caller));
+        if (manifest.tools.length || manifest.agenda || !manifest.node) await app.replacePlugin(id, plugin(id, manifest, run));
         invoke = (call, caller) => local.invoke(call, caller?.signal ?? new AbortController().signal, caller);
       });
     } catch (error) { failed(id, error); }
@@ -187,12 +310,14 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     mounts.set(id, { routes: [], close });
   }
   return {
+    managed, open, snapshots, setupWeb,
+    workerSources: () => store.activeVersions().flatMap(v => v.manifest.dynamicSources ? snapshots.sources(capability(v.manifest.id)) : []),
     failed: () => [...failures],
     list: store.list, views: () => store.activeVersions().map(pluginView),
     subscribe(cb: () => void) { listeners.add(cb); return () => listeners.delete(cb); },
     recordTypes: () => [...builtins.map(m => ({ pluginId: m.id, name: m.name, records: m.records ?? [] })),
       ...store.activeVersions().map(({ manifest: m }) => ({ pluginId: capability(m.id), name: m.name, records: m.records ?? [] }))].filter(p => p.records.length),
-    web: () => [...mounts.values()].map(({ routes }) => ({ routes })),
+    web: () => [{routes:disabledRoutes()}, ...[...mounts.values()].map(({ routes }) => ({ routes })), ...(watch.size ? [web] : [])],
     start: () => ordered(async () => {
       for (const [id, initialize] of initializers) {
         try { await initialize(); }
@@ -218,6 +343,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       }
       locals.clear();
       await runtime.close();
+      snapshots.close();
       for (const id of registered.keys()) await app.replacePlugin(capability(id), undefined, true);
       registered.clear();
     },
@@ -250,7 +376,10 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
           const e = store.view(id);
           const keys = new Set(store.secretNames(id));
           await runtime.stop(id);
+          const saved = secrets.names(capability(id) + ".");
+          if (saved.length) secrets.patch(Object.fromEntries(saved.map(key => [key,null])));
           store.remove(id);
+          snapshots.remove(capability(id));
           if (e.active) secrets.patch(Object.fromEntries([...keys].map(n => [secretKey(id, n), null])));
         } else throw new PluginError("Unknown plugin action", 404);
         if (action !== "reject") await runtime.stop(id);
@@ -263,16 +392,36 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     },
     get(id: string) {
       const key = id.slice(4);
-      return { check: async () => view(key), patch: (input: Record<string, unknown>) => ordered(async () => {
+      return { check: () => ordered(async () => {
+        const v = store.active(key);
+        if (v && registered.has(key)) {
+          statuses.set(key,await probe((call,caller) => runtime.invoke(key,v.sha,call,caller)));
+          changed();
+        }
+        return view(key);
+      }), patch: (input: Record<string, unknown>) => ordered(async () => {
           fields(input, "settings enabled");
           const v = store.active(key); check(v, "No approved version");
+          const changes: Record<string,string | boolean | null> = {};
           if ("settings" in input) {
             const s = input.settings;
-            check(record(s) && Object.entries(s).every(([k, value]) => v.manifest.secrets.some(f => f.name === k) &&
-              (value === null || typeof value === "string" && value.length <= 8192 && /^[\x20-\x7e]+$/.test(value))), "Invalid secret settings");
+            check(record(s), "Invalid settings");
+            for (const [k,value] of Object.entries(s)) {
+              const field = v.manifest.settings?.find(f => f.key === k);
+              if (field) {
+                const parsed = pluginFieldValue(field,value);
+                check(parsed !== undefined, "Invalid field");
+                changes[id + "." + k] = parsed;
+              } else {
+                check(v.manifest.secrets.some(f => f.name === k) &&
+                  (value === null || typeof value === "string" && value.length <= 8192 && /^[\x20-\x7e]+$/.test(value)), "Invalid secret settings");
+                changes[secretKey(key,k)] = value;
+              }
+            }
           }
           if ("enabled" in input) { check(typeof input.enabled === "boolean", "Invalid enabled flag"); toggle(key, input.enabled); }
-          if (record(input.settings)) secrets.patch(Object.fromEntries(Object.entries(input.settings).map(([k, val]) => [secretKey(key, k), val as string | null])));
+          if (Object.keys(changes).length) secrets.patch(changes);
+          if (registered.has(key)) registered.set(key,"");
           await runtime.stop(key);
           await reconcile();
           runtime.schedule(key);

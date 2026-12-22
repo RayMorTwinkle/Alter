@@ -5,7 +5,7 @@ import type { Models } from "@earendil-works/pi-ai/models";
 import { validThread, type HostErrorCode, validModelInput, validSyncInput, type HostJson,
   type ModelInput, type StructuredInput, type SyncInput, type SyncSnapshot } from "@alter/node-protocol";
 import type { inputClock } from "./clock.ts";
-import type { calendarTime } from "./calendar-time.ts";
+import type { calendarTime } from "@alter/plugin-sdk/calendar-time";
 import { checkGrant, denialCode, failGrant, meteredCapabilities, type Applicant, type SpeechCapability } from "./host-grants.ts";
 import { forgetDocuments, syncDocuments } from "./host-sync.ts";
 import { tagRequest } from "./models.ts";

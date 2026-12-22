@@ -34,7 +34,7 @@ import {
 import { defaultApprovalTimeoutMs, proactiveConfig, validateApprovalTimeout } from "./config.ts";
 import { observeDeployResult } from "./deploy-report.ts";
 import { defaultTimeZone, inputClock } from "./clock.ts";
-import { calendarTime } from "./calendar-time.ts";
+import { calendarTime } from "@alter/plugin-sdk/calendar-time";
 import { emitEvent, startEventBus } from "./events.ts";
 import { observeHeartbeatRuns } from "./heartbeat-runs.ts";
 import { digestSummary } from "./digest-summary.ts";
@@ -211,7 +211,7 @@ export async function openAlter(
     clock, time, dir, thinking, applicants: tx => nodes.applicants(tx),
   });
   const interruption = createMainInterruption(() => harness, now);
-  const heartbeat = registerHeartbeat(scheduler, () => main, memory, () => plugins.find(p => typeof p.agenda === "function"),
+  const heartbeat = registerHeartbeat(scheduler, () => main, memory, () => ({ agenda: days => plugins.flatMap(p => p.agenda?.(days) ?? []) }),
     explorationSources, budget, timeZone, () => settings.heartbeat, now, dispatch, cancellation.cancel,
     () => gatewayPools.get(currentModels())?.reachable(mainModel.modelId, taskModel.modelId));
   let appliedHeartbeat = JSON.stringify(settings.heartbeat);

@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { afterEach, expect } from "vitest";
 import { createGatewayModels, gatewayConfig, openAlter, openNodeSqliteStorage,
   type HeartbeatEvent, type MemoryEntry, type PluginWebExtensions, type SurfaceEvent } from "@alter/core";
-import { calendarWeb, createCalendarPlugin } from "@alter/plugin-calendar";
+import { calendarWeb, createCalendarPlugin } from "@alter/plugin-calendar/test";
 import { feishuSetupWeb, feishuWeb, type createFeishuConnector, type FeishuPairing } from "@alter/plugin-feishu";
-import { sourcesWeb } from "@alter/plugin-sources";
+
 import { fakeGateway, say } from "../../../packages/core/test/fixtures/gateway.ts";
 import { externalPlugins } from "../src/ext-plugins.ts";
 import { openSecrets } from "../src/secrets.ts";
@@ -59,7 +59,7 @@ export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) 
     const webExtensions: PluginWebExtensions[] = [];
     if (calendar) webExtensions.push(calendarWeb(calendar));
     if (feishu || connector?.account) webExtensions.push(feishuWeb(feishu, connector?.account));
-    if (!manager) webExtensions.push(feishuSetupWeb(), sourcesWeb());
+    if (!manager) webExtensions.push(feishuSetupWeb());
     const web = await createWebServer(app, { password: "offline secret", dist, dataDir: dir, ...(manager ? { plugins: manager } : { registry: createPluginRegistry([nodeProvider]) }), webExtensions, service });
     const closeWeb = closeOnce(web.close);
     web.server.listen(0, "127.0.0.1");

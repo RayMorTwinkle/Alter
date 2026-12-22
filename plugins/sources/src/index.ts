@@ -1,11 +1,14 @@
+import { definePlugin } from "@alter/plugin-sdk";
+import { templates } from "./config.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { externalEventTitle, type AlterPlugin, type NativePluginDescription, type PluginHost } from "@alter/core";
+import { externalEventTitle, type FeedEvent, type Json, type RouteRequest } from "@alter/plugin-sdk";
+type EventServices = { emit(event: FeedEvent & { kind: "new-message"; author: "external"; untrusted: true }): Promise<void> };
 import { backoffDelay, distinctItems, localDay, rememberItems, runPollBatch, type PollerState } from "@alter/plugin-sdk/poller";
 import { config, keys, publicParams, record, resolvedHeaders, SourceError, type Config, type Item } from "./config.ts";
 import { pull, PullError, type PullOptions } from "./pull.ts";
 
 export { templates, SourceError, type Item } from "./config.ts";
-type Secrets = { get(key: string): string | boolean | undefined; patch(values: Record<string, string | null>): void };
+type Secrets = { get(key: string): string | boolean | undefined; patch(values: Record<string, string | null>): void | Promise<void> };
 type State = Omit<PollerState, "minIntervalMs"> & { id: string; config: Config; lastModified?: string; pollMs?: number };
 export type SourceView = ReturnType<typeof view>;
 function view(s: State, day: string) {
@@ -69,7 +72,7 @@ export function openSources(store: Secrets, timeZone: string, options: PullOptio
   const listeners = new Set<(namesChanged: boolean) => void>();
   const timers = new Map<string, NodeJS.Timeout>();
   const pending = new Map<string, Promise<unknown>>();
-  let runtime: { host: PluginHost; stop: AbortController } | undefined;
+  let runtime: { host: EventServices; stop: AbortController } | undefined;
 
   function ordered<T>(id: string, fn: () => T | Promise<T>) {
     const work = (pending.get(id) ?? Promise.resolve()).catch(() => {}).then(fn);
@@ -96,13 +99,15 @@ export function openSources(store: Secrets, timeZone: string, options: PullOptio
       }).finally(() => schedule(id));
     }, ms).unref());
   }
-  function save(state: State) {
-    const fresh = !states.has(state.id);
-    store.patch({ [key(state.id)]: JSON.stringify(state), ...(fresh && { [catalog]: catalogValue([...states.keys(), state.id]) }) });
-    const renamed = states.get(state.id)?.config.name !== state.config.name;
-    states.set(state.id, state);
-    schedule(state.id);
-    notify(renamed);
+  async function save(state: State) {
+    return ordered("catalog", async () => {
+      const fresh = !states.has(state.id);
+      await store.patch({ [key(state.id)]: JSON.stringify(state), ...(fresh && { [catalog]: catalogValue([...states.keys(), state.id]) }) });
+      const renamed = states.get(state.id)?.config.name !== state.config.name;
+      states.set(state.id, state);
+      schedule(state.id);
+      notify(renamed);
+    });
   }
   async function poll(previous: State, active: NonNullable<typeof runtime>) {
     const { config: spec, id, lastModified, pollMs, ...checkpoint } = previous;
@@ -129,7 +134,7 @@ export function openSources(store: Secrets, timeZone: string, options: PullOptio
     });
     if (!result) return;
     const { minIntervalMs, ...state } = result.state;
-    save({ ...state, id, config: spec, pollMs: minIntervalMs, lastModified: result.status === "success" ? result.metadata : lastModified });
+    await save({ ...state, id, config: spec, pollMs: minIntervalMs, lastModified: result.status === "success" ? result.metadata : lastModified });
   }
   function existing(id: string) {
     const s = states.get(id);
@@ -142,9 +147,8 @@ export function openSources(store: Secrets, timeZone: string, options: PullOptio
     const items = distinctItems(batch.items);
     return { spec, batch, items, samples: items.slice(0, 3).map(sanitizer(spec)) };
   }
-  const plugin: AlterPlugin = {
-    capability: { id: "sources", actions: [] }, tools: [],
-    async start(host) {
+  return {
+    async start(host: EventServices) {
       const stop = new AbortController();
       runtime = { host, stop };
       for (const id of states.keys()) schedule(id);
@@ -156,11 +160,6 @@ export function openSources(store: Secrets, timeZone: string, options: PullOptio
         await Promise.allSettled(pending.values());
       };
     },
-  };
-  const description: NativePluginDescription = { id: "sources", name: "模板消息来源", settings: [],
-    get provides() { return { channels: [], capabilities: [], sources: [...states.values()].map(s => s.config.name) }; } };
-  return {
-    description, plugin,
     status() {
       const detail = invalidCatalog ? "消息来源索引损坏，请修复后重启" :
         damaged.size ? `已跳过 ${damaged.size} 个损坏的消息来源，请修复后重启` : undefined;
@@ -183,11 +182,11 @@ export function openSources(store: Secrets, timeZone: string, options: PullOptio
         ...rememberItems({ seen: [] }, items, new Set(ids), ids),
         lastModified: batch.lastModified, pollMs: batch.pollMs, failures: 0, invalid: 0, paused: false, error: null,
         day: localDay(at, timeZone), count: 0, lastPollAt: at, nextPollAt: at + backoffDelay(intervalMs(spec), 0, batch.pollMs) };
-      save(s);
+      await save(s);
       return { source: view(s, day()), samples };
     },
     patch(id: string, input: Record<string, unknown>) {
-      return ordered(id, () => {
+      return ordered(id, async () => {
         const old = existing(id);
         keys(input, ["name", "params", "intervalMinutes", "enabled"]);
         if (!Object.keys(input).length || ("params" in input && !record(input.params))) throw new SourceError("Invalid source patch");
@@ -199,20 +198,76 @@ export function openSources(store: Secrets, timeZone: string, options: PullOptio
           Object.assign(s, { baseline: false, seen: [], overflow: undefined, failures: 0, invalid: 0, paused: false, error: null, lastModified: undefined });
           s.nextPollAt = Math.max(now(), s.lastPollAt + (s.pollMs ?? 0));
         } else if (spec.intervalMinutes !== old.config.intervalMinutes) s.nextPollAt = s.lastPollAt + backoffDelay(intervalMs(spec), s.failures, s.pollMs);
-        save(s);
+        await save(s);
         return view(s, day());
       });
     },
     remove(id: string) {
-      return ordered(id, () => {
+      return ordered(id, () => ordered("catalog", async () => {
         existing(id);
-        store.patch({ [key(id)]: null, [catalog]: catalogValue([...states.keys()].filter(k => k !== id)) });
+        await store.patch({ [key(id)]: null, [catalog]: catalogValue([...states.keys()].filter(k => k !== id)) });
         states.delete(id);
         schedule(id);
         notify(true);
-      });
+      }));
     },
   };
 }
 export type Sources = ReturnType<typeof openSources>;
-export { sourcesWeb } from "./web.ts";
+
+export function createSources(options: PullOptions = {}) {
+  let sources: Sources;
+  let stop: (() => Promise<void>) | undefined;
+  let published: Promise<void>;
+  function route(fn: (s: Sources, input: Record<string,unknown>, id: string) => unknown, status = 200) {
+    return async ({ body, params }: RouteRequest) => {
+      try {
+        const result = await fn(sources, record(body) ? body : {}, params.id ?? "");
+        await published;
+        return { status, body: (result ?? null) as Json };
+      } catch (error) {
+        if (error instanceof SourceError) return { status: error.status, body: { error: error.message } };
+        throw error;
+      }
+    };
+  }
+  return {
+    async init(ctx) {
+      const state = new Map<string,string>();
+      const ids = await ctx.privateState.get("ids");
+      if (ids !== null) {
+        state.set(catalog, ids);
+        let entries: unknown;
+        try { entries = JSON.parse(ids); } catch { /* openSources reports a damaged index */ }
+        if (Array.isArray(entries)) for (const id of entries) {
+          if (typeof id !== "string" || !/^[a-z0-9-]+$/.test(id)) continue;
+          const value = await ctx.privateState.get("instance." + id);
+          if (value !== null) state.set(key(id), value);
+        }
+      }
+      sources = openSources({
+        get: k => state.get(k),
+        patch: changes => ctx.privateState.patch(Object.fromEntries(Object.entries(changes).map(([k,v]) => [k.slice("sources.".length),v]))),
+      }, ctx.timeZone, { ...options, now: ctx.now });
+      function publish() {
+        published = ctx.publishSources(sources.list());
+        void published.catch(() => console.warn("Could not publish sources"));
+      }
+      sources.subscribe(publish);
+      publish();
+      await published;
+      if (!ctx.setupOnly) stop = await sources.start(ctx);
+    },
+    check: () => sources.status(),
+    close: async () => { await stop?.(); },
+    web: {
+      templates: route(() => templates),
+      preview: route((s,input) => s.preview(input)),
+      create: route((s,input) => s.create(input), 201),
+      patch: route((s,input,id) => s.patch(id,input)),
+      remove: route((s,_,id) => s.remove(id), 204),
+    },
+  } satisfies import("@alter/plugin-sdk").Plugin;
+}
+
+export default definePlugin(createSources);

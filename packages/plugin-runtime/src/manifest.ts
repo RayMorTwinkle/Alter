@@ -36,7 +36,11 @@ const nameOf = (v: unknown) => (v as { name: string }).name;
 const effects: Effect[] = ["read", "write", "irreversible"];
 function schema(s: unknown, depth = 0) {
   check(depth <= 12 && record(s), "Invalid schema depth or type");
-  const base = "type description enum";
+  const base = "type description enum minLength minimum maximum minItems uniqueItems";
+  for (const key of ["minLength", "minimum", "maximum", "minItems"]) {
+    if (key in s) check(Number.isSafeInteger(s[key]), "Invalid schema constraint");
+  }
+  if ("uniqueItems" in s) check(typeof s.uniqueItems === "boolean", "Invalid uniqueItems");
   fields(s, base + (s.type === "object" ? " properties required additionalProperties" : s.type === "array" ? " items" : ""));
   check(["object", "array", "string", "number", "integer", "boolean", "null"].includes(typeof s.type === "string" ? s.type : ""), "Invalid schema type");
   if ("description" in s) label(s.description);
@@ -57,7 +61,9 @@ function schema(s: unknown, depth = 0) {
 }
 
 export function validateToolInput(tool: Manifest["tools"][number], value: unknown) {
-  const issue = toolArgumentError(tool.inputSchema, value);
+  const rule = tool.requireAny;
+  const issue = toolArgumentError(tool.inputSchema, value) ??
+    (rule && record(value) && !rule.keys.some(k => Object.hasOwn(value, k)) ? rule.message : undefined);
   if (issue) throw new PluginError("Invalid arguments for tool " + JSON.stringify(tool.name) + ": " + issue);
 }
 
@@ -74,7 +80,7 @@ export function matches(s: Schema, value: unknown): boolean {
 }
 
 export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker"): Manifest {
-  fields(v, "apiVersion id version name description tools sources network requires secrets borrows resources hostCapabilities brain node web tasks records" + (origin === "builtin" ? " defaultGrants" : ""));
+  fields(v, "apiVersion id version name description tools sources network requires secrets borrows resources hostCapabilities brain node web tasks records order settings skills command summary describe agenda dynamicSources" + (origin === "builtin" ? " defaultGrants" : ""));
   if ("hostCapabilities" in v) check(validHostDeclarations(v.hostCapabilities), "Invalid hostCapabilities");
   check(v.apiVersion === 1, "Unsupported apiVersion");
   check(typeof v.id === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(v.id) && !Object.hasOwn(Object.prototype, v.id), "Invalid plugin id");
@@ -85,6 +91,27 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
     resources: { memoryMB: 128, timeoutMs: 30000, storageKB: 1024 } } : {}), ...v };
   check(record(v), "Invalid manifest");
   validateExtensions(v);
+  {
+    for (const name of ["describe","agenda","dynamicSources"]) if (name in v) check(v[name] === true, "Invalid declaration");
+    if ("order" in v) bounded(v.order, 0, 128);
+    if ("summary" in v) label(v.summary);
+    if ("settings" in v) array(v.settings, f => {
+      fields(f, "key label type required help options default");
+      check(typeof f.key === "string" && /^[A-Z][A-Z0-9_]+$/.test(f.key), "Invalid setting key");
+      label(f.label); label(f.help);
+      check(typeof f.type === "string" && ["text", "secret", "toggle", "select"].includes(f.type) && typeof f.required === "boolean", "Invalid field");
+      if (f.type === "select") array(f.options, label, self);
+      else check(!("options" in f), "Unexpected options");
+      if ("default" in f) check(f.type !== "secret" && typeof f.default === (f.type === "toggle" ? "boolean" : "string") &&
+        (f.type !== "select" || (f.options as string[]).includes(String(f.default))), "Invalid default");
+    }, f => (f as { key: string }).key);
+    if ("skills" in v) array(v.skills, n => check(typeof n === "string" && /^[a-z0-9_-]+$/.test(n), "Invalid skill"), self);
+    if ("command" in v) {
+      const c = v.command;
+      fields(c, "name description examples"); identifier(c.name); label(c.description);
+      if ("examples" in c) check(record(c.examples) && Object.values(c.examples).every(record), "Invalid examples");
+    }
+  }
   if ("tasks" in v) array(v.tasks, task => {
     fields(task, "name everyMs"); identifier(task.name);
     if ("everyMs" in task) bounded(task.everyMs, 1000, 2_147_483_647);
@@ -101,9 +128,16 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
   }
   label(v.version); label(v.name); label(v.description);
   array(v.tools, t => {
-    fields(t, "name description effect inputSchema outputSchema");
+    fields(t, "name description effect inputSchema outputSchema replay requireAny");
+    if ("requireAny" in t) {
+      fields(t.requireAny, "keys message"); label(t.requireAny.message); array(t.requireAny.keys, label, self);
+      const props = record(t.inputSchema) && t.inputSchema.properties;
+      check(record(props) && Array.isArray(t.requireAny.keys) && t.requireAny.keys.length &&
+        t.requireAny.keys.every(k => Object.hasOwn(props, k)), "Invalid required alternatives");
+    }
+    if ("replay" in t) check(t.replay === "safe", "Invalid replay");
     identifier(t.name); label(t.description); check(effects.includes(t.effect as Effect), "Unsupported effect");
-    schema(t.inputSchema); check(record(t.inputSchema) && t.inputSchema.type === "object", "Expected object input schema");
+    schema(t.inputSchema, 0); check(record(t.inputSchema) && t.inputSchema.type === "object", "Expected object input schema");
     if ("outputSchema" in t) schema(t.outputSchema);
   }, nameOf);
   array(v.sources, s => { fields(s, "name minIntervalSeconds"); identifier(s.name); bounded(s.minIntervalSeconds, 1, 2_147_483); }, nameOf);
@@ -120,7 +154,7 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
   fields(v.resources, "memoryMB timeoutMs storageKB");
   bounded(v.resources.memoryMB, 32, 1024); bounded(v.resources.timeoutMs, 1, 300_000); bounded(v.resources.storageKB, 0, 16384);
   const m = v as Manifest;
-  check(m.tasks?.length || m.sources.length || m.tools.length || m.node?.routes?.length || m.node?.sources?.length ||
+  check(m.dynamicSources || m.agenda || m.settings?.length || m.skills?.length || m.tasks?.length || m.sources.length || m.tools.length || m.node?.routes?.length || m.node?.sources?.length ||
     m.node?.streams?.length || m.node?.tools?.length || m.web?.length, "Empty plugin declaration");
   return m;
 }
@@ -132,11 +166,17 @@ function toolPermission(t: Manifest["tools"][number]) {
 export function permissions(m: Manifest) {
   return [
     ...m.tools.map(toolPermission),
+    ...(m.settings ?? []).map(f => "设置 " + f.key + " " + f.type),
+    ...(m.skills ?? []).map(name => "技能 " + name),
+    ...(m.command ? ["命令 " + m.command.name] : []),
+    ...(m.agenda ? ["发布日程"] : []),
+    ...(m.dynamicSources ? ["发布消息来源和外部事件"] : []),
+    ...(m.describe ? ["提供审批上下文"] : []),
     ...(m.node?.sources ?? []).map(s => "节点来源 " + s.sourceId + (s.bypassDisabled ? "（分诊关闭时仍处理）" : "")),
     ...(m.node?.tools ?? []).map(t => "节点工具 " + t.name + " " + t.caller + " " + t.effect),
     ...(m.node?.routes ?? []).map(r => "节点接口 " + r.method + " " + r.path),
     ...(m.node?.streams ?? []).map(id => "节点流 " + id),
-    ...(m.web ?? []).map(r => "网页接口 " + r.method + " " + r.path),
+    ...(m.web ?? []).map(r => "网页接口 " + r.method + " " + r.path + (r.setup ? "（停用时仍可配置）" : "")),
     ...(m.hostCapabilities ?? []).map(h => "申请宿主能力 " + h.capability + " " + h.purpose),
     ...m.sources.map(s => "订阅 " + s.name),
     ...(m.requires ?? []).map(item => "外部程序或设备 " + item),
@@ -160,9 +200,10 @@ function validateExtensions(v: Record<string, unknown>) {
   function routes(value: unknown, node: boolean) {
     const paths = new Set<string>();
     array(value, r => {
-      fields(r, "name method path maxBodyBytes");
+      fields(r, "name method path maxBodyBytes setup");
+      if ("setup" in r) check(!node && r.setup === true, "Invalid setup route");
       identifier(r.name);
-      check(r.method === "POST" || (!node && (r.method === "GET" || r.method === "DELETE")), "Invalid route method");
+      check(r.method === "POST" || (!node && (r.method === "PATCH" || r.method === "GET" || r.method === "DELETE")), "Invalid route method");
       check(typeof r.path === "string" && /^(\/(?:[a-z0-9_-]+|:[a-z][a-z0-9_]*))+$/.test(r.path), "Invalid route path");
       const params = r.path.split("/").filter(s => s.startsWith(":"));
       check(new Set(params).size === params.length, "Duplicate parameter");

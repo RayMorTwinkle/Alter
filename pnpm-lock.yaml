@@ -39,9 +39,6 @@ importers:
       '@alter/plugin-browser':
         specifier: workspace:*
         version: link:../../plugins/browser
-      '@alter/plugin-calendar':
-        specifier: workspace:*
-        version: link:../../plugins/calendar
       '@alter/plugin-feishu':
         specifier: workspace:*
         version: link:../../plugins/feishu
@@ -51,9 +48,9 @@ importers:
       '@alter/plugin-runtime':
         specifier: workspace:*
         version: link:../../packages/plugin-runtime
-      '@alter/plugin-sources':
+      '@alter/plugin-sdk':
         specifier: workspace:*
-        version: link:../../plugins/sources
+        version: link:../../packages/plugin-sdk
       '@alter/task-workspace':
         specifier: workspace:*
         version: link:../../packages/task-workspace
@@ -61,6 +58,12 @@ importers:
         specifier: 8.23.0
         version: 8.23.0
     devDependencies:
+      '@alter/plugin-calendar':
+        specifier: workspace:*
+        version: link:../../plugins/calendar
+      '@alter/plugin-sources':
+        specifier: workspace:*
+        version: link:../../plugins/sources
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(zod@4.6.7)
@@ -240,6 +243,9 @@ importers:
       '@alter/node-protocol':
         specifier: workspace:*
         version: link:../node-protocol
+      '@alter/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
       '@alter/task-workspace':
         specifier: workspace:*
         version: link:../task-workspace
@@ -306,6 +312,10 @@ importers:
 
   plugins/calendar:
     dependencies:
+      '@alter/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+    devDependencies:
       '@alter/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -365,12 +375,13 @@ importers:
 
   plugins/sources:
     dependencies:
-      '@alter/core':
-        specifier: workspace:*
-        version: link:../../packages/core
       '@alter/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
+    devDependencies:
+      '@alter/core':
+        specifier: workspace:*
+        version: link:../../packages/core
 
 packages:
 

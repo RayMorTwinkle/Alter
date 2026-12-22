@@ -105,3 +105,14 @@ it.each(["direct", "worker"])("keeps attachment ASR and scheduled calls scoped v
     expect(records.get(spec.id, "one")?.raw).toEqual({ text: "heard", next: 1 });
   } finally { await local.close(); await runtime.close(); records.close(); }
 });
+
+it("accepts the same management declarations in either transport", async () => {
+  const { parseManifest } = await import("../src/manifest.ts");
+  const settings = [{ key: "EXAMPLE", type: "text", required: true, label: "Example", help: "Value" }];
+  const spec = { ...manifest, sources: [], tools: [], settings, skills: ["guide"] };
+  for (const origin of ["worker","builtin"] as const) {
+    expect(parseManifest(spec, origin).settings).toEqual(settings);
+    expect(() => parseManifest({ ...spec, skills: ["../outside"] }, origin)).toThrow();
+    expect(() => parseManifest({ ...spec, local: {} }, origin)).toThrow();
+  }
+});
