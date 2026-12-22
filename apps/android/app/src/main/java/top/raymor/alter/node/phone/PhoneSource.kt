@@ -196,6 +196,6 @@ class PhoneReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED && intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
         val pending = goAsync()
-        Node.phoneBroadcast(context, intent) { pending.finish() }
+        (Node.runtime(context).plugins[PhoneInventory.ID] as PhonePlugin).phoneBroadcast(intent) { pending.finish() }
     }
 }

@@ -1,5 +1,6 @@
 package top.raymor.alter.node.hit
 
+import top.raymor.alter.node.core.nodeHash
 import android.content.Context
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
@@ -170,7 +171,7 @@ internal class HitTools(
                 if (!enabled()) {
                     return@withContext fail("PLUGIN_OFF", "哈工大插件未启用。请在网页「设置 → 节点」启用后重试。")
                 }
-                mirror.ensureAccount(hitHash(account))
+                mirror.ensureAccount(nodeHash(account))
                 when (call.tool) {
                     "hit_chats" -> chatList(bridge, args)
                     "hit_messages" -> messages(bridge, args, deadline)

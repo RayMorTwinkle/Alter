@@ -2,12 +2,13 @@ package top.raymor.alter.node.core
 
 import org.json.JSONArray
 import org.json.JSONObject
-import top.raymor.alter.node.hit.HitInventory
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 internal data class NodeSettings(val groups: List<SettingGroup>) {
+    fun owner(id: String) = groups.firstOrNull { group -> group.items.any { it.id == id } }?.pluginId
+
     fun item(id: String): SettingItem? = groups.firstNotNullOfOrNull { group -> group.items.find { it.id == id } }
 
     fun toJson() = json("groups" to JSONArray(groups.map { it.toJson() }))
@@ -64,21 +65,19 @@ internal data class SettingAction(
     fun toJson() = json("id" to id, "label" to label, "style" to style, "confirm" to confirm, "local" to local)
 }
 
-internal const val HIT_ENABLED = "hit.enabled"
-internal const val HIT_MIRROR = "hit.mirror"
 internal const val DEVICE_NAME = "device.name"
 internal const val FIX = "fix"
 internal const val OPEN_SETTINGS = "open-settings"
-internal const val CLEAR = "clear"
 internal val vivoSettingKeys = setOf("vivo_background", "vivo_autostart")
 
-internal class SettingsText(private val locale: Locale = Locale.getDefault(), preference: String? = null) {
+internal class SettingsText(val locale: Locale = Locale.getDefault(), preference: String? = null) {
     private val simplified = isSimplifiedChinese(preference, locale)
 
     fun text(hans: String, hant: String) = if (simplified) hans else hant
 
-    fun describe(node: NodeState, checks: List<KeepAliveCheck>?, confirmedVivo: Set<String>): NodeSettings =
-        NodeSettings(listOf(connection(node), keepAlive(checks, confirmedVivo), plugin(node), phone(node, checks), device(node)))
+    fun describe(node: NodeState, checks: List<KeepAliveCheck>?, confirmedVivo: Set<String>,
+        groups: List<SettingGroup>, labels: Map<String, String>): NodeSettings =
+        NodeSettings(listOf(connection(node), keepAlive(checks, confirmedVivo, labels)) + groups + device(node))
 
     private fun connection(node: NodeState): SettingGroup {
         val (status, state) = when {
@@ -106,7 +105,7 @@ internal class SettingsText(private val locale: Locale = Locale.getDefault(), pr
         return SettingGroup("connection", text("连接", "連接"), items)
     }
 
-    private fun keepAlive(checks: List<KeepAliveCheck>?, confirmedVivo: Set<String>): SettingGroup {
+    private fun keepAlive(checks: List<KeepAliveCheck>?, confirmedVivo: Set<String>, labels: Map<String, String>): SettingGroup {
         val byId = checks.orEmpty().associateBy { it.id }
         val root = byId["root"]?.ok
         val items = buildList {
@@ -116,7 +115,7 @@ internal class SettingsText(private val locale: Locale = Locale.getDefault(), pr
                     false -> text("在 KernelSU 管理器里给 Alter 授予超级用户", "在 KernelSU 管理器裡給 Alter 授予超級用戶")
                     null -> text("正在检查…", "正在檢查…")
                 }))
-            for ((key, label) in listOf("node" to "Alter", "hit" to "哈工大")) {
+            for ((key, label) in mapOf("node" to "Alter") + labels) {
                 val missing = byId["$key.installed"]?.ok == false
                 val limits = keepAliveLimitChecks(key, checks.orEmpty())
                 val failed = limits.count { !it.ok }
@@ -158,63 +157,6 @@ internal class SettingsText(private val locale: Locale = Locale.getDefault(), pr
             }
         }
         return SettingGroup("keepalive", text("后台保活", "後台保活"), items, scope = SettingScope.Device)
-    }
-
-    private fun plugin(node: NodeState): SettingGroup {
-        val hit = node.plugins.find { it.id == HitInventory.ID }
-        val (status, state) = when (hit?.status) {
-            "ok" -> "正常" to "ok"
-            "error" -> text("出错", "出錯") to "error"
-            "needs_setup" -> text("需要设置", "需要設置") to "warn"
-            "off" -> text("已关闭", "已關閉") to "unknown"
-            else -> text("等待状态", "等待狀態") to "unknown"
-        }
-        val stats = hit?.mirror
-        val detail = if (stats == null) text("暂无统计", "暫無統計") else {
-            val size = when {
-                stats.bytes >= 1L shl 30 -> String.format(locale, "%.1f GB", stats.bytes / (1L shl 30).toDouble())
-                stats.bytes >= 1L shl 20 -> String.format(locale, "%.1f MB", stats.bytes / (1L shl 20).toDouble())
-                else -> "${stats.bytes / 1024} KB"
-            }
-            text("${stats.chats} 个会话 · ${stats.messages} 条消息 · ${stats.files} 个文件 · $size",
-                "${stats.chats} 個會話 · ${stats.messages} 條消息 · ${stats.files} 個文件 · $size")
-        }
-        return SettingGroup("plugin.hit", "哈工大插件", listOf(
-            SettingItem(HIT_ENABLED, text("启用插件", "啟用插件"), control = SettingControl.Toggle(hit?.enabled == true)),
-            SettingItem("hit.status", text("插件状态", "插件狀態"), status, hit?.detail, state),
-            SettingItem(HIT_MIRROR, text("本地记录", "本地記錄"), detail = detail, actions = listOf(
-                SettingAction(CLEAR, text("清空本地记录", "清空本地記錄"), "danger",
-                    confirm = text("清空后下次读取会重新从服务器拉取。", "清空後下次讀取會重新從服務器拉取。")))),
-        ), scope = SettingScope.Device, pluginId = HitInventory.ID)
-    }
-
-    private fun phone(node: NodeState, checks: List<KeepAliveCheck>?): SettingGroup {
-        val phone = node.plugins.find { it.id == "phone" }
-        return SettingGroup("plugin.phone", text("电话短信", "電話簡訊"), listOf(
-            SettingItem("phone.enabled", text("启用插件", "啟用插件"), control = SettingControl.Toggle(phone?.enabled == true)),
-            top.raymor.alter.node.phone.AudioAdapters.current.setting(this),
-            SettingItem("phone.recording", text("通话录音与在线转写", "通話錄音與線上轉寫"),
-                detail = text("须先启用插件并取得双方同意。手机暂存最多一天，上传 Brain 保存 30 天，交在线服务转写、总结。关闭清空待传录音。",
-                    "須先啟用插件並取得雙方同意。手機暫存最多一天，上傳 Brain 保存 30 天，交線上服務轉寫、總結。關閉清空待傳錄音。"),
-                control = SettingControl.Toggle(phone?.recording == true)),
-            SettingItem("phone.aiAnswer", text("AI 代接", "AI 代接"),
-                detail = text("须双方同意在线转写和合成。关闭录音也会保留代接文字 30 天。75 秒无新语句或服务失败会尝试挂断。",
-                    "須雙方同意線上轉寫和合成。關閉錄音也會保留代接文字 30 天。75 秒無新語句或服務失敗會嘗試掛斷。"),
-                control = SettingControl.Toggle(phone?.aiAnswer == true)),
-            SettingItem("phone.greeting", text("AI 身份声明后的开场白", "AI 身分聲明後的開場白"),
-                control = SettingControl.Text(phone?.greeting.orEmpty())),
-            SettingItem("phone.instructions", text("代接说明", "代接說明"),
-                control = SettingControl.Text(phone?.instructions.orEmpty())),
-            SettingItem("phone.autoSeconds", text("自动代接等待秒数（0 关闭，5–60）", "自動代接等待秒數（0 關閉，5–60）"),
-                control = SettingControl.Text(phone?.autoSeconds ?: "0")),
-            SettingItem("phone.status", text("插件状态", "插件狀態"), detail = phone?.detail,
-                state = if (phone?.status == "ok") "ok" else if (phone?.enabled == true) "warn" else "unknown"),
-            SettingItem("phone.permissions", text("电话短信权限", "電話簡訊權限"),
-                detail = text("在本机申请；系统限制短信和通话记录时可用 root 兜底。", "在本機申請；系統限制簡訊和通話記錄時可用 root 修復。"),
-                actions = listOfNotNull(SettingAction("request-permissions", text("申请权限", "申請權限"), local = true),
-                    SettingAction("grant-permissions", text("Root 授权", "Root 授權"), local = true)
-                        .takeIf { checks.orEmpty().any { check -> check.id == "root" && check.ok } })),
-        ), scope = SettingScope.Device, pluginId = "phone")
     }
 
     private fun device(node: NodeState) = SettingGroup("device", text("设备", "設備"), listOf(

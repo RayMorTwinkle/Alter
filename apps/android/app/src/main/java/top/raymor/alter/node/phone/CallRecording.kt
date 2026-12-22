@@ -2,6 +2,7 @@
 
 package top.raymor.alter.node.phone
 
+import top.raymor.alter.node.core.nodeHash
 import android.app.*
 import android.content.Context
 import android.media.*
@@ -12,7 +13,6 @@ import android.util.Log
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import top.raymor.alter.node.hit.hitHash
 import kotlinx.coroutines.channels.Channel
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -38,7 +38,7 @@ internal class CallRecording(private val app: Context, private val scope: Corout
     @Volatile private var sink: Channel<ByteArray>? = null
     private var mixer = RecordingPcm()
 
-    fun enabled(pair: Pairing?) = pair != null && prefs.getString("owner", null) == hitHash(pair.token)
+    fun enabled(pair: Pairing?) = pair != null && prefs.getString("owner", null) == nodeHash(pair.token)
 
     private val lock = Mutex()
     suspend fun shutdown() = lock.withLock {
@@ -51,7 +51,7 @@ internal class CallRecording(private val app: Context, private val scope: Corout
     suspend fun configure(pair: Pairing?, on: Boolean): Unit = lock.withLock {
         stop()
         uploader?.cancelAndJoin()
-        val owner = pair?.takeIf { on }?.let { hitHash(it.token) }
+        val owner = pair?.takeIf { on }?.let { nodeHash(it.token) }
         directory = owner?.let { File(root, it) }
         withContext(Dispatchers.IO) {
             check(prefs.edit().putString("owner", owner).commit())

@@ -1,5 +1,6 @@
 package top.raymor.alter.node.hit
 
+import top.raymor.alter.node.core.nodeHash
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -8,14 +9,10 @@ import org.json.JSONObject
 import top.raymor.alter.node.core.json
 import top.raymor.alter.node.core.objects
 import top.raymor.alter.node.core.string
-import java.security.MessageDigest
 import java.time.Instant
 
 internal const val HIT_SOURCE_ID = "hit-messages"
 internal const val HIT_SOURCE_LOG = "AlterHitSource"
-
-internal fun hitHash(value: String): String = MessageDigest.getInstance("SHA-256")
-    .digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
 internal data class HitRecent(val chat: Chat, val time: Long, val key: Long, val unread: Int)
 
@@ -74,7 +71,7 @@ private fun sameHitAccount(sender: String, account: String): Boolean {
 internal fun hitSourceEvent(chat: Chat, message: HitMessage, account: String): HitSourceEvent? {
     if (message.sender.isBlank() || sameHitAccount(message.sender, account)) return null
     val address = "${chat.key}:${message.id}"
-    val id = if (address.length <= 256) address else "sha256:${hitHash(address)}"
+    val id = if (address.length <= 256) address else "sha256:${nodeHash(address)}"
     val sender = message.nick.ifBlank { message.sender }
     val summary = chatSummary(message.text) ?: chatSummary(message.files.joinToString { it.name }) ?: "[消息]"
     val mention = if (message.mention) "[@我] " else ""
@@ -92,7 +89,7 @@ internal class HitSource(private val mirror: HitMirror) {
         val snapshotAt = System.currentTimeMillis()
         val snapshot = bridge.rawCall("source_recents", json())
         val account = requireNotNull(snapshot.string("account"))
-        val accountHash = hitHash(account)
+        val accountHash = nodeHash(account)
         val recents = snapshot.getJSONArray("recent").objects().map {
             val time = it.getLong("lastTime")
             val unread = it.getInt("unread")

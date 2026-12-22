@@ -38,13 +38,13 @@ internal object PhonePermissions {
 /** Launched only by the local NodeSettings action, never by a remote settings mutation. */
 class PhonePermissionActivity : androidx.activity.ComponentActivity() {
     private val permissions = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()) {
-        top.raymor.alter.node.core.Node.refreshPhone(this)
+        top.raymor.alter.node.core.Node.permissionsChanged(this)
         finish()
     }
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         val missing = PhonePermissions.missing(this)
-        if (missing.isEmpty()) { top.raymor.alter.node.core.Node.refreshPhone(this); finish() }
+        if (missing.isEmpty()) { top.raymor.alter.node.core.Node.permissionsChanged(this); finish() }
         else if (savedInstanceState == null) permissions.launch(missing.toTypedArray())
     }
 }
