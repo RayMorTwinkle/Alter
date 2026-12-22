@@ -354,7 +354,7 @@ createServer(async (req, res) => {
     { id: 2, at: now - 60_000, pluginId: "phone", capability: "model", result: "allow" },
     { id: 1, at: now - 120_000, pluginId: "phone", capability: "notify.live", result: "deny", reason: "not_granted" }], nextBefore: null });
   if (path === "/api/sources") return json(res, 200, []);
-  if (path === "/api/sources/templates") return json(res, 200, []);
+  if (path === "/api/plugins/sources/templates") return json(res, 200, []);
   if (path === "/api/ext-plugins") return json(res, 200, []);
   if (path === "/api/approvals/stats") return json(res, 200, { modelAllowed: 4, askedUser: 13, userApproved: 10, userDenied: 2 });
   if (path.startsWith("/api/watches/")) return json(res, 204);

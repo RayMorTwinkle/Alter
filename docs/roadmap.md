@@ -82,7 +82,7 @@
 |---|---|---|---|---|---|
 | R0 | 通话代接合成语音评测；技能目录平铺 | ADR-0030、ADR-0050 | ✅ #356、#357 | S | — |
 | R1 | 清理：核心里的插件特例、兼容补丁、死代码；删除回访问卷和 `agent` 宿主能力；文档术语统一、[概念与术语](architecture/concepts.md)、`scripts/README`、ADR-0043 占位 | AGENTS.md、[ADR-0057](adr/0057-explainability-and-retention.md) | 已完成 | M | — |
-| R2 | 一份插件契约：统一清单与 Context，补语音、流、带动作的通知、定时、事件、设置、产出登记、结构化错误、token 额度、多轮 `messages`；按清单自动装载；电话 → 来源 → 日历 → 邮件 → 飞书 → 浏览器依次迁移 | [ADR-0055](adr/0055-one-plugin-contract.md) | 进行中（契约与电话已迁移）| L | R1 |
+| R2 | 一份插件契约：统一清单与 Context，补语音、流、带动作的通知、定时、事件、设置、产出登记、结构化错误、token 额度、多轮 `messages`；按清单自动装载；电话 → 来源 → 日历 → 邮件 → 飞书 → 浏览器依次迁移 | [ADR-0055](adr/0055-one-plugin-contract.md) | 进行中（契约、电话、来源、日历已迁移）| L | R1 |
 | R3 | 执行器插件：声明式 ACP、代码适配插件、由 Alter 编写；opencode、dsh 改为声明式 | [ADR-0056](adr/0056-executor-plugins.md) | 待办 | M | R2 的清单格式 |
 | R4 | 节点侧：安卓和 Mac 的插件注册表；TS 与 Kotlin 共用协议样例帧测试 | ADR-0055 | 待办 | M | R2 |
 | R5 | 可解释：起因链、原始内容保留设置（14 / 30 / 永久）、录音 Opus 压缩、「为什么」与「功能效果」视图 | ADR-0057 | 待办 | L | R2 |

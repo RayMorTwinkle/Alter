@@ -364,6 +364,8 @@ export type SourcePreview = SourceSpec<string> & Partial<Pick<SourceCreate, "nam
 export type SourcePatch = Partial<Pick<SourceCreate, "name" | "enabled" | "intervalMinutes">> & { params?: Partial<SourceCreate["params"]> };
 export type SourceView = SourceSpec<SecretSet> & {
   id: string; name: string; enabled: boolean; intervalMinutes: number;
+  // Present only on sources declared by a node, which the node owns.
+  placement?: { type: "node"; nodeId: string; nodeName: string };
   status: { lastPollAt: number; nextPollAt: number | null; todayCount: number; error: string | null };
 };
 export type SourceTemplate = { template: SourceCreate["template"]; name: string; fields: PluginField[] };

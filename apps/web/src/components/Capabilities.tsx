@@ -100,7 +100,7 @@ function Sources() {
   const all = useT();
   const t = all.sources;
   const [sources, setSources] = useState<SourceView[] | null>(() => peek<SourceView[]>("/api/sources") ?? null);
-  const [templates, setTemplates] = useState<SourceTemplate[]>(() => peek<SourceTemplate[]>("/api/sources/templates") ?? []);
+  const [templates, setTemplates] = useState<SourceTemplate[]>(() => peek<SourceTemplate[]>("/api/plugins/sources/templates") ?? []);
   const [adding, setAdding] = useState(false);
   const [notice, setNotice] = useState("");
   useEffect(() => {
@@ -135,13 +135,13 @@ function Sources() {
                       : t.off}</span>}
                 </div>
                 <span className="list-trail">
-                  <span className="row-actions">
+                  {!source.placement && <span className="row-actions">
                     <button className="icon-btn" title={t.remove} aria-label={t.remove} onClick={() => {
                       if (confirm(t.confirmRemove(source.name))) void api.deleteSource(source.id).then(() => setSources(l => l?.filter(s => s.id !== source.id) ?? null), () => {});
                     }}><Trash /></button>
-                  </span>
+                  </span>}
                   <Switch checked={source.enabled} label={source.enabled ? t.disable : t.enable}
-                    onChange={on => void api.updateSource(source.id, { enabled: on }).then(replace, () => {})} />
+                    onChange={on => void api.updateSource(source, { enabled: on }).then(replace, () => {})} />
                 </span>
               </div>
             </li>

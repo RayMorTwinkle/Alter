@@ -173,11 +173,12 @@ export const api = {
   checkPlugin: (id: string) => request<PluginView>(`/api/plugins/${encodeURIComponent(id)}/check`, { body: {} }),
   feishuGuide: () => request<FeishuGuide>("/api/plugins/feishu/guide"),
   sources: () => request<SourceView[]>("/api/sources"),
-  sourceTemplates: () => request<SourceTemplate[]>("/api/sources/templates"),
-  previewSource: (spec: SourcePreview) => request<SourcePreviewResult>("/api/sources/preview", { body: spec }),
-  createSource: (spec: SourceCreate) => request<SourceCreateResult>("/api/sources", { body: spec }),
-  updateSource: (id: string, patch: SourcePatch) => request<SourceView>(`/api/sources/${encodeURIComponent(id)}`, { method: "PATCH", body: patch }),
-  deleteSource: (id: string) => request<void>(`/api/sources/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  sourceTemplates: () => request<SourceTemplate[]>("/api/plugins/sources/templates"),
+  previewSource: (spec: SourcePreview) => request<SourcePreviewResult>("/api/plugins/sources/preview", { body: spec }),
+  createSource: (spec: SourceCreate) => request<SourceCreateResult>("/api/plugins/sources/items", { body: spec }),
+  updateSource: ({ id, placement }: SourceView, patch: SourcePatch) => request<SourceView>(
+    (placement ? "/api/sources/" : "/api/plugins/sources/items/") + encodeURIComponent(id), { method: "PATCH", body: patch }),
+  deleteSource: (id: string) => request<void>(`/api/plugins/sources/items/${encodeURIComponent(id)}`, { method: "DELETE" }),
   extPlugins: () => request<ExtPluginView[]>("/api/ext-plugins"),
   extPluginAction: (id: string, action: "approve" | "reject" | "rollback" | "disable" | "enable", body: Record<string, string> = {}) =>
     request<void>(`/api/ext-plugins/${encodeURIComponent(id)}/${action}`, { body }),
