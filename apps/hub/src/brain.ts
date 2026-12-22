@@ -56,6 +56,11 @@ export function brainRoutes(accounts: Accounts, instances: Instances, env: NodeJ
       });
     },
 
+    // A local Brain reads this on every start, so changes to the server's model settings reach it.
+    settings(req: IncomingMessage, origin: string, res: ServerResponse) {
+      return json(res, 200, { env: brainEnv(env, authenticate(req).user, origin) });
+    },
+
     async exportData(req: IncomingMessage, res: ServerResponse) {
       const { user } = authenticate(req);
       return instances.transition(user.id, async () => {

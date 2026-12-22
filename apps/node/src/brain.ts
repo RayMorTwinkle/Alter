@@ -8,6 +8,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { brainNameHeader, brainPlatformHeader, protocolVersion, protocolVersionHeader } from "@alter/node-protocol";
 import { archiveBrainData, unpackBrainArchive } from "@alter/node-protocol/brain-archive";
 import { relayClient, relayMaxPayload } from "@alter/node-protocol/relay";
@@ -50,8 +51,12 @@ function validClaim(input: any): input is Claim & Record<string, any> {
   return typeof input?.userId === "string" && /^[\w-]+$/.test(input.userId) && typeof input.token === "string" &&
     input.token.startsWith(`brain.${input.userId}.`) && /^[\w-]{43}$/.test(input.token.slice(input.userId.length + 7)) &&
     typeof input.trustSecret === "string" && /^[\w-]{32,}$/.test(input.trustSecret) &&
-    input.env && typeof input.env === "object" && !Array.isArray(input.env) &&
-    Object.entries(input.env).every(([key, value]) => /^ALTER_[A-Z0-9_]+$/.test(key) && typeof value === "string");
+    validEnv(input.env);
+}
+
+function validEnv(env: any): env is Claim["env"] {
+  return env && typeof env === "object" && !Array.isArray(env) &&
+    Object.entries(env).every(([key, value]) => /^ALTER_[A-Z0-9_]+$/.test(key) && typeof value === "string");
 }
 
 function manifest(input: any): Runtime {
@@ -147,6 +152,12 @@ const devRuntime = (env: NodeJS.ProcessEnv) => env.ALTER_RUNTIME === "developmen
 async function runtimeInfo(brain: Credentials, signal: AbortSignal, localRuntime?: string) {
   if (localRuntime) return manifest(JSON.parse(await readFile(path.join(localRuntime, "runtime.json"), { encoding: "utf8", signal })));
   return manifest(await (await authorized(brain, "runtime.json", { signal })).json());
+}
+
+async function latestEnv(brain: Credentials, signal: AbortSignal) {
+  const { env } = await (await authorized(brain, "settings", { signal })).json();
+  if (!validEnv(env)) throw new Error("Brain 设置响应无效");
+  return env;
 }
 
 async function freePort() {
@@ -432,6 +443,15 @@ export async function superviseBrain(dir: string, initial: Brain, controller: Ab
     timer = setInterval(() => { try { check(); } catch { controller.abort(); } }, 500).unref();
     status(false, "offline");
     let previous: string | undefined;
+    try {
+      const env = await latestEnv(brain, AbortSignal.any([signal, AbortSignal.timeout(15_000)]));
+      if (!isDeepStrictEqual(env, brain.env)) {
+        brain = { ...brain, env };
+        atomicWrite(brainFile(dir), JSON.stringify(brain), true);
+      }
+    } catch (error) {
+      if (!signal.aborted) console.warn("Brain 设置更新失败，继续使用上次的设置", (error as Error).message);
+    }
     try {
       const update = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
       const localRuntime = devRuntime(process.env);

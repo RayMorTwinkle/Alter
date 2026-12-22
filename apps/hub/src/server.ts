@@ -292,6 +292,7 @@ export function gatewayServer(accounts: Accounts, instances: Instances, options:
     }
     if (path === "/gateway/brain/cloud" && method === "POST") return brain.cloud(req, () => current(token));
     if (path === "/gateway/brain/cancel-setup" && method === "POST") return brain.cancelSetup(req, res);
+    if (path === "/gateway/brain/settings" && method === "GET") return brain.settings(req, externalOrigin(req), res);
     if (path === "/gateway/brain/export" && method === "GET") return brain.exportData(req, res);
     if (method === "GET" && ["/gateway/brain/runtime.json", "/gateway/brain/runtime.tgz"].includes(path)) {
       return brain.download(req, res, path.endsWith(".tgz"));
