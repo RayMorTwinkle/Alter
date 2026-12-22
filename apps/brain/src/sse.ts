@@ -81,7 +81,7 @@ export async function createEventHub(
     if (clients.size) void sourceList().then(sources => broadcast("sources", sources)).catch(() => {});
   };
   const stopNodeSources = app.nodes.subscribeSources(publishSources);
-  const stopBrainSources = plugins?.sources?.subscribe(publishSources);
+  const stopBrainSources = plugins?.subscribeSources?.(publishSources);
 
   const feeds = new Map<string, { feed: PluginSseFeed; stop(): void }>();
   function bindFeeds() {

@@ -1,3 +1,9 @@
+import { vi } from "vitest";
+const options = vi.hoisted(() => ({ allowLocalHttp: true, fetch: undefined as typeof fetch | undefined }));
+vi.mock("@alter/plugin-sources", async importOriginal => {
+  const mod = await importOriginal<typeof import("@alter/plugin-sources")>();
+  return { ...mod, default: () => mod.createSources(options) };
+});
 import { once } from "node:events";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -40,7 +46,7 @@ it("aggregates builtins, sources, Brain adapters and node plugins, and community
   await once(upstream, "listening");
   cleanup.push(() => upstream[Symbol.asyncDispose]());
   const web = await setup(undefined, false, undefined, Date.now, (app, dir) =>
-    installedPlugins(app, dir, { ALTER_BROWSER: "node" }, { allowLocalHttp: true }));
+    installedPlugins(app, dir, { ALTER_BROWSER: "node" }));
   expect((await web.read("/api/catalog")).status).toBe(401);
   expect((await web.read(toolsPath)).status).toBe(401);
   await web.login();
@@ -59,7 +65,7 @@ it("aggregates builtins, sources, Brain adapters and node plugins, and community
     expect(JSON.stringify(entries)).not.toContain("source-secret-value");
     return new Map(entries.map(p => [p.id, p.tools]));
   };
-  const { source } = await (await web.post("/api/sources", { template: "json", name: "News", params: {
+  const { source } = await (await web.post("/api/plugins/sources/items", { template: "json", name: "News", params: {
     url: "http://127.0.0.1:" + (upstream.address() as AddressInfo).port, idField: "id", titleField: "title", urlField: "url",
     headers: { authorization: "Bearer ${secret:key}" }, secrets: { key: "source-secret-value" },
   } })).json();

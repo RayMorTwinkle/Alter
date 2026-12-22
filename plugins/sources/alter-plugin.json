@@ -1,0 +1,44 @@
+{
+  "apiVersion": 1,
+  "id": "sources",
+  "name": "模板消息来源",
+  "version": "1.0.0",
+  "description": "按模板轮询用户配置的消息来源",
+  "brain": {
+    "entry": "./src/index.ts"
+  },
+  "order": 4,
+  "dynamicSources": true,
+  "web": [
+    {
+      "name": "templates",
+      "setup": true,
+      "method": "GET",
+      "path": "/templates"
+    },
+    {
+      "name": "preview",
+      "setup": true,
+      "method": "POST",
+      "path": "/preview"
+    },
+    {
+      "name": "create",
+      "setup": true,
+      "method": "POST",
+      "path": "/items"
+    },
+    {
+      "name": "patch",
+      "setup": true,
+      "method": "PATCH",
+      "path": "/items/:id"
+    },
+    {
+      "name": "remove",
+      "setup": true,
+      "method": "DELETE",
+      "path": "/items/:id"
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+import type { NativePluginDescription, PluginStatus } from "@alter/core";
+import { check, record, type Builtin } from "@alter/plugin-runtime";
+import type { PluginDefinition } from "./plugin-manager.ts";
+import type { externalPlugins } from "./ext-plugins.ts";
+import { declaredTools } from "./tools.ts";
+
+export function describeManaged({ manifest: m, skills }: Builtin): NativePluginDescription {
+  return { id: m.id, name: m.name, settings: m.settings ?? [], skills,
+    provides: { channels: [], capabilities: m.tools.length ? [m.id] : [], sources: [] } };
+}
+
+export function statusOf(value: unknown): PluginStatus {
+  check(record(value) && (value.state === "ok" || value.state === "needs-config" || value.state === "error") &&
+    (value.detail === undefined || typeof value.detail === "string"), "Invalid plugin status");
+  return { state: value.state, detail: value.detail };
+}
+
+export function managedDefinition(spec: Builtin, ext: ReturnType<typeof externalPlugins>): PluginDefinition {
+  const { manifest: m } = spec, { id } = m;
+  const description = describeManaged(spec);
+  const sources = () => m.dynamicSources ? ext.snapshots.sources(id) : undefined;
+  return {
+    description,
+    declareTools() {
+      const tools = declaredTools(id, m.tools);
+      if (m.command) for (const tool of tools) tool.usedBy = ["task"];
+      return tools;
+    },
+    async setup(notify) {
+      const update = () => { description.provides.sources = sources()?.map(s => s.name) ?? []; };
+      update();
+      const unsubscribe = ext.snapshots.subscribe(owner => {
+        if (owner === id) { update(); notify(); }
+      });
+      return async () => unsubscribe();
+    },
+    setupWeb: () => ext.setupWeb(spec),
+    dynamicSources: sources,
+    open: settings => ext.open(spec,settings),
+  };
+}

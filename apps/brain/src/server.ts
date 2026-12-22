@@ -71,7 +71,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
   const sourceView = (source: NodeSourceView) => ({ ...source, sourceName: source.name, name: source.name + "（" + source.placement.nodeName + "）" });
   async function sourceList() {
     const nodes = await app.nodes.all();
-    return [...plugins?.sources?.list() ?? [], ...nodes.flatMap(node => (node.sources ?? []).map(sourceView))];
+    return [...plugins?.sourceList() ?? [], ...nodes.flatMap(node => (node.sources ?? []).map(sourceView))];
   }
   const extraWeb = options.webExtensions ?? [];
   const extensions = () => [...plugins?.web() ?? [], ...extraWeb];

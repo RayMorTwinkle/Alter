@@ -15,11 +15,11 @@ export function mountContract(app: AlterApp, id: string, manifest: Manifest, run
         if (node !== !!ctx.nodeId) throw new PluginHttpError(403, "Invalid route scope");
         const { req, res } = ctx;
         res.setHeader("Cache-Control", "no-store");
-        if (spec.method === "POST" && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+        if ((spec.method === "POST" || spec.method === "PATCH") && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json")
           throw new PluginHttpError(415, "Expected JSON");
         const stop = new AbortController();
         res.once("close", () => stop.abort());
-        const body = spec.method === "POST" ? jsonObject(await readBody(req, spec.maxBodyBytes)) : {};
+        const body = (spec.method === "POST" || spec.method === "PATCH") ? jsonObject(await readBody(req, spec.maxBodyBytes)) : {};
         const params = pattern.exec(ctx.path)?.groups ?? {};
         const query = Object.fromEntries(new URL(req.url!, "http://localhost").searchParams);
         try {
