@@ -72,6 +72,7 @@ async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
   const runtimeManifest = async (version: string, sha256 = hash) => JSON.stringify({ version, sha256, size: (await stat(bundle)).size, entry: "main.mjs" });
   const runtimeRequests: string[] = [];
   let current = "cloud", corrupt = false, uploaded = 0, relayConnections = 0, version = "test-v1";
+  let settings: Record<string, string> | undefined = env;
   let activeToken = token, dropClaim = false, incompatible = false;
   const server = createServer(async (req, res) => {
     try {
@@ -86,6 +87,10 @@ async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
       }
       if (req.headers.authorization !== "Bearer " + activeToken || current !== "local") return res.writeHead(401).end();
       if (req.url?.startsWith("/gateway/brain/runtime.")) runtimeRequests.push(req.url);
+      if (req.url === "/gateway/brain/settings") {
+        if (!settings) return res.writeHead(503).end();
+        return res.end(JSON.stringify({ env: settings }));
+      }
       if (req.url === "/gateway/brain/runtime.json") {
         return res.end(await runtimeManifest(version, corrupt ? "0".repeat(64) : hash));
       }
@@ -130,6 +135,7 @@ async function fixture(cleanup: (fn: () => void | Promise<void>) => void) {
   const base = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
   return { home, dir, returned, base, state: () => current, uploads: () => uploaded, relays: () => relayConnections,
     corrupt: () => { corrupt = true; }, dropClaim: () => { dropClaim = true; }, upgrade: () => { version = "test-v2"; },
+    settings: (value?: Record<string, string>) => { settings = value; }, env,
     rejectRelay: (value: boolean) => { incompatible = value; }, runtimeRequests,
     localRuntime: async (version: string) => writeFile(join(home, "runtime.json"), await runtimeManifest(version)) };
 }
@@ -235,3 +241,22 @@ it("cancels the setup and can retry when the claim response is lost", async ({ o
   await enableBrain(f.dir, options);
   expect(brainStatus(f.dir).enabled).toBe(true);
 }, 15_000);
+
+it("refreshes server settings on start and keeps the last ones when the server cannot provide them", async ({ onTestFinished }) => {
+  const f = await fixture(onTestFinished);
+  await enableBrain(f.dir, { server: f.base, code: "ABC", name: "test" });
+  const start = async () => {
+    const controller = new AbortController();
+    let ready = false;
+    const supervised = superviseBrain(f.dir, loadBrain(f.dir)!, controller, () => { ready = true; });
+    try { await expect.poll(() => ready, { timeout: 8_000 }).toBe(true); }
+    finally { controller.abort(); await supervised; }
+  };
+  const next = { ...f.env, ALTER_MAIN_MODEL: "hub/main" };
+  f.settings(next);
+  await start();
+  expect(loadBrain(f.dir)!.env).toEqual(next);
+  f.settings(undefined);
+  await start();
+  expect(loadBrain(f.dir)!.env).toEqual(next);
+}, 20_000);

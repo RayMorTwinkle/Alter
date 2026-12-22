@@ -173,6 +173,7 @@ type HubSettings = { registration: "open" | "invite"; defaultPlanId: string };
 | `POST /gateway/brain/cloud` | Brain Bearer 令牌或网页会话 | 普通账号返回 `403`「云端 Brain 暂未开放」 |
 | `POST /gateway/brain/cancel-setup` | Brain Bearer 令牌 | 首次中转上线前可撤销本次设置，恢复原账号状态并吊销本次 Brain 令牌。成功返回 `204` |
 | `GET /gateway/brain/connect` | Brain Bearer 令牌 | WebSocket 升级。同账号的新连接替换旧连接 |
+| `GET /gateway/brain/settings` | Brain Bearer 令牌 | 返回 `{ env }`，内容与配对响应中的 `env` 相同。本地 Brain 每次启动时读取，读取失败时沿用上次的设置 |
 | `GET /gateway/brain/runtime.json` | Brain Bearer 令牌 | 返回 `{ version, sha256, size, entry }`，`size` 单位为字节 |
 | `GET /gateway/brain/runtime.tgz` | Brain Bearer 令牌 | 返回 gzip 压缩的运行包。清单或运行包缺失时返回 `404` |
 

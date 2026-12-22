@@ -937,6 +937,8 @@ test("moves a legacy cloud Brain through an authenticated snapshot and relay", a
 
   const get = (path: string, auth = token) => fetch(base + "/gateway/brain/" + path, { headers: { Authorization: "Bearer " + auth } });
   expect((await get("export", user.id + ".fake")).status).toBe(401);
+  expect((await get("settings", user.id + ".fake")).status).toBe(401);
+  expect(await (await get("settings")).json()).toEqual({ env });
   for (const item of ["runtime.json", "runtime.tgz"]) {
     const missing = await get(item);
     expect(missing.status).toBe(404);
