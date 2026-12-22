@@ -1,4 +1,3 @@
-import { migrateFeishu } from "./migrate-feishu.ts";
 import { openChannel } from "@alter/core";
 import { join } from "node:path";
 import { openSnapshots } from "./plugin-snapshots.ts";
@@ -371,7 +370,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     mounts.set(id, { routes: [], close });
   }
   return {
-    managed, open, snapshots, setupWeb, migrate: (id:string) => migrateFeishu(id,dir,app),
+    managed, open, snapshots, setupWeb,
     workerSources: () => store.activeVersions().flatMap(v => v.manifest.dynamicSources ? snapshots.sources(capability(v.manifest.id)) : []),
     failed: () => [...failures],
     list: store.list, views: () => store.activeVersions().map(pluginView),
