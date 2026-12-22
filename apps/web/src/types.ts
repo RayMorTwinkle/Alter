@@ -383,6 +383,8 @@ export type ExtPluginTool = {
   name: string; description: string; effect: ExtPluginEffect; inputSchema: ExtPluginSchema; outputSchema?: ExtPluginSchema;
 };
 export type ExtPluginManifest = {
+  channel?: true;
+  web?: { publicCallback?: true; path: string }[];
   hostCapabilities?: HostDeclaration[];
   apiVersion: 1; brain: { entry: string }; id: string; version: string; name: string; description: string;
   tools: ExtPluginTool[];

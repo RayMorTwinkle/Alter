@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { commandExampleArguments, context, withStrictToolArguments } from "@alter/core";
 import { createCalendarPlugin } from "@alter/plugin-calendar/test";
-import { createFeishuConnector } from "@alter/plugin-feishu";
+import { createFeishuConnector } from "@alter/plugin-feishu/test/fixture";
 import { setup } from "./web-fixture.ts";
 
 it("validates generated help examples through each tool's actual argument preparation", async () => {

@@ -39,7 +39,7 @@ Web 前端（`apps/web`）与服务端（`apps/brain`）之间的接口。HTTP �
 | `im:message.group_msg:get_as_user` | 读取群聊历史消息 |
 | `im:message.send_as_user` | 以授权用户身份发消息 |
 
-网页通过顶层导航访问授权起点。服务使用授权码和 PKCE（S256）换取令牌，按用户身份调用飞书 API。令牌在数据目录的 `feishu-user.json` 中以 0600 权限原子保存。服务运行时提前刷新，重启后也会检查到期时间。刷新失败后需要重新连接。
+网页通过顶层导航访问授权起点。服务使用授权码和 PKCE（S256）换取令牌，按用户身份调用飞书 API。令牌在插件的应用身份目录下的 `feishu-user.json` 中以 0600 权限原子保存。服务运行时提前刷新，重启后也会检查到期时间。刷新失败后需要重新连接。
 
 机器人配对与账号授权独立。断开账号会删除本地令牌并作废未完成的授权请求，机器人仍可使用。
 
@@ -161,8 +161,12 @@ type PermissionRequest = {
   expiresAt: number;          // v1.1 新增，截止时间（Unix 毫秒）
 };
 
-type FeishuPairing = ({ paired: true } | { paired: false; code: string; expiresAt: number }) // Unix 毫秒
-  & { account: { connected: boolean; name?: string } };
+type PluginCheck = {
+  id: string; label: string; ok: boolean; detail?: string;
+  code?: { value: string; expiresAt: number }; // 保留前导零，Unix 毫秒
+  action?: { label: string; confirm?: string } & ({ href: string } | { route: string });
+};
+type PluginGuide = { fields: { label: string; value: string }[]; steps: string[] };
 
 // v1.3 新增，仅在加载了日历插件时提供
 type AgendaEvent = { id: string; title: string; start: number; end: number; allDay: boolean; location?: string; notes?: string };
@@ -178,6 +182,7 @@ type Notification = {
   category?: string; // 外部事件类型（v1.20）
   id: string; at: number; kind: "reminder" | "event" | "digest" | "goal" | "notify" | "message"; channel?: string; level: "now" | "digest" | "silent";
   title: string; body?: string; source: string; ref?: string; filtered?: "duplicate" | "mute" | "marketing"; status: "unread" | "read";
+  delivery?: { channel: string; status: "unconfirmed" }; // 远端投递未确认，仍保留在网页
   feedback?: "useful" | "useless"; pushedAt?: number; heartbeatAt?: number; heartbeatId?: string;
 };
 
@@ -243,10 +248,9 @@ type TranscriptItem =
 | `POST` | `/api/heartbeat/:id/feedback` | 请求体 `{ feedback: "useful" 或 "useless" }`。成功 204，非法反馈 400，未知 ID 404，未运行的记录 409 |
 | `GET` | `/api/heartbeat/stats` | `{ lastInspection?: number, adoptionRate: number, history: { at: number, intervalMs: number }[] }`。时间和间隔以毫秒计，保留最近 50 次间隔计算 |
 | `GET` | `/api/usage` | `usageSummary()` 的结果数组 |
-| `GET` | `/api/feishu` | `FeishuPairing`（v1.6 含账号连接状态与可选显示名）；未登录 `401`，已登录但未配置飞书 `404`。未配对时返回当前 6 位码，10 分钟到期后轮换 |
-| `GET` | `/api/feishu/oauth/start` | 需要登录；`302` 跳转至飞书授权页 |
-| `GET` | `/api/feishu/oauth/callback?code=…&state=…` | 成功 `302` 回到 `/`；无效、过期、重复或拒绝授权返回 `400` 错误页；换令牌或保存失败返回 `502` 错误页 |
-| `POST` | `/api/feishu/account/disconnect` | 需要登录；清除本地授权，重复调用均返回 `204` |
+| `GET` | `/api/plugins/feishu/oauth/start` | 需要登录；`302` 跳转至飞书授权页 |
+| `GET` | `/api/feishu/oauth/callback?code=…&state=…` | 成功 `302` 回到 `/app`。无效、过期、重复或拒绝授权返回 `400`，换令牌或保存失败返回 `502`，错误体为 JSON |
+| `POST` | `/api/plugins/feishu/account/disconnect` | 需要登录；清除本地授权，重复调用均返回 `204` |
 | `GET` | `/api/schedules` | `ScheduledTask[]`（v1.13），含已暂停和已完成的定时任务 |
 | `PATCH` | `/api/schedules/:id` | 请求 `{ paused: boolean }` → `204`，重复设置相同状态也返回 `204`。参数错误返回 `400`，未知或已完成返回 `404` |
 | `DELETE` | `/api/schedules/:id` | 删除后返回 `204`，未知或已删除返回 `404` |
@@ -568,7 +572,9 @@ date 是 Brain 时区的自然日。准入检查两项已用量，结束后结�
 
 ## 设置与插件
 
-以下接口沿用会话鉴权和 JSON 写入规则。字段类型见 `apps/web/src/types.ts`。
+以下接口沿用会话鉴权和 JSON 写入规则。插件列表、检测响应和 plugins 推送中的 `PluginView.status` 支持 `hint?: string` 和 `checks?: PluginCheck[]`。未配置时也显示 hint。配对码到期后刷新检测，成功后以新快照替换，账号名在检查项 detail 中。移除单独获取飞书配对状态的请求。
+
+动作路径相对 `/api/plugins/<id>`，包含开头斜杠。若有 confirm，先显示其文字并等待确认。href 用顶层 GET 导航，route 用登录态 POST 发送 JSON `{}`，成功后刷新检测。飞书分别使用 `/oauth/start` 和 `/account/disconnect`。OAuth 回调地址继续使用 `/api/feishu/oauth/callback`，由开放平台调用。通知有 delivery 时，按 channel 查插件名并显示「投递未确认」，不要据此设置已读或已推送。
 
 | 方法 | 路径 | 响应 |
 |---|---|---|
@@ -577,7 +583,7 @@ date 是 Brain 时区的自然日。准入检查两项已用量，结束后结�
 | GET | `/api/capabilities/tools` | `CapabilityTools[]`，目录条目的工具声明及 `core` 内置工具 |
 | PATCH | `/api/plugins/:id` | 提交 `{ enabled?, settings? }`，等待该插件重新初始化后返回完整 `PluginView` |
 | POST | `/api/plugins/:id/check` | 使用 JSON 请求头，重新检查并返回完整 `PluginView` |
-| GET | `/api/plugins/feishu/guide` | `{ permissionsJson, redirectUri, eventsMode: "long-connection", steps }`，权限 JSON 字符串可直接粘贴至开放平台 |
+| GET | `/api/plugins/:id/guide` | `PluginGuide`。仅当 `PluginView.guide === true` 时请求。每个字段按纯文本原样展示，提供复制按钮。 |
 | GET / PATCH | `/api/settings` | 返回 `{ approvalModel, heartbeat: { enabled, start, end, intervalHours, frequency }, compactAtTokens, workspaceRoot, config: { systemPath, userPath }, configError }`。PATCH 至少提交一个字段，`heartbeat` 支持部分修改 |
 | GET | `/api/settings/history` | `200 { entries: SettingsHistoryEntry[] }`，按记录顺序由新到旧，最多 50 笔 |
 | POST | `/api/settings/history/:id/restore` | 可省略请求体或发送 JSON `{}`，恢复成功返回 `200 Settings`。未知 ID 返回 404，目标内容校验失败返回 400，写入冲突返回 409 |

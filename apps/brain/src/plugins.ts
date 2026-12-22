@@ -1,10 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { nodePluginActionName, type AlterApp, type CatalogItem } from "@alter/core";
 import { isPlaywrightBackend } from "@alter/node-protocol";
 import { browserDescription, browserInstance, createBrowserPlugin } from "@alter/plugin-browser";
-import { createFeishuConnector, feishuDescription, feishuInstance, feishuOneBrainHint, feishuSetupWeb } from "@alter/plugin-feishu";
 import { openAdapters } from "./adapters.ts";
 import { describeManaged, managedDefinition } from "./managed-plugins.ts";
 import { externalPlugins, repository } from "./ext-plugins.ts";
@@ -21,7 +17,7 @@ export type WebPluginManager = PluginManager & {
   adapters?: ReturnType<typeof openAdapters>;
 };
 
-export const nativePluginSettings = [browserDescription, feishuDescription,
+export const nativePluginSettings = [browserDescription,
   ...repository.plugins.filter(s => !s.manifest.node).map(describeManaged)];
 
 const brainPlacement = { type: "brain" } as const;
@@ -142,10 +138,6 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
   const mode = env.ALTER_BROWSER === "node" ? "node" : env.ALTER_BROWSER === "local" ? "local" : "auto";
   const secrets = openSecrets(dataDir);
   const definitions: PluginDefinition[] = [
-    { description: feishuDescription, statusHint: feishuOneBrainHint, setupWeb: feishuSetupWeb, open: (config, changed) => feishuInstance(config, dataDir, changed),
-      // The constructor reads any saved OAuth account. Use an absent directory for declarations.
-      declareTools: () => pluginTools(createFeishuConnector({ dataDir: join(tmpdir(), "alter-tool-metadata-" + randomUUID()),
-        config: { appId: "tool-metadata", appSecret: "tool-metadata", domain: "feishu", redirectUri: "" } }).plugin) },
     { description: browserDescription, catalog: browserCatalog, disabled: env.ALTER_BROWSER === "off", declareTools: () => pluginTools(createBrowserPlugin()),
       open: (_env, changed) => browserInstance(undefined, { mode, nodes: app.nodes }, changed) },
   ];
@@ -220,7 +212,7 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
         const state = status === "pending" ? "pending" : stateFor(view?.status.state ?? "error");
         const enabled = status === "enabled";
         const tools = currentApp.capabilities.manifests.find(cap => cap.id === id)?.actions.length ?? 0;
-        const counts = state === "ok" ? registers(tools, manifest.sources.length, 0, manifest.skills?.length) : registers();
+        const counts = state === "ok" ? registers(tools, view?.provides.sources.length ?? manifest.sources.length, manifest.channel ? 1 : 0, manifest.skills?.length) : registers();
         if (manifest.command) counts.mainTools = 0;
         return {
           item: { id, name: manifest.name, description: manifest.description, kind: "community" as const, placement: brainPlacement,

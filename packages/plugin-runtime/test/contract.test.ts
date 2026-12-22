@@ -19,6 +19,9 @@ it.each(["direct", "worker"])("runs the same scoped SDK contract via %s", async 
         await ctx.kv.set("count", count + 1);
         const chunks = [];
         for await (const bytes of ctx.speech.tts({ text: "hello" })) chunks.push(...bytes);
+        let refused = false;
+        try { await ctx.channel.answer("request","always"); } catch { refused = true; }
+        if (!refused) throw Error("Undeclared channel");
         let code;
         try { await ctx.speech.asr({ wav: new Uint8Array(46) }); }
         catch (e) { code = [e.code, e.retryable, e.message]; }
@@ -27,6 +30,7 @@ it.each(["direct", "worker"])("runs the same scoped SDK contract via %s", async 
     });`);
   const runtime = openRuntime(f.data, {
     secrets: () => ({}), changed() {}, async notify() {}, async emit() {},
+    async channel() { return true; },
     speech: () => ({
       async transcribe() { throw new HostError("quota_exceeded", "quota"); },
       async streamPcm(node, _, signal, write) {
@@ -89,6 +93,7 @@ it.each(["direct", "worker"])("keeps attachment ASR and scheduled calls scoped v
   })`);
   const runtime = openRuntime(f.data, { records, authorize: async () => null,
     secrets: () => ({}), changed() {}, async notify() {}, async emit() {},
+    async channel() { return true; },
     speech: () => ({ async transcribe(wav, _, node) {
       expect(node).toBe("device"); expect(wav.length).toBe(364); return "heard";
     }, async streamPcm() {} }),
@@ -143,4 +148,13 @@ it.each(["direct","worker"])("explains invalid publications and interrupted writ
       code:"timeout",retryable:false,message:expect.stringMatching(/timeout.*结果未确认.*先核实/),
     });
   } finally { await local.close();await runtime.close(); }
+});
+
+it("accepts only fixed anonymous GET callbacks",async()=>{
+  const {parseManifest} = await import("../src/manifest.ts");
+  const route = {name:"callback",method:"GET",path:"/callback",publicCallback:true};
+  for (const change of [{method:"POST"},{path:"/callback/:user"},{setup:true}]) {
+    expect(()=>parseManifest({...manifest,web:[{...route,...change}]})).toThrow();
+  }
+  expect(()=>parseManifest({...manifest,node:{routes:[{...route,method:"POST"}]}})).toThrow();
 });

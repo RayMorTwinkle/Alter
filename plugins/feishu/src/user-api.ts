@@ -1,5 +1,6 @@
 import { Readable } from "node:stream";
-import type { ExternalEvent } from "@alter/core";
+import type { FeedEvent } from "@alter/plugin-sdk";
+type ExternalEvent = FeedEvent & {untrusted:true};
 import { Client, defaultHttpInstance, defaultLogger, Domain, LoggerLevel, withUserAccessToken, type HttpInstance } from "@larksuiteoapi/node-sdk";
 import type { FeishuConfig } from "./config.ts";
 import { formatMessage, inRange, type TimeRange } from "./messages.ts";

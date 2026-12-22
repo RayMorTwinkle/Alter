@@ -11,7 +11,8 @@ export function mountContract(app: AlterApp, id: string, manifest: Manifest, run
     for (const spec of (node ? manifest.node?.routes : manifest.web) ?? []) {
       const prefix = (node ? "/api/node/plugins/" : "/api/plugins/") + id;
       const pattern = new RegExp("^" + prefix + spec.path.replace(/:([a-z][a-z0-9_]*)/g, "(?<$1>[A-Za-z0-9_-]+)") + "$");
-      routes.push({ method: spec.method, path: pattern, async handle(ctx) {
+      routes.push({ method: spec.method, publicCallback:spec.publicCallback,
+        path: spec.publicCallback ? "/api/" + id + spec.path : pattern, async handle(ctx) {
         if (node !== !!ctx.nodeId) throw new PluginHttpError(403, "Invalid route scope");
         const { req, res } = ctx;
         res.setHeader("Cache-Control", "no-store");
@@ -21,12 +22,17 @@ export function mountContract(app: AlterApp, id: string, manifest: Manifest, run
         res.once("close", () => stop.abort());
         const body = (spec.method === "POST" || spec.method === "PATCH") ? jsonObject(await readBody(req, spec.maxBodyBytes)) : {};
         const params = pattern.exec(ctx.path)?.groups ?? {};
-        const query = Object.fromEntries(new URL(req.url!, "http://localhost").searchParams);
+        const search = new URL(req.url!, "http://localhost").searchParams;
+        if (spec.publicCallback) {
+          res.setHeader("Referrer-Policy","no-referrer");
+          if ([...search.keys()].some(key => search.getAll(key).length !== 1)) return ctx.json(400,{error:"Duplicate parameter"});
+        }
+        const query = Object.fromEntries(search);
         try {
-          const reply = await run({ kind: node ? "nodeRoutes" : "web", name: spec.name, nodeId: ctx.nodeId, args: { body, query, params } }, {
+          const reply = await run({ kind: node ? "nodeRoutes" : "web", name: spec.name, nodeId: ctx.nodeId, args: { body, query, params, ...(!node && !spec.publicCallback && {origin:ctx.origin()}) } }, {
             signal: stop.signal,
             async write(chunk) {
-              check(record(chunk) && typeof chunk.data === "string" && chunk.data.length <= 87384 && chunk.status === 200 &&
+              check(!spec.publicCallback && record(chunk) && typeof chunk.data === "string" && chunk.data.length <= 87384 && chunk.status === 200 &&
                 (chunk.contentType === "application/x-ndjson" || chunk.contentType === "application/octet-stream" ||
                 chunk.contentType === "audio/wav"), "Invalid plugin stream");
               const bytes = Buffer.from(chunk.data, "base64");
@@ -39,7 +45,11 @@ export function mountContract(app: AlterApp, id: string, manifest: Manifest, run
           if (res.headersSent) { res.end(); return; }
           check(record(reply) && typeof reply.status === "number" && Number.isInteger(reply.status) &&
             reply.status >= 200 && reply.status <= 599 && Object.hasOwn(reply, "body"), "Invalid plugin response");
-          if (reply.status === 204) res.writeHead(204).end();
+          if (reply.status === 302) {
+            const url = reply.body;
+            check(!node && typeof url === "string" && (url === "/app" || !spec.publicCallback && URL.parse(url)?.protocol === "https:"),"Unsafe redirect");
+            res.writeHead(302,{ Location:url }).end();
+          } else if (reply.status === 204) res.writeHead(204).end();
           else ctx.json(reply.status, reply.body);
         } catch (error) {
           if (res.headersSent) { res.destroy(); return; }

@@ -623,6 +623,8 @@ export const hans: Strings = {
     upgradeTitle: "等你批准升级",
     pendingBanner: (name: string) => `Alter 写好了插件「${name}」，等你批准安装`,
     review: "去看看",
+    channelAccess: "此渠道可以读取通知和审批，代表主人发消息、批准或拒绝操作。",
+    publicCallback: "免登录回调",
     fullAccess: "此插件以你的权限运行，可以读写文件、联网、执行命令。只安装你理解并信任的插件。",
     expanded: "比上一版多了这些权限",
     removed: "去掉了",

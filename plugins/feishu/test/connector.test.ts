@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -8,7 +8,7 @@ import { basename, dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { context, type ToolRegistration } from "@alter/core";
 import { afterEach, expect, it, vi } from "vitest";
-import { createFeishuConnector, feishuConfigFromEnv } from "../src/index.ts";
+import { createFeishuConnector, feishuConfigFromEnv } from "./fixture.ts";
 import { scopes } from "../src/account.ts";
 import { feishuGuide } from "../src/settings.ts";
 import { sdkUserApi } from "../src/user-api.ts";
@@ -69,14 +69,10 @@ async function setup(routes: Record<string, Route> = {}) {
   const api = sdkUserApi(config, { domain: host, oauthBaseUrl: host });
   const open = () => createFeishuConnector({ config, dataDir: dir, api, now: () => clock.now });
   const { plugin, account } = open();
-  const receipts = new Map<string, object>();
   let nextTask = 0;
   async function call(name: string, args: object, taskId = ++nextTask) {
     const tool = plugin.tools.find(tool => tool.name === name)!;
-    const execution = { taskId, commit: (fn: (tx: unknown) => unknown) => fn({ doc: async (_doc: unknown, key: string) => {
-      if (!receipts.has(key)) receipts.set(key, {});
-      return receipts.get(key);
-    } }) } as unknown as Parameters<ToolRegistration["execute"]>[1];
+    const execution = { taskId } as unknown as Parameters<ToolRegistration["execute"]>[1];
     const result = await tool.execute(tool.prepareArguments?.(args) ?? args, execution, context);
     if (!("output" in result) || result.output?.[0]?.type !== "text") throw new Error("Missing tool output");
     return { text: result.output[0].text, details: result.details, isError: result.isError };
@@ -339,7 +335,7 @@ it("expands merged messages and all accessible thread pages, retaining the full 
   expect(await f.rows("feishu_message", { message_id: "om_post" })).toMatchObject({ notice: expect.stringContaining("403"), items: result.items });
 });
 
-it("downloads binary resources privately under downloads, strips traversal and leaves no partial files", async () => {
+it("downloads binary resources into the workspace inbox, strips traversal and leaves no partial files", async () => {
   const bytes = Buffer.from([0, 255, 34, 0]);
   const f = await setup({ [im + "/messages/om_1/resources/file_1"]: (_, res) => res.writeHead(200, {
     "content-disposition": "attachment; filename*=UTF-8''..%2F..%5C%2F%E6%8A%A5%3F%E8%A1%A8.pdf",
@@ -348,10 +344,10 @@ it("downloads binary resources privately under downloads, strips traversal and l
   const args = { message_id: "om_1", file_key: "file_1", type: "file" };
   const [first, second] = await Promise.all([f.rows("feishu_download", args), f.rows("feishu_download", args)]);
   expect(first.path).not.toBe(second.path);
-  const downloads = join(f.dir, "downloads");
-  expect(dirname(first.path)).toBe(downloads);
-  expect(basename(first.path)).toMatch(/-报_表\.pdf$/);
-  expect(first).toMatchObject({ size: 4, type: "file", mime: "application/pdf" });
+  const downloads = dirname(first.path);
+  expect(dirname(downloads)).toBe(await realpath(join(f.dir,"inbox")));
+  expect(basename(first.path)).toMatch(/报_表(-1)?\.pdf$/);
+  expect(first).toMatchObject({ size: 4, type: "application/pdf" });
   expect(await readFile(first.path)).toEqual(bytes);
   expect((await stat(first.path)).mode & 0o777).toBe(0o600);
   expect(f.calls.at(-1)?.bearer).toBe("Bearer user-1");
@@ -475,7 +471,7 @@ it("distinguishes JSON attachments from error envelopes and downloads inline ima
   const args = { message_id: "om_1", type: "file" };
   const file = await f.rows("feishu_download", { ...args, file_key: "json" });
   expect(await readFile(file.path, "utf8")).toBe('{"ok":true}');
-  expect(await f.rows("feishu_download", { ...args, type: "image", file_key: "img" })).toMatchObject({ type: "image", mime: "image/png", size: 4 });
+  expect(await f.rows("feishu_download", { ...args, type: "image", file_key: "img" })).toMatchObject({ type: "image/png", size: 4 });
   expect(await f.call("feishu_download", { ...args, file_key: "error" })).toMatchObject({ isError: true, text: expect.stringContaining("234043") });
-  expect(await readdir(join(f.dir, "downloads"))).toHaveLength(2);
+  expect(await readdir(dirname(file.path))).toHaveLength(2);
 });

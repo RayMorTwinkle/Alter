@@ -627,6 +627,8 @@ export const hant = {
     upgradeTitle: "等你批准升級",
     pendingBanner: (name: string) => `Alter 寫好了插件「${name}」，等你批准安裝`,
     review: "去看看",
+    channelAccess: "此渠道可以讀取通知和審批，代表主人發訊息、批准或拒絕操作。",
+    publicCallback: "免登入回呼",
     fullAccess: "此插件以你的權限運行，可以讀寫文件、聯網、執行命令。只安裝你理解並信任的插件。",
     expanded: "比上一版多了這些權限",
     removed: "去掉了",

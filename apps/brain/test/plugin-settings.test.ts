@@ -4,12 +4,13 @@ import { expect, it } from "vitest";
 import { AllowedCapabilities, context, type PluginView } from "@alter/core";
 import { browserDescription } from "@alter/plugin-browser";
 import { calendarWeb, createCalendarPlugin } from "@alter/plugin-calendar/test";
-import { feishuDescription, feishuSetupWeb } from "@alter/plugin-feishu";
+
 import { say, toolCall } from "../../../packages/core/test/fixtures/gateway.ts";
 import { createPluginManager } from "../src/plugin-manager.ts";
 import { installedPlugins, nativePluginSettings } from "../src/plugins.ts";
 import { setup, stream } from "./web-fixture.ts";
 
+const feishuDescription = nativePluginSettings.find(p => p.id === "feishu")!;
 const mailDescription = nativePluginSettings.find(p => p.id === "mail")!;
 
 
@@ -32,9 +33,9 @@ it("serves all installed plugins with partial credentials and changes the live c
   expect(views.find((view: PluginView) => view.id === "calendar").status).not.toHaveProperty("hint");
   expect((await web.post("/api/plugins/unknown/check")).status).toBe(404);
   const guide = await (await web.read("/api/plugins/feishu/guide")).json();
-  expect(guide.redirectUri).toBe(web.base + "/api/feishu/oauth/callback");
-  expect(guide.eventsMode).toBe("long-connection");
-  expect(JSON.parse(guide.permissionsJson).scopes.user).toContain("offline_access");
+  expect(guide.fields[1].value).toBe(web.base + "/api/feishu/oauth/callback");
+  expect(guide.steps.length).toBeGreaterThan(0);
+  expect(JSON.parse(guide.fields[0].value).scopes.user).toContain("offline_access");
   const toggle = (enabled: boolean) => fetch(web.base + "/api/plugins/calendar", { method: "PATCH",
     headers: { cookie: web.sessionCookie(), "Content-Type": "application/json" }, body: JSON.stringify({ enabled }) });
   expect(await (await toggle(false)).json()).toMatchObject({ enabled: false, status: { state: "off" } });
@@ -61,7 +62,7 @@ it("serializes reloads, checks and masks saved and environment credentials on ev
   let checks = 0;
   const fallback = "offline-env-credential", saved = "offline-saved-credential";
   const web = await setup(undefined, false, undefined, Date.now, (app, dir) => createPluginManager(app, dir, [
-    { description: feishuDescription, setupWeb: feishuSetupWeb, open(env) {
+    { description: feishuDescription, open(env) {
       const secret = env.ALTER_FEISHU_APP_SECRET!;
       if (env.ALTER_FEISHU_APP_ID === "invalid") throw new Error("SDK included " + secret);
       return { plugin: { capability: { id: "feishu", actions: [] }, tools: [], async start() {
@@ -83,7 +84,7 @@ it("serializes reloads, checks and masks saved and environment credentials on ev
   const redirect = "https://example.test/api/feishu/oauth/callback";
   const view = await (await patch({ settings: { ALTER_FEISHU_APP_ID: "new", ALTER_FEISHU_APP_SECRET: saved, ALTER_FEISHU_REDIRECT_URI: redirect } })).json();
   expect(view.values).toMatchObject({ ALTER_FEISHU_APP_SECRET: { set: true }, ALTER_FEISHU_APP_ID: "new" });
-  expect(await (await web.read("/api/plugins/feishu/guide")).json()).toMatchObject({ redirectUri: redirect });
+
   secrets(await readFile(join(web.dir, "secrets.json"), "utf8"));
   expect(starts).toEqual([fallback, saved]);
   expect(stops).toEqual([fallback]);

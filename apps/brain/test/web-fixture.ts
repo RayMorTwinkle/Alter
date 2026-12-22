@@ -7,7 +7,7 @@ import { afterEach, expect } from "vitest";
 import { createGatewayModels, gatewayConfig, openAlter, openNodeSqliteStorage,
   type HeartbeatEvent, type MemoryEntry, type PluginWebExtensions, type SurfaceEvent } from "@alter/core";
 import { calendarWeb, createCalendarPlugin } from "@alter/plugin-calendar/test";
-import { feishuSetupWeb, feishuWeb, type createFeishuConnector, type FeishuPairing } from "@alter/plugin-feishu";
+import { oauth, type createFeishuConnector, type FeishuPairing } from "@alter/plugin-feishu/test/fixture";
 
 import { fakeGateway, say } from "../../../packages/core/test/fixtures/gateway.ts";
 import { externalPlugins } from "../src/ext-plugins.ts";
@@ -58,8 +58,8 @@ export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) 
     if (!alterOptions.deferStart) await contracts.start();
     const webExtensions: PluginWebExtensions[] = [];
     if (calendar) webExtensions.push(calendarWeb(calendar));
-    if (feishu || connector?.account) webExtensions.push(feishuWeb(feishu, connector?.account));
-    if (!manager) webExtensions.push(feishuSetupWeb());
+    if (feishu) webExtensions.push({externalDelivery:true});
+    if (connector) webExtensions.push(oauthRoutes(app,connector.account));
     const web = await createWebServer(app, { password: "offline secret", dist, dataDir: dir, ...(manager ? { plugins: manager } : { registry: createPluginRegistry([nodeProvider]) }), webExtensions, service });
     const closeWeb = closeOnce(web.close);
     web.server.listen(0, "127.0.0.1");
@@ -119,4 +119,12 @@ export async function stream<T = MemoryEntry[], Extra extends { event: string; d
   await seen(e => e.event === "snapshot");
   expect(events[0]?.event).toBe("snapshot");
   return { events, seen, ended };
+}
+
+import { mountContract } from "../src/contract-routes.ts";
+import { repository } from "../src/ext-plugins.ts";
+export function oauthRoutes(app:Parameters<typeof mountContract>[0],account:ReturnType<typeof createFeishuConnector>["account"]) {
+  const handlers = oauth(account,origin => origin + "/api/feishu/oauth/callback");
+  const {manifest} = repository.plugins.find(p => p.manifest.id === "feishu")!;
+  return mountContract(app,"feishu",manifest,call => handlers[call.name]!(call.args as never,undefined as never),()=>{});
 }

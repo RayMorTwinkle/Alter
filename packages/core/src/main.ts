@@ -4,7 +4,6 @@ import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { attachmentPrompt, openAttachments, type Attachment } from "./attachments.ts";
 import { attachmentTools } from "./attachment-tools.ts";
-import { startSurface, type AlterSurface } from "./observe.ts";
 import { registerUserChannel, type UserChannel } from "./user-channels.ts";
 import { createHostAI } from "./host-ai.ts";
 import { NodeHub, nodeSessionsTool, nodeStatusTool } from "./nodes.ts";
@@ -68,7 +67,7 @@ const MainToolFailures = conversationDoc<{ wakeId?: string; seen: Record<string,
 export async function openAlter(
   storage: Storage, models: HarnessOptions["models"], mainModel: ModelRef, taskModel: ModelRef = mainModel,
   thinking: { main?: ModelThinkingLevel; task?: ModelThinkingLevel } = {},
-  options: { isolateWorkspace?: boolean; memoryConsolidationTurns?: number; dataDir?: string; pluginSettings?: readonly NativePluginDescription[]; leasing?: boolean; demos?: boolean; plugins?: AlterPlugin[]; userChannels?: readonly UserChannel[]; surfaces?: readonly AlterSurface[]; deferredLeases?: string[] | true; approvalTimeoutMs?: number; approvalDefaultMs?: number; timeZone?: string; now?: () => number; setTimer?: HarnessOptions["setTimer"] } = {},
+  options: { isolateWorkspace?: boolean; memoryConsolidationTurns?: number; dataDir?: string; pluginSettings?: readonly NativePluginDescription[]; leasing?: boolean; demos?: boolean; plugins?: AlterPlugin[]; userChannels?: readonly UserChannel[]; deferredLeases?: string[] | true; approvalTimeoutMs?: number; approvalDefaultMs?: number; timeZone?: string; now?: () => number; setTimer?: HarnessOptions["setTimer"] } = {},
 ) {
   const leasing = options.leasing ?? true;
   const proactive = proactiveConfig();
@@ -558,7 +557,6 @@ export async function openAlter(
     }, close: () => closing ??= shutdown() };
   try {
     for (const channel of options.userChannels ?? []) registerUserChannel(main, channel);
-    for (const surface of options.surfaces ?? []) lifecycle.add(await startSurface(app, surface));
     if (settingsDir) lifecycle.add(await observeDeployResult(main, settingsDir, now));
   } catch (error) { await app.close(); throw error; }
   return app;

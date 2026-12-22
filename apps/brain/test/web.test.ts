@@ -7,7 +7,8 @@ import {
   AllowedCapabilities, context, Leases, Notifications, PublicOrigin, Tasks, type HeartbeatRun, type SurfaceState, type TaskRecord,
 } from "@alter/core";
 import { delta, say, toolCall } from "../../../packages/core/test/fixtures/gateway.ts";
-import { createFeishuConnector, createFeishuSurface, feishuDescription, feishuGuide, feishuWeb, type FeishuHandlers, type FeishuPairing, type FeishuTransport } from "@alter/plugin-feishu";
+import { oauthRoutes } from "./web-fixture.ts";
+import { createFeishuConnector, createFeishuSurface, feishuDescription, feishuGuide, type FeishuHandlers, type FeishuTransport } from "@alter/plugin-feishu/test/fixture";
 import { beginInspection, Heartbeat } from "../../../packages/core/src/heartbeat-state.ts";
 import { addNotification } from "../../../packages/core/src/notifications.ts";
 import { createPluginRegistry, createWebServer } from "../src/server.ts";
@@ -415,18 +416,6 @@ it("has no calendar endpoint without the calendar plugin", async () => {
   expect((await web.read("/api/calendar")).status).toBe(404);
 });
 
-it("exposes the current Feishu pairing only to authenticated clients", async () => {
-  let state: FeishuPairing = { paired: false, code: "012345", expiresAt: 123 };
-  const web = await setup(undefined, false, { pairing: () => state });
-  expect((await web.read("/api/feishu")).status).toBe(401);
-  await web.login();
-  const response = await web.read("/api/feishu");
-  expect(response.headers.get("cache-control")).toBe("no-store");
-  expect(await response.json()).toEqual({ ...state, account: { connected: false } });
-  state = { paired: true };
-  expect(await (await web.read("/api/feishu")).json()).toEqual({ ...state, account: { connected: false } });
-});
-
 async function feishuFixture() {
   const dir = await mkdtemp(join(tmpdir(), "alter-web-account-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
@@ -448,8 +437,8 @@ async function feishuFixture() {
 it("authenticates start and disconnect, accepting only a live single-use state on the cookie-free callback", async () => {
   const { api, clock, feishu } = await feishuFixture();
   const web = await setup(undefined, false, feishu);
-  const startPath = "/api/feishu/oauth/start";
-  const disconnect = "/api/feishu/account/disconnect";
+  const startPath = "/api/plugins/feishu/oauth/start";
+  const disconnect = "/api/plugins/feishu/account/disconnect";
   const callback = (query: string) => fetch(web.base + "/api/feishu/oauth/callback?" + query, { redirect: "manual" });
   expect((await web.read(startPath)).status).toBe(401);
   expect((await web.post(disconnect)).status).toBe(401);
@@ -474,7 +463,7 @@ it("authenticates start and disconnect, accepting only a live single-use state o
   api.exchange.mockRejectedValueOnce(new Error("sensitive-upstream-response"));
   const error = await callback("code=secret&state=" + failed);
   expect(error.status).toBe(502);
-  expect(error.headers.get("content-type")).toContain("text/html");
+  expect(error.headers.get("content-type")).toContain("application/json");
   expect(await error.text()).not.toMatch(/secret|sensitive-upstream-response/);
   const state = await start();
   const query = "code=secret&state=" + state;
@@ -483,10 +472,10 @@ it("authenticates start and disconnect, accepting only a live single-use state o
   expect(connected.headers.get("location")).toBe("/app");
   expect(connected.headers.get("referrer-policy")).toBe("no-referrer");
   expect((await callback(query)).status).toBe(400);
-  expect(await (await web.read("/api/feishu")).json()).toEqual({ paired: true, account: { connected: true, name: "陈" } });
+  expect(await feishu.connector.account.status()).toMatchObject({connected: true, name: "陈"});
   expect((await web.post(disconnect, {}, "text/plain")).status).toBe(415);
-  expect((await web.post(disconnect)).status).toBe(204);
-  expect(await (await web.read("/api/feishu")).json()).toEqual({ paired: true, account: { connected: false } });
+  expect((await web.post(disconnect,{})).status).toBe(204);
+  expect(await feishu.connector.account.status()).toMatchObject({connected: false});
 });
 
 it("uses forwarded HTTPS for the Feishu OAuth redirect and ignores other forwarded protocols", async () => {
@@ -494,11 +483,11 @@ it("uses forwarded HTTPS for the Feishu OAuth redirect and ignores other forward
   const web = await setup(undefined, false, undefined, Date.now, (app, dir) => createPluginManager(app, dir, [{
     description: feishuDescription,
     open: () => ({ plugin: { capability: { id: "feishu", actions: [] }, tools: [] },
-      status: () => ({ state: "ok" }), ...feishuWeb(undefined, feishu.connector.account, ctx => ctx.origin() + "/api/feishu/oauth/callback") }),
+      status: () => ({ state: "ok" }), ...oauthRoutes(app,feishu.connector.account) }),
   }], { ALTER_FEISHU_APP_ID: "cli_fixture", ALTER_FEISHU_APP_SECRET: "fixture-secret" }));
   await web.login();
   for (const [proto, expected] of [["https", "https"], ["http", "http"], ["https,http", "http"], ["ftp", "http"], ["HTTPS", "http"]]) {
-    const response = await requestWithHost(web.base + "/api/feishu/oauth/start", {
+    const response = await requestWithHost(web.base + "/api/plugins/feishu/oauth/start", {
       cookie: web.sessionCookie(), host: "alter.raymor.top", "X-Forwarded-Proto": proto!,
     });
     expect(response.status).toBe(302);

@@ -1,11 +1,12 @@
-import { migrateMail } from "./migrate-mail.ts";
+import { migrateFeishu } from "./migrate-feishu.ts";
+import { openChannel } from "@alter/core";
 import { join } from "node:path";
 import { openSnapshots } from "./plugin-snapshots.ts";
 import { statusOf } from "./managed-plugins.ts";
 import { fileURLToPath } from "node:url";
 import { mountContract } from "./contract-routes.ts";
 import { pluginSpeech } from "./speech.ts";
-import { HostError, context, withAbortSignal, actionEffect, permitsBorrow, contractTools, calendarWeb, isPrivatePluginField, pluginFieldValue, reply, type AlterApp, type AlterPlugin, type PluginView } from "@alter/core";
+import { TaskIdentity, HostError, context, withAbortSignal, actionEffect, permitsBorrow, contractTools, calendarWeb, isPrivatePluginField, pluginFieldValue, reply, type AlterApp, type AlterPlugin, type PluginView } from "@alter/core";
 import { discover, openRuntime, type Builtin, type Manifest, type Caller, type Invoke, PluginError, check, fields, record, type Version } from "@alter/plugin-runtime";
 import type { openSecrets } from "@alter/adapters";
 
@@ -58,7 +59,15 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     return m.settings?.some(f => f.required && (values[f.key] === undefined || values[f.key] === ""));
   };
   const statusListeners = new Map<string,() => void>();
+  const channels = new Map<string,Awaited<ReturnType<typeof openChannel>>>();
+  function stopChannel(owner:string) { channels.get(owner)?.close(); channels.delete(owner); }
   const runtime = openRuntime(dir, {
+    restarted(owner) { channels.get(owner)?.refresh(); },
+    async channel(owner,method,args) {
+      const channel = channels.get(owner);
+      check(channel && !closed && app.settings.plugin(owner).enabled !== false,"Channel inactive");
+      return channel.request(method,args);
+    },
     attachments: app.attachments, events: app.events,
     sourceNames: owner => snapshots.sources(owner).map(s => "feed:" + s.name),
     statusChanged(owner) { statusListeners.get(owner)?.(); },
@@ -109,7 +118,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
           },
         });
         if (record(result) && result.type === "tool-text" && typeof result.text === "string") {
-          const text = reply(result.text);
+          const text = reply(result.text,result.isError === true);
           return result.source || id.startsWith("ext-") ? { ...text, details: { untrusted:true, source:id } } : text;
         }
         return id.startsWith("ext-") ? { ...reply(JSON.stringify(result)), details: { untrusted: true } as Record<string,boolean> } : reply(JSON.stringify(result));
@@ -121,7 +130,8 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     const index = manifest.agenda && snapshots.agenda(id);
     return { ...bindings, hostCapabilities: manifest.hostCapabilities,
       ...(manifest.fileDelivery && { async fileDelivery(file,recipient,api,ctx) {
-        await run({kind:"fileDelivery", name:"deliver", args:{recipient}}, {
+        const taskId = !manifest.channel || api.conversationId === app.main.id ? undefined : (await api.snapshot(TaskIdentity,api.conversationId,ctx))?.taskId;
+        await run({kind:"fileDelivery", name:"deliver", args:{recipient,taskId}}, {
           file, signal:ctx.abortSignal, callId:JSON.stringify([id,String(api.conversationId),String(api.taskId)]) });
       } }),
       ...(manifest.ownMessages && { async ownMessages(since,until) {
@@ -166,14 +176,24 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     },
   });
   async function initialize(id: string, m: Manifest, run: Run) {
-    await snapshots.initialize(id, () => run({ kind: "init", name: "init", args: null }));
-    if (m.agenda) {
-      check(snapshots.agenda(id).ready, "Agenda missing on initialization");
-      showAgenda(id,true);
+    if (m.channel) {
+      stopChannel(id);
+      channels.set(id,await openChannel(app,id,m.name,run));
+    }
+    try {
+      await snapshots.initialize(id, () => run({ kind: "init", name: "init", args: null }));
+      if (m.agenda) {
+        check(snapshots.agenda(id).ready, "Agenda missing on initialization");
+        showAgenda(id,true);
+      }
+      channels.get(id)?.start();
+    } catch (error) {
+      stopChannel(id);
+      throw error;
     }
   }
-  async function probe(run: Run, active = true): Promise<PluginView["status"]> {
-    try { return statusOf(await run({ kind: "check", name: "check", args: active })); }
+  async function probe(run: Run, m:Manifest, active = true): Promise<PluginView["status"]> {
+    try { return statusOf(await run({ kind: "check", name: "check", args: active }),m); }
     catch { return { state: "error", detail: "插件检测失败" }; }
   }
   function open(spec: Builtin, values: NodeJS.ProcessEnv, changed: () => void) {
@@ -184,13 +204,14 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     const run: Run = (call,caller) => instance.invoke(call,caller?.signal ?? new AbortController().signal,caller);
     const mount = mountContract(app,id,m,run,runtime.failure);
     async function close() {
+      stopChannel(id);
       if (m.agenda) showAgenda(id,false);
       mount.close();
       await instance.close();
       statusListeners.delete(id);
       configured.delete(id);
     }
-    return { routes: mount.routes, status: (active = true) => probe(run,active),
+    return { externalDelivery: !!m.channel, routes: mount.routes, status: (active = true) => probe(run,m,active),
       plugin: { ...plugin(id,m,run), async start() {
         try { await initialize(id,m,run); return close; }
         catch (error) { await close(); throw error; }
@@ -211,7 +232,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
   }
   function disabledRoutes() {
     return store.activeVersions().flatMap(v => {
-      if (!v.userApproved || pluginEnabled(v) || !["enabled","disabled"].includes(v.status)) return [];
+      if (!v.userApproved || registered.has(v.manifest.id) || !["enabled","disabled"].includes(v.status)) return [];
       const id = v.manifest.id;
       return setupRoutes(capability(id),v.manifest,(call,caller) =>
         ordered(() => runtime.invoke(id,v.sha,call,{ ...caller,setupOnly:true })));
@@ -221,6 +242,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     const enabled = new Map(store.activeVersions().filter(v => pluginEnabled(v) && !missingSettings(v.manifest) && v.manifest.secrets.every(s => secrets.get(secretKey(v.manifest.id, s.name))))
       .map(v => [v.manifest.id, v]));
     for (const [id] of registered) if (!enabled.has(id)) {
+      stopChannel(capability(id));
       showAgenda(capability(id),false);
       statuses.delete(id);
       statusListeners.delete(capability(id));
@@ -234,11 +256,11 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       const run: Run = (call, caller) => runtime.invoke(id, version.sha, call, caller);
       try {
         await initialize(owner,version.manifest,run);
-        statuses.set(id,await probe(run));
+        statuses.set(id,await probe(run,version.manifest));
         statusListeners.set(owner, () => {
           void ordered(async () => {
             if (registered.get(id) !== version.sha || closed) return;
-            statuses.set(id,await probe(run,false));
+            statuses.set(id,await probe(run,version.manifest,false));
             for (const notify of listeners) notify();
           });
         });
@@ -246,6 +268,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
         await app.replacePlugin(owner, plugin(owner, version.manifest, run));
       }
       catch {
+        stopChannel(owner);
         showAgenda(owner,false);
         await app.skills.setPluginSkills(owner);
         await runtime.stop(id);
@@ -268,11 +291,11 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     const enabled = !!version && pluginEnabled(version);
     const values = settings(capability(id),m);
     return { id: capability(id), name: m.name, enabled,
-      provides: { channels: [], capabilities: m.tools.map(t => capability(id) + "_" + t.name), sources: [...m.eventSources ?? [], ...m.sources.map(s => s.name), ...snapshots.sources(capability(id)).map(s => s.name)], skills: m.skills ?? [] },
+      ...(m.guide && {guide:m.guide}), provides: { channels: m.channel ? [capability(id)] : [], capabilities: m.tools.map(t => capability(id) + "_" + t.name), sources: [...m.eventSources ?? [], ...m.sources.map(s => s.name), ...snapshots.sources(capability(id)).map(s => s.name)], skills: m.skills ?? [] },
       settings: [...m.settings ?? [], ...m.secrets.map(s => ({ key: s.name, label: s.name, type: "secret" as const, required: true, help: s.purpose }))],
       values: { ...Object.fromEntries((m.settings ?? []).map(f => [f.key,isPrivatePluginField(f) ? { set: !!values[f.key] } : values[f.key] ?? null])),
         ...Object.fromEntries(m.secrets.map(s => [s.name, { set: !!secrets.get(secretKey(id, s.name)) }])) },
-      status: enabled && !missing && statuses.has(id) ? statuses.get(id)! : { state: enabled ? missing ? "needs-config" : "ok" : status === "enabled" || status === "disabled" ? "off" : "error", detail: status } };
+      status: { ...(enabled && !missing && statuses.has(id) ? statuses.get(id)! : { state: enabled ? missing ? "needs-config" : "ok" : status === "enabled" || status === "disabled" ? "off" : "error", detail: status }), ...(m.statusHint && {hint:m.statusHint}) } };
   }
   const view = (id: string) => pluginView(store.active(id) ?? store.view(id));
   function toggle(id: string, enable: boolean) {
@@ -348,14 +371,14 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     mounts.set(id, { routes: [], close });
   }
   return {
-    managed, open, snapshots, setupWeb, migrate: (id:string) => migrateMail(id,dir,app),
+    managed, open, snapshots, setupWeb, migrate: (id:string) => migrateFeishu(id,dir,app),
     workerSources: () => store.activeVersions().flatMap(v => v.manifest.dynamicSources ? snapshots.sources(capability(v.manifest.id)) : []),
     failed: () => [...failures],
     list: store.list, views: () => store.activeVersions().map(pluginView),
     subscribe(cb: () => void) { listeners.add(cb); return () => listeners.delete(cb); },
     recordTypes: () => [...builtins.map(m => ({ pluginId: m.id, name: m.name, records: m.records ?? [] })),
       ...store.activeVersions().map(({ manifest: m }) => ({ pluginId: capability(m.id), name: m.name, records: m.records ?? [] }))].filter(p => p.records.length),
-    web: () => [{routes:disabledRoutes()}, ...[...mounts.values()].map(({ routes }) => ({ routes })), ...(watch.size ? [web] : [])],
+    web: () => [{routes:disabledRoutes(), externalDelivery:[...channels.keys()].some(id => id.startsWith("ext-"))}, ...[...mounts.values()].map(({ routes }) => ({ routes })), ...(watch.size ? [web] : [])],
     start: () => ordered(async () => {
       for (const [id, initialize] of initializers) {
         try { await initialize(); }
@@ -373,6 +396,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       closed = true;
       stopSettings();
       await queue;
+      for (const owner of channels.keys()) stopChannel(owner);
       for (const mount of mounts.values()) mount.close();
       mounts.clear();
       for (const [id, local] of locals) {
@@ -433,7 +457,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       return { check: () => ordered(async () => {
         const v = store.active(key);
         if (v && registered.has(key)) {
-          statuses.set(key,await probe((call,caller) => runtime.invoke(key,v.sha,call,caller)));
+          statuses.set(key,await probe((call,caller) => runtime.invoke(key,v.sha,call,caller),v.manifest));
           changed();
         }
         return view(key);

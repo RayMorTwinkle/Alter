@@ -56,6 +56,9 @@ function InstallCard({ id, proposal, upgrade }: { id: string; proposal: ExtPlugi
         <p>{manifest.description}</p>
       </header>
       <p className="ext-warning"><Warning weight="fill" />{t.fullAccess}</p>
+      {manifest.channel && <p className="ext-warning"><Warning weight="fill" />{t.channelAccess}</p>}
+      {manifest.web?.filter(route => route.publicCallback).map(route =>
+        <p className="ext-warning" key={route.path}>{t.publicCallback} GET /api/ext-{manifest.id}{route.path}</p>)}
       {upgrade && proposal.expanded.length > 0 && (
         <div className="ext-diff">
           <b>{t.expanded}</b>
