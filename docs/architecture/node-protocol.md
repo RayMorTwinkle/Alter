@@ -106,6 +106,8 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 
 ## 节点插件
 
+个人电脑在 `hello.desktopPluginVersion` 声明桌面插件能力版本，Brain 在 `welcome.requiredDesktopPluginVersion` 返回最低要求（首版均为 1）。未声明视为 0。低于要求时 Brain 忽略该连接的插件清单和后续更新，节点不启动插件并提示升级。未收到最低要求的桌面节点也不启动插件。此协商不改变全局协议、任务连接和旧浏览器路径，安卓和云端节点不参与。
+
 节点在 `hello.plugins` 发送原生插件摘要。工具用 `explicitApproval` 声明逐次审批，用 `directCallers` 列出允许的直调来源（`user` 或 `adapter`）。未声明来源或缺少对象类型 `inputSchema` 时拒绝直调。节点收到 `welcome` 后发送当前插件快照，覆盖握手期间发生的状态变化。
 
 | 方向 | 消息 | 语义 |

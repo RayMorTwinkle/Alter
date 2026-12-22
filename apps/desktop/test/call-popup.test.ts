@@ -5,7 +5,8 @@ import { createNoticePopup } from "../src/call-popup.ts";
 
 const windows: TestWindow[] = [];
 class TestWindow extends EventEmitter {
-  constructor(readonly options: BrowserWindowConstructorOptions) { super(); windows.push(this); }
+  readonly options: BrowserWindowConstructorOptions;
+  constructor(options: BrowserWindowConstructorOptions) { super(); this.options = options; windows.push(this); }
   webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() });
   loaded = Promise.withResolvers<void>();
   loadURL = vi.fn((url: string) => url.startsWith("data:") ? Promise.resolve() : this.loaded.promise);

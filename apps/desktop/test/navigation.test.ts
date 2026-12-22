@@ -36,7 +36,8 @@ class TestWindow extends EventEmitter {
   destroyed = false;
   loadURL = vi.fn(async (_url: string) => {});
   focus = vi.fn();
-  constructor(readonly options: BrowserWindowConstructorOptions = {}) { super(); windows.push(this); }
+  readonly options: BrowserWindowConstructorOptions;
+  constructor(options: BrowserWindowConstructorOptions = {}) { super(); this.options = options; windows.push(this); }
   isDestroyed() { return this.destroyed; }
   close() { this.destroyed = true; this.emit("closed"); }
 }

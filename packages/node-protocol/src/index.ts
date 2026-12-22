@@ -15,6 +15,8 @@ import type { StreamDeclaration, StreamCommand, StreamEvent } from "./streams.ts
 import type { NotificationsSync } from "./notifications.ts";
 
 export const protocolVersion = 1;
+// Additive desktop capabilities. Brain advertises its minimum, independently of the socket protocol.
+export const desktopPluginVersion = 1;
 export const protocolVersionHeader = "x-alter-protocol-version";
 export const protocolMismatchStatus = 426;
 export const protocolMismatchCode = "PROTOCOL_VERSION_MISMATCH";
@@ -154,6 +156,7 @@ export type BrowserResult = { type: "browser.result"; callId: string } &
   ({ output: string; more?: true } | { error: string });
 
 export type Hello = {
+  desktopPluginVersion?: number;
   browser?: BrowserState;
   browserTokenWrite?: true;
   plugins?: NodePluginReport[];
@@ -204,7 +207,7 @@ export type NodeMessage = StreamEvent | { type: "browser.state"; browser: Browse
 
 // ---- hub → node ----------------------------------------------------------
 
-export type Welcome = { type: "welcome"; browserRpc?: boolean; protocol: number; userId: string;
+export type Welcome = { requiredDesktopPluginVersion?: number; type: "welcome"; browserRpc?: boolean; protocol: number; userId: string;
   /** Brain pairing record ID, also used by /api/nodes. */
   nodeId: string;
   ackSeq: Record<string, number>; sourceAckSeq?: number };

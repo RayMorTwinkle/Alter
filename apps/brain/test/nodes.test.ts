@@ -1847,7 +1847,7 @@ it("rejects undeclared streams and stops a live audio stream when its plugin is 
   const node = await socket(web, web.created.token);
   const plugin: NodePluginReport = { id: "meter", name: "Meter", enabled: true, state: "ok", tools: [],
     streams: [{ id: "audio", kind: "audio", direction: "send" }] };
-  await node.hello([], { plugins: [plugin] });
+  await node.hello([], { desktopPluginVersion: 1, plugins: [plugin] });
   function connect(stream: string) {
     const ws = new WebSocket(web.base.replace("http:", "ws:") + "/api/nodes/" + web.created.id + "/streams/meter/" + stream,
       { headers: { cookie: web.sessionCookie(), origin: web.base } });
@@ -2001,7 +2001,7 @@ it("binds host AI calls to the sending device and enforces grants on each call",
   const plugin = { ...native, hostCapabilities: [
     { capability: "model" as const, purpose: "摘要" },
   ] };
-  await node.hello([], { plugins: [plugin] });
+  await node.hello([], { desktopPluginVersion: 1, plugins: [plugin] });
   await web.app.nodes.setGrant(plugin.id, "model", true);
   const host = web.app.nodes.pluginAI(web.created.id, plugin.id);
   const summarize = () => host.model({ chain: "main", instructions: "只做摘要", prompt: "转写内容" });
@@ -2217,4 +2217,29 @@ it("binds contract routes to authenticated peers and consumes failed worker even
   node.send({ ...msg, seq: 3, item: { id: "after-disable", title: "must not reach triage" } });
   expect(await node.take("source.ack")).toMatchObject({ seq: 3, error: { message: "revoked" } });
   expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries ?? []).toHaveLength(0);
+});
+
+it("negotiates desktop plugins separately and clears the web warning on upgrade", async () => {
+  const web = await fixture();
+  const list = async () => (await (await web.read("/api/nodes")).json())[0];
+  const old = await socket(web, web.created.token);
+  expect(await old.hello()).toMatchObject({ protocol: 1, requiredDesktopPluginVersion: 1 });
+  old.send({ type: "plugins.state", plugins: [native] });
+  old.send({ type: "settings.state", settings: phoneSettings() });
+  await expect.poll(async () => (await list()).settings).toBeDefined();
+  expect(await list()).toMatchObject({ online: true, desktopPlugins: { version: 0, required: 1, upgradeRequired: true } });
+  expect((await list()).plugins).toBeUndefined();
+  await old.close();
+  await expect.poll(async () => (await list()).desktopPlugins).toBeUndefined();
+  const current = await socket(web, web.created.token);
+  await current.hello([], { desktopPluginVersion: 1, plugins: [native] });
+  await expect.poll(async () => (await list()).plugins?.[0]?.id).toBe(native.id);
+  expect((await list()).desktopPlugins).toEqual({ version: 1, required: 1, upgradeRequired: false });
+  const output = web.app.nodes.invokePluginTool(web.created.id, native.id, "download", {});
+  const call = await current.take("tool.call");
+  expect(call).toMatchObject({ adapterId: native.id, toolName: "download", expectedEffect: "read" });
+  current.send({ type: "tool.result", callId: call.callId, ok: true, content: "fixture" });
+  expect(await output).toMatchObject({ output: "fixture" });
+  current.send({ type: "plugins.state", plugins: [] });
+  await expect.poll(async () => (await list()).plugins).toBeUndefined();
 });

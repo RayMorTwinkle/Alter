@@ -16,6 +16,8 @@ export type Node = Pick<Hello, "name" | "roots" | "harnesses" | "cloud" | "capab
   plugins?: (NodePluginReport & { capabilityId?: string })[];
   settings?: NodeSettings;
   settingsAt?: number;
+  // Online desktops only. An old app keeps working, but the Brain ignores its plugins.
+  desktopPlugins?: { version: number; required: number; upgradeRequired: boolean };
 };
 export type CreatedNode = {
   id: string; token: string; installCommandPowerShell: string; installCommandUnix: string;

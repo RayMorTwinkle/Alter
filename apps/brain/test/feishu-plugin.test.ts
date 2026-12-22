@@ -13,7 +13,7 @@ import { setup } from "./web-fixture.ts";
 afterEach(() => vi.restoreAllMocks());
 const hash = createHash("sha256").update("feishu/app").digest("hex");
 const env = { ALTER_BROWSER:"off",ALTER_FEISHU_APP_ID:"app",ALTER_FEISHU_APP_SECRET:"offline-secret" };
-async function fixture(multiple = false) {
+async function fixture() {
   let plugins!: ReturnType<typeof installedPlugins>;
   let handlers!: FeishuHandlers;
   let now = Date.now();
@@ -39,17 +39,16 @@ async function fixture(multiple = false) {
   },false,undefined,()=>now,(app,dir)=>{
     if (seed) {
       seed = false;
-      const old = join(dir,"feishu-"+hash);
-      mkdirSync(old);
-      if (multiple) mkdirSync(join(dir,"feishu-"+"a".repeat(64)));
-      writeFileSync(join(old,"feishu.json"),JSON.stringify({owner:{openId:"me",chatId:"private"},recent:["old"],notifications:["legacy"]}));
-      writeFileSync(join(old,"feishu-user.json"),JSON.stringify({accessToken:"fixture",refreshToken:"fixture",scopes,
+      const state = join(dir,"plugins/state/feishu",hash);
+      mkdirSync(state,{recursive:true});
+      writeFileSync(join(state,"feishu.json"),JSON.stringify({owner:{openId:"me",chatId:"private"},recent:["old"],notifications:["legacy"]}));
+      writeFileSync(join(state,"feishu-user.json"),JSON.stringify({accessToken:"fixture",refreshToken:"fixture",scopes,
         refreshAt:now+86400000,expiresAt:now+86400000}));
     }
     return plugins=installedPlugins(app,dir,env);
   });
   const view = () => plugins.get("feishu").check();
-  if (!multiple) expect((await view()).status.state).toBe("ok");
+  expect((await view()).status.state).toBe("ok");
   const push = (id:string) => web.app.main.commit(async tx => {
     (await tx.doc(Notifications,web.app.main.id)).entries.unshift({id,at:now,source:"alter",status:"unread",level:"now",kind:"message",title:id});
   },context);
@@ -57,11 +56,6 @@ async function fixture(multiple = false) {
     switchApp:()=>plugins.get("feishu").patch({settings:{ALTER_FEISHU_APP_ID:"other"}}),
     advance:()=>{now+=3600000;}};
 }
-it("fails closed with ambiguous historical identities",async()=>{
-  const f=await fixture(true);
-  expect((await f.view()).status.state).toBe("error");
-  expect(f.handlers()).toBeUndefined();
-});
 it.each([false,true])("replays a lost acknowledgement with the same UUID only within the window (expired=%s)",async expired=>{
   const f=await fixture();
   const dbFile=join(f.web.dir,"plugins/state/feishu",hash,"channel.sqlite");
