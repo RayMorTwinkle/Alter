@@ -57,14 +57,13 @@ it("prefilters duplicates, mute terms and marketing before spending any tokens",
   for (const e of events) await f.emit(e);
   await f.wait("验证码");
   const rows = (await f.rows()).reverse();
-  expect(rows.map(n => n.filtered)).toEqual([undefined, "duplicate", undefined, "mute", "mute", ...Array(5).fill("marketing")]);
+  expect(rows.map(n => n.filtered)).toEqual([undefined, undefined, "mute", "mute", ...Array(5).fill("marketing")]);
   expect(rows.slice(1).every(n => n.level === "silent" && n.body)).toBe(true);
   expect(f.task.state.callCount).toBe(2);
   await f.app.close();
   const g = await f.open();
   await g.emit(event("a", "after restart"));
-  await expect.poll(async () => (await g.rows())[0]?.title).toBe("after restart");
-  expect((await g.rows())[0]).toMatchObject({ filtered: "duplicate", level: "silent" });
+  expect(await g.rows()).toHaveLength(rows.length);
   expect(f.task.state.callCount).toBe(2);
 });
 
@@ -142,9 +141,10 @@ it("recovers the cursor and unprocessed evictions while an external call is in f
   try {
     await expect.poll(() => f.task.state.callCount).toBe(1);
     // The legacy document had only entries. Fill the retained window while the first call is held.
+    await f.emit(event("old-1", "需要分诊"));
     await f.app.main.commit(async tx => {
       const { entries } = await tx.doc(Events, f.app.main.id);
-      for (let i = 1; i < 500; i++) entries.push(event("old-" + i, i === 1 ? "需要分诊" : "广告"));
+      for (let i = 2; i < 500; i++) entries.push(event("old-" + i, "广告"));
     }, context);
     await f.emit(event("new-500", "广告"));
     await f.emit(event("new-501", "广告"));
@@ -160,8 +160,7 @@ it("recovers the cursor and unprocessed evictions while an external call is in f
   expect(rows).toHaveLength(500);
   expect(rows[0]!.id).toBe("event-501");
   await g.emit(event("old-1", "same source and ref after trimming"));
-  await g.wait("old-1");
-  expect((await g.rows())[0]).toMatchObject({ id: "event-502", filtered: "duplicate" });
+  expect((await g.rows())[0]).toMatchObject({ id: "event-501" });
   // The interrupted event was counted, then evicted from the 500 original notifications.
   const digests = await g.app.main.commit(tx => reportDigests(tx), context);
   expect(digests.count).toBeGreaterThan(0);

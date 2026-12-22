@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { imageType, type AttachmentStore } from "@alter/core";
+import { imageType, type AttachmentStore } from "@alter/plugin-sdk";
 import juice from "juice";
 import { marked } from "marked";
 import { simpleParser } from "mailparser";

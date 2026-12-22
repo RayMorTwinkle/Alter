@@ -4,7 +4,8 @@ import type { FetchMessageObject, SearchObject, ImapFlowOptions, ListOptions } f
 import { simpleParser } from "mailparser";
 import { vi } from "vitest";
 import { context, type ToolRegistration } from "@alter/core";
-import { createMailPlugin, type MailClients, type MailConfig, type MailConnection } from "../src/index.ts";
+import { createMailPlugin, openMailState } from "./fixture.ts";
+import { type MailClients, type MailConfig, type MailConnection } from "../src/index.ts";
 import type { Folder } from "../src/client.ts";
 
 export const config: MailConfig = {
@@ -120,17 +121,9 @@ export function messageId(raw: Buffer) {
 
 export function setup(overrides: Partial<typeof config> = {}) {
   const fake = fakeMail();
-  const plugin = createMailPlugin({ ...config, ...overrides }, fake.clients);
-  const docs = { namespace: "", receipts: {} };
-  const checks = { checks: {} };
-  const drafts = new Map<string, object>();
-  const api = { taskId: 12, conversationId: 2, now: Date.now,
-    commit: (fn: (tx: unknown) => unknown) => fn({ doc: async (_token: unknown, key: string | number) => {
-      if (typeof key === "number") return docs;
-      if (key.startsWith("[")) return checks;
-      if (!drafts.has(key)) drafts.set(key, {});
-      return drafts.get(key);
-    } }) };
+  const state = openMailState();
+  const plugin = createMailPlugin({ ...config, ...overrides },fake.clients,state);
+  const api = { taskId:12, conversationId:2, now: Date.now };
   async function call(name: string, args: object) {
     const tool = plugin.tools.find(tool => tool.name === name)!;
     const result = await tool.execute(tool.prepareArguments?.(args) ?? args, api as unknown as Parameters<ToolRegistration["execute"]>[1], context);
@@ -139,5 +132,5 @@ export function setup(overrides: Partial<typeof config> = {}) {
     if (!first || first.type !== "text") throw new Error("Expected text");
     return { text: first.text, details: result.details };
   }
-  return { ...fake, plugin, call, api, docs };
+  return { ...fake, plugin, call, api, state };
 }

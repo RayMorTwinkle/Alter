@@ -15,8 +15,8 @@ import { createCalendarPlugin } from "../../../plugins/calendar/test/fixture.ts"
 import { readTranscript, submitMessage, submitWake } from "../src/timeline.ts";
 import { createBrowserPlugin } from "../../../plugins/browser/src/index.ts";
 import { fakeEgo } from "../../../plugins/browser/test/fake.ts";
-import { createMailPlugin } from "../../../plugins/mail/src/index.ts";
-import { Sends } from "../../../plugins/mail/src/send.ts";
+import { createMailPlugin } from "../../../plugins/mail/test/fixture.ts";
+import { openMailState } from "../../../plugins/mail/test/fixture.ts";
 import { config as mailConfig, fakeMail, messageId, outgoing } from "../../../plugins/mail/test/fake.ts";
 import type { AlterPlugin } from "../src/capabilities.ts";
 import { compactMain } from "../src/compaction.ts";
@@ -869,7 +869,7 @@ it("caps plugin events on main and lets an event source flush before harness clo
   expect(stopped).toBe(1);
 });
 
-it("replays an interrupted mail_send from SQLite and finds the server copy before SMTP", async () => {
+it.each([true,false])("recovers after SMTP acceptance without resending (server copy: %s)", async hasCopy => {
   const dir = await mkdtemp(join(tmpdir(), "alter-mail-crash-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const database = join(dir, "main.sqlite");
@@ -889,9 +889,9 @@ it("replays an interrupted mail_send from SQLite and finds the server copy befor
   const raw = Buffer.from(encoded, "base64");
   const id = messageId(raw);
   const mail = fakeMail();
-  mail.sent.set(id, raw);
+  if (hasCopy) mail.sent.set(id, raw);
   const sent = mail.boxes.get("custom/sent")!;
-  for (const [uid, messageId] of [[1, id], [2, id], [3, `other-${id}`]] as const) {
+  if (hasCopy) for (const [uid, messageId] of [[1, id], [2, id], [3, `other-${id}`]] as const) {
     sent.set(uid, { uid, seq: uid, envelope: { messageId } });
   }
   const connect = mail.clients.imap.getMockImplementation()!;
@@ -901,13 +901,14 @@ it("replays an interrupted mail_send from SQLite and finds the server copy befor
     return session;
   });
   const app = await open((text, last) => last.role === "toolResult" && last.toolName === "mail_send" ? finish(text) : say("OK"),
-    await openNodeSqliteStorage(database), [createMailPlugin(mailConfig, mail.clients)]);
-  const [task] = Object.values((await app.harness.snapshot(Tasks, app.main.id, context))!.byId);
-  const receipts = (await app.harness.snapshot(Sends, task!.conversationId, context))!.receipts;
-  expect(Object.values(receipts)).toMatchObject([{ messageId: id, phase: "filed" }]);
-  expect([...sent.keys()]).toEqual([1, 3]);
+    await openNodeSqliteStorage(database), [createMailPlugin({...mailConfig,dataDir:database+".mail"}, mail.clients)]);
+  const state = openMailState(database+".mail");
+  expect(state.all("send")).toMatchObject([{ messageId:id, phase:hasCopy ? "filed" : "sending" }]);
+  state.close();
+  expect([...sent.keys()]).toEqual(hasCopy ? [1,3] : []);
   app.harness.resume();
-  await expect.poll(async () => (await ledger(app)).map(entry => entry.summary)).toEqual([id]);
+  await expect.poll(async () => (await ledger(app)).map(entry => entry.summary))
+    .toEqual([hasCopy ? id : expect.stringContaining("Delivery uncertain")]);
   expect(mail.sessions.find(session => session.selected === "custom/sent")?.search)
     .toHaveBeenCalledWith({ header: { "Message-ID": id } }, { uid: true, strict: true });
   expect(mail.clients.smtp).not.toHaveBeenCalled();

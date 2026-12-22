@@ -1,4 +1,4 @@
-import { PluginConfigError } from "@alter/core";
+import { PluginConfigError } from "@alter/plugin-sdk";
 import { isIP } from "node:net";
 
 type Endpoint = { host: string; port: number };

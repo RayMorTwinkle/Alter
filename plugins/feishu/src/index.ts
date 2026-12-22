@@ -1,5 +1,5 @@
 import { randomInt } from "node:crypto";
-import { AttachmentTooLarge, Events, Notifications, PublicOrigin, TaskIdentity, context, externalEventTitle, notificationContext, observeSurface, submitMessage, updateNotification, type AlterApp, type AlterSurface, type Attachment, type FileDelivery, type Notification } from "@alter/core";
+import { AttachmentTooLarge, Notifications, PublicOrigin, TaskIdentity, context, externalEventTitle, notificationContext, observeSurface, submitMessage, updateNotification, type AlterApp, type AlterSurface, type Attachment, type FileDelivery, type Notification } from "@alter/core";
 import { approvalCards, cardUuid, notificationCard } from "./cards.ts";
 import { alterOriginFromRedirect, type FeishuConfig } from "./config.ts";
 import { receiveResource } from "./download.ts";
@@ -36,19 +36,11 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
   }
   async function start(app: AlterApp) {
     const cardOrigin = async () => alterOrigin ?? alterOriginFromRedirect((await app.harness.snapshot(PublicOrigin, app.main.id, context))?.origin);
-    // A crash after committing an event can precede the receipt file's rename.
-    const recorded = new Set((await app.harness.snapshot(Events, app.main.id, context))?.entries
-      .filter(event => event.source === "feishu" && event.kind === "message").map(event => event.ref));
     const transport = "transport" in options ? options.transport : sdkTransport(options.config);
     const cards = approvalCards(app, store, transport);
     async function receive(message: FeishuMessage) {
       const { id, chatId, chatType, openId, text } = message;
       if (!id || store.value.recent.includes(id)) return;
-      if (recorded.has(id)) {
-        store.remember(id);
-        recorded.delete(id);
-        return;
-      }
       const owner = store.value.owner;
       const privateUser = openId && chatId && chatType === "p2p";
       if (!owner && privateUser && message.type === "text") {
@@ -94,7 +86,7 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
             const key = message.type === "image" ? body.image_key : body.file_key;
             if (typeof key !== "string" || !key) throw new Error("缺少附件标识");
             const file = await receiveResource(app.attachments, await transport.download(id, key, message.type),
-              typeof body.file_name === "string" ? body.file_name : key, message.at);
+              typeof body.file_name === "string" ? body.file_name : key, message.at, id);
             await submit("", [file]);
           } catch (error) {
             if (!(error instanceof AttachmentTooLarge)) console.warn("Alter Feishu attachment could not be received:", id, error);
@@ -104,10 +96,8 @@ export function createFeishuSurface(options: Options): AlterSurface & { pairing(
         else if (text) await submit(text);
       } else {
         await app.events.emit({ ...event, author: owner && openId === owner.openId && message.type === "text" ? "user" : "external" });
-        recorded.add(id);
       }
       store.remember(id);
-      recorded.delete(id);
     }
     let inbox = Promise.resolve();
     let outbox = Promise.resolve();

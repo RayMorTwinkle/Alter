@@ -1,5 +1,5 @@
 import { reply, schema } from "@alter/core";
-import { createMailPlugin, type MailConfig } from "@alter/plugin-mail";
+import { createMailPlugin, type MailConfig } from "@alter/plugin-mail/test/fixture";
 import { defaultClients, withImap, type Message } from "@alter/plugin-mail/client";
 import { validAddress } from "@alter/plugin-mail/config";
 import { forwardMessage, replyMessage, type ForwardArgs, type ReplyArgs } from "@alter/plugin-mail/thread";

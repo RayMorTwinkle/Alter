@@ -1,0 +1,483 @@
+{
+  "apiVersion": 1,
+  "id": "mail",
+  "version": "1.0.0",
+  "name": "邮件",
+  "description": "邮件检索、阅读、草稿与发送",
+  "order": 2,
+  "brain": {
+    "entry": "./src/index.ts"
+  },
+  "settings": [
+    {
+      "key": "ALTER_MAIL_ADDRESS",
+      "label": "邮箱地址",
+      "type": "text",
+      "required": true,
+      "help": "用于登录和发信的邮箱地址。"
+    },
+    {
+      "key": "ALTER_MAIL_AUTH_CODE",
+      "label": "授权码",
+      "type": "secret",
+      "required": true,
+      "help": "邮箱服务商签发的客户端授权码。"
+    },
+    {
+      "key": "ALTER_MAIL_IMAP",
+      "label": "IMAP 服务器",
+      "type": "text",
+      "required": false,
+      "help": "收信服务器及端口。",
+      "default": "imap.163.com:993"
+    },
+    {
+      "key": "ALTER_MAIL_SMTP",
+      "label": "SMTP 服务器",
+      "type": "text",
+      "required": false,
+      "help": "发信服务器及端口。",
+      "default": "smtp.163.com:465"
+    }
+  ],
+  "command": {
+    "name": "mail",
+    "description": "邮件检索、阅读、草稿与发送",
+    "examples": {
+      "search": {
+        "unseen": true,
+        "limit": 10
+      },
+      "read": {
+        "uid": 1
+      }
+    }
+  },
+  "eventSources": [
+    "mail"
+  ],
+  "watchSource": true,
+  "ownMessages": true,
+  "fileDelivery": true,
+  "attachments": true,
+  "describe": true,
+  "secrets": [],
+  "sources": [],
+  "borrows": [],
+  "tools": [
+    {
+      "name": "folders",
+      "description": "List mailbox paths, special uses, total and unread counts.",
+      "replay": "safe",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "search",
+      "description": "Find messages in a folder, newest UID first. Combine address, subject, full-text, date, flag and attachment filters. since is inclusive, before exclusive.",
+      "replay": "safe",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Mailbox path from mail_folders. Defaults to INBOX."
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "since": {
+            "type": "string",
+            "description": "YYYY-MM-DD"
+          },
+          "before": {
+            "type": "string",
+            "description": "YYYY-MM-DD"
+          },
+          "unseen": {
+            "type": "boolean"
+          },
+          "flagged": {
+            "type": "boolean"
+          },
+          "has_attachment": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Default 20"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "read",
+      "description": "Read headers, thread IDs, body text and numbered attachments by folder and UID.",
+      "replay": "safe",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Mailbox path from mail_folders. Defaults to INBOX."
+          },
+          "uid": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          }
+        },
+        "required": [
+          "uid"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "attachment",
+      "description": "Download one attachment by its 1-based index from mail_read. Returns the local path, MIME type and byte size.",
+      "replay": "safe",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Mailbox path from mail_folders. Defaults to INBOX."
+          },
+          "uid": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "uid",
+          "index"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "contacts",
+      "description": "Find correspondents by name or address in the latest 1,500 messages per folder in INBOX and Sent, most frequent first.",
+      "replay": "safe",
+      "effect": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Default 20"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "draft",
+      "description": "Save a draft with an HTML body and a plain-text fallback. Local images in the body are embedded.",
+      "replay": "safe",
+      "effect": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "to": {
+            "type": "string",
+            "description": "One recipient email address"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "description": "Body in Markdown"
+          },
+          "html": {
+            "type": "string",
+            "description": "Full HTML body, takes precedence over text. Scripts and interactive elements are removed."
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "description": "Local file paths inside the workspace"
+          }
+        },
+        "required": [
+          "to",
+          "subject"
+        ],
+        "additionalProperties": false
+      },
+      "requireAny": {
+        "keys": [
+          "text",
+          "html"
+        ],
+        "message": "provide \"text\" or \"html\""
+      }
+    },
+    {
+      "name": "send",
+      "description": "Send Markdown or HTML mail and return its Message-ID. Local images are embedded. Each new call is a new send. Report uncertain delivery to the user.",
+      "replay": "safe",
+      "effect": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "to": {
+            "type": "string",
+            "description": "One recipient email address"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "description": "Body in Markdown"
+          },
+          "html": {
+            "type": "string",
+            "description": "Full HTML body, takes precedence over text. Scripts and interactive elements are removed."
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "description": "Local file paths inside the workspace"
+          }
+        },
+        "required": [
+          "to",
+          "subject"
+        ],
+        "additionalProperties": false
+      },
+      "requireAny": {
+        "keys": [
+          "text",
+          "html"
+        ],
+        "message": "provide \"text\" or \"html\""
+      }
+    },
+    {
+      "name": "reply",
+      "description": "Send a threaded Markdown or HTML reply to Reply-To or the sender. reply_all also includes original To and Cc, excluding yourself.",
+      "replay": "safe",
+      "effect": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Mailbox path from mail_folders. Defaults to INBOX."
+          },
+          "uid": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "text": {
+            "type": "string",
+            "description": "Body in Markdown"
+          },
+          "html": {
+            "type": "string",
+            "description": "Full HTML body, takes precedence over text. Scripts and interactive elements are removed."
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "description": "Local file paths inside the workspace"
+          },
+          "reply_all": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "uid"
+        ],
+        "additionalProperties": false
+      },
+      "requireAny": {
+        "keys": [
+          "text",
+          "html"
+        ],
+        "message": "provide \"text\" or \"html\""
+      }
+    },
+    {
+      "name": "forward",
+      "description": "Forward a message with an optional Markdown or HTML introduction. Includes original attachments by default.",
+      "replay": "safe",
+      "effect": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Mailbox path from mail_folders. Defaults to INBOX."
+          },
+          "uid": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "text": {
+            "type": "string",
+            "description": "Body in Markdown"
+          },
+          "html": {
+            "type": "string",
+            "description": "Full HTML body, takes precedence over text. Scripts and interactive elements are removed."
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "description": "Local file paths inside the workspace"
+          },
+          "include_attachments": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "uid",
+          "to"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mark",
+      "description": "Set or clear seen and/or flagged for the specified UIDs. Other flags are preserved.",
+      "effect": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Mailbox path from mail_folders. Defaults to INBOX."
+          },
+          "uids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "seen": {
+            "type": "boolean"
+          },
+          "flagged": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "uids"
+        ],
+        "additionalProperties": false
+      },
+      "requireAny": {
+        "keys": [
+          "seen",
+          "flagged"
+        ],
+        "message": "provide at least one of \"seen\" or \"flagged\""
+      }
+    },
+    {
+      "name": "move",
+      "description": "Move the specified UIDs to an existing destination mailbox. UIDs are local to each folder.",
+      "effect": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Mailbox path from mail_folders. Defaults to INBOX."
+          },
+          "uids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "destination": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "uids",
+          "destination"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

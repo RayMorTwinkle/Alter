@@ -30,6 +30,7 @@ export function managedDefinition(spec: Builtin, ext: ReturnType<typeof external
       return tools;
     },
     async setup(notify) {
+      await ext.migrate(id);
       const update = () => { description.provides.sources = [...m.eventSources ?? [], ...sources()?.map(s => s.name) ?? []]; };
       update();
       const unsubscribe = ext.snapshots.subscribe(owner => {

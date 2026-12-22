@@ -1,4 +1,4 @@
-import { maxAttachmentBytes, type AttachmentStore } from "@alter/core";
+import { maxAttachmentBytes, type AttachmentStore } from "@alter/plugin-sdk";
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { lstat, mkdir, rename, rm } from "node:fs/promises";
@@ -14,11 +14,11 @@ export async function attachmentStream(client: MailConnection, uid: number, part
 }
 
 export async function receiveMailAttachment(store: AttachmentStore, client: MailConnection, uid: number,
-  item: ReturnType<typeof parts>["attachments"][number], at?: number) {
+  item: ReturnType<typeof parts>["attachments"][number], at?: number, idempotencyKey?: string) {
   const content = await attachmentStream(client, uid, item.part, maxAttachmentBytes + 1);
   try {
     return await store.receive({ name: item.filename || "attachment-" + item.index, source: "mail",
-      type: item.type, bytes: content, at });
+      type: item.type, bytes: content, at, idempotencyKey });
   } finally { content.destroy(); }
 }
 

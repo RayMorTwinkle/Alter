@@ -62,7 +62,7 @@ export async function evaluate(env: NodeJS.ProcessEnv = process.env) {
   return runCases(cases, "evals/triage", env, async (sample, repeat): Promise<Row> => {
     const at = Date.now();
     const event: ExternalEvent = { at, kind: "received", source: sample.source, summary: sample.summary, ref: sample.id, untrusted: true };
-    const filtered = prefilter(event, false, mute)?.filtered ?? null;
+    const filtered = prefilter(event, mute)?.filtered ?? null;
     const { decision, line, validOutput } = await classify(models, taskModel, memory, event, at, signal);
     const status = line.outcome === "error" ? "error" : validOutput && decision.level === sample.expected ? "pass" : "fail";
     return { ...sample, repeat, filtered, predicted: decision.level, reason: decision.reason, status, validOutput, usage: line };

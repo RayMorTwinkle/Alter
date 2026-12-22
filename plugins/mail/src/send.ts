@@ -1,21 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { context, conversationDoc, defineDocFamily, type ConversationId, type PluginHost, type ToolRegistration } from "@alter/core";
+import type { MailState, Receipt } from "./state.ts";
+import type { Context } from "@alter/plugin-sdk";
 import { append, compose, folderPath, supports, imapConnection, uids, withImap, type MailClients, type MailConnection, type Message } from "./client.ts";
 import type { MailConfig } from "./config.ts";
 
-type Phase = "ready" | "sending" | "accepted" | "filed";
-type Receipt = { messageId: string; address: string; to?: string; source?: string; created: number; phase: Phase; mimeHash?: string };
-export const Sends = conversationDoc<{ namespace: string; receipts: Record<string, Receipt> }>("mail-sends",
-  () => ({ namespace: "", receipts: {} }));
-export const SentChecks = defineDocFamily<{ checks: Record<string, { conversation: ConversationId; key: string }> }, null>({
-  kind: "alter.mail-sent-checks", version: 1, scope: "session", family: true,
-  initial: () => ({ checks: {} }), checkpointWhen: () => false,
-});
+type Phase = Receipt["phase"];
 const day = 86_400_000;
 export const mailAccount = (config: MailConfig) => JSON.stringify([config.imap.host.toLowerCase(), config.imap.port, config.address]);
-const Drafts = defineDocFamily<{ intent?: { account: string; messageId: string; at: number; filed?: true } }, null>({
-  kind: "alter.mail-draft", version: 1, scope: "session", family: true, initial: () => ({}), checkpointWhen: () => false,
-});
 export type SendAttempt = {
   messageId: string; created: number;
   phase?: Phase;
@@ -23,27 +14,26 @@ export type SendAttempt = {
   mark(phase: "accepted" | "filed"): Promise<void>;
 };
 
-export async function toolAttempt(config: MailConfig, to: string | undefined, api: Parameters<ToolRegistration["execute"]>[1],
-  ctx: Parameters<ToolRegistration["execute"]>[2], source?: string): Promise<SendAttempt> {
-  const key = String(api.taskId);
-  const { messageId, created, phase } = await api.commit(async tx => {
-    const doc = await tx.doc(Sends, api.conversationId);
-    // Numeric pi task IDs can repeat in independent databases.
-    doc.namespace ||= randomUUID();
-    const receipt = doc.receipts[key] ??= {
-      address: config.address, ...(to !== undefined && { to }), ...(source && { source }), created: api.now(), phase: "ready",
-      messageId: `<alter.${doc.namespace}.${key}@${config.address.split("@")[1]}>`,
+export async function toolAttempt(config: MailConfig, to: string | undefined, state: MailState,
+  ctx: Context, source?: string): Promise<SendAttempt> {
+  const key = ctx.callId, account = mailAccount(config);
+  const { messageId, created, phase } = state.transaction(() => {
+    const receipt: Receipt = state.get("send",key) ?? {
+      account, address: config.address, to, source, created: ctx.now(), phase: "ready",
+      messageId: `<alter.${randomUUID()}@${config.address.split("@")[1]}>`,
     };
-    if (receipt.address !== config.address) throw new Error("Mail account changed during send recovery");
+    if (receipt.address !== config.address || receipt.account && receipt.account !== account)
+      throw new Error("Mail account changed during send recovery");
     if (receipt.source !== source) throw new Error("Source changed during send recovery");
     if (to !== undefined && receipt.to !== undefined && receipt.to !== to) throw new Error("Recipient changed during send recovery");
     if (receipt.phase === "ready" && to !== undefined) receipt.to ??= to;
-    return { messageId: receipt.messageId, created: receipt.created, phase: receipt.phase };
-  }, ctx);
+    state.put("send",key,receipt);
+    return receipt;
+  });
   return {
     messageId, created, phase,
-    claim: (recipients, mimeHash) => api.commit(async tx => {
-      const receipt = (await tx.doc(Sends, api.conversationId)).receipts[key]!;
+    claim: async (recipients, mimeHash) => state.transaction(() => {
+      const receipt = state.get("send",key)!;
       if (recipients !== undefined && receipt.to !== undefined && receipt.to !== recipients) throw new Error("Recipient changed during send recovery");
       const phase = receipt.phase;
       if (phase === "accepted" && receipt.mimeHash !== mimeHash) {
@@ -54,14 +44,15 @@ export async function toolAttempt(config: MailConfig, to: string | undefined, ap
         if (recipients !== undefined) receipt.to = recipients;
         receipt.phase = "sending";
       }
-      const checks = await tx.doc(SentChecks, mailAccount(config), null);
-      checks.checks[messageId] = { conversation: api.conversationId, key };
+      state.put("send",key,receipt);
+      state.put("check",JSON.stringify([account,messageId]),{account,messageId,key});
       return phase;
-    }, ctx),
-    mark: phase => api.commit(async tx => {
-      const receipt = (await tx.doc(Sends, api.conversationId)).receipts[key]!;
+    }),
+    mark: async phase => state.transaction(() => {
+      const receipt = state.get("send",key)!;
       if (receipt.phase !== "filed") receipt.phase = phase;
-    }, ctx),
+      state.put("send",key,receipt);
+    }),
   };
 }
 
@@ -82,13 +73,10 @@ export async function inSent(client: MailConnection, messageId: string) {
 }
 
 export async function saveDraft(config: MailConfig, clients: MailClients, prepare: () => Promise<Message>,
-    api: Parameters<ToolRegistration["execute"]>[1], ctx: Parameters<ToolRegistration["execute"]>[2]) {
-  const account = mailAccount(config);
-  const key = String(api.taskId);
-  const draft = await api.commit(async tx => {
-    const doc = await tx.doc(Drafts, key, null);
-    return { ...(doc.intent ??= { account, at: api.now(), messageId: `<alter.draft.${randomUUID()}@${config.address.split("@")[1]}>` }) };
-  }, ctx);
+    state: MailState, ctx: Context) {
+  const account = mailAccount(config), key = ctx.callId;
+  const draft = state.get("draft",key) ?? { account, at: ctx.now(), messageId: `<alter.draft.${randomUUID()}@${config.address.split("@")[1]}>` };
+  state.put("draft",key,draft);
   if (draft.filed) return;
   if (draft.account !== account) throw new Error("Mail account changed during draft recovery");
   await withImap(config, clients, async client => {
@@ -97,19 +85,16 @@ export async function saveDraft(config: MailConfig, clients: MailClients, prepar
     if (!(await messageIdMatches(client, draft.messageId)).length) {
       await append(client, path, await compose(config, await prepare(), draft.messageId, new Date(draft.at)), ["\\Draft"]);
     }
-    await api.commit(async tx => { (await tx.doc(Drafts, key, null)).intent!.filed = true; }, ctx);
+    state.put("draft",key,{...draft,filed:true});
   });
 }
 
-export async function startSentReconciliation(config: MailConfig, clients: MailClients, host: PluginHost) {
-  const { main } = host;
-  if (!main) return async () => {};
+export async function startSentReconciliation(config: MailConfig, clients: MailClients, state: MailState) {
   const account = mailAccount(config);
   const controller = new AbortController();
   const { signal } = controller;
   async function run() {
-    const checks = await main!.commit(async tx => Object.entries((await tx.doc(SentChecks, account, null)).checks)
-      .map(([messageId, { conversation, key }]) => ({ messageId, conversation, key })), context);
+    const checks = state.all("check").filter(c => c.account === account);
     if (!checks.length || signal.aborted) return;
     const client = imapConnection(config, clients);
     const close = () => client.close();
@@ -122,7 +107,7 @@ export async function startSentReconciliation(config: MailConfig, clients: MailC
       const trash = supports(client, "MOVE") && folders.find(folder => folder.path !== sent &&
         (folder.specialUse?.toLowerCase() === "\\trash" || [...folder.flags].some(flag => flag.toLowerCase() === "\\trash")));
       await client.mailboxOpen(sent, { readOnly: !canDelete && !trash });
-      for (const { messageId, conversation, key } of checks) {
+      for (const { messageId, key } of checks) {
         if (signal.aborted) return;
         const matches = (await messageIdMatches(client, messageId)).sort((a, b) => a.uid - b.uid);
         const keep = matches.find(row => !row.flags?.has("\\Deleted"));
@@ -134,14 +119,15 @@ export async function startSentReconciliation(config: MailConfig, clients: MailC
             throw new Error("Could not remove duplicate Sent copies");
           }
         }
-        await main!.commit(async tx => {
-          const receipt = (await tx.doc(Sends, conversation)).receipts[key];
-          if (receipt && receipt.messageId === messageId && keep && receipt.phase !== "ready") receipt.phase = "filed";
+        state.transaction(() => {
+          const receipt = state.get("send",key);
+          if (receipt && receipt.messageId === messageId && keep && receipt.phase !== "ready")
+            state.put("send",key,{...receipt,phase:"filed"});
           // Recheck recent sends for automatic Sent copies that show up late.
           if (!receipt || (receipt.phase === "filed" && receipt.created < Date.now() - 7 * day)) {
-            delete (await tx.doc(SentChecks, account, null)).checks[messageId];
+            state.removeCheck(account,messageId);
           }
-        }, context);
+        });
       }
     } finally {
       signal.removeEventListener("abort", close);

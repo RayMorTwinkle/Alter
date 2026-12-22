@@ -128,6 +128,7 @@ it("runs watch, own messages, delivery and declared events through the worker tr
           try { await ctx.emit({...row,source:"mail"}); } catch { refused = true; }
           if (!refused) throw Error("Foreign source allowed");
           await ctx.emit(row);
+          await ctx.emit(row);
         },
         watchSource: {
           async authorize(where) { if (where.channel !== row.source) throw Error("wrong channel"); },

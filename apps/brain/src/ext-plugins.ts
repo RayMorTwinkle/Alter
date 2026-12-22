@@ -1,3 +1,4 @@
+import { migrateMail } from "./migrate-mail.ts";
 import { join } from "node:path";
 import { openSnapshots } from "./plugin-snapshots.ts";
 import { statusOf } from "./managed-plugins.ts";
@@ -347,7 +348,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     mounts.set(id, { routes: [], close });
   }
   return {
-    managed, open, snapshots, setupWeb,
+    managed, open, snapshots, setupWeb, migrate: (id:string) => migrateMail(id,dir,app),
     workerSources: () => store.activeVersions().flatMap(v => v.manifest.dynamicSources ? snapshots.sources(capability(v.manifest.id)) : []),
     failed: () => [...failures],
     list: store.list, views: () => store.activeVersions().map(pluginView),

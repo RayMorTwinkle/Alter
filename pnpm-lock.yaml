@@ -42,9 +42,6 @@ importers:
       '@alter/plugin-feishu':
         specifier: workspace:*
         version: link:../../plugins/feishu
-      '@alter/plugin-mail':
-        specifier: workspace:*
-        version: link:../../plugins/mail
       '@alter/plugin-runtime':
         specifier: workspace:*
         version: link:../../packages/plugin-runtime
@@ -61,6 +58,9 @@ importers:
       '@alter/plugin-calendar':
         specifier: workspace:*
         version: link:../../plugins/calendar
+      '@alter/plugin-mail':
+        specifier: workspace:*
+        version: link:../../plugins/mail
       '@alter/plugin-sources':
         specifier: workspace:*
         version: link:../../plugins/sources
@@ -331,9 +331,9 @@ importers:
 
   plugins/mail:
     dependencies:
-      '@alter/core':
+      '@alter/plugin-sdk':
         specifier: workspace:*
-        version: link:../../packages/core
+        version: link:../../packages/plugin-sdk
       imapflow:
         specifier: 2.12.2
         version: 2.12.2
@@ -353,6 +353,9 @@ importers:
         specifier: 2.18.2
         version: 2.18.2
     devDependencies:
+      '@alter/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@types/mailparser':
         specifier: 3.9.0
         version: 3.9.0

@@ -1,7 +1,7 @@
 import { buffer } from "node:stream/consumers";
 import type { FetchMessageObject, MessageAddressObject, MessageStructureObject } from "imapflow";
 import { simpleParser } from "mailparser";
-import { reply } from "@alter/core";
+import { textResult } from "@alter/plugin-sdk";
 import { folderPath, uids, type MailConnection } from "./client.ts";
 
 export function resultLimit(value = 20) {
@@ -111,5 +111,5 @@ export function external<T extends object>(items: T[], empty = "No matching mess
     const uid = "uid" in item && typeof item.uid === "number" ? ` uid="${item.uid}"` : "";
     return `<external source="mail"${uid}>${data}</external>`;
   });
-  return { ...reply(wrapped.join("\n") || empty), details: { untrusted: true, source: "mail" } };
+  return textResult(wrapped.join("\n") || empty,"mail");
 }
