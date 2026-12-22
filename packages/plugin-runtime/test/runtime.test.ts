@@ -73,10 +73,11 @@ it("compares upgrades and restores the previous code, KV and feed cursor after r
   f.write(next);
   const p = await f.r.store.propose(f.pkg);
   expect(p.expanded.join(" ")).toMatch(/write.*\/new.*new.example.*extra.*calendar_list/);
-  await f.r.store.approve("sample", p.sha); f.r.store.update("sample", p.sha, v => { v.kv.x = "after"; v.sources = {}; });
+  await f.r.store.approve("sample", p.sha); f.r.store.update("sample", p.sha, v => { f.r.store.kv.scope("sample", p.sha).set("x", "after", 2048); v.sources = {}; });
   const store = openStore(f.data);
   store.rollback("sample");
-  expect(store.active("sample")).toMatchObject({ sha: f.p.sha, kv: { x: "before" }, manifest: { version: "1" } });
+  expect(store.kv.scope("sample", f.p.sha).get("x")).toBe("before");
+  expect(store.active("sample")).toMatchObject({ sha: f.p.sha, manifest: { version: "1" } });
   expect(store.active("sample")!.sources.feed?.seen).toHaveLength(1);
 });
 it("keeps the plugin enabled when it handles an HTTP proxy refusal", async () => {
@@ -149,7 +150,7 @@ it("audits declared and denied reads and blocks credential-bearing host requests
   await expect(invoke(false)).rejects.toThrow("Credential withheld");
   await expect(invoke(true)).rejects.toThrow("Plugin invocation failed");
   expect(borrow).not.toHaveBeenCalled();
-  expect(f.r.store.active("sample")!.kv).toEqual({});
+  expect(f.r.store.kv.scope("sample", f.r.store.active("sample")!.sha).list()).toEqual([]);
   const audit = readFileSync(join(f.r.store.root, "audit.jsonl"), "utf8");
   expect(audit).not.toContain("test-secret");
   const reads = audit.trim().split("\n").map(line => JSON.parse(line)).filter(row => row.secret);
@@ -216,4 +217,34 @@ it("validates v1 entry points and keeps trust outside the manifest", () => {
   for (const patch of [{ apiVersion: 2 }, { schemaVersion: 1 }, { defaultGrants: ["model"] },
     { brain: { entry: "../other.mjs" } }, { node: { routes: [{ name: "call", method: "POST", path: "/../escape" }] } }])
     expect(() => parseManifest({ ...manifest, ...patch })).toThrow();
+});
+
+it("moves builtin and versioned worker KV to SQLite once, without reverting later writes", async () => {
+  const f = fixture();
+  const old = openStore(f.data);
+  const {sha} = await old.propose(f.pkg);
+  await old.approve("sample",sha);
+  old.kv.close();
+  const file = join(old.root,"registry.json");
+  const saved = JSON.parse(readFileSync(file,"utf8"));
+  saved.sample.versions[0].kv = { cursor: { at: 12 } };
+  writeFileSync(file,JSON.stringify(saved));
+  const path = join(old.root,"sample.kv.json");
+  writeFileSync(path,"{");
+  const store = openStore(f.data);
+  const builtin = store.kv.scope("sample");
+  expect(() => builtin.importFile()).toThrow();
+  expect(readFileSync(path,"utf8")).toBe("{");
+  writeFileSync(path,JSON.stringify({ cursor: 3 }));
+  builtin.importFile();
+  expect(builtin.get("cursor")).toBe(3);
+  expect(store.kv.scope("sample",sha).get("cursor")).toEqual({ at:12 });
+  builtin.set("cursor",4,1024);
+  store.kv.close();
+  writeFileSync(path,JSON.stringify({ cursor: 3 }));
+  const again = openStore(f.data);
+  again.kv.scope("sample").importFile();
+  expect(again.kv.scope("sample").get("cursor")).toBe(4);
+  expect(again.kv.scope("sample",sha).get("cursor")).toEqual({ at:12 });
+  again.kv.close();
 });

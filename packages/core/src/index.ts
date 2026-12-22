@@ -34,7 +34,7 @@ export { type PluginNotice, type PluginNotifications, Notifications, notificatio
 export { interacted, Preferences, type PreferenceSettings } from "./preferences.ts";
 export { funnel } from "./funnel.ts";
 export type { ScheduleItem } from "./scheduler.ts";
-export { calendarTime } from "./calendar-time.ts";
+export { calendarTime } from "@alter/plugin-sdk/calendar-time";
 
 // ---- Memory --------------------------------------------------------------
 export { MemoryInputError, MemoryConflict, type MemoryChange, type MemoryEntry } from "./memory.ts";
@@ -69,3 +69,4 @@ export { SkillError } from "./skill-files.ts";
 export { recordBrainRevision, type BrainBuild } from "./brain-update.ts";
 export { PublicOrigin, alterOriginFromRedirect } from "./public-origin.ts";
 export { openRecords } from "./records.ts";
+export { contractTools, agendaIndex, calendarWeb } from "./plugin-contract.ts";

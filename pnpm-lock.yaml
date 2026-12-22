@@ -240,6 +240,9 @@ importers:
       '@alter/node-protocol':
         specifier: workspace:*
         version: link:../node-protocol
+      '@alter/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
       '@alter/task-workspace':
         specifier: workspace:*
         version: link:../task-workspace

@@ -14,6 +14,7 @@
   "dependencies": {
     "@alter/adapters": "workspace:*",
     "@alter/node-protocol": "workspace:*",
+    "@alter/plugin-sdk": "workspace:*",
     "@alter/task-workspace": "workspace:*",
     "@earendil-works/chord": "1.6.0",
     "@earendil-works/pi-ai": "1.6.0",

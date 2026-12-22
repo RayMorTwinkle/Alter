@@ -1,7 +1,7 @@
 import type { NodeHub } from "./nodes.ts";
 import { randomUUID } from "node:crypto";
 import { arr, bool, compile, int, lit, num, obj, oneOf, opt, str, union, type Static } from "@earendil-works/pi-schema";
-import { calendarTime } from "./calendar-time.ts";
+import { calendarTime } from "@alter/plugin-sdk/calendar-time";
 import type { ScheduleEvents, Capability } from "./capabilities.ts";
 import {
   context, conversationDoc, createRegistry, defineExtension, defineSignal, defineTask, defineTool, reply,

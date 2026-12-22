@@ -1,6 +1,6 @@
 import { DatabaseSync, type StatementSync, type SQLInputValue, type SQLOutputValue } from "node:sqlite";
 import { compile, int, nullable, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
-import { calendarTime } from "./calendar-time.ts";
+import { calendarTime } from "@alter/plugin-sdk/calendar-time";
 import { historyDays } from "./usage.ts";
 
 export const entryType = oneOf(["user", "preference", "goal", "reference"]);

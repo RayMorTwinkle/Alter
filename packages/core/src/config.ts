@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { dailyMinutes } from "./calendar-time.ts";
+import { dailyMinutes } from "@alter/plugin-sdk/calendar-time";
 import { defaultTimeZone } from "./clock.ts";
 
 export const defaultApprovalTimeoutMs = 24 * 60 * 60_000;

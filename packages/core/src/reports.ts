@@ -1,5 +1,5 @@
 import { isUserChannel } from "./user-channels.ts";
-import { calendarTime } from "./calendar-time.ts";
+import { calendarTime } from "@alter/plugin-sdk/calendar-time";
 import type { DigestSummary } from "./digest-summary.ts";
 import { day, Interaction, lastInteraction, Preferences } from "./preferences.ts";
 import { dataLine, reportDigests } from "./notifications.ts";

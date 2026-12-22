@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { openSecrets } from "@alter/adapters";
 import { judge } from "../src/approval-model.ts";
-import { calendarTime } from "../src/calendar-time.ts";
+import { calendarTime } from "@alter/plugin-sdk/calendar-time";
 import { gatewayConfig } from "../src/config.ts";
 import { openAlter } from "../src/main.ts";
 import { capabilitySnapshot, resolveCapabilities, upstreamCapabilities } from "../src/model-capabilities.ts";

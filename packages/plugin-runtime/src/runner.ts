@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { check, parseManifest, type Manifest } from "./manifest.ts";
 import type { HostCall, Invoke } from "./process.ts";
 
-export type Builtin = { manifest: Manifest; entry: string };
+export type Builtin = { manifest: Manifest; entry: string; skills?: string[] };
 export function discover(root: string, failed?: (id: string, cause: unknown) => void): Builtin[] {
   const ids = new Set<string>();
   const found: Builtin[] = [];
@@ -23,7 +23,12 @@ export function discover(root: string, failed?: (id: string, cause: unknown) => 
       ids.add(manifest.id);
       const entry = realpathSync(join(base, manifest.brain.entry));
       check(entry.startsWith(base + sep), "Entry escapes plugin");
-      found.push({ manifest, entry });
+      const skills = manifest.skills?.map(name => {
+        const folder = realpathSync(join(base, "skills", name));
+        check(folder.startsWith(base + sep), "Skill escapes plugin");
+        return folder;
+      });
+      found.push({ manifest, entry, skills });
     } catch (cause) {
       if (!failed) throw cause;
       failed(id, cause);
@@ -54,7 +59,7 @@ export function inProcess({ manifest, entry }: Builtin) {
     const stop = new AbortController();
     const active = AbortSignal.any([signal, stop.signal, lifetime.signal, AbortSignal.timeout(deadline(call.kind, manifest.resources.timeoutMs))]);
     active.throwIfAborted();
-    const ctx = createContext(scope, active, async (...args) => {
+    const ctx = createContext(scope, call.kind === "init" ? lifetime.signal : active, async (...args) => {
       try { return await host(...args); }
       catch (error) { throw error instanceof HostError ? error : new HostError("Host request refused", "invalid"); }
     });
@@ -72,6 +77,8 @@ export function inProcess({ manifest, entry }: Builtin) {
       const plugin = await loading;
       active.throwIfAborted();
       if (call.kind === "init") return;
+      if (call.kind === "check") return plugin.check?.(ctx) ?? { state: "ok" };
+      if (call.kind === "describe") return plugin.describe?.(call.args as Parameters<NonNullable<Plugin["describe"]>>[0], ctx);
       const group = plugin[call.kind];
       check(group && Object.hasOwn(group, call.name), "Undeclared handler");
       const handler = Reflect.get(group as object, call.name);

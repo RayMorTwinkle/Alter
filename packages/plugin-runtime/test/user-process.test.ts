@@ -50,7 +50,7 @@ it("runs commands, uses the filesystem and fetches directly with only the allowe
     expect(audit).toContain('"secret":"lang","caller":"read"');
     expect(audit).toContain('"secret":"undeclared"');
     expect(audit).not.toContain("declared-test-credential");
-    expect(runtime.store.active("sample")!.kv).toEqual({});
+    expect(runtime.store.kv.scope("sample", runtime.store.active("sample")!.sha).list()).toEqual([]);
     expect(result).toHaveProperty("keys");
     const { keys } = result as { keys: string[] };
     expect(keys.map(k => k.toUpperCase())).not.toContain("ALTER_TEST_SECRET");

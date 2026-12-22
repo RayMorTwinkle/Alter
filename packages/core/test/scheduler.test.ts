@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { expect, it, vi } from "vitest";
-import { calendarTime } from "../src/calendar-time.ts";
+import { calendarTime } from "@alter/plugin-sdk/calendar-time";
 import { openAlter } from "../src/main.ts";
 import { Notifications } from "../src/notifications.ts";
 import { observeSurface } from "../src/observe.ts";

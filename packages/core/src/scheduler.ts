@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { bool } from "@earendil-works/pi-schema";
-import { calendarTime, dailyMinutes } from "./calendar-time.ts";
+import { calendarTime, dailyMinutes } from "@alter/plugin-sdk/calendar-time";
 import type { Capability } from "./capabilities.ts";
 import { createPluginCommand } from "./commands.ts";
 import {

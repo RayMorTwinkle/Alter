@@ -1,7 +1,7 @@
 import { interacted, Preferences } from "./preferences.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { inactive, Reports } from "./report-state.ts";
-import { calendarTime } from "./calendar-time.ts";
+import { calendarTime } from "@alter/plugin-sdk/calendar-time";
 import type { AlterPlugin } from "./capabilities.ts";
 import { rateRun, recentConclusions, recentRuns, recordRun, Runs, type HeartbeatReason, type HeartbeatRun } from "./heartbeat-runs.ts";
 import { beginInspection, Heartbeat, heartbeatKind, hour, proactivePrinciple } from "./heartbeat-state.ts";
@@ -78,7 +78,7 @@ function section(label: string, lines: string[], count = lines.length) {
 }
 
 export function registerHeartbeat(scheduler: ReturnType<typeof createScheduler>, main: () => Conversation,
-  memory: ReturnType<typeof createMemory>, agendaProvider: () => AlterPlugin | undefined, explorationSources: () => string[], budget: ProactiveBudget,
+  memory: ReturnType<typeof createMemory>, agendaProvider: () => Pick<AlterPlugin, "agenda"> | undefined, explorationSources: () => string[], budget: ProactiveBudget,
   timeZone: string, settings: () => HeartbeatConfig, now: () => number,
   dispatch: ReturnType<typeof createDispatcher>, cancel: ReturnType<typeof createTaskCancellation>["cancel"],
   modelsReachable: () => Promise<boolean> | undefined) {

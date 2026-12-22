@@ -1,5 +1,5 @@
 import { Requests, approvalCounts, type Review } from "./broker.ts";
-import { calendarTime } from "./calendar-time.ts";
+import { calendarTime } from "@alter/plugin-sdk/calendar-time";
 import { leaseStats } from "./leases.ts";
 import { funnel } from "./funnel.ts";
 import { Notifications } from "./notifications.ts";

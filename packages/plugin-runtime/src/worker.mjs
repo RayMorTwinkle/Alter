@@ -16,10 +16,10 @@ const monitor = new Worker(`
   }, 100);
 `, { eval: true, execArgv: [], workerData: Number(process.argv[2]) * 1024 * 1024 });
 monitor.unref();
-const sdk = process.argv[1];
+const sdk = JSON.parse(process.argv[1]);
 registerHooks({
   resolve(name, context, next) {
-    if (name === "@alter/plugin-sdk") return { url: sdk, shortCircuit: true };
+    if (Object.hasOwn(sdk, name)) return { url: sdk[name], shortCircuit: true };
     return next(name, context);
   }
 });
@@ -54,7 +54,7 @@ function rpc(method, params, signal, onEvent) {
   }
   return work;
 }
-const { createContext, sendRoute } = await import(sdk);
+const { createContext, sendRoute } = await import(sdk["@alter/plugin-sdk"]);
 function cancel(call) {
   call.cancelled = true;
   call.controller.abort();
@@ -78,7 +78,7 @@ lines.on("line", async line => {
     const call = { callId: msg.callId, seq: 0, waiters: new Map(), running: new Set(), controller: new AbortController(), cancelled: false };
     calls.set(msg.callId, call);
     await current.run(call, async () => {
-      const ctx = createContext(msg.scope, call.controller.signal, rpc);
+      const ctx = createContext(msg.scope, call.controller.signal, (...args) => current.run(call, () => rpc(...args)));
       try {
         loading ??= import(pathToFileURL(process.cwd() + "/" + process.argv[3])).then(async ({ default: create }) => {
           const plugin = create();
@@ -87,21 +87,24 @@ lines.on("line", async line => {
             if (Object.keys(group).length !== names.length || names.some(n => !Object.hasOwn(group, n) || typeof group[n] !== "function"))
               throw new Error("Manifest mismatch");
           }
-          await plugin.init?.(ctx);
+          try { await plugin.init?.(ctx); } catch (error) { await plugin.close?.(); throw error; }
           return plugin;
         });
         const plugin = await loading;
         if (closing || call.cancelled) throw new Error();
         const { kind, name, args } = msg.params;
-        if (kind !== "init" && !Object.hasOwn(plugin[kind], name)) throw new Error();
-        let result = kind === "init" ? null : kind === "sources" ? await plugin.sources[name](ctx) : await plugin[kind][name](args, ctx);
+        if (!["init","check","describe"].includes(kind) && !Object.hasOwn(plugin[kind], name)) throw new Error();
+        let result = kind === "init" ? null : kind === "check" ? await plugin.check?.(ctx) ?? { state: "ok" }
+          : kind === "describe" ? await plugin.describe?.(args, ctx) : kind === "sources" ? await plugin.sources[name](ctx) : await plugin[kind][name](args, ctx);
         if (kind === "web" || kind === "nodeRoutes") result = await sendRoute(result, rpc, ctx.signal);
         await Promise.allSettled(call.running);
+        call.keep = kind === "init";
         write({ callId: msg.callId, result: result ?? null });
       } catch (error) {
         await Promise.allSettled(call.running);
         write({ callId: msg.callId, error: { code: error?.code, retryable: error?.retryable, message: String(error?.message ?? "Plugin invocation failed").slice(0, 1024) } });
       } finally {
+        if (call.keep) return;
         for (const waiter of call.waiters.values()) waiter.clear();
         calls.delete(msg.callId);
         call.controller.abort();

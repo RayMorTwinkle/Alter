@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { arr, bool, num, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
 import type { AlterPlugin, ExternalEvent, WatchWhere } from "./capabilities.ts";
-import type { calendarTime } from "./calendar-time.ts";
+import type { calendarTime } from "@alter/plugin-sdk/calendar-time";
 import { claim, dataLine } from "./notifications.ts";
 import {
   context, conversationDoc, defineExtension, defineSignal, defineTask, defineTool, LiveDoc, reply,

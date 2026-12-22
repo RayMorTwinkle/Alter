@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { calendarTime } from "../src/calendar-time.ts";
+import { calendarTime } from "@alter/plugin-sdk/calendar-time";
 
 it.each(["2011-12-29T12:00", "2011-12-23T12:00"])("keeps a weekday restriction across a skipped local date, starting %s", from => {
   const calendar = calendarTime("Pacific/Apia");
