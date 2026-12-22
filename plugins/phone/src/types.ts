@@ -46,9 +46,3 @@ export function validPhonePage(value: unknown, resource: PhoneResource): value i
             typeof row.duration === "number" && row.duration >= 0 && (row.name === undefined || typeof row.name === "string"));
     });
 }
-
-export type PhoneRecordingInfo = {
-  id: string; nodeId: string; callId: string | null; start: number; bytes: number;
-  status: "uploading" | "processing" | "asr_failed" | "summary_failed" | "ready";
-};
-export type PhoneRecording = PhoneRecordingInfo & { transcript: string; summary: string | null; processed: number };

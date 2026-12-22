@@ -14,7 +14,7 @@ function npmFixture() {
   mkdirSync(vendor, { recursive: true });
   writeFileSync(join(vendor, "package.json"), JSON.stringify({ name: "message", version: "1.0.0", main: "index.cjs" }));
   writeFileSync(join(vendor, "index.cjs"), 'module.exports = "from dependency";');
-  writeFileSync(join(f.pkg, "index.mjs"), 'import message from "message"; export default {tools:{read:()=>message}}');
+  writeFileSync(join(f.pkg, "index.mjs"), 'import message from "message"; export default () => ({tools:{read:()=>message}})');
   writeFileSync(join(f.pkg, "package.json"), JSON.stringify(pkg));
   const lock = { name: pkg.name, version: pkg.version, lockfileVersion: 3, packages: {
     "": { name: pkg.name, version: pkg.version, dependencies: pkg.dependencies },

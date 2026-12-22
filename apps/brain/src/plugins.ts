@@ -1,9 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pluginSpeech } from "./speech.ts";
-import { openRecordings, phoneSource } from "@alter/plugin-phone";
-import { nodeSourceHandlers, nodePluginActionName, type AlterApp, type CatalogItem } from "@alter/core";
+import { nodePluginActionName, type AlterApp, type CatalogItem } from "@alter/core";
 import { isPlaywrightBackend } from "@alter/node-protocol";
 import { browserDescription, browserInstance, createBrowserPlugin } from "@alter/plugin-browser";
 import { calendarDescription, calendarInstance, createCalendarPlugin } from "@alter/plugin-calendar";
@@ -16,8 +14,6 @@ import { createPluginManager, type PluginDefinition, type PluginManager } from "
 import { createPluginRegistry, type ListedNode, type PluginCatalogEntry, type PluginProvider, type PluginRegistry } from "./plugin-registry.ts";
 import { openSecrets } from "./secrets.ts";
 import { browserNodeTools, declaredTools, pluginTools } from "./tools.ts";
-
-nodeSourceHandlers.register(phoneSource);
 
 export type WebPluginManager = PluginManager & {
   registry: PluginRegistry;
@@ -158,7 +154,7 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
       setupWeb: () => sourcesWeb(sources), open: () => ({ plugin: sources.plugin, status: sources.status }) },
   ];
   const manager = createPluginManager(app, dataDir, definitions, env, secrets);
-  const ext = externalPlugins(app, dataDir, secrets);
+  const ext = externalPlugins(app, dataDir, secrets, env);
   const adapters = openAdapters(app, dataDir, secrets);
 
   const builtinIds = new Set(definitions.map(def => def.description.id));
@@ -212,39 +208,33 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
   const extProvider: PluginProvider = {
     id: "ext",
     list: () => ext.views(),
+    web: ext.web,
     owns: id => id.startsWith("ext-"),
     get: id => ext.get(id),
     start: () => ext.start(),
     close: () => ext.close(),
-    catalog: currentApp => {
+    catalog: (currentApp): PluginCatalogEntry[] => {
       const community = new Map(ext.views().map(view => [view.id, view]));
-      return ext.list().map(({ id: pluginId, status, manifest }) => {
+      const errors: PluginCatalogEntry[] = ext.failed().map(id => ({
+        item: { id, name: id, kind: "builtin", placement: brainPlacement, enabled: true,
+          state: "error", detail: "插件加载失败，请检查清单和入口", registers: registers() },
+      }));
+      return errors.concat(ext.list().map(({ id: pluginId, status, manifest }) => {
         const id = "ext-" + pluginId;
         const view = community.get(id);
         const state = status === "pending" ? "pending" : stateFor(view?.status.state ?? "error");
         const enabled = status === "enabled";
         const tools = currentApp.capabilities.manifests.find(cap => cap.id === id)?.actions.length ?? 0;
         return {
-          item: { id, name: manifest.displayName, description: manifest.description, kind: "community" as const, placement: brainPlacement,
+          item: { id, name: manifest.name, description: manifest.description, kind: "community" as const, placement: brainPlacement,
             enabled, state, registers: state === "ok" ? registers(tools, manifest.sources.length) : registers(),
             ...(state !== "ok" && { detail: view?.status.detail ?? status }) },
           listTools: () => declaredTools(id, manifest.tools),
         };
-      });
+      }));
     },
   };
 
-  const speech = pluginSpeech(app.nodes, env, phoneSource.id);
-  const recordings = openRecordings(join(dataDir, "recordings.sqlite"), {
-    host: nodeId => app.nodes.pluginAI(nodeId, phoneSource.id),
-    transcribe: speech.transcribe,
-    answer: {
-      notices: nodeId => app.nodes.pluginNotifications(nodeId, phoneSource.id),
-      grants: async () => (await app.nodes.grants()).find(p => p.pluginId === phoneSource.id)
-        ?.hostCapabilities.filter(c => c.granted).map(c => c.capability) ?? [],
-      streamPcm: speech.streamPcm,
-    },
-  });
   const registry = createPluginRegistry([builtinProvider, sourcesProvider, adaptersProvider, extProvider, nodeProvider]);
 
   return {
@@ -254,7 +244,7 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
     sources,
     ext,
     adapters,
-    web: () => [...registry.web(), recordings.web],
+    web: () => registry.web(),
     tools: registry.tools,
     subscribe: registry.subscribe,
     list: registry.list,
@@ -265,7 +255,6 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
       return started;
     },
     async close() {
-      recordings.close();
       await registry.close();
     },
   };

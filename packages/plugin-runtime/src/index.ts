@@ -1,6 +1,11 @@
-import { validSyncInput, validModelInput, externalEventTitle, type PluginAI, type ExternalEvent, type PluginNotifications } from "@alter/core";
+import { monoPcm16Header } from "@alter/core/audio";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { declarations, inProcess, type Builtin } from "./runner.ts";
+export { discover, type Builtin } from "./runner.ts";
+import { type AlterApp, HostError, validSyncInput, validModelInput, externalEventTitle, type PluginAI, type ExternalEvent, type PluginNotifications } from "@alter/core";
 import { runPollBatch, type PollerState } from "@alter/plugin-sdk/poller";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { openAudit } from "./audit.ts";
 import { containsCredential, withholdCredentials } from "./credentials.ts";
 import { createProxy } from "./http.ts";
@@ -11,16 +16,27 @@ import { openStore, freshProgress, type Version } from "./store.ts";
 export { PluginError, check, fields, record, type Effect, type Manifest } from "./manifest.ts";
 export type { Version } from "./store.ts";
 type Host = {
+  check?: AlterApp["pluginAI"]["check"];
+  records?: AlterApp["records"];
+  authorize?: AlterApp["nodes"]["authorizeStorage"];
   enabled?(version: Version): boolean;
   secrets(id: string, names: string[]): Record<string, string>;
   emit(event: ExternalEvent & { author: "external" }): Promise<void>;
   borrowSource?(id: string, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
-  ai?(id: string): PluginAI;
-  notifications?(id: string): PluginNotifications;
+  identity?(id: string): string;
+  granted?(id: string, capability: string): Promise<boolean>;
+  speech?(id: string): {
+    transcribe(wav: Buffer, signal: AbortSignal, node: string | null, realtime?: boolean, thread?: string): Promise<string>;
+    streamPcm(node: string | null, input: { text: string; style?: string; thread?: string }, signal: AbortSignal,
+      write: (chunk: Uint8Array) => Promise<void>): Promise<void>;
+  };
+  ai?(id: string, node: string | null): PluginAI;
+  notifications?(id: string, node: string | null): PluginNotifications;
   notify(id: string, reason: string): Promise<void>;
   changed(): void;
 };
-type Caller = { signal?: AbortSignal; borrow(name: string, args: Record<string, unknown>, effect: Effect, signal: AbortSignal): Promise<unknown> };
+export type { Invoke };
+export type Caller = { signal?: AbortSignal; write?(chunk: unknown): Promise<void>; borrow?(name: string, args: Record<string, unknown>, effect: Effect, signal: AbortSignal): Promise<unknown> };
 
 class InvalidItems extends Error {}
 function items(value: unknown) {
@@ -38,6 +54,7 @@ type Session = {
   secrets: Record<string, string>;
   stop: AbortController; polls: Set<string>; jobs: Set<Promise<unknown>>;
   worker?: ReturnType<typeof createWorkerHost>;
+  ready?: Promise<unknown>;
 };
 export function openRuntime(data: string, host: Host, adapters: { run?: typeof run; proxy?: typeof createProxy; timeZone?: string } = {}) {
   const timeZone = adapters.timeZone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
@@ -45,6 +62,13 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
   const store = openStore(data, timeZone, id => { void stop(id); }, enabled);
   const auditLog = openAudit(store.root);
   const audit = auditLog.write;
+  function failure(plugin: string, method: string, error: unknown, secrets: string[] = []) {
+    const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+    const message = cause instanceof SyntaxError ? "Invalid syntax" : cause instanceof Error ? cause.message : "Unknown failure";
+    const clean = (s: string) => containsCredential(s, secrets) ? "[redacted]" :
+      s.replace(/(https?:\/\/)[^/\s@]+@/gi, "$1[redacted]@").replace(/(bearer\s+|(?:token|password|secret|authorization|api[-_]?key)["']?\s*[:=]\s*["']?).*/ig, "$1[redacted]").slice(0, 512);
+    audit({ plugin, method: clean(method), callId: error instanceof HostError && error.callId || randomUUID(), reason: clean(message) });
+  }
   const proxy = (adapters.proxy ?? createProxy)(audit);
   const sessions = new Map<string, Session>();
   const draining = new Map<string, Promise<void>>();
@@ -89,12 +113,23 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       schedule(id);
     }, Math.min(2_147_483_647, Math.max(0, at - Date.now()))).unref());
   }
-  function hostRequests(version: Version, call: Invoke, effect: Effect, signal: AbortSignal,
-    secrets: Record<string, string>, caller?: Caller): HostCall {
+  function hostRequests(version: Pick<Version, "manifest" | "sha">, call: Invoke, effect: Effect, signal: AbortSignal,
+    secrets: Record<string, string>, caller?: Caller, local?: { kv: Version["kv"]; save(kv: Version["kv"]): void }): HostCall {
     const m = version.manifest, id = m.id, sha = version.sha;
+    async function storage(node: string | null, cap: "records" | "schedule") {
+      if (!host.records || !host.authorize || !m.hostCapabilities?.some(c => c.capability === cap) ||
+          await host.authorize(owner, node, cap)) throw new HostError("Storage capability denied", "revoked");
+      return host.records;
+    }
+    const owner = local ? id : host.identity?.(id) ?? id;
     const values = Object.values(secrets), names = m.secrets.map(s => s.name);
-    async function request(method: string, p: unknown, rpcSignal: AbortSignal, emit?: (value: unknown) => void) {
+    async function request(method: string, p: unknown, rpcSignal: AbortSignal, emit?: (value: unknown) => void | Promise<void>,
+      node = call.nodeId ?? null, bound = false): Promise<unknown> {
       signal.throwIfAborted();
+      if (method === "route.write") {
+        check((call.kind === "web" || call.kind === "nodeRoutes") && caller?.write, "No active route");
+        return caller.write(p);
+      }
       if (method === "secrets.get") {
         fields(p, "name");
         check(typeof p.name === "string", "Invalid secret name");
@@ -103,21 +138,91 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         return Object.hasOwn(secrets, p.name) ? secrets[p.name] : undefined;
       }
       withholdCredentials(p, values);
+      if (method.startsWith("records.")) {
+        check(record(p), "Invalid record request");
+        const store = await storage(node, "records");
+        rpcSignal.throwIfAborted();
+        if (method === "records.invoke") {
+          check(!bound && typeof p.method === "string" && p.method !== "secrets.get" && p.method !== "route.write", "Invalid scoped request");
+          const device = store.request(owner, node, "records.bind", p);
+          check(typeof device === "string", "Missing record device");
+          return request(p.method, p.data, rpcSignal, emit, device, true);
+        }
+        if (method === "records.create") check(m.records?.some(r => r.kind === p.kind), "Undeclared record kind");
+        const patch = method === "records.update" && record(p.patch) ? p.patch : p;
+        if (Array.isArray(patch.actions)) for (const a of patch.actions)
+          check(record(a) && m.web?.some(r => r.method === "POST" &&
+            new RegExp("^" + r.path.replace(/:[a-z][a-z0-9_]*/g, "[A-Za-z0-9_-]+") + "$").test(String(a.route))), "Unknown record action");
+        return store.request(owner, node, method, p);
+      }
+      if (method === "schedule") {
+        fields(p, "name key at");
+        check(typeof p.name === "string" && typeof p.key === "string" && typeof p.at === "number" &&
+          m.tasks?.some(t => t.name === p.name && !t.everyMs), "Unknown task");
+        const store = await storage(node, "schedule");
+        rpcSignal.throwIfAborted();
+        return store.schedule(owner, p.name, p.key, p.at);
+      }
       if (method === "secrets.list") { fields(p, ""); return names; }
       if (method === "http.request") return proxy(m, p, { effect, secrets, signal });
+      if (method === "check") {
+        fields(p, "capabilities");
+        check(host.check && Array.isArray(p.capabilities) && p.capabilities.length <= 16 &&
+          p.capabilities.every(cap => m.hostCapabilities?.some(d => d.capability === cap)), "Invalid capabilities");
+        return host.check(owner, node, p.capabilities);
+      }
+      if (method === "granted") {
+        fields(p, "capability");
+        return !!host.granted && !!m.hostCapabilities?.some(c => c.capability === p.capability) && host.granted(owner, String(p.capability));
+      }
+      if (method === "speech.asr" || method === "speech.tts") {
+        if (!host.speech) throw new HostError("Speech unavailable", "unavailable");
+        const speech = host.speech(owner);
+        fields(p, method === "speech.asr" ? "wav pcm16 realtime thread recordId from" : "text style thread");
+        check(p.thread === undefined || typeof p.thread === "string", "Invalid thread");
+        if (method === "speech.asr") {
+          if ("recordId" in p) {
+            const { wav, next } = (await storage(node, "records")).segment(owner, node, p.recordId, p.from);
+            return { text: await speech.transcribe(wav, rpcSignal, node, false, p.thread), next };
+          }
+          if (typeof p.pcm16 === "string") {
+            const pcm = Buffer.from(p.pcm16, "base64");
+            check(pcm.length && !(pcm.length % 2) && pcm.toString("base64") === p.pcm16, "Invalid PCM");
+            p.wav = Buffer.concat([monoPcm16Header(pcm.length, 16000), pcm]).toString("base64");
+          }
+          check(typeof p.wav === "string" && (p.realtime === undefined || typeof p.realtime === "boolean"), "Invalid ASR");
+          const wav = Buffer.from(p.wav, "base64");
+          check(wav.length > 44 && wav.toString("base64") === p.wav, "Invalid audio");
+          return speech.transcribe(wav, rpcSignal, node, p.realtime, p.thread);
+        }
+        check(typeof p.text === "string" && p.text.trim() && p.text.length <= 2000 &&
+          (p.style === undefined || typeof p.style === "string" && p.style.length <= 256), "Invalid TTS");
+        return speech.streamPcm(node, { text: p.text, style: p.style, thread: p.thread }, rpcSignal, async bytes => {
+          for (let offset = 0; offset < bytes.length; offset += 65536) {
+            rpcSignal.throwIfAborted();
+            await emit?.(Buffer.from(bytes.subarray(offset, offset + 65536)).toString("base64"));
+          }
+        });
+      }
       if (method === "model") {
         check(host.ai && validModelInput(p), "Invalid model request");
-        const model = host.ai(id).model;
+        const model = host.ai(owner, node).model;
         return p.schema ? model({ ...p, schema: p.schema }, rpcSignal) : model(p, rpcSignal, p.stream ? emit : undefined);
       }
       if (method === "sync") {
         check(host.ai && validSyncInput(p), "Invalid sync request");
-        return host.ai(id).sync(p, rpcSignal, p.op === "subscribe" ? emit : undefined);
+        return host.ai(owner, node).sync(p, rpcSignal, p.op === "subscribe" ? emit : undefined);
       }
-      if (method === "notifications.publish" || method === "notifications.end") {
-        fields(p, method === "notifications.end" ? "id" : "id title body ongoing expiresAt level");
+      if (method === "notifications.publish" || method === "notifications.end" || method === "notifications.get") {
+        fields(p, method !== "notifications.publish" ? "id" : "id title body ongoing expiresAt level actions state expiredTitle");
         check(host.notifications && typeof p.id === "string" && p.id.length && p.id.length <= 256, "Invalid notification");
-        const notices = host.notifications(id);
+        const notices = host.notifications(owner, node);
+        if (method === "notifications.get") {
+          const notice = await notices.get(p.id);
+          if (!notice) return;
+          const { title, body, ongoing, expiresAt, expiredTitle, level, state, actions, dismissed } = notice;
+          return { id: p.id, title, body, ongoing, expiresAt, expiredTitle, level, state, actions, dismissed };
+        }
         if (method === "notifications.end") return notices.end(p.id);
         const { title, body, ongoing, expiresAt, level } = p;
         check(typeof title === "string" && title.trim() && title.length <= 256 &&
@@ -125,38 +230,78 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
           (ongoing === undefined || typeof ongoing === "boolean") &&
           (expiresAt === undefined || typeof expiresAt === "number" && Number.isSafeInteger(expiresAt)) &&
           (level === undefined || level === "now" || level === "digest" || level === "silent"), "Invalid notification");
-        return notices.publish({ id: p.id, title, ...(body !== undefined && { body }), ...(ongoing !== undefined && { ongoing }),
-          ...(expiresAt !== undefined && { expiresAt }), ...(level && { level }) });
+        check((p.state === undefined || record(p.state)) &&
+          (p.expiredTitle === undefined || typeof p.expiredTitle === "string") &&
+          (p.actions === undefined || Array.isArray(p.actions) && p.actions.length <= 12 && p.actions.every(a =>
+            record(a) && typeof a.id === "string" && typeof a.label === "string" && node &&
+            (a.type === "invoke" && record(a.invoke) && m.node?.tools?.some(t => t.name === (a.invoke as Record<string,unknown>).tool) ||
+             a.type === "stream" && record(a.stream) && m.node?.streams?.includes(String(a.stream.streamId))))), "Invalid live notification");
+        return notices.publish(p as Parameters<typeof notices.publish>[0]);
       }
       if (method === "borrow") {
         fields(p, "tool args");
         check(typeof p.tool === "string" && m.borrows.includes(p.tool) && record(p.args), "Undeclared or unavailable borrow");
         audit({ plugin: id, borrow: p.tool, caller: call.name });
-        check(caller || call.kind === "sources" && host.borrowSource, "No broker context");
-        return caller ? await caller.borrow(p.tool, p.args, effect, signal) : await host.borrowSource!(id, p.tool, p.args, signal);
+        check(caller?.borrow || call.kind === "sources" && host.borrowSource, "No broker context");
+        return caller?.borrow ? await caller.borrow(p.tool, p.args, effect, signal) : await host.borrowSource!(id, p.tool, p.args, signal);
       }
       if (method === "log") {
         fields(p, "message"); check(typeof p.message === "string", "Invalid log");
         audit({ plugin: id, message: p.message.slice(0, 1024) }); return;
       }
       fields(p, method === "kv.list" ? "" : method === "kv.set" ? "key value" : "key");
-      const kv = store.active(id)!.kv;
+      const kv = local?.kv ?? store.active(id)!.kv;
       if (method === "kv.list") return Object.keys(kv);
       const key = p.key;
       check(typeof key === "string" && key && key.length <= 256 && !Object.hasOwn(Object.prototype, key), "Invalid KV key");
       if (method === "kv.get") return Object.hasOwn(kv, key) ? kv[key] : null;
       check(method === "kv.delete" || method === "kv.set" && Object.hasOwn(p, "value"), "Unknown host request");
-      store.update(id, sha, v => {
-        if (method === "kv.delete") delete v.kv[key];
-        else { v.kv[key] = p.value; check(Buffer.byteLength(JSON.stringify(v.kv)) <= m.resources.storageKB * 1024, "KV quota exceeded"); }
-      });
+      const next = { ...kv };
+      if (method === "kv.delete") delete next[key];
+      else { next[key] = p.value; check(Buffer.byteLength(JSON.stringify(next)) <= m.resources.storageKB * 1024, "KV quota exceeded"); }
+      if (local) local.save(next);
+      else store.update(id, sha, v => { v.kv = next; });
     }
     return async (method, params, cancel, emit) => {
-      const result = await request(method, params, cancel ? AbortSignal.any([signal, cancel]) : signal, emit);
-      signal.throwIfAborted();
-      if (method !== "secrets.get") withholdCredentials(result, values);
-      return result;
+      try {
+        const result = await request(method, structuredClone(params), cancel ? AbortSignal.any([signal, cancel]) : signal, emit);
+        signal.throwIfAborted();
+        if (method !== "secrets.get") withholdCredentials(result, values);
+        return structuredClone(result);
+      } catch (error) {
+        failure(owner, method, error, values);
+        if (error instanceof HostError) throw new HostError(error.message, error.code, error.retryable);
+        if (error instanceof Error && ["plugin_disabled", "not_granted", "undeclared"].includes(error.message)) throw new HostError(error.message, "revoked");
+        throw error;
+      }
     };
+  }
+
+  function builtin(spec: Builtin) {
+    const { manifest } = spec;
+    const runner = inProcess(spec);
+    const path = join(store.root, manifest.id + ".kv.json");
+    const local = {
+      kv: {} as Version["kv"],
+      save(kv: Version["kv"]) {
+        writeFileSync(path + ".tmp", JSON.stringify(kv), { mode: 0o600 });
+        renameSync(path + ".tmp", path);
+        this.kv = kv;
+      },
+    };
+    try { local.kv = JSON.parse(readFileSync(path, "utf8")); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    async function invoke(call: Invoke, signal: AbortSignal, caller?: Caller) {
+      const id = manifest.id, tool = manifest.tools.find(t => t.name === call.name);
+      if (call.kind === "tools") { check(tool, "Unknown tool"); validateToolInput(tool, call.args); }
+      const secrets = host.secrets(id, manifest.secrets.map(s => s.name));
+      const dispatch = hostRequests({ manifest, sha: "" }, call, tool?.effect ?? "read", signal, secrets, caller, local);
+      const result = await runner.invoke(call, dispatch, signal, { pluginId: id, nodeId: call.nodeId ?? null, streams: manifest.node?.streams })
+        .catch(error => { failure(id, call.kind + "." + call.name, error, Object.values(secrets)); throw error; });
+      if (call.kind === "tools" && tool?.outputSchema) check(matches(tool.outputSchema, result), "Invalid tool output");
+      return result;
+    }
+    return { invoke, close: runner.close };
   }
   async function execute(session: Session, version: Version, call: Invoke, caller?: Caller) {
     const m = version.manifest, id = m.id, sha = version.sha, source = call.kind === "sources";
@@ -165,7 +310,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
     if (source) {
       check(spec, "Unknown source " + JSON.stringify(call.name) + " in plugin " + JSON.stringify(id));
       check(!version.sources[call.name]?.paused, "Source is paused");
-    } else {
+    } else if (call.kind === "tools") {
       check(tool, "Unknown tool " + JSON.stringify(call.name) + " in plugin " + JSON.stringify(id));
       validateToolInput(tool, call.args);
     }
@@ -188,15 +333,28 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       let dir: string;
       try { dir = store.directory(sha); }
       catch { await trip("quarantined", "代码包哈希校验失败"); throw new Error("Package integrity failure"); }
-      const effect = source ? "read" : tool!.effect;
+      const effect = call.kind === "tools" ? tool!.effect : "read";
       const dispatch = hostRequests(version, call, effect, signal, secrets, caller);
       async function invokeWorker() {
         withholdCredentials(call, values);
         let result: unknown;
         if (adapters.run) result = await adapters.run(dir, m.resources, call, dispatch, signal, values, names);
         else {
-          if (!session.worker?.available) session.worker = createWorkerHost(dir, m.resources, values, names);
-          result = await session.worker.invoke(call, dispatch, signal);
+          const pluginId = host.identity?.(id) ?? id;
+          if (!session.worker?.available) {
+            const worker = session.worker = createWorkerHost(dir, m.resources, values, names, m.brain.entry,
+              (method, error) => failure(pluginId, method, error, values));
+            const init: Invoke = { kind: "init", name: "init", args: null };
+            const lifetime = session.stop.signal;
+            session.ready = worker.invoke(init, hostRequests(version, init, "read", lifetime, secrets), lifetime,
+              { pluginId, nodeId: null }, declarations(m));
+          }
+          const worker = session.worker;
+          await session.ready;
+          signal.throwIfAborted();
+          if (call.kind !== "init") result = await worker.invoke(call, dispatch, signal, {
+            pluginId, nodeId: call.nodeId ?? null, streams: m.node?.streams,
+          });
         }
         signal.throwIfAborted();
         withholdCredentials(result, values);
@@ -231,18 +389,19 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       }
       const result = await invokeWorker();
       signal.throwIfAborted();
-      check(!tool!.outputSchema || matches(tool!.outputSchema, result), "Invalid tool output");
-      if (store.active(id)!.failures) store.update(id, sha, v => { v.failures = 0; });
+      check(call.kind !== "tools" || !tool?.outputSchema || matches(tool.outputSchema, result), "Invalid tool output");
+      if (call.kind === "tools" && store.active(id)!.failures) store.update(id, sha, v => { v.failures = 0; });
       return result;
     } catch (cause) {
       const reason = safeReason(cause);
       if (!signal.aborted && !(cause instanceof WorkerReset)) {
         audit({ plugin: id, decision: "failure", reason });
-        if (!source) {
+        if (call.kind === "tools") {
           store.update(id, sha, v => { v.failures++; });
           if (store.active(id)!.failures >= 5) await trip("paused", "工具连续失败 5 次，插件已暂停");
         }
       }
+      if (cause instanceof HostError) throw cause;
       throw new Error(reason);
     } finally {
       controller.abort();
@@ -250,7 +409,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         session.polls.delete(call.name);
         if (scheduled.has(id)) schedule(id);
       }
-      host.changed();
+      if (call.kind !== "init") host.changed();
     }
   }
   async function invoke(id: string, sha: string, call: Invoke, caller?: Caller): Promise<unknown> {
@@ -275,7 +434,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
     try { return await work; }
     finally { session.jobs.delete(work); }
   }
-  return { store, invoke, schedule, stop,
+  return { store, invoke, schedule, stop, builtin, failure,
     async start() {
       auditLog.start();
       for (const p of store.list()) {

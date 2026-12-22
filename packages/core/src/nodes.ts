@@ -12,13 +12,13 @@ import type { Attachment, AttachmentStore } from "./attachments.ts";
 import type { ExternalEvent } from "./capabilities.ts";
 import { findTask } from "./history.ts";
 import { NodeBrowserHub } from "./node-browser-hub.ts";
-import { nodeSourceHandlers } from "./node-source-handlers.ts";
-import { publicAIError, type createHostAI } from "./host-ai.ts";
-import { checkGrant, forgetGrants, grantLedger, initializeGrants, listGrants, nodeApplicant, setGrant, type Applicant } from "./host-grants.ts";
+import type { NodeBinding } from "./node-bindings.ts";
+import { type createHostAI } from "./host-ai.ts";
+import { checkGrant, checkStorage, forgetGrants, grantLedger, initializeGrants, listGrants, nodeApplicant, setGrant, type Applicant } from "./host-grants.ts";
 import { NodePlugins } from "./node-plugins.ts";
 import { buildNodesPrompt, buildNodesStatus, findNode, selectNodeRunner, unavailableRunnerMessage, usageWindow } from "./node-selection.ts";
 import { NodeRpcError, NodeSessionsRpc, NodeSettingsHub } from "./node-sessions-hub.ts";
-import { acceptSourceEvent, nodeSources, offlineMessage, type NodeSourceState } from "./node-sources.ts";
+import { prepareSource, acceptSourceEvent, nodeSources, offlineMessage, type NodeSourceState } from "./node-sources.ts";
 import { harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
 import { pluginNotifications, expireOngoingNotifications, finishOngoingNotifications, selectNativeNotifications, type Notification } from "./notifications.ts";
 import { context, conversationDoc, defineTask, defineTool, reply, type Conversation, type JsonObject, type Tx } from "./runtime.ts";
@@ -53,7 +53,6 @@ type NodeServices = {
 export class NodeHub {
   readonly userId = process.env.ALTER_USER_ID?.trim() || "admin";
   readonly plugins: NodePlugins;
-  private hostCalls = new WeakMap<NodePeer, Map<string, AbortController>>();
   private peers = new Map<string, NodePeer>();
   private readonly nativePeers = new WeakSet<NodePeer>();
   private nativeNotices: NativeNotification[] = [];
@@ -105,9 +104,20 @@ export class NodeHub {
     return next;
   }
 
+  private readonly bindings = new Map<string, NodeBinding>();
+  bindPlugin(id: string, binding: NodeBinding) {
+    if (this.bindings.has(id)) throw new Error("Duplicate node binding " + id);
+    this.bindings.set(id, binding);
+    return () => { if (this.bindings.get(id) === binding) this.bindings.delete(id); };
+  }
+
+  private applicant(id: string, plugin: Parameters<typeof nodeApplicant>[1]) {
+    return nodeApplicant(id, plugin, this.bindings.get(plugin.id));
+  }
+
   async applicants(tx: Tx) {
     const { records } = await tx.doc(Nodes, this.main().id);
-    return [...this.services.brainApplicants(), ...records.flatMap(n => (n.plugins ?? []).map(p => nodeApplicant(n.id, p)))];
+    return [...this.services.brainApplicants(), ...records.flatMap(n => (n.plugins ?? []).map(p => this.applicant(n.id, p)))];
   }
 
   async initializeGrants(tx: Tx) {
@@ -118,8 +128,8 @@ export class NodeHub {
     return this.main().commit(async tx => listGrants(tx, await this.applicants(tx)), context);
   }
 
-  grantLedger(before: number, limit: number) {
-    return this.main().commit(tx => grantLedger(tx, before, limit), context);
+  grantLedger(before: number, limit: number, thread?: string) {
+    return this.main().commit(tx => grantLedger(tx, before, limit, thread), context);
   }
 
   private streamRevocations = new Set<(id: string) => void>();
@@ -162,11 +172,18 @@ export class NodeHub {
 
   get runSpeech() { return this.services.ai().runSpeech; }
 
+  authorizeStorage(pluginId: string, nodeId: string | null, capability: "records" | "schedule") {
+    return this.main().commit(async tx => {
+      const applicant = (await this.applicants(tx)).find(p => p.enabled && p.id === pluginId && (!nodeId || p.nodeId === nodeId));
+      return checkStorage(tx, pluginId, capability, nodeId, this.now(), applicant);
+    }, context);
+  }
+
   authorizeStream(nodeId: string, pluginId: string, unavailable?: string) {
     return this.main().commit(async tx => {
       const node = (await tx.doc(Nodes, this.main().id)).records.find(n => n.id === nodeId);
       const plugin = node?.plugins?.find(p => p.id === pluginId);
-      return checkGrant(tx, pluginId, "stream", nodeId, this.now(), plugin && nodeApplicant(nodeId, plugin), unavailable);
+      return checkGrant(tx, pluginId, "stream", nodeId, this.now(), plugin && this.applicant(nodeId, plugin), unavailable);
     }, context);
   }
 
@@ -198,7 +215,7 @@ export class NodeHub {
     const node = (await this.all()).find(node => node.id === id);
     if (!node) throw new NodeRpcError(404, "找不到此节点");
     if (!node.online) throw new NodeRpcError(409, "状态：节点离线，请等设备上线后重试。");
-    const adapter = nodeSourceHandlers.get(pluginId)?.toolAdapter?.(toolName);
+    const adapter = this.bindings.get(pluginId)?.tools.find(t => t.name === toolName);
     try {
       const result = await this.plugins.invokeTool(id, pluginId, toolName, args, { ...adapter, caller: caller ?? adapter?.caller ?? "user" });
       if (result.isError) {
@@ -207,7 +224,7 @@ export class NodeHub {
         throw new Error(message);
       }
       const output = result.content ?? "";
-      if (adapter && !adapter.validOutput(output)) throw new Error("节点返回无效结果，请核对设备状态，勿自动重试。");
+      if (adapter && !await adapter.validOutput(output)) throw new Error("节点返回无效结果，请核对设备状态，勿自动重试。");
       return { output, attachmentIds: result.attachmentIds ?? [] };
     } catch (error) {
       if (error instanceof NodeRpcError) throw error;
@@ -261,7 +278,7 @@ export class NodeHub {
     const { records } = await tx.doc(Nodes, this.main().id);
     const day = this.services.date();
     return records.map(record => {
-      const { hash: _h, deviceId: _d, plugins: _p, sourceAckSeq: _a, disabledSources: _ds, enabledSources: _es, sourceStats: _ss, sources, ...node } = record;
+      const { hash: _h, deviceId: _d, plugins: _p, sourceAckSeq: _a, disabledSources: _ds, enabledSources: _es, sourceStats: _ss, sourceErrors: _se, sources, ...node } = record;
       const online = this.online(node.id);
       const inventory = this.plugins.inventory(node.id);
       const capabilities = online ? this.advertised.get(node.id) : undefined;
@@ -397,8 +414,6 @@ export class NodeHub {
   }
 
   private disconnectPeer(peer: NodePeer) {
-    for (const call of this.hostCalls.get(peer)?.values() ?? []) call.abort();
-    this.hostCalls.delete(peer);
     this.plugins.disconnect(peer);
     this.browserHub.disconnect(peer);
     this.sessionsRpc.disconnect(peer);
@@ -445,7 +460,7 @@ export class NodeHub {
         if (node.deviceId && node.name !== hello.name) node.name = hello.name;
         Object.assign(node, { deviceId: hello.nodeId, platform: hello.platform, harnesses: hello.harnesses, roots: hello.roots, lastSeen: this.now() });
         node.plugins = (hello.plugins ?? []) as StoredPlugin[];
-        await initializeGrants(tx, node.plugins.map(p => nodeApplicant(id, p)), this.now());
+        await initializeGrants(tx, node.plugins.map(p => this.applicant(id, p)), this.now());
         if (hello.sources) node.sources = hello.sources.map(({ id, name, adapterId, defaultEnabled }) =>
           ({ id, name, adapterId, ...(defaultEnabled === false && { defaultEnabled }) }));
         else delete node.sources;
@@ -552,35 +567,50 @@ export class NodeHub {
     }, context);
   }
 
+  private readonly sourceTails = new Map<string, Promise<void>>();
+  private async source(id: string, peer: NodePeer, msg: Extract<NodeMessage, { type: "source.event" }>) {
+    const main = this.main(), at = this.now();
+    const current = async (tx: Tx) => {
+      const node = (await tx.doc(Nodes, main.id)).records.find(n => n.id === id);
+      if (!node || this.peers.get(id) !== peer) throw new Error("Stale connection");
+      return node;
+    };
+    const decision = await main.commit(async tx => prepareSource(tx, await current(tx), msg, this.bindings), context);
+    if (decision.execute && decision.handler) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        delete decision.failure;
+        const signal = AbortSignal.timeout(10_000);
+        try {
+          const result = await Promise.race([
+            decision.handler.handle(id, structuredClone(msg), at, signal),
+            new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })),
+          ]);
+          if (result !== "triage" && result !== "consume") decision.failure = "invalid";
+          else decision.result = result;
+        } catch (error) {
+          const code = error instanceof Error && "code" in error ? String(error.code) : "";
+          decision.failure = signal.aborted ? "timeout" : ["invalid", "revoked", "quota", "timeout", "upstream"].includes(code) ? code : "unavailable";
+        }
+        if (!decision.failure || !["timeout", "unavailable", "upstream"].includes(decision.failure)) break;
+      }
+    }
+    const reply = await main.commit(async tx => {
+      const node = await current(tx);
+      node.lastSeen = this.now();
+      return acceptSourceEvent(tx, main, node, msg, at, this.services.date(at), decision, this.services.receiveEvent);
+    }, context);
+    if (peer.open()) peer.send(reply);
+    if (reply.type === "source.ack") this.reportSources();
+  }
+
   receive(id: string, peer: NodePeer, msg: Exclude<NodeMessage, Hello | StreamEvent>) {
+    if (msg.type === "source.event") {
+      const work = (this.sourceTails.get(id) ?? Promise.resolve()).catch(() => {}).then(() => this.source(id, peer, msg));
+      this.sourceTails.set(id, work);
+      return work.finally(() => { if (this.sourceTails.get(id) === work) this.sourceTails.delete(id); });
+    }
     return this.serial(async () => {
       if (this.peers.get(id) !== peer) throw new Error("Stale connection");
-      if (msg.type === "host.cancel") {
-        this.hostCalls.get(peer)?.get(msg.callId)?.abort();
-        return;
-      }
-      if (msg.type === "host.call") {
-        const { callId, pluginId } = msg;
-        const calls = this.hostCalls.get(peer) ?? new Map<string, AbortController>();
-        if (calls.has(callId) || calls.size >= 64) return peer.close();
-        this.hostCalls.set(peer, calls);
-        const controller = new AbortController();
-        calls.set(callId, controller);
-        const { signal } = controller;
-        const host = this.pluginAI(id, pluginId);
-        const send = (frame: HubMessage) => {
-          if (this.peers.get(id) === peer && peer.open()) peer.send(frame);
-        };
-        // Never block the socket queue on a subscription or model call.
-        const work = msg.capability === "sync" ? host.sync(msg.input, signal, msg.input.op === "subscribe"
-          ? snapshot => send({ type: "host.snapshot", callId, snapshot }) : undefined)
-          : msg.input.schema ? host.model({ ...msg.input, schema: msg.input.schema }, signal)
-          : host.model(msg.input, signal, msg.input.stream ? chunk => send({ type: "host.chunk", callId, chunk }) : undefined);
-        void work.then(result => send({ type: "host.result", callId, ok: true, result }),
-          error => send({ type: "host.result", callId, ok: false, error: publicAIError(error) }))
-          .finally(() => calls.delete(callId)).catch(() => peer.close());
-        return;
-      }
       if (msg.type === "settings.state") return this.settingsHub.onState(id, msg.settings, this.now());
       if (msg.type === "settings.result") return this.settingsHub.onResult(peer, msg);
       const main = this.main();
@@ -588,32 +618,22 @@ export class NodeHub {
         const previous = await main.commit(async tx => {
           const node = (await tx.doc(Nodes, main.id)).records.find(node => node.id === id)!;
           const previous = (node.plugins ?? []).map(plugin => ({
-            id: plugin.id, capabilities: nodeApplicant(id, plugin).declarations.map(d => d.capability),
+            id: plugin.id, capabilities: this.applicant(id, plugin).declarations.map(d => d.capability),
           }));
           node.plugins = msg.plugins as StoredPlugin[];
-          await initializeGrants(tx, node.plugins.map(p => nodeApplicant(id, p)), this.now());
+          await initializeGrants(tx, node.plugins.map(p => this.applicant(id, p)), this.now());
           node.lastSeen = this.now();
           return previous;
         }, context);
         for (const plugin of previous) {
           const next = msg.plugins.find(p => p.id === plugin.id);
-          const allowed = next?.enabled ? nodeApplicant(id, next).declarations : [];
+          const allowed = next?.enabled ? this.applicant(id, next).declarations : [];
           for (const capability of plugin.capabilities)
             if (!allowed.some(d => d.capability === capability)) this.services.ai().abortCalls(plugin.id, capability, id);
         }
         return this.plugins.update(id, this.labels.get(id)!, peer, msg.plugins);
       }
       if (msg.type === "tool.result") return this.plugins.receive(peer, msg);
-      if (msg.type === "source.event") {
-        const reply = await main.commit(async tx => {
-          const node = (await tx.doc(Nodes, main.id)).records.find(node => node.id === id)!;
-          const at = node.lastSeen = this.now();
-          return acceptSourceEvent(tx, main, node, msg, at, this.services.date(at), this.services.receiveEvent);
-        }, context);
-        if (peer.open()) peer.send(reply);
-        if (reply.type === "source.ack" && !reply.error) this.reportSources();
-        return;
-      }
       if (msg.type === "browser.state") return this.browserHub.onState(id, msg.browser, this.advertised);
       if (msg.type === "browser.result") return this.browserHub.receive(peer, msg);
       if (msg.type === "sessions.result") return this.sessionsRpc.receiveListResult(peer, msg);

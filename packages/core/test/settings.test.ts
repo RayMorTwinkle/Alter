@@ -144,7 +144,7 @@ it("exports system values and never loads system.yaml as input", async () => {
   settings.writeSystem(recommendation);
   const sample = await readFile(f.system, "utf8");
   expect(sample).toContain("# 由 Alter 自动维护，修改会被覆盖；要改请写 user.yaml");
-  expect(parse(sample)).toEqual({ heartbeat: { ...defaults, ...recommendation }, approvalModel: "on", compactAtTokens: 400_000, workspaceRoot: f.root });
+  expect(parse(sample)).toEqual({ rawRetentionDays: 30, heartbeat: { ...defaults, ...recommendation }, approvalModel: "on", compactAtTokens: 400_000, workspaceRoot: f.root });
   await writeFile(f.system, "heartbeat: { enabled: false }\napprovalModel: 'off'\n");
   await writeFile(f.user, "approvalModel:\nheartbeat:\n  intervalHours:\n");
   expect(settings.view().configError).toBeNull();

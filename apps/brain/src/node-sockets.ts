@@ -4,7 +4,7 @@ import { posix, win32 } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { parseNodeStreamRoute } from "./node-routes.ts";
 import { nodeStreams } from "./streams.ts";
-import { validSyncInput, validModelInput, validHostDeclarations, validRtcSignal, validStreamId, browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeAuthenticatedHeader, nodeBearer, protocolMismatch,
+import { validHostDeclarations, validRtcSignal, validStreamId, browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeAuthenticatedHeader, nodeBearer, protocolMismatch,
   validBrowserToolName, protocolVersion, validNodePluginTool, validNodePluginId, validNodeAttachmentId, validNodeId, validSettingsResult, validSettingsState,
   type HubMessage, type NodeMessage, type NodePluginReport } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
@@ -58,10 +58,6 @@ function validBrowser(value: unknown) {
 
 function valid(m: unknown): m is NodeMessage {
   if (!record(m)) return false;
-  if (m.type === "host.cancel") return id(m.callId) && only(m, ["type", "callId"]);
-  if (m.type === "host.call") return id(m.callId) && validNodePluginId(m.pluginId) &&
-    only(m, ["type", "callId", "pluginId", "capability", "input"]) &&
-    (m.capability === "sync" && validSyncInput(m.input) || m.capability === "model" && validModelInput(m.input));
   if (m.type === "stream.started") return validStreamId(m.streamId) && typeof m.ok === "boolean" &&
     only(m, ["type", "streamId", "ok", "error"]) && bounded(m.error, 1024);
   if (m.type === "rtc.signal") return validStreamId(m.streamId) && only(m, ["type", "streamId", "signal"]) && validRtcSignal(m.signal);

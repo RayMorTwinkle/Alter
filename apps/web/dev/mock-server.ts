@@ -328,10 +328,28 @@ createServer(async (req, res) => {
   ]);
   if (path === "/api/models") return json(res, 200, []);
   if (path === "/api/settings/always-allowed") return json(res, 200, { capabilities: ["calendar"] });
+  if (path === "/api/records" || path.startsWith("/api/records/")) {
+    const fields = [{ name: "summary", label: "總結" }, { name: "transcript", label: "轉寫全文" }];
+    const statuses = [{ name: "processing", label: "整理中" }, { name: "summary_failed", label: "總結失敗", failed: true }, { name: "ready", label: "已總結" }];
+    const row = (id: string, kind: string, hours: number, status: string, bytes = 0, more = {}) => ({ pluginId: "phone", id, nodeId: "node-phone", kind, thread: id,
+      at: now - hours * 3_600_000, status, meta: {}, bytes, chunks: bytes ? 9 : 0, complete: bytes > 0, expired: false, actions: [], ...(bytes && { format: "pcm48" }), ...more });
+    const items = [row("r1", "answer", 1, "ready"), row("r2", "recording", 5, "ready", 9_216_000),
+      row("r3", "recording", 28, "summary_failed", 4_416_000, { actions: [{ name: "retry", label: "重新處理", route: "/records/r3/retry" }] }),
+      row("r4", "recording", 900, "ready", 6_240_000, { expired: true }),
+      { ...row("n1", "note", 40, "ready"), pluginId: "ext-digest", nodeId: null }];
+    const item = items.find(r => path.endsWith("/" + r.id));
+    if (path !== "/api/records") return json(res, item ? 200 : 404, { rawRetentionDays: 30, ok: true, item: item && { ...item, raw: item.expired ? {} : {
+      summary: "要點：快遞到了，對方想改到傍晚送。\n待辦：傍晚六點前回電確認。",
+      transcript: "AI：你好，我是機主的 AI 助理。本通話會在線轉寫。\n來電：你好，包裹到了，方便下樓取嗎？\nAI 生成稿：機主暫時不便接聽，請問需要回電嗎？" } } });
+    const plugin = new URL(req.url!, "http://x").searchParams.get("pluginId");
+    return json(res, 200, { rawRetentionDays: 30, items: items.filter(r => !plugin || r.pluginId === plugin), types: [
+      { pluginId: "phone", name: "電話", records: [{ kind: "recording", name: "通話錄音", statuses, fields }, { kind: "answer", name: "AI 代接", statuses, fields }] },
+      { pluginId: "ext-digest", name: "每日摘要", records: [{ kind: "note", name: "摘要", statuses, fields }] }] });
+  }
   if (path === "/api/plugin-grants") return json(res, 200, [{ pluginId: "phone", name: "電話短信", enabled: true, hostCapabilities: [
     { capability: "model", purpose: "總結通話、AI 代接時生成回覆", granted: true }, { capability: "speech.asr", purpose: "轉寫通話錄音", granted: true },
     { capability: "notify.live", purpose: "來電時持續通知", granted: false }] }]);
-  if (path === "/api/plugin-grants/usage") return json(res, 200, { plugins: [{ pluginId: "phone", dailyLimit: 2000, used: 12, inputTokens: 8200, outputTokens: 940 }] });
+  if (path === "/api/plugin-grants/usage") return json(res, 200, { plugins: [{ pluginId: "phone", dailyTokenLimit: 2000000, dailyCallLimit: 2000, usedCalls: 12, usedTokens: 9140, inputTokens: 8200, outputTokens: 940 }] });
   if (path.startsWith("/api/plugin-grants/ledger")) return json(res, 200, { items: [
     { id: 2, at: now - 60_000, pluginId: "phone", capability: "model", result: "allow" },
     { id: 1, at: now - 120_000, pluginId: "phone", capability: "notify.live", result: "deny", reason: "not_granted" }], nextBefore: null });

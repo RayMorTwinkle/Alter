@@ -1,6 +1,6 @@
 import { emptyPhoneAction, phoneActions, type PhoneOperation, type PhoneResource } from "@alter/plugin-phone/types";
-import type { PluginAIPolicy, PluginAIUsage, PluginGrant, PluginGrants, PluginGrantLedger, StreamTarget } from "./types.ts";
-import type { PhoneRecording, PhoneRecordingInfo, PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneReceipt, PhoneSendSms, PhonePage, PhoneQuery, SmsQuery } from "./types.ts";
+import type { PluginAIPolicy, PluginAIUsage, PluginGrant, PluginGrants, PluginGrantLedger, PluginRecord, PluginRecordPage, StreamTarget } from "./types.ts";
+import type { PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneReceipt, PhoneSendSms, PhonePage, PhoneQuery, SmsQuery } from "./types.ts";
 import type { GatewayAdminUser, GatewayInfo, GatewayInvite, GatewayMode, GatewayPlan, GatewaySettings, GatewayUser, GatewayUserPatch, GatewayModel, GatewayUsage, BrowserDetection, BrowserPatch } from "./types.ts";
 import type { Node, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery, SettingsChange } from "./types.ts";
 import type { Action } from "./store.ts";
@@ -85,12 +85,12 @@ export const gatewayApi = {
 };
 
 export const api = {
-  phoneRecordings: (nodeId: string, callId?: string) => request<PhoneRecordingInfo[]>(
-    "/api/phone/recordings?" + new URLSearchParams({ nodeId, ...(callId && { callId }) }), { method: "GET" }),
-  phoneRecording: (id: string) => request<PhoneRecording>(`/api/phone/recordings/${encodeURIComponent(id)}`, { method: "GET" }),
-  phoneRecordingAudio: (id: string) => `/api/phone/recordings/${encodeURIComponent(id)}/audio`,
-  retryPhoneRecording: (id: string) => request<{ ok: true }>(`/api/phone/recordings/${encodeURIComponent(id)}/retry`, { body: {} }),
-  deletePhoneRecording: (id: string) => request<{ ok: true }>(`/api/phone/recordings/${encodeURIComponent(id)}`, { method: "DELETE", body: {} }),
+  records: ({ pluginId, nodeId, offset = 0 }: { pluginId?: string; nodeId?: string; offset?: number }) =>
+    request<PluginRecordPage>("/api/records?" + new URLSearchParams({ offset: String(offset), ...(pluginId && { pluginId }), ...(nodeId && { nodeId }) })),
+  record: async (pluginId: string, id: string) => (await request<{ item: PluginRecord }>(`/api/records/${pluginId}/${id}`)).item,
+  recordAttachment: (pluginId: string, id: string) => `/api/records/${pluginId}/${id}/attachment`,
+  recordAction: (pluginId: string, route: string) => request<unknown>(`/api/plugins/${pluginId}${route}`, { body: {} }),
+  deleteRecord: (pluginId: string, id: string) => request<{ ok: boolean }>(`/api/records/${pluginId}/${id}`, { method: "DELETE", body: {} }),
   phoneSms: (id: string, query: SmsQuery = {}) => phonePage<PhoneSms>(id, "sms", query),
   phoneContacts: (id: string, query: ContactQuery = {}) => phonePage<PhoneContact>(id, "contacts", query),
   phoneCalls: (id: string, query: PhoneQuery = {}) => phonePage<PhoneCall>(id, "calls", query),
@@ -164,8 +164,8 @@ export const api = {
   setPluginAIPolicy: (body: PluginAIPolicy) => request<PluginAIPolicy>("/api/plugin-grants/usage", { body }),
   pluginGrants: () => request<PluginGrants[]>("/api/plugin-grants"),
   setPluginGrant: (body: PluginGrant) => request<PluginGrant>("/api/plugin-grants", { body }),
-  pluginGrantLedger: (before?: number, limit = 50) =>
-    request<PluginGrantLedger>(`/api/plugin-grants/ledger?limit=${limit}` + (before === undefined ? "" : "&before=" + before)),
+  pluginGrantLedger: (before?: number, limit = 50, thread?: string) =>
+    request<PluginGrantLedger>(`/api/plugin-grants/ledger?limit=${limit}` + (before === undefined ? "" : "&before=" + before) + (thread ? "&thread=" + encodeURIComponent(thread) : "")),
   plugins: () => request<PluginView[]>("/api/plugins"),
   catalog: () => request<CatalogItem[]>("/api/catalog"),
   capabilityTools: () => request<CapabilityTools[]>("/api/capabilities/tools"),

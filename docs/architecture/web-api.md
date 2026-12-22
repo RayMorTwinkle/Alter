@@ -503,9 +503,9 @@ GET 和 Brain 调用别名前刷新 Hub 目录，失败沿用最近快照。`cap
 
 以下接口沿用登录会话。节点令牌不能管理授权。授权按 Brain 上的插件 ID 共用，节点使用原始插件 ID，外部插件使用 `ext-<id>`。各设备的启用开关仍独立生效。
 
-- `GET /api/plugin-grants` 返回有宿主能力声明的注册插件数组，含离线节点最后的声明。同一插件合并，`enabled` 表示至少一处启用，不表示在线。能力名为 `notify | notify.live | stream | speech.asr | speech.tts | model | sync`，sync 默认关闭，撤权停止订阅并保留数据。
+- `GET /api/plugin-grants` 返回有宿主能力声明的注册插件数组，含离线节点最后的声明。同一插件合并，`enabled` 表示至少一处启用，不表示在线。能力名为 `notify | notify.live | stream | speech.asr | speech.tts | model | sync | records | schedule`，sync 默认关闭，撤权停止订阅并保留数据。
 - `POST /api/plugin-grants` 使用 JSON，提交 `{"pluginId":"phone","capability":"notify.live","granted":false}`。设为 true 授予，false 收回，成功返回 200 和相同对象。重复设置幂等。参数格式错误返回 400，跨源写入返回 403，插件不存在或未声明返回 404。收回实时通知会收起该插件持续通知，收回流会停止已有连接。被拒的来源发布返回 `source.ack`，错误码 `capability_denied`；流授权失败关闭码 1008。
-- `GET /api/plugin-grants/ledger?limit=50&before=42` 按序号从大到小返回最近 2000 条内的记录。首屏省略 before，后续使用上一页的 nextBefore（不含该序号），null 表示没有下一页。limit 默认 50，范围 1–100，非法参数返回 400。
+- `GET /api/plugin-grants/ledger?limit=50&before=42` 按序号从大到小返回最近 2000 条内的记录。thread 可选，只看同一次通话或对话的记录。首屏省略 before，后续使用上一页的 nextBefore（不含该序号），null 表示没有下一页。limit 默认 50，范围 1–100，非法参数返回 400。
 
 列表响应示例
 
@@ -534,35 +534,31 @@ GET 和 Brain 调用别名前刷新 Hub 目录，失败沿用最近快照。`cap
 沿用上述鉴权和同源写入规则。设置页按 pluginId 与授权列表合并。转写、合成、模型和同步分别授权，修改额度不会授予能力。
 
 - `GET /api/plugin-grants/usage`（`api.pluginAIUsage()`）返回声明过 sync、speech.asr、speech.tts、model 的插件及额度。
-- `POST /api/plugin-grants/usage`（`api.setPluginAIPolicy(body)`）完整替换 `{"pluginId":"ext-example","dailyLimit":100}`，200 回显。dailyLimit 为非负安全整数，0 停用，默认 100。格式错误 400，跨源 403，未声明四项中的任意一项或未知插件 404。调额不清零，下一次扣额生效。
+- `POST /api/plugin-grants/usage`（`api.setPluginAIPolicy(body)`）完整替换 `{"pluginId":"ext-example","dailyTokenLimit":2000000,"dailyCallLimit":2000}`，200 回显。两项为非负安全整数，0 停用，默认值如上。格式错误 400，跨源 403，未声明四项中的任意一项或未知插件 404。调额不清零，下一次扣额生效。
 
 ```json
-{"plugins":[{"pluginId":"ext-example","date":"2026-12-14","dailyLimit":100,"used":3,"inputTokens":240,"outputTokens":60}]}
+{"plugins":[{"pluginId":"ext-example","date":"2026-12-14","dailyTokenLimit":2000000,"dailyCallLimit":2000,"usedCalls":3,"usedTokens":300,"inputTokens":240,"outputTokens":60}]}
 ```
 
-date 是 Brain 时区的自然日。used 合计已准入的同步请求（含订阅，推送免费）、转写分段数、合成请求数以及 model 的生成轮数，每轮最多扣一次，失败不退。token 汇总当日模型报告的用量（输入含缓存）和 Hub 回传的语音结算量。语音流中断或中间代理丢弃尾部字段时，插件统计可能缺少本次 token。账本的调用记录可带 `usage: {date, used, dailyLimit}`，数值为本次判定后的快照。撤销 model 中止在途模型调用。
+date 是 Brain 时区的自然日。准入检查两项已用量，结束后结算 token，不预留，并发请求可能超限。usedCalls 合计已准入的同步请求（含订阅，推送免费）、转写分段数、合成请求数以及 model 的生成轮数，每轮最多扣一次，失败不退。token 汇总当日模型报告的用量（输入含缓存）和 Hub 回传的语音结算量。语音流中断或中间代理丢弃尾部字段时，插件统计可能缺少本次 token。账本的调用记录可带 `usage: {date, usedCalls, usedTokens, dailyCallLimit, dailyTokenLimit}`，数值为本次判定后的快照。撤销 model 中止在途模型调用。
 
 ### 插件侧调用
 
 同步和模型输出见 [ADR-0053](../adr/0053-host-sync-model.md)。只有显式订阅的连接会收到同步快照。
 
-内置插件用 start 收到的 host，外部 worker 用 ctx。两者均提供 `await ctx.model({chain:"task", prompt})` 返回文本。chain 只接受 main 或 task，prompt 非空且最多 128000 个 UTF-16 码元。model 可另传非空 instructions（上限 4096），作为独立系统指令，调用超时 120 秒。模型调用不接受密钥、模型 ID、工具或历史记录。worker 仍受清单 timeoutMs 限制，模型与同步返回宿主错误码，隐藏上游详情。
+内置插件用 start 收到的 host，外部 worker 用 ctx。两者均提供 `await ctx.model({chain:"task", prompt})` 返回文本。chain 只接受 main 或 task，prompt 非空且最多 128000 个 UTF-16 码元。model 可另传非空 instructions（上限 4096），作为独立系统指令，调用超时 120 秒。模型调用不接受密钥、模型 ID、工具。prompt 与 messages 二选一，messages 接受 user 和 assistant 的文本，thread 用于关联账本及用量。worker 仍受清单 timeoutMs 限制，模型与同步返回宿主错误码，隐藏上游详情。
 
 - `ctx.model(input, signal, onChunk)` 逐块回调文本并返回全文。传入 AbortSignal 取消。结构化调用 `ctx.model({...input, schema}, signal)` 直接返回 JSON 值，不能同时流式输出。schema 使用 Ajv 严格模式的 JSON Schema draft-07 对象，上限 16 KiB。错误码为 invalid_schema、structured_invalid_json、structured_schema_mismatch。已准入失败也扣额。
 - `ctx.sync({op:"set",key,value})`、`ctx.sync({op:"delete",key})`、`ctx.sync({op:"read"})` 返回 `{version,documents}`。键为 1 至 128 个英数字、点、下划线或短横线。值可为 null。每插件最多 64 个键，documents 的 JSON 最多 32 KiB。Brain 按提交顺序覆盖。
 - `ctx.sync({op:"subscribe"}, signal, onSnapshot)` 先回调当前完整快照，变更时整份替换。订阅保持到取消或撤权，Promise 以 cancelled 拒绝。worker 返回后订阅结束。电话插件 latestRecording 为 `{id,status}`，status 为 ready、asr_failed 或 summary_failed。
 
-节点在已认证连接的 hello 或 plugins.state 声明 hostCapabilities，按 callId 匹配异步响应。等待期间继续处理 tool.call。示例帧如下。
+节点仅通过插件路由、来源与流连接 Brain 半边，宿主能力由 Brain 调用。模型和语音的授权记录、用量行共享 callId、nodeId、可选的 thread，失败时带 errorCode。授权被拒不会产生上游用量。
 
-```json
-{"type":"host.call","callId":"m1","pluginId":"example","capability":"model","input":{"chain":"task","prompt":"总结以下转写…"}}
-{"type":"host.result","callId":"m1","ok":true,"result":"明早回电"}
-{"type":"host.result","callId":"a2","ok":false,"error":"quota_exceeded"}
-```
+### 插件声明路由
 
-模型 input 增加 `stream:true` 时先收多帧 `{type:"host.chunk",callId,chunk}`，最终 host.result 携带全文。input 增加 schema 时仅返回已校验 JSON。sync 的 input 同上，订阅收 `{type:"host.snapshot",callId,snapshot}`，重连重新订阅。用 `{type:"host.cancel",callId}` 取消。每连接最多 64 个在途调用，重复使用在途 ID 或超出上限断开连接。
-
-响应只发回原连接。callId 用于关联，断线不自动重放，重发会产生新的调用。插件身份信任已配对节点的上报。
+- 节点使用 `POST /api/node/plugins/<运行时 ID>/<相对路径>`，带节点 bearer 与 JSON 对象。未认证返回 401，节点未启用对应插件返回 403。nodeId 由认证结果注入，忽略正文里的身份。GET 网页路由不能作为节点入口。
+- 网页使用 `/api/plugins/<运行时 ID>/<相对路径>`，走网页登录和已有请求保护。允许 GET、POST、DELETE，POST 的 /check 留给插件管理。两类接口均按清单匹配，未知路由返回 404。POST 默认上限 1 MiB。插件返回 JSON 或有界二进制流，不能访问认证信息或任意设置响应头。
+- 仓库内插件运行时 ID 等于清单 id。已安装插件使用 ext- 前缀，节点上报、通知和 API 路径使用完整运行时 ID。
 
 ### 在线语音（ADR-0049）
 
@@ -787,7 +783,7 @@ type ExtPluginView = {
 
 包入口是 `index.mjs`，从 `@alter/plugin-sdk` 导入 `definePlugin`，默认导出 `Plugin` 对象。`tools`、`sources`、`init?(ctx)` 和 `close?()` 都可省略，两个生命周期钩子可以同步或异步。工具签名为 `(args, ctx)`，来源为 `(ctx)`，返回含 `id`、`title` 和可选 `url`、`body`、`repo`、`type`、`publishedAt` 的条目数组。
 
-安装响应、待审批列表和 SSE 的提案均通过 `manifest.tools[]` 提供工具的 `name`、`description` 和 `effect`。升级时核对 `pending.manifest` 中的新版本。清单 schemaVersion 为 1，工具效果只接受 `read / write / irreversible`。输入输出使用显式类型 JSON Schema 子集，支持 properties、required、additionalProperties、items、enum 和 description。未知关键字在安装时拒绝。
+安装响应、待审批列表和 SSE 的提案均通过 `manifest.tools[]` 提供工具的 `name`、`description` 和 `effect`。升级时核对 `pending.manifest` 中的新版本。清单 apiVersion 为 1，name 为显示名称，brain.entry 为包内相对入口，工具效果只接受 `read / write / irreversible`。输入输出使用显式类型 JSON Schema 子集，支持 properties、required、additionalProperties、items、enum 和 description。未知关键字在安装时拒绝。
 清单可省略 `network` 和 `requires`。`network` 的每项包含主机、HTTP 方法和字面路径前缀，仅作展示和版本差异比较。`requires` 为字符串数组，每项写明所需的外部程序或设备及用途，例如 `["adb（查询设备）", "已连接的安卓手机"]`。
 
 `summary` 为多行文本。首行固定为「此插件以你的权限运行，可以读写文件、联网、执行命令」。其余列出插件说明、直接 npm 依赖、外部程序或设备、声明的网络用途、密钥用途、工具及其副作用、消息来源、借用能力和代码目录。`codeUrl` 是源目录的本地文件 URL。`dependencies` 将直接依赖名映射到 package.json 声明的版本或来源。
@@ -1112,7 +1108,17 @@ WebSocket 消息结构以 `packages/node-protocol/src/index.ts` 为准。任务�
 | phone.instructions | string | 0–500，默认空。仅写必要信息及披露、承诺边界，模型无法保证保密 |
 | phone.autoSeconds | string | "0" 关闭（默认），"5"–"60" 响铃到触发，另加开场合成时间 |
 
-- 依赖 notify.live、speech.asr、speech.tts、model。普通报告用 notify，远程接管用 stream。使用 model 整理。开场扣一次，正常每轮扣三次，整理另计。75 秒无新切句或代接异常会尝试挂断。
-- 来电动作 `phone_ai_answer` 和持续通知的 `phone_takeover` 均按声明用 `POST /api/nodes/:id/plugins/phone/tools/:tool`，参数 `{ref}` 原样取自 invoke.args，禁止自动重试。持续通知 title 为 AI 代接中，body 更新最近来电语句，远程接管用现有 audio stream。
-- 退出后 `GET /api/phone/recordings?nodeId=…&callId=…`，可省略 callId。bytes 为 0 表示代接文字记录，隐藏时长与播放器，audio 返回 404。系统通话记录可能稍后关联，无法唯一匹配时 callId 为 null。详情 transcript 含来电转写与可能被打断的 AI 生成稿，summary 含要点和待办。沿用 processing、ready、summary_failed、重试与删除。另开录音时同一 callId 可能有两条。文本保留 30 天，通知与任务报告独立。
-- 仅节点插件使用 `POST /api/node/plugins/phone/upload/answer`。以配对令牌认证，JSON 携带 id（本次响铃 UUID）、op。prepare 和 start 传 greeting，先预合成，30 秒内接起并登记。turn 传 instructions、pcm（16 kHz 单声道 PCM16 LE Base64，最多 20 秒）。prepare 和 turn 响应为 24 kHz 单声道 PCM16 LE 流，无转写返回 204。finish 收尾，link 用字符串 callId 关联。控制操作成功返回 `{"ok":true}`。详见 [ADR-0050](../adr/0050-ai-answer.md)。
+- 代接需要 notify、notify.live、speech.asr、speech.tts、model、records 和 schedule，远程接管另需 stream。准备首次成功扣四次，复用道歉语后扣三次，正常每轮三次，整理另计。
+- 来电动作 phone_ai_answer 和持续通知的 phone_takeover 按声明用 POST /api/nodes/:id/plugins/phone/tools/:tool。参数 {ref} 原样取自 invoke.args，禁止自动重试。
+- 仅节点使用 POST /api/node/plugins/phone/answer，完整请求响应与手机时序见 [ADR-0050 修订](../adr/0050-ai-answer.md)。录音仍向 POST /api/node/plugins/phone/upload 顺序上传 {id,start,callId?,index,last,pcm}，每块 6 秒 48 kHz 单声道 PCM16 LE 的 Base64，末块可更短。成功返回 {ok:true,next}。
+- 网页按 pluginId=phone 和 nodeId 查询下述接口。kind 为 recording 或 answer，显示文字来自列表的 types。meta.callId 可迟到，meta.processed 为已完成的录音块数。raw.transcript 和 raw.summary 含转写和总结。无附件时隐藏播放器。失败时按 actions 提交 POST /api/plugins/phone/records/:id/retry，成功返回 202。
+
+### 插件产出
+
+以下接口使用网页会话认证。时间统一为 Unix 毫秒。列表和详情都返回 rawRetentionDays，值为 14、30（默认）或 "forever"。用 PATCH /api/settings 修改同名字段，缩短保留期会立即清理，延长不会恢复。网页入口在设置的审批与安全页。该策略只覆盖产出原始字段和附件，历史通知和调用记录按各自策略处理。
+
+- GET /api/records 支持 pluginId、nodeId、kind、thread、status 精确过滤，from 含下界，before 不含上界，offset 默认 0。按 at 降序、pluginId 和 id 升序排序，返回 {rawRetentionDays, types, items}，每页最多 100 条。types 每项为 {pluginId, name, records}，来自插件清单的 records，给出每种 kind 的显示名、状态文字（failed 表示失败）和要显示的 raw 字段及顺序。每项含 pluginId、id、nodeId、kind、thread（可选）、at、status、meta、bytes、chunks、complete、format（可选）、expired 和 actions。列表不含 raw。
+- GET /api/records/:pluginId/:id 返回 {rawRetentionDays, item}，item 另含 raw。expired 为 true 表示原始内容已过期，此时 raw 为空对象，附件不可用，bytes 仍为原大小。
+- GET /api/records/:pluginId/:id/attachment 返回 PCM 原采样率 WAV 或二进制文件，无附件或已过期返回 404。
+- DELETE /api/records/:pluginId/:id 带 application/json 和空对象，返回 {ok:true}。删除后同一 id 不可再创建。
+- actions 中每个 {name,label,route} 对应一个按钮，显示 label，向 /api/plugins/:pluginId 拼接以斜线开头的 route 发 POST 空对象，成功后重新读取详情。宿主校验 route 属于该插件已声明的 POST 接口。

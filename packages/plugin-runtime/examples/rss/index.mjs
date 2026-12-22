@@ -1,6 +1,6 @@
 import { definePlugin, parseFeed } from "@alter/plugin-sdk";
 
-export default definePlugin({
+export default definePlugin(() => ({
   sources: {
     async rss(ctx) {
       const url = "https://hnrss.org/frontpage";
@@ -9,4 +9,4 @@ export default definePlugin({
       return parseFeed(response.body, url);
     }
   }
-});
+}));

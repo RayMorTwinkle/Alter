@@ -42,7 +42,7 @@ function snapshot(directory: string) {
     }
   }
   walk("", 0);
-  check(files.has("index.mjs") && files.has("alter-plugin.json"), "Missing index.mjs or alter-plugin.json");
+  check(files.has("alter-plugin.json"), "Missing alter-plugin.json");
   const bytes = files.get("alter-plugin.json")!;
   check(bytes.length <= 128 * 1024, "Manifest too large");
   const metadata = files.get("package.json");
@@ -64,6 +64,7 @@ function snapshot(directory: string) {
     check(!Object.keys(dependencies).length || locked, "npm dependencies require package-lock.json");
   }
   const manifest = parseManifest(JSON.parse(bytes.toString()));
+  check(files.has(manifest.brain.entry.slice(2)), "Missing Brain entry");
   const hash = createHash("sha256");
   for (const name of [...files.keys()].sort()) {
     const data = files.get(name)!;

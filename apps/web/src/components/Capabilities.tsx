@@ -6,6 +6,7 @@ import { clock, toolName } from "../format.ts";
 import { Adapters } from "./Adapters.tsx";
 import { Sheet } from "./Sheets.tsx";
 import { SkillsPanel } from "./Skills.tsx";
+import { PluginRecords } from "./PluginRecords.tsx";
 import { ExtPlugins } from "./ExtPlugins.tsx";
 import { NodeBrowser } from "./NodeBrowser.tsx";
 import { needsYou, pluginIcon, pluginPlace, PluginRow, PluginSettings, tabOf, ToolList, type PluginKind as Kind } from "./PluginControls.tsx";
@@ -191,7 +192,7 @@ function FeishuState({ feishu, onChanged }: { feishu: FeishuPairing; onChanged: 
   );
 }
 
-type Tab = "plugins" | "channels" | "sources" | "tools" | "skills";
+type Tab = "plugins" | "channels" | "sources" | "tools" | "records" | "skills";
 
 // Capabilities: the plugins Alter has, then each kind of capability they register — where you talk to it,
 // what flows in, the tools it can use — and the skills that tell it how.
@@ -203,7 +204,7 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
   const c = all.console;
   const k = all.capabilities;
   const [tab, setTabState] = useState<Tab>(() => {
-    try { const saved = localStorage.getItem("alter.capabilities.tab"); return (["plugins", "channels", "sources", "tools", "skills"].includes(saved ?? "") ? saved : "plugins") as Tab; }
+    try { const saved = localStorage.getItem("alter.capabilities.tab"); return (["plugins", "channels", "sources", "tools", "records", "skills"].includes(saved ?? "") ? saved : "plugins") as Tab; }
     catch { return "plugins"; }
   });
   const setTab = (next: Tab) => { setTabState(next); try { localStorage.setItem("alter.capabilities.tab", next); } catch { /* convenience only */ } };
@@ -254,10 +255,13 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
           { id: "channels", label: k.tabs.channels, badge: alerts(groups.channels) },
           { id: "sources", label: k.tabs.sources, badge: alerts(groups.sources) },
           { id: "tools", label: k.tabs.tools },
+          { id: "records", label: k.tabs.records },
           { id: "skills", label: k.tabs.skills },
         ]} />
         {error && <p className="form-error">{error}</p>}
-        {!plugins && !error && tab !== "skills" && <p className="empty">{all.loading}</p>}
+        {!plugins && !error && tab !== "skills" && tab !== "records" && <p className="empty">{all.loading}</p>}
+
+        {tab === "records" && <PluginRecords />}
 
         {plugins && tab === "plugins" && <>
           <Section title={k.builtin} count={list.length} hint={k.builtinHint}>

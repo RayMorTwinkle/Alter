@@ -47,26 +47,17 @@ function rpc(method, params, signal, onEvent) {
       write({ callId: call.callId, id, method, params });
     });
   }
-  // A subscription must not block writes from its own invocation.
-  if (method === "sync" && params.op === "subscribe") return start();
-  const work = call.queue.then(start);
-  call.queue = work.catch(() => {});
+  const work = start();
+  if (!(method === "sync" && params.op === "subscribe")) {
+    call.running.add(work);
+    work.then(() => call.running.delete(work), () => call.running.delete(work));
+  }
   return work;
 }
-const ctx = {
-  model: (input, signal, chunk) => rpc("model", chunk ? { ...input, stream: true } : input, signal, chunk),
-  sync: (input, signal, snapshot) => rpc("sync", input, signal, snapshot),
-  notifications: { publish: item => rpc("notifications.publish", item), end: id => rpc("notifications.end", { id }) },
-  secrets: { get: async name => (await rpc("secrets.get", { name })) ?? undefined, list: () => rpc("secrets.list", {}) },
-  http: { request: request => rpc("http.request", request) },
-  kv: {
-    get: key => rpc("kv.get", { key }), set: (key, value) => rpc("kv.set", { key, value }),
-    delete: key => rpc("kv.delete", { key }), list: () => rpc("kv.list", {})
-  },
-  borrow: (tool, args) => rpc("borrow", { tool, args }), log: message => rpc("log", { message }),
-};
+const { createContext, sendRoute } = await import(sdk);
 function cancel(call) {
   call.cancelled = true;
+  call.controller.abort();
   for (const waiter of call.waiters.values()) waiter.reject(new Error("Invocation stopped"));
 }
 async function close() {
@@ -84,27 +75,36 @@ lines.on("line", async line => {
   if (closing) return;
   if (msg.method === "close") return close();
   if (msg.method === "invoke") {
-    const call = { callId: msg.callId, seq: 0, waiters: new Map(), queue: Promise.resolve(), cancelled: false };
+    const call = { callId: msg.callId, seq: 0, waiters: new Map(), running: new Set(), controller: new AbortController(), cancelled: false };
     calls.set(msg.callId, call);
     await current.run(call, async () => {
+      const ctx = createContext(msg.scope, call.controller.signal, rpc);
       try {
-        loading ??= import(pathToFileURL(process.cwd() + "/index.mjs")).then(async ({ default: plugin }) => {
+        loading ??= import(pathToFileURL(process.cwd() + "/" + process.argv[3])).then(async ({ default: create }) => {
+          const plugin = create();
+          for (const [key, names] of Object.entries(msg.expected ?? {})) {
+            const group = plugin[key] ?? {};
+            if (Object.keys(group).length !== names.length || names.some(n => !Object.hasOwn(group, n) || typeof group[n] !== "function"))
+              throw new Error("Manifest mismatch");
+          }
           await plugin.init?.(ctx);
           return plugin;
-        }).catch(() => process.exit(1));
+        });
         const plugin = await loading;
         if (closing || call.cancelled) throw new Error();
         const { kind, name, args } = msg.params;
-        if (!Object.hasOwn(plugin[kind], name)) throw new Error();
-        const result = kind === "tools" ? await plugin.tools[name](args, ctx) : await plugin.sources[name](ctx);
-        await call.queue;
+        if (kind !== "init" && !Object.hasOwn(plugin[kind], name)) throw new Error();
+        let result = kind === "init" ? null : kind === "sources" ? await plugin.sources[name](ctx) : await plugin[kind][name](args, ctx);
+        if (kind === "web" || kind === "nodeRoutes") result = await sendRoute(result, rpc, ctx.signal);
+        await Promise.allSettled(call.running);
         write({ callId: msg.callId, result: result ?? null });
-      } catch {
-        await call.queue;
-        write({ callId: msg.callId, error: { code: -32000, message: "Plugin invocation failed" } });
+      } catch (error) {
+        await Promise.allSettled(call.running);
+        write({ callId: msg.callId, error: { code: error?.code, retryable: error?.retryable, message: String(error?.message ?? "Plugin invocation failed").slice(0, 1024) } });
       } finally {
         for (const waiter of call.waiters.values()) waiter.clear();
         calls.delete(msg.callId);
+        call.controller.abort();
       }
     });
   } else {
@@ -122,7 +122,7 @@ lines.on("line", async line => {
       }
       waiter.clear();
       call.waiters.delete(msg.id);
-      if (msg.error) waiter.reject(new Error(msg.error.message));
+      if (msg.error) waiter.reject(Object.assign(new Error(msg.error.message), msg.error));
       else waiter.resolve(msg.result);
     }
   }

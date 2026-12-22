@@ -1,4 +1,4 @@
-import { nodePluginUpload, nodeToolRoute, attachmentUploadPath, isNodeModelPath, nodeBearer } from "@alter/node-protocol";
+import { nodePluginRoute, nodeToolRoute, attachmentUploadPath, isNodeModelPath, nodeBearer } from "@alter/node-protocol";
 import type { PluginRegistry } from "./plugin-registry.ts";
 export { createPluginRegistry } from "./plugin-registry.ts";
 import { capabilityTools, catalog } from "./catalog.ts";
@@ -129,12 +129,12 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     }
     const routeContext = { req, res, path, origin: () => requestOrigin(req), body: () => body(req),
       json: (status: number, data: unknown) => json(res, status, data), mutation };
-    if (nodePluginUpload.test(path)) {
-      if (!route || method !== "POST") throw new HttpError(404, "Unknown upload");
+    if (nodePluginRoute.test(path)) {
+      if (!route || method !== "POST") throw new HttpError(404, "Unknown node plugin route");
       const bearer = nodeBearer(req.headers.authorization);
       const nodeId = bearer && await app.nodes.authenticate(bearer);
       if (!nodeId) throw new HttpError(401, "Unauthorized node");
-      const plugin = nodePluginUpload.exec(path)![1];
+      const plugin = nodePluginRoute.exec(path)![1];
       const node = (await app.nodes.all()).find(n => n.id === nodeId);
       if (!node?.plugins?.some(p => p.id === plugin && p.enabled)) throw new HttpError(403, "Plugin disabled");
       return route.handle({ ...routeContext, nodeId });
@@ -398,10 +398,11 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       if (req.headers.origin && req.headers.origin !== new URL(requestOrigin(req)).origin)
         throw new HttpError(403, "Cross-origin plugin policy");
       const input = await body(req);
-      const { pluginId, dailyLimit } = input;
-      if (typeof pluginId !== "string" || typeof dailyLimit !== "number" || !Number.isSafeInteger(dailyLimit) || dailyLimit < 0 ||
-          Object.keys(input).length !== 2) throw new HttpError(400, "Invalid plugin policy");
-      const result = await app.pluginAI.configure(pluginId, dailyLimit);
+      const { pluginId, dailyTokenLimit, dailyCallLimit } = input;
+      const limit = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+      if (typeof pluginId !== "string" || !limit(dailyTokenLimit) || !limit(dailyCallLimit) ||
+          Object.keys(input).length !== 3) throw new HttpError(400, "Invalid plugin policy");
+      const result = await app.pluginAI.configure(pluginId, dailyTokenLimit, dailyCallLimit);
       if (result === "unknown") throw new HttpError(404, "Unknown plugin or undeclared capability");
       return mutation(200, input);
     } else if (method === "GET" && path === "/api/plugin-grants") {
@@ -421,7 +422,33 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       const limit = Number(query.get("limit") ?? 50);
       if (!Number.isSafeInteger(before) || before < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
         throw new HttpError(400, "Invalid before or limit");
-      return json(res, 200, await app.nodes.grantLedger(before, limit));
+      return json(res, 200, await app.nodes.grantLedger(before, limit, query.get("thread") || undefined));
+    } else if (path === "/api/records" || path.startsWith("/api/records/")) {
+      const rawRetentionDays = app.records.retention();
+      res.setHeader("Cache-Control", "no-store");
+      if (method === "GET" && path === "/api/records") {
+        const params = new URL(req.url!, "http://localhost").searchParams;
+        const query: Record<string, string | number> = {};
+        for (const [key, value] of params) {
+          if (["from", "before", "offset"].includes(key) && /^\d+$/.test(value) && Number.isSafeInteger(Number(value))) query[key] = Number(value);
+          else if (["pluginId", "kind", "thread", "nodeId", "status"].includes(key)) query[key] = value;
+          else throw new HttpError(400, "Invalid record filter");
+        }
+        return json(res, 200, { rawRetentionDays, types: plugins?.ext?.recordTypes() ?? [], items: app.records.list(query) });
+      }
+      const match = /^\/api\/records\/([\w-]+)\/([\w-]+)(\/attachment)?$/.exec(path);
+      const row = match && app.records.get(match[1]!, match[2]!);
+      if (!row || !match) throw new HttpError(404, "Unknown record");
+      if (match[3] && method === "GET" && row.bytes && !row.expired) {
+        const pcm = row.format === "pcm48";
+        res.writeHead(200, { "Content-Type": pcm ? "audio/wav" : "application/octet-stream", "Content-Length": row.bytes + (pcm ? 44 : 0),
+          "Content-Disposition": (pcm ? "inline" : "attachment") + '; filename="' + row.id + (pcm ? '.wav"' : '.bin"') });
+        const { pipeline } = await import("node:stream/promises");
+        return pipeline(app.records.attachment(row), res);
+      }
+      if (!match[3] && method === "GET") return json(res, 200, { rawRetentionDays, item: row });
+      if (!match[3] && method === "DELETE") return mutation(200, { ok: app.records.remove(row.pluginId, row.id) });
+      throw new HttpError(404, "Unknown record operation");
     } else if (method === "GET" && path === "/api/plugins") {
       return json(res, 200, plugins?.list() ?? []);
     } else if (method === "GET" && path === "/api/catalog") {

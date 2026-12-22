@@ -1,4 +1,7 @@
-import { HostAIError } from "@alter/core";
+import { deadline } from "./runner.ts";
+import { once } from "node:events";
+import type { Scope } from "@alter/plugin-sdk";
+import { HostError } from "@alter/core";
 import { spawn } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
@@ -8,8 +11,8 @@ import { check, record, type Manifest } from "./manifest.ts";
 
 const worker = readFileSync(new URL("./worker.mjs", import.meta.url), "utf8");
 let sdk: string | undefined;
-export type Invoke = { kind: "sources" | "tools"; name: string; args: unknown };
-export type HostCall = (method: string, params: unknown, cancel?: AbortSignal, emit?: (value: unknown) => void) => Promise<unknown>;
+export type Invoke = { kind: "tasks" | "init" | "sources" | "tools" | "nodeRoutes" | "nodeSources" | "validators" | "web"; name: string; args: unknown; nodeId?: string };
+export type HostCall = (method: string, params: unknown, cancel?: AbortSignal, emit?: (value: unknown) => void | Promise<void>) => Promise<unknown>;
 const limit = 4 * 1024 * 1024;
 function frame(msg: Record<string, unknown>) {
   const line = JSON.stringify({ jsonrpc: "2.0", ...msg });
@@ -18,17 +21,17 @@ function frame(msg: Record<string, unknown>) {
 }
 
 type Pending = {
-  active: Map<number, AbortController>; host: HostCall; requests: number; cancelled: boolean;
+  method: string; active: Map<number, AbortController>; host: HostCall; requests: number; methods: number; cancelled: boolean;
   finish(error?: Error, result?: unknown): void;
   timer: NodeJS.Timeout;
 };
 export class WorkerReset extends Error {}
 
-export function createWorkerHost(directory: string, resources: Manifest["resources"], secrets: string[], secretNames: string[] = []) {
+export function createWorkerHost(directory: string, resources: Manifest["resources"], secrets: string[], secretNames: string[] = [], entry = "./index.mjs", report?: (method: string, error: Error) => void) {
   sdk ??= "data:text/javascript;base64," + Buffer.from(stripTypeScriptTypes(
     readFileSync(new URL(import.meta.resolve("@alter/plugin-sdk")), "utf8"))).toString("base64");
   const child = spawn(process.execPath, ["--max-old-space-size=" + resources.memoryMB,
-    "--input-type=module", "-e", worker, "--", sdk, String(resources.memoryMB)], {
+    "--input-type=module", "-e", worker, "--", sdk, String(resources.memoryMB), entry], {
     cwd: realpathSync(directory), env: pluginEnvironment(secretNames, secrets), stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
   });
   const calls = new Map<string, Pending>();
@@ -69,7 +72,11 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
     const call = calls.get(m.callId);
     check(call, "Unknown invocation");
     if (!("method" in m)) {
-      if (m.error || !Object.hasOwn(m, "result")) finish(m.callId, new Error("Plugin invocation failed"));
+      if (record(m.error)) report?.(call.method, new Error(String(m.error.message)));
+      if (record(m.error) && typeof m.error.code === "string" &&
+          ["revoked", "quota", "timeout", "upstream", "unavailable", "invalid"].includes(m.error.code)) {
+        finish(m.callId, new HostError("Plugin invocation failed", m.error.code as HostError["code"], m.error.retryable === true));
+      } else if (m.error || !Object.hasOwn(m, "result")) finish(m.callId, new Error("Plugin invocation failed"));
       else {
         try { withholdCredentials(m.result, secrets); }
         catch { finish(m.callId, new Error("Credential withheld")); return; }
@@ -81,7 +88,7 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
       call.active.get(m.id)?.abort();
       return;
     }
-    check(typeof m.method === "string" && m.id === ++call.requests && call.requests <= 512, "Invalid RPC request");
+    check(typeof m.method === "string" && m.id === ++call.requests && (m.method === "route.write" || ++call.methods <= 512) && call.active.size < 8, "Invalid RPC request");
     const controller = new AbortController();
     call.active.set(call.requests, controller);
     let response: string;
@@ -96,7 +103,9 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
           withholdCredentials(text, secrets);
           text = text.slice(-Math.max(...secrets.map(s => s.length)));
         } else withholdCredentials(event, secrets);
-        child.stdin.write(frame({ callId: m.callId, id: m.id, event }));
+        if (!child.stdin.write(frame({ callId: m.callId, id: m.id, event })) && (m.method === "speech.tts" ||
+            m.method === "records.invoke" && record(m.params) && m.params.method === "speech.tts"))
+          return once(child.stdin, "drain", { signal: controller.signal }).then(() => {});
       })) ?? null;
       if (m.method === "secrets.get") {
         check(record(m.params) && typeof m.params.name === "string" && secretNames.includes(m.params.name)
@@ -104,8 +113,8 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
       } else withholdCredentials(result, secrets);
       response = frame({ callId: m.callId, id: m.id, result });
     } catch (error) {
-      const message = error instanceof HostAIError ? error.message : "Host request refused";
-      response = frame({ callId: m.callId, id: m.id, error: { code: -32001, message } });
+      const fault = error instanceof HostError ? error : new HostError("Host request refused", "invalid");
+      response = frame({ callId: m.callId, id: m.id, error: { code: fault.code, message: fault.message, retryable: fault.retryable } });
     } finally { call.active.delete(m.id as number); }
     if (available && calls.has(m.callId)) child.stdin.write(response);
   }
@@ -134,12 +143,12 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
   }));
   child.on("error", () => kill(new Error("Unable to start plugin process")));
   child.stdin.on("error", () => child.kill("SIGKILL"));
-  function invoke(call: Invoke, host: HostCall, signal: AbortSignal) {
+  function invoke(call: Invoke, host: HostCall, signal: AbortSignal, scope: Scope = { pluginId: "test", nodeId: null }, expected?: Record<string, string[]>) {
     signal.throwIfAborted();
     check(available, "Worker closed");
     withholdCredentials(call, secrets);
     const callId = String(++seq);
-    const first = frame({ callId, method: "invoke", params: call });
+    const first = frame({ callId, method: "invoke", params: call, scope, expected });
     return new Promise<unknown>((resolve, reject) => {
       // A cancelled plugin can still execute native/user code. Revoke its RPCs
       // immediately and retain its original deadline until it actually returns.
@@ -152,8 +161,8 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
       const timer = setTimeout(() => {
         finish(callId, new Error("Plugin timeout"));
         kill(new WorkerReset("Plugin worker reset after invocation timeout"));
-      }, resources.timeoutMs);
-      calls.set(callId, { active: new Map(), host, requests: 0, timer, cancelled: false, finish(error, result) {
+      }, deadline(call.kind, resources.timeoutMs));
+      calls.set(callId, { method: call.kind + "." + call.name, active: new Map(), host, requests: 0, methods: 0, timer, cancelled: false, finish(error, result) {
         signal.removeEventListener("abort", abort);
         if (error) reject(error); else resolve(result);
       } });

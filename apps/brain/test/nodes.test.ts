@@ -46,7 +46,7 @@ async function socket(web: Pick<Web, "base">, token: string) {
   return { ws, send, take, hello, frames, closed, close: async () => { ws.close(); await closed; } };
 }
 
-async function fixture({ now, judge, ...alterOptions }: { now?: () => number; approvalDefaultMs?: number; approvalTimeoutMs?: number;
+async function fixture({ now, judge, ...alterOptions }: { deferStart?: boolean; now?: () => number; approvalDefaultMs?: number; approvalTimeoutMs?: number;
   judge?: (input: string) => boolean } = {}) {
   const modelInputs: string[] = [];
   const modelTools: string[][] = [];
@@ -1544,6 +1544,24 @@ it("reuses a finished Brain task conversation and returns incremental transcript
   expect(continued.items.every((item: { at: number }) => item.at > since)).toBe(true);
 });
 
+it("protects OTP before plugin startup and merges failures without message text", async () => {
+  const web = await fixture({ deferStart: true });
+  const phone = await socket(web, web.created.token);
+  const sourceId = "phone-messages";
+  await phone.hello([], { ...android, plugins: [{ id: "phone", name: "电话", enabled: true, state: "ok", tools: [] }],
+    sources: [{ id: sourceId, adapterId: "phone", name: "短信" }] });
+  for (const seq of [1, 2]) {
+    phone.send({ type: "source.event", sourceId, seq, at: web.app.now(),
+      item: { id: String(seq), title: "secret123", type: "phone.otp", ref: "otp" } });
+    expect(await phone.take("source.ack")).toMatchObject({ seq, error: { message: "unavailable" } });
+  }
+  const notices = (await web.state()).notifications.filter(n => n.id.startsWith("source-failure-"));
+  expect(notices).toHaveLength(1);
+  expect(JSON.stringify([web.modelInputs, notices])).not.toContain("secret123");
+  expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries ?? []).toHaveLength(0);
+  await phone.close();
+});
+
 it("keeps OTP out of triage, updates a live ring across nodes, and reads only the selected phone", async () => {
   const web = await fixture();
   const other = await socket(web, web.created.token);
@@ -1599,7 +1617,7 @@ it("keeps OTP out of triage, updates a live ring across nodes, and reads only th
   phone.send({ type: "source.event", sourceId, seq: 8, at: web.app.now(), item: { id: "8", title: "仅分流", type: "sms" } });
   expect(await phone.take("source.ack")).toMatchObject({ error: { code: "capability_denied" } });
   expect((await web.state()).notifications.some(n => n.title === "仅分流")).toBe(false);
-  expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries).toHaveLength(3);
+  expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries).toHaveLength(2);
   const action = web.app.capabilities.toolActions.get(nodeCapability(pairing.id, "phone") + "_phone_send_sms");
   expect(action?.explicitApproval?.({})).toBeDefined();
   const path = "/api/nodes/" + pairing.id + "/plugins/phone/tools/phone_";
@@ -1897,6 +1915,7 @@ it("revokes live notices across restarts, audits refusal and allows the next rin
     { capability: "notify", granted: true }, { capability: "notify.live", granted: false }, { capability: "stream", granted: true },
     { capability: "speech.asr", granted: true }, { capability: "model", granted: true },
     { capability: "speech.tts", granted: true }, { capability: "sync", granted: false },
+    { capability: "records", granted: true }, { capability: "schedule", granted: true },
   ] }]);
   const peer = await socket(next, web.created.token);
   await peer.hello([], hello);
@@ -1936,42 +1955,41 @@ it("links an authenticated recording upload to its device and runs online ASR an
   const node = (await web.app.nodes.create("recorder"))!;
   const client = await socket(web, node.token);
   await client.hello([], { ...android, sources: [], plugins: [{ ...native, id: "phone" }] });
-  const id = randomUUID(), path = "/api/phone/recordings/" + id;
+  const id = randomUUID(), path = "/api/records/phone/" + id;
   const upload = (id: string) => fetch(web.base + "/api/node/plugins/phone/upload", { method: "POST",
     headers: { authorization: "Bearer " + node.token, "Content-Type": "application/json" },
     body: JSON.stringify({ id, start: Date.now(), callId: "1", index: 0, last: true, pcm: Buffer.alloc(960).toString("base64") }) });
   expect((await upload(id)).status).toBe(200);
   expect((await fetch(web.base + path, { headers: { authorization: "Bearer " + node.token } })).status).toBe(401);
-  await expect.poll(async () => (await web.read(path)).json()).toMatchObject({ nodeId: node.id, summary: "约定明天见面" });
-  expect((await (await web.read(path + "/audio")).arrayBuffer()).byteLength).toBe(1004);
+  await expect.poll(async () => (await web.read(path)).json()).toMatchObject({ item: { nodeId: node.id, raw: { summary: "约定明天见面" } } });
+  expect((await (await web.read(path + "/attachment")).arrayBuffer()).byteLength).toBe(1004);
   const usage = (await web.app.pluginAI.usage()).plugins.find(p => p.pluginId === "phone")!;
-  expect(usage.used).toBe(2);
+  expect(usage.usedCalls).toBe(2);
   expect(usage.inputTokens).toBeGreaterThanOrEqual(12);
   expect(usage.outputTokens).toBeGreaterThanOrEqual(4);
   const owner = { pluginId: "phone", nodeId: node.id, capability: "model" };
-  expect((await web.app.nodes.grantLedger(100, 10)).items).toEqual(expect.arrayContaining([
+  expect((await web.app.nodes.grantLedger(100, 80)).items).toEqual(expect.arrayContaining([
     expect.objectContaining({ ...owner, result: "grant", reason: "default" }),
     expect.objectContaining({ ...owner, capability: "speech.asr", result: "grant", reason: "default" }),
-    expect.objectContaining({ ...owner, capability: "speech.asr", result: "allow", usage: expect.objectContaining({ used: 1 }) }),
-    expect.objectContaining({ ...owner, result: "allow", usage: expect.objectContaining({ used: 2 }) }),
+    expect.objectContaining({ ...owner, capability: "speech.asr", result: "allow", usage: expect.objectContaining({ usedCalls: 1 }) }),
+    expect.objectContaining({ ...owner, result: "allow", usage: expect.objectContaining({ usedCalls: 2 }) }),
   ]));
 
   await web.app.nodes.setGrant("phone", "model", false);
   client.send({ type: "plugins.state", plugins: [{ ...native, id: "phone" }] });
-  const second = randomUUID(), retry = "/api/phone/recordings/" + second;
+  const second = randomUUID(), retry = "/api/records/phone/" + second;
   expect((await upload(second)).status).toBe(200);
   // The transcription queue spaces consecutive uploads by 6.1 seconds.
   await expect.poll(async () => (await web.read(retry)).json(), { timeout: 10000 })
-    .toMatchObject({ status: "summary_failed", transcript: "明天见" });
-  expect((await web.app.nodes.grantLedger(100, 1)).items).toMatchObject([
-    { ...owner, result: "deny", reason: "not_granted", usage: { used: 3 } },
+    .toMatchObject({ item: { status: "summary_failed", raw: { transcript: "明天见" } } });
+  expect((await web.app.nodes.grantLedger(100, 80)).items.filter(i => i.capability === "model").slice(0, 1)).toMatchObject([
+    { ...owner, result: "deny", reason: "not_granted", usage: { usedCalls: 3 } },
   ]);
   await web.app.nodes.setGrant("phone", "model", true);
   await web.app.nodes.setGrant("phone", "sync", true);
-  expect((await web.post(retry + "/retry", {})).status).toBe(202);
-  await expect.poll(async () => (await web.read(retry)).json()).toMatchObject({ status: "ready", summary: "约定明天见面" });
-  await expect.poll(async () => (await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", used: 5 }));
-  expect(client.frames.some(frame => frame.type === "host.snapshot")).toBe(false);
+  expect((await web.post("/api/plugins/phone/records/" + second + "/retry", {})).status).toBe(202);
+  await expect.poll(async () => (await web.read(retry)).json()).toMatchObject({ item: { status: "ready", raw: { summary: "约定明天见面" } } });
+  await expect.poll(async () => (await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", usedCalls: 5 }));
   expect(await web.app.nodes.pluginAI(node.id, "phone").sync({ op: "read" })).toEqual({
     version: 1, documents: { latestRecording: { id: second, status: "ready" } },
   });
@@ -1984,22 +2002,6 @@ it("binds host AI calls to the sending device and enforces grants on each call",
     { capability: "model" as const, purpose: "摘要" },
   ] };
   await node.hello([], { plugins: [plugin] });
-  const call = async (capability: "model") => {
-    const frame = { type: "host.call" as const, pluginId: plugin.id, callId: randomUUID() };
-    node.send({ ...frame, capability, input: { chain: "main", prompt: "测试" } });
-    await expect.poll(() => node.frames.some(m => m.type === "host.result" && m.callId === frame.callId), { timeout: 10000 }).toBe(true);
-    const result = await node.take("host.result");
-    expect(result.callId).toBe(frame.callId);
-    return result;
-  };
-  for (const capability of ["model"] as const) {
-    expect(await call(capability)).toMatchObject({ ok: false, error: "not_granted" });
-    await web.app.nodes.setGrant(plugin.id, capability, true);
-    expect(await call(capability)).toMatchObject({ ok: true, result: "收到" });
-    await web.app.nodes.setGrant(plugin.id, capability, false);
-    expect(await call(capability)).toMatchObject({ ok: false, error: "not_granted" });
-  }
-  expect((await web.app.nodes.grantLedger(100, 20)).items.filter(i => i.result === "deny")).toHaveLength(2);
   await web.app.nodes.setGrant(plugin.id, "model", true);
   const host = web.app.nodes.pluginAI(web.created.id, plugin.id);
   const summarize = () => host.model({ chain: "main", instructions: "只做摘要", prompt: "转写内容" });
@@ -2008,7 +2010,7 @@ it("binds host AI calls to the sending device and enforces grants on each call",
     { role: "system", content: "只做摘要" }, { role: "user", content: "转写内容" },
   ]);
   node.send({ type: "plugins.state", plugins: [{ ...plugin, enabled: false }] });
-  expect(await call("model")).toMatchObject({ ok: false, error: "plugin_disabled" });
+  await expect.poll(async () => (await web.app.nodes.all()).find(n => n.id === web.created.id)?.plugins?.[0]?.enabled).toBe(false);
   await expect(summarize()).rejects.toThrow("plugin_disabled");
 }, 20000);
 
@@ -2040,7 +2042,7 @@ it("requires a distinct speech grant and cancels the PCM request on revocation",
   const grant = (granted: boolean) => web.post("/api/plugin-grants", { pluginId: native.id, capability: "speech.tts", granted });
   await expect(speech.synthesize(web.created.id, { text: "你好" }, signal)).rejects.toThrow("not_granted");
   expect((await grant(true)).ok).toBe(true);
-  expect(await web.app.pluginAI.configure(native.id, 1)).toBe("ok");
+  expect(await web.app.pluginAI.configure(native.id, 2000000, 1)).toBe("ok");
   const received: number[] = [];
   await expect(speech.streamPcm(web.created.id, { text: "你好" }, signal, async bytes => {
     received.push(...bytes);
@@ -2051,12 +2053,12 @@ it("requires a distinct speech grant and cancels the PCM request on revocation",
   expect((await grant(true)).ok).toBe(true);
   await expect(speech.synthesize(web.created.id, { text: "你好" }, signal)).rejects.toThrow("quota_exceeded");
   expect((await web.app.nodes.grantLedger(100, 1)).items).toMatchObject([
-    { capability: "speech.tts", result: "deny", reason: "quota_exceeded", usage: { dailyLimit: 1, used: 1 } },
+    { capability: "speech.tts", result: "deny", reason: "quota_exceeded", usage: { dailyCallLimit: 1, usedCalls: 1 } },
   ]);
-  expect(await web.app.pluginAI.configure(native.id, 2)).toBe("ok");
+  expect(await web.app.pluginAI.configure(native.id, 2000000, 2)).toBe("ok");
   await speech.streamPcm(web.created.id, { text: "你好" }, signal, async () => {});
   expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({
-    pluginId: native.id, dailyLimit: 2, used: 2, inputTokens: 3, outputTokens: 7,
+    pluginId: native.id, dailyCallLimit: 2, usedCalls: 2, inputTokens: 3, outputTokens: 7,
   }));
   expect(calls).toBe(2);
 });
@@ -2073,14 +2075,14 @@ it("answers a ring through metered speech, streams the first PCM before EOF and 
     for await (const part of req) chunks.push(part);
     const body = Buffer.concat(chunks);
     if (req.url?.endsWith("transcriptions")) {
-      if (body.readUInt32LE(24) !== 16000 || !body.subarray(44).equals(tone)) return res.writeHead(400).end();
+      if (body.readUInt32LE(24) !== 16000 || (!body.subarray(44).equals(tone) && body.length !== 16044)) return res.writeHead(400).end();
       return res.end(JSON.stringify({ text: "请明天回电" }));
     }
     const { text, stream } = JSON.parse(body.toString());
     if (!stream) return res.writeHead(400).end();
     spoken.push(text);
     res.write(tone.subarray(0, 961));
-    if (spoken.length === 2) await new Promise<void>(resolve => { release = resolve; });
+    if (text === "好的，我会转达。") await new Promise<void>(resolve => { release = resolve; });
     res.end(tone.subarray(961));
   });
   hub.listen(0, "127.0.0.1");
@@ -2121,96 +2123,98 @@ it("answers a ring through metered speech, streams the first PCM before EOF and 
     expect((await result).ok).toBe(true);
   }
   await invoke("phone_ai_answer");
-  const upload = (op: string) => fetch(web.base + "/api/node/plugins/phone/upload/answer", { method: "POST",
+  const upload = (op: string, extra = {}) => fetch(web.base + "/api/node/plugins/phone/answer", { method: "POST",
     headers: { authorization: "Bearer " + node.token, "Content-Type": "application/json" },
-    body: JSON.stringify({ op, id, greeting: "请留言。", instructions: "只代为记录", pcm: tone.toString("base64"), callId: "7" }) });
-  expect(Buffer.from(await (await upload("prepare")).arrayBuffer())).toEqual(tone);
-  expect(spoken[0]).toMatch(/^你好，我是机主的 AI 助理.*请留言。$/);
-  expect((await upload("start")).status).toBe(200);
-  const response = await upload("turn");
+    body: JSON.stringify({ op, id, ...extra }) });
+  const input = { ringRef: id, greeting: "请留言。", instructions: "只代为记录" };
+  const prepared = await (await upload("prepare", input)).json();
+  expect(prepared).toMatchObject({ ok: true, id });
+  expect(Buffer.from(prepared.greeting.data, "base64")).toEqual(tone);
+  expect(Buffer.from(prepared.apology.data, "base64")).toEqual(tone);
+  expect(spoken).toContainEqual(expect.stringMatching(/^你好，我是机主的 AI 助理.*请留言。$/));
+  for (let i = 0; i < 2; i++)
+    expect((await upload("start", { preparationId: prepared.preparationId, ringRef: id })).status).toBe(200);
+  expect((await upload("connected")).status).toBe(200);
+  const inputTurn = { turn: 1, pcm: tone.toString("base64") };
+  const response = await upload("turn", inputTurn);
   const reader = response.body!.getReader();
   const head = await reader.read();
-  expect(response.headers.get("server-timing")).toMatch(/asr;dur=\d+, model;dur=\d+, tts;dur=\d+/);
+  expect(response.headers.get("content-type")).toBe("application/x-ndjson");
   release!();
-  expect(head.value?.byteLength).toBe(960);
   const parts = [head.value!];
   for (;;) { const part = await reader.read(); if (part.done) break; parts.push(part.value); }
-  expect(Buffer.concat(parts)).toEqual(tone);
-  expect(spoken[1]).toBe("好的，我会转达。");
+  const frames = Buffer.concat(parts).toString().trim().split("\n").map(line => JSON.parse(line));
+  expect(frames.pop()).toEqual({ type: "end", turn: 1 });
+  expect(Buffer.concat(frames.map(f => Buffer.from(f.data, "base64")))).toEqual(tone);
+  expect(spoken.at(-1)).toBe("好的，我会转达。");
+  expect((await upload("turn", inputTurn)).status).toBe(409);
   expect((await web.state()).notifications.find(n => n.title === "AI 代接中")).toMatchObject({ ongoing: true, body: "请明天回电" });
   await invoke("phone_takeover");
-  expect((await upload("finish")).ok).toBe(true);
-  expect((await upload("link")).ok).toBe(true);
-  await expect.poll(async () => (await web.read("/api/phone/recordings/" + id)).json()).toMatchObject({
-    status: "ready", callId: "7", bytes: 0, transcript: expect.stringContaining("来电：请明天回电"), summary: expect.stringContaining("待办"),
+  expect((await upload("finish", { reason: "takeover" })).ok).toBe(true);
+  expect((await upload("link", { callId: "7" })).ok).toBe(true);
+  await expect.poll(async () => (await web.read("/api/records/phone/" + id)).json()).toMatchObject({
+    item: { status: "ready", meta: { callId: "7" }, bytes: 0, raw: {
+      transcript: expect.stringContaining("来电：请明天回电"), summary: expect.stringContaining("待办") } },
   });
   expect(toolsSeen).toEqual([]);
   await expect.poll(async () => (await web.state()).notifications.some(n => !n.ongoing && n.body?.includes("待办"))).toBe(true);
-  expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", used: 5 }));
+  expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", usedCalls: 8 }));
   await web.app.nodes.setGrant("phone", "speech.tts", false);
-  expect((await upload("prepare")).status).toBe(403);
+  expect((await upload("prepare", { ...input, id: randomUUID() })).status).toBe(403);
 }, 15000);
 
-it("syncs two subscribed nodes, replaces offline state and enforces revocation", async () => {
-  const web = await setup(({ messages }, res) => {
-    if (messages.at(-1)?.content === "wait") return delta(res, { content: "first" });
-    if (messages[0]?.content.includes("JSON Schema")) return say(res, '{"inScope":true}');
-    delta(res, { content: "收" });
-    say(res, "到");
-  });
-  const first = (await web.app.nodes.create("first"))!;
-  const other = (await web.app.nodes.create("second"))!;
-  const a = await socket(web, first.token);
-  let b = await socket(web, other.token);
-  const pluginId = native.id;
-  const plugins = [{ ...native, hostCapabilities: (["sync", "model"] as const).map(capability => ({ capability, purpose: "test" })) }];
-  const second = { nodeId: randomUUID(), plugins };
-  await a.hello([], { plugins });
-  await b.hello([], second);
-  for (const capability of ["sync", "model"]) await web.app.nodes.setGrant(pluginId, capability, true);
-  const call = { type: "host.call", pluginId, capability: "sync" } as const;
-  const subscribe = { ...call, callId: "watch", input: { op: "subscribe" } } as const;
-  for (const node of [a, b]) {
-    node.send(subscribe);
-    expect((await node.take("host.snapshot")).snapshot).toEqual({ version: 0, documents: {} });
-  }
-  for (const [i, writer] of [a, b].entries()) {
-    writer.send({ ...call, callId: "write", input: { op: "set", key: "x", value: i } });
-    expect(await writer.take("host.result")).toMatchObject({ ok: true });
-    for (const node of [a, b]) expect((await node.take("host.snapshot")).snapshot)
-      .toEqual({ version: i + 1, documents: { x: i } });
-  }
-  await b.close();
-  a.send({ ...call, callId: "remove", input: { op: "delete", key: "x" } });
-  expect(await a.take("host.result")).toMatchObject({ ok: true });
-  b = await socket(web, other.token);
-  await b.hello([], second);
-  b.send(subscribe);
-  expect((await b.take("host.snapshot")).snapshot).toEqual({ version: 3, documents: {} });
-  await web.app.nodes.setGrant(pluginId, "sync", false);
-  for (const node of [a, b]) expect(await node.take("host.result")).toMatchObject({ error: "cancelled", callId: "watch" });
-  b.send(subscribe);
-  expect(await b.take("host.result")).toMatchObject({ error: "not_granted" });
-  expect((await web.app.nodes.grantLedger(100, 1)).items[0]).toMatchObject({ result: "deny", nodeId: other.id, usage: { used: 6 } });
-  const model = { ...call, capability: "model", callId: "text" } as const;
-  a.send({ ...model, input: { chain: "main", prompt: "hi", stream: true } });
-  expect(await a.take("host.chunk")).toMatchObject({ chunk: "收" });
-  expect(await a.take("host.chunk")).toMatchObject({ chunk: "到" });
-  expect(await a.take("host.result")).toMatchObject({ result: "收到" });
-  expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({
-    pluginId, used: 7, inputTokens: 8, outputTokens: 3,
+it("binds contract routes to authenticated peers and consumes failed worker events before ACK", async () => {
+  const { installedPlugins } = await import("../src/plugins.ts");
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const web = await setup(undefined, false, undefined, Date.now, (app, dir) => installedPlugins(app, dir, { ALTER_BROWSER: "off" }));
+  await web.login();
+  const path = join(web.dir, "contract");
+  await mkdir(path);
+  await writeFile(join(path, "alter-plugin.json"), JSON.stringify({
+    apiVersion: 1, id: "probe", name: "Probe", version: "1", description: "Test node bindings", brain: { entry: "./index.mjs" },
+    resources: { memoryMB: 128, storageKB: 4, timeoutMs: 5000 },
+    node: { sources: [{ name: "events", sourceId: "inbox" }], routes: [
+      { name: "probe", method: "POST", path: "/echo/:key" }, { name: "stream", method: "POST", path: "/stream" },
+    ] },
+    web: [{ name: "status", method: "GET", path: "/status" }],
   }));
-  a.send({ ...model, input: { chain: "main", prompt: "wait", stream: true } });
-  expect(await a.take("host.chunk")).toMatchObject({ chunk: "first" });
-  a.send({ type: "host.cancel", callId: model.callId });
-  expect(await a.take("host.result")).toMatchObject({ error: "cancelled" });
-  a.send({ ...model, input: { chain: "task", prompt: "hi", schema: { type: "object", required: ["inScope"], properties: { inScope: { type: "boolean" } } } } });
-  expect(await a.take("host.result")).toMatchObject({ result: { inScope: true } });
-  await web.app.nodes.setGrant(pluginId, "sync", true);
-  b.send(subscribe);
-  expect((await b.take("host.snapshot")).snapshot.version).toBe(3);
-  b.send({ type: "plugins.state", plugins: plugins.map(p => ({ ...p, enabled: false })) });
-  expect(await b.take("host.result")).toMatchObject({ error: "cancelled", callId: "watch" });
-  b.send(subscribe);
-  expect(await b.take("host.result")).toMatchObject({ error: "plugin_disabled" });
-}, 30000);
+  await writeFile(join(path, "index.mjs"), `export default () => ({
+    nodeRoutes: {
+      async probe({params}, ctx) { return { status: 200, body: [ctx.nodeId, ctx.pluginId, params.key] }; },
+      async stream() { return { status: 200, contentType: "application/octet-stream",
+        body: (async function* () { yield Uint8Array.of(1,2); yield Uint8Array.of(3); })() }; },
+    },
+    web: { async status(_, ctx) { return { status: 200, body: [ctx.nodeId, await ctx.kv.get("count")] }; } },
+    nodeSources: { async events(_, ctx) {
+      await ctx.kv.set("count", (await ctx.kv.get("count") ?? 0) + 1);
+      throw new Error("private event");
+    } }
+  })`);
+  const { sha } = await (await web.post("/api/ext-plugins/install", { path })).json();
+  expect((await web.post("/api/ext-plugins/probe/approve", { sha })).status).toBe(204);
+  const peer = (await web.app.nodes.create("probe"))!;
+  const node = await socket(web, peer.token);
+  const id = "ext-probe";
+  await node.hello([], { ...android, plugins: [{ ...native, id }], sources: [{ id: "inbox", name: "probe", adapterId: id }] });
+  const request = (suffix: string, token = peer.token) => fetch(web.base + "/api/node/plugins/" + id + suffix, {
+    method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify({ nodeId: "spoof" }),
+  });
+  expect((await request("/echo/x", "wrong")).status).toBe(401);
+  expect(await (await request("/echo/x")).json()).toEqual([peer.id, id, "x"]);
+  expect([...new Uint8Array(await (await request("/stream")).arrayBuffer())]).toEqual([1, 2, 3]);
+  const msg = { type: "source.event" as const, sourceId: "inbox", seq: 1, at: web.app.now(), item: { id: "secret", title: "private event" } };
+  node.send(msg);
+  expect(await node.take("source.ack")).toMatchObject({ seq: 1, error: { code: "capability_denied", message: "unavailable" } });
+  node.send({ ...msg, seq: 2 });
+  expect(await node.take("source.ack")).toMatchObject({ seq: 2, error: { code: "duplicate_item" } });
+  // One initial attempt and one transient retry. The duplicated item runs neither.
+  expect(await (await web.read("/api/plugins/ext-probe/status")).json()).toEqual([null, 2]);
+  expect(await (await web.read("/api/sources")).json()).toContainEqual(expect.objectContaining({ status: expect.objectContaining({ error: "unavailable" }) }));
+  expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries ?? []).toHaveLength(0);
+  await web.post("/api/ext-plugins/probe/disable", {});
+  expect((await request("/echo/x")).status).toBe(404);
+  node.send({ ...msg, seq: 3, item: { id: "after-disable", title: "must not reach triage" } });
+  expect(await node.take("source.ack")).toMatchObject({ seq: 3, error: { message: "revoked" } });
+  expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries ?? []).toHaveLength(0);
+});

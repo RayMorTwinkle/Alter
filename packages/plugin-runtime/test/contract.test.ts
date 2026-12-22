@@ -1,0 +1,107 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { HostError } from "@alter/core";
+import { openRuntime } from "../src/index.ts";
+import { fixture, manifest } from "./fixtures.ts";
+
+it.each(["direct", "worker"])("runs the same scoped SDK contract via %s", async mode => {
+  const f = fixture(), entry = join(f.pkg, "index.mjs");
+  const spec = { ...manifest, sources: [], node: { streams: ["audio"], routes: [
+    { name: "probe", method: "POST" as const, path: "/probe" },
+  ] }, tools: [] };
+  f.write(spec);
+  writeFileSync(entry, `
+    export default () => ({
+      async init(ctx) { if (ctx.nodeId !== null) throw Error("init must be unbound"); await ctx.kv.set("count", 0); },
+      nodeRoutes: { async probe(args, ctx) {
+        const [count] = await Promise.all(Array.from({length: 24}, () => ctx.kv.get("count")));
+        await ctx.kv.set("count", count + 1);
+        const chunks = [];
+        for await (const bytes of ctx.speech.tts({ text: "hello" })) chunks.push(...bytes);
+        let code;
+        try { await ctx.speech.asr({ wav: new Uint8Array(46) }); }
+        catch (e) { code = [e.code, e.retryable, e.message]; }
+        return { status: 200, body: { count, chunks, code, target: ctx.stream.target("audio") } };
+      } }
+    });`);
+  const runtime = openRuntime(f.data, {
+    secrets: () => ({}), changed() {}, async notify() {}, async emit() {},
+    speech: () => ({
+      async transcribe() { throw new HostError("quota_exceeded", "quota"); },
+      async streamPcm(node, _, signal, write) {
+        expect(node).toBe("mobile");
+        expect(signal.aborted).toBe(false);
+        await write(Uint8Array.of(1, 2));
+        await write(Uint8Array.of(3, 4));
+      },
+    }),
+  });
+  const local = runtime.builtin({ entry, manifest: spec });
+  try {
+    const { sha } = await runtime.store.propose(f.pkg);
+    await runtime.store.approve(spec.id, sha);
+    if (mode === "direct") await local.invoke({ kind: "init", name: "init", args: null }, AbortSignal.timeout(3000));
+    const call = { kind: "nodeRoutes" as const, nodeId: "mobile", name: "probe", args: {} };
+    for (const count of [0, 1]) {
+      const result = mode === "worker" ? await runtime.invoke(spec.id, sha, call) : await local.invoke(call, AbortSignal.timeout(3000));
+      expect(result).toEqual({ status: 200, body: { count, chunks: [1, 2, 3, 4],
+        code: ["quota", false, "quota_exceeded"], target: { pluginId: spec.id, nodeId: "mobile", streamId: "audio" } } });
+    }
+  } finally { await local.close(); await runtime.close(); }
+});
+
+it("isolates a malformed manifest from the next directory", async () => {
+  const { discover } = await import("../src/index.ts");
+  const { mkdirSync } = await import("node:fs");
+  const f = fixture();
+  for (const id of ["bad", "ok"]) {
+    mkdirSync(join(f.pkg, id));
+    writeFileSync(join(f.pkg, id, "alter-plugin.json"), id === "bad" ? "{" : JSON.stringify(manifest));
+    writeFileSync(join(f.pkg, id, "index.mjs"), "");
+  }
+  const errors: string[] = [];
+  expect(discover(f.pkg, id => errors.push(id))).toHaveLength(1);
+  expect(errors).toEqual(["bad"]);
+});
+
+it.each(["direct", "worker"])("keeps attachment ASR and scheduled calls scoped via %s", async mode => {
+  const { openRecords } = await import("@alter/core");
+  const records = openRecords(":memory:", Date.now, () => 30);
+  const f = fixture(), entry = join(f.pkg, "index.mjs");
+  const spec = { ...manifest, tools: [], sources: [], tasks: [{ name: "process" }],
+    records: [{ kind: "clip", name: "片段", statuses: [{ name: "new", label: "新建" }], fields: [{ name: "text", label: "转写" }] }],
+    hostCapabilities: [{ capability: "records" as const, purpose: "store" }, { capability: "schedule" as const, purpose: "run" }],
+    node: { routes: [{ name: "save", method: "POST" as const, path: "/save" }] } };
+  f.write(spec);
+  writeFileSync(entry, `export default () => ({
+    nodeRoutes: { async save(_, ctx) {
+      await ctx.records.create({ id: "one", kind: "clip", status: "new" });
+      await ctx.records.append("one", 0, new Uint8Array(960), true, "pcm48");
+      await ctx.schedule("process", "one", 1);
+      return { status: 200, body: null };
+    } },
+    tasks: { async process({key}, ctx) {
+      const bound = await ctx.forRecord(key);
+      const raw = await bound.speech.asr({ recordId: key, from: 0 });
+      await bound.records.update(key, { raw });
+    } }
+  })`);
+  const runtime = openRuntime(f.data, { records, authorize: async () => null,
+    secrets: () => ({}), changed() {}, async notify() {}, async emit() {},
+    speech: () => ({ async transcribe(wav, _, node) {
+      expect(node).toBe("device"); expect(wav.length).toBe(364); return "heard";
+    }, async streamPcm() {} }),
+  });
+  const local = runtime.builtin({ entry, manifest: spec });
+  try {
+    const { sha } = await runtime.store.propose(f.pkg);
+    await runtime.store.approve(spec.id, sha);
+    const invoke = (call: import("../src/index.ts").Invoke) => mode === "worker" ? runtime.invoke(spec.id, sha, call) :
+      local.invoke(call, AbortSignal.timeout(3000));
+    await invoke({ kind: "nodeRoutes", name: "save", nodeId: "device", args: {} });
+    const job = records.due(spec.id)!;
+    await invoke({ kind: "tasks", name: job.name, args: { key: job.key } });
+    expect(records.get(spec.id, "one")?.raw).toEqual({ text: "heard", next: 1 });
+  } finally { await local.close(); await runtime.close(); records.close(); }
+});

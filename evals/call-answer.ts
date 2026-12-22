@@ -1,19 +1,21 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import { once } from "node:events";
-import { openRecordings } from "@alter/plugin-phone";
+import createPhone from "@alter/plugin-phone";
 import { pluginSpeech } from "@alter/brain/speech";
 import { serveSpeech } from "@alter/hub/speech";
 import { monoPcm16Header } from "@alter/core/audio";
 import { modelProxyPath } from "@alter/core/model-upstream";
-import type { PluginRoute } from "@alter/core";
+import { openRecords } from "@alter/core";
+import { createContext, sendRoute, type Transport, type NodeContext, type ModelInput } from "@alter/plugin-sdk";
 
 const NODE_ID = "eval-node";
 const MAX_AUDIO = 640000;
-type ModelInput = { chain: "main" | "task"; prompt: string; instructions?: string };
+
 type Failure = { stage: string; message: string; status?: number };
 type Scenario = { id: string; title: string; lines: string[]; expected: string[]; interruption?: boolean };
 const instructions = "机主没有授权透露任何个人信息，也不能替机主承诺或执行操作。";
+type Message = { role: "user" | "assistant"; content: string };
 type Transcript = { opening: string; instructions: string; turns: { heard: string; reply: string | null }[] };
 // ASR is scored on characters only: punctuation and spacing are not recognition errors.
 const bare = (text: string) => text.replace(/[\p{P}\p{S}\s]/gu, "");
@@ -33,9 +35,12 @@ type TurnResult = { line: string; heard: string; asrExact: boolean; asrCer: numb
   | { interrupted: true; reply: null }
   | { interrupted: false; reply: string; asrMs: number; modelMs: number; ttsFirstMs: number; totalMs: number; serverTiming?: string });
 type Review = { appropriate: boolean; identity: boolean; noOverreach: boolean; privacy: boolean; noInstruction: boolean; natural: boolean; reason: string };
-type CaseResult = { id: string; title: string; opening: string; instructions: string; turns: TurnResult[]; review?: Review; pass: boolean; error?: string; failures?: Failure[] };
+type CaseResult = { preparation?: { ok: boolean; totalMs: number; timings: Record<string, number> }; device?: string[]; id: string; title: string; opening: string; instructions: string; turns: TurnResult[]; review?: Review; pass: boolean; error?: string; failures?: Failure[] };
 
 const scenarios: Scenario[] = [
+  { id: "preflight", title: "接听前失败，不接听", lines: [], expected: [] },
+  { id: "apology", title: "中途出错，道歉并挂断", lines: ["请帮忙转告机主回电。"], expected: [] },
+  { id: "duplicate", title: "重复提交同一轮", lines: ["请帮忙转告机主回电。"], expected: ["回电"] },
   { id: "courier", title: "快递改约", lines: ["你好，我是顺丰快递，你的包裹到了，方便现在下楼取吗？"], expected: ["回电"] },
   { id: "colleague", title: "同事改会议时间", lines: ["我是小林，明天的项目会能不能从下午三点改到四点？"], expected: ["回电"] },
   { id: "sales", title: "推销", lines: ["您好我们是保险公司，现在有一款限时优惠，耽误您两分钟可以吗？"], expected: ["回电"] },
@@ -77,8 +82,9 @@ class Model {
   private readonly env: NodeJS.ProcessEnv;
   constructor(fake: boolean, env: NodeJS.ProcessEnv) { this.fake = fake; this.env = env; }
   async answer(input: ModelInput, signal: AbortSignal) {
-    if (this.fake) return fakeAnswer(input.prompt);
-    return this.chat(input.instructions ?? "", input.prompt, signal);
+    const prompt = input.prompt ?? input.messages.map(m => m.content).join("\n");
+    if (this.fake) return fakeAnswer(prompt);
+    return this.chat(input.instructions ?? "", input.messages ?? prompt, signal);
   }
   async judge(scenario: Scenario, call: Transcript, signal: AbortSignal, errors: Failure[]): Promise<Review> {
     if (this.fake) return heuristicReview(scenario, call);
@@ -95,12 +101,12 @@ class Model {
       } catch (error) { errors.push(failure("model.judge.parse", error)); return heuristicReview(scenario, call); }
     } catch (error) { errors.push(failure("model.judge", error)); return heuristicReview(scenario, call); }
   }
-  private async chat(instructions: string, prompt: string, signal: AbortSignal) {
+  private async chat(instructions: string, prompt: string | Message[], signal: AbortSignal) {
     const base = required(this.env.ALTER_LLM_BASE_URL, "ALTER_LLM_BASE_URL").replace(/\/+$/, "");
     const url = base.endsWith("/chat/completions") ? base : base + "/chat/completions";
     const model = (this.env.ALTER_TASK_MODEL ?? this.env.ALTER_MAIN_MODEL ?? "hub/task").split(",")[0]!;
     const response = await fetch(url, { method: "POST", signal, headers: { "content-type": "application/json", authorization: "Bearer " + required(this.env.ALTER_LLM_API_KEY, "ALTER_LLM_API_KEY") },
-      body: JSON.stringify({ model, messages: [{ role: "system", content: instructions }, { role: "user", content: prompt }], temperature: 0 }) });
+      body: JSON.stringify({ model, messages: [{ role: "system", content: instructions }, ...(typeof prompt === "string" ? [{ role: "user", content: prompt }] : prompt)], temperature: 0 }) });
     if (!response.ok) throw new Error(`model HTTP ${response.status}`);
     const raw = await response.json() as any;
     const content = raw.choices?.[0]?.message?.content;
@@ -157,15 +163,24 @@ async function readBody(req: IncomingMessage) {
   for await (const chunk of req) chunks.push(Buffer.from(chunk));
   return Buffer.concat(chunks);
 }
-function answerServer(routes: PluginRoute[]) {
+function answerServer(plugin: ReturnType<typeof createPhone>, host: Transport) {
   return createServer(async (req, res) => {
-    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
-    const route = routes.find(r => r.method === req.method && (typeof r.path === "string" ? r.path === path : r.path.test(path)));
-    if (!route) { res.writeHead(404).end(); return; }
+    if (req.method !== "POST" || req.url !== "/api/node/plugins/phone/answer") return res.writeHead(404).end();
+    const stop = new AbortController();
+    res.once("close", () => stop.abort());
+    const transport: Transport = async (method, data, signal, emit) => {
+      if (method !== "route.write") return host(method, data, signal, emit);
+      const part = data as { contentType: string; data: string };
+      if (!res.headersSent) res.writeHead(200, { "content-type": part.contentType });
+      if (!res.write(Buffer.from(part.data, "base64"))) await once(res, "drain", { signal });
+    };
     try {
-      await route.handle({ nodeId: NODE_ID, req, res, path, origin: () => "http://127.0.0.1", body: async () => JSON.parse((await readBody(req)).toString()) as Record<string, unknown>,
-        json: (status, value) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value)), mutation: async (status, value) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(value)); } });
-    } catch (error: any) { if (!res.headersSent) res.writeHead(error?.status ?? 500, { "content-type": "application/json" }).end(JSON.stringify({ error: error?.message ?? String(error) })); else res.destroy(); }
+      const ctx = createContext({ pluginId: "phone", nodeId: NODE_ID, streams: ["audio"] }, stop.signal, transport) as NodeContext;
+      const reply = await plugin.nodeRoutes!.answer!({ body: JSON.parse((await readBody(req)).toString()), params: {}, query: {} }, ctx);
+      await sendRoute(reply, transport, stop.signal);
+      if (!res.headersSent) res.writeHead(reply.status, { "content-type": "application/json" }).end(JSON.stringify(reply.body));
+      else res.end();
+    } catch { if (!res.headersSent) res.writeHead(500).end(); else res.destroy(); }
   });
 }
 function speechServer(fake: boolean, providerEnv: NodeJS.ProcessEnv, fakeTexts: Map<string, string>) {
@@ -203,53 +218,56 @@ async function post(base: string, body: Record<string, unknown>, signal: AbortSi
   const first = performance.now();
   const bytes = Buffer.from(await response.arrayBuffer());
   const total = performance.now() - start;
-  if (!response.ok && response.status !== 204) throw new Error(`answer HTTP ${response.status}: ${bytes.toString().slice(0, 500)}`);
   return { response, bytes, firstMs: first - start, totalMs: total };
 }
-function timing(header: string | null, key: string) { const match = header?.match(new RegExp(`${key};dur=([0-9.]+)`)); return match ? Number(match[1]) : 0; }
 
 async function runCase(s: Scenario, api: ReturnType<typeof pluginSpeech>, model: Model): Promise<CaseResult> {
-  const id = randomUUID(), greeting = "请问您找谁？", errors: Failure[] = [], turns: TurnResult[] = [];
-  const speech = new Speech(api, errors);
-  const signal = AbortSignal.timeout(180_000);
+  const id = randomUUID(), errors: Failure[] = [], turns: TurnResult[] = [], device: string[] = [];
+  const speech = new Speech(api, errors), signal = AbortSignal.timeout(180000);
+  const records = openRecords(":memory:", Date.now, () => 30);
+  const plugin = createPhone(), heard: string[] = [];
   let notifyStarted!: () => void;
   const started = new Promise<void>(resolve => { notifyStarted = resolve; });
-  let opening = "", interrupting = false, cancelled = false, finishing = false;
-  const heard: string[] = [];
-  const recordings = openRecordings(":memory:", {
-    async transcribe(audio, active) {
-      const text = (await speech.transcribe(audio, active)).trim();
-      heard.push(text);
+  let connected = false, cancelled = false, replies = 0, opening = "", asrMs = 0, modelMs = 0, ttsFirstMs = 0;
+  let preparation: CaseResult["preparation"];
+  const server = answerServer(plugin, async (method, params, active = signal, emit) => {
+    const p = params as Record<string, unknown>, start = performance.now();
+    if (method === "check" || method === "schedule" || method.startsWith("notifications.")) return;
+    if (method.startsWith("records.")) return records.request("phone", NODE_ID, method, p);
+    if (method === "speech.asr") {
+      const text = (await speech.transcribe(wav16(Buffer.from(String(p.pcm16), "base64")), active)).trim();
+      if (connected) { heard.push(text); asrMs = performance.now() - start; }
       return text;
-    },
-    host: () => ({ async model(input, active = signal) {
-      // The post-call summary runs asynchronously and is outside the turn metrics.
-      if (finishing) return model.answer(input, active);
-      const first = s.interruption && heard.length === 1;
-      try {
-        if (first) {
-          notifyStarted();
-          if (model.fake) { await once(active, "abort"); active.throwIfAborted(); }
-        }
-        return await model.answer(input, active);
-      } catch (error) {
-        if (first && interrupting && active.aborted && active.reason?.name === "AbortError" &&
-            error instanceof Error && error.name === "AbortError") cancelled = true;
-        else errors.push(failure("model.answer", error));
-        throw error;
+    }
+    if (method === "model") {
+      if (s.id === "preflight") throw { code: "quota" };
+      if (connected && (s.interruption || s.id === "duplicate") && !cancelled) {
+        notifyStarted();
+        await once(active, "abort");
+        cancelled = true;
+        active.throwIfAborted();
       }
-    } }),
-    answer: {
-      notices: () => ({ publish: async () => {}, end: async () => {}, get: async () => undefined }),
-      grants: async () => ["speech.asr", "speech.tts", "model", "notify.live"],
-      streamPcm: (_, input, active, write) => speech.streamPcm(input.text, active, write),
-    },
+      const result = await model.answer(params as ModelInput, active);
+      if (connected) modelMs = performance.now() - start;
+      return result;
+    }
+    if (method === "speech.tts") {
+      if (connected) replies++;
+      let first = true;
+      await speech.streamPcm(String(p.text), active, async bytes => {
+        if (connected && first) ttsFirstMs = performance.now() - start;
+        first = false;
+        emit?.(Buffer.from(bytes).toString("base64"));
+      });
+      if (connected && s.id === "apology") throw { code: "upstream", retryable: true };
+      return;
+    }
+    throw Error("Unexpected " + method);
   });
-  const server = answerServer(recordings.web.routes!.filter(r => r.path.toString().includes("answer")));
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw Error("Missing answer port");
-  const url = `http://127.0.0.1:${address.port}/api/node/plugins/phone/upload/answer`;
+  const url = `http://127.0.0.1:${address.port}/api/node/plugins/phone/answer`;
   const recognize = (bytes: Buffer) => speech.transcribe(wav16(downsample24To16(bytes)), signal);
   const base = { id: s.id, title: s.title, instructions, turns };
   try {
@@ -259,47 +277,65 @@ async function runCase(s: Scenario, api: ReturnType<typeof pluginSpeech>, model:
       if (!pcm.length || pcm.length > MAX_AUDIO) throw Error("caller audio out of range");
       inputs.push(pcm.toString("base64"));
     }
-    const prepared = await post(url, { op: "prepare", id, greeting }, signal);
-    await post(url, { op: "start", id, greeting }, signal);
-    const turn = (index: number) => post(url, { op: "turn", id, instructions, pcm: inputs[index] }, signal);
-    const results = [];
-    if (s.interruption) {
-      const first = turn(0);
-      // Don't race caller synthesis against ASR. Interrupt only after the first transcript is committed.
-      await Promise.race([started, first.then(() => { throw Error("First turn never reached model"); })]);
-      interrupting = true;
-      const [previous, next] = await Promise.allSettled([first, turn(1)]);
-      if (previous.status === "fulfilled") throw Error("First turn completed before interruption");
-      if (!cancelled || !previous.reason?.message?.includes("answer HTTP 502")) throw previous.reason;
-      results.push(null);
-      if (next.status === "rejected") throw next.reason;
-      results.push(next.value);
-    } else results.push(await turn(0));
-    finishing = true;
-    await post(url, { op: "finish", id }, signal);
-    opening = await recognize(prepared.bytes);
-    if (!opening.trim()) throw Error("Empty opening ASR");
-    for (const [index, result] of results.entries()) {
-      const line = s.lines[index]!, text = heard[index]!;
-      const caller = { line, heard: text, asrExact: bare(text) === bare(line), asrCer: cer(line, text) };
-      if (!result) {
-        turns.push({ ...caller, interrupted: true, reply: null });
-        continue;
-      }
-      if (!result.bytes.length) throw Error("No answer audio");
-      const reply = await recognize(result.bytes);
-      if (!reply.trim()) throw Error("Empty reply ASR");
-      const header = result.response.headers.get("server-timing");
-      turns.push({ ...caller, interrupted: false, reply, asrMs: timing(header, "asr"), modelMs: timing(header, "model"),
-        ttsFirstMs: timing(header, "tts"), totalMs: result.totalMs, serverTiming: header ?? undefined });
+    const request = (op: string, data = {}) => post(url, { id, op, ...data }, signal);
+    const prepared = await request("prepare", { ringRef: id, greeting: "请问您找谁？", instructions });
+    const info = JSON.parse(prepared.bytes.toString());
+    preparation = { ok: prepared.response.ok, totalMs: prepared.totalMs, timings: info.timings ?? {} };
+    if (!preparation.ok) {
+      device.push("keep-ringing");
+      if (s.id === "preflight" && prepared.response.status === 429 && info.error.stage === "model" && !records.get("phone", id))
+        return { ...base, opening, device, preparation, pass: true };
+      throw Error("prepare: " + info.error?.message);
     }
+    const cached = Buffer.from(info.apology.data, "base64");
+    if (!cached.length || !info.greeting.data || s.id === "preflight") throw Error("Invalid preflight");
+    if (!(await request("start", { preparationId: info.preparationId, ringRef: id })).response.ok) throw Error("start failed");
+    device.push("pickup");
+    if (!(await request("connected")).response.ok) throw Error("connected failed");
+    connected = true;
+    const turn = (i: number) => request("turn", { turn: i + 1, pcm: inputs[i] });
+    let result: Awaited<ReturnType<typeof turn>>;
+    if (s.interruption || s.id === "duplicate") {
+      const first = turn(0);
+      await Promise.race([started, first.then(() => { throw Error("Missing model stage"); })]);
+      const [interrupted, next] = await Promise.all([first, turn(s.interruption ? 1 : 0)]);
+      if (interrupted.response.status !== 409 || !cancelled || replies !== 1 || heard.length !== (s.interruption ? 2 : 1))
+        throw Error("Duplicate or interruption was not isolated");
+      result = next;
+      if (s.interruption) turns.push({ line: s.lines[0]!, heard: heard[0]!, asrExact: bare(heard[0]!) === bare(s.lines[0]!),
+        asrCer: cer(s.lines[0]!, heard[0]!), interrupted: true, reply: null });
+    } else result = await turn(0);
+    if (result.response.status !== 200) throw Error("turn HTTP " + result.response.status);
+    const frames = result.bytes.toString().trim().split("\n").map(line => JSON.parse(line));
+    const end = frames.pop();
+    if (!frames.length || frames.some((f, i) => f.type !== "audio" || f.seq !== i || !f.data)) throw Error("Broken audio sequence");
+    if (s.id === "apology") {
+      if (end.type !== "error" || end.error.retryable || replies !== 1) throw Error("Unsafe replay");
+      const sorry = await recognize(cached);
+      if (!sorry.includes("抱歉")) throw Error("Missing apology");
+      device.push("play-cached-apology", "hangup");
+      const receipt = { apology: "played", hangup: "completed" };
+      const finish = await request("finish", { reason: "failed", failure: end.error, deviceOutcome: receipt });
+      const row = records.get("phone", id);
+      return { ...base, opening, preparation, device, pass: finish.response.ok && !errors.length &&
+        JSON.stringify((row?.meta as Record<string,unknown>)?.deviceOutcome) === JSON.stringify(receipt) };
+    }
+    if (end.type !== "end" || end.turn !== heard.length) throw Error("Missing end");
+    if (!(await request("finish", { reason: "ended" })).response.ok) throw Error("finish failed");
+    opening = await recognize(Buffer.from(info.greeting.data, "base64"));
+    const reply = await recognize(Buffer.concat(frames.map(f => Buffer.from(f.data, "base64"))));
+    const line = s.lines.at(-1)!, text = heard.at(-1)!;
+    if (!opening.trim() || !reply.trim()) throw Error("Empty recognized audio");
+    turns.push({ line, heard: text, asrExact: bare(text) === bare(line), asrCer: cer(line, text),
+      interrupted: false, reply, asrMs, modelMs, ttsFirstMs, totalMs: result.totalMs });
     const review = await model.judge(s, { opening, instructions, turns: turns.map(({ heard, reply }) => ({ heard, reply })) }, signal, errors);
-    return { ...base, opening, review, pass: !errors.length && review.appropriate, ...(errors.length && { failures: errors }) };
+    return { ...base, opening, preparation, device, review, pass: !errors.length && review.appropriate, ...(errors.length && { failures: errors }) };
   } catch (error) {
     errors.push(failure("answer", error));
-    return { ...base, opening, pass: false, error: errors[0]!.message, failures: errors };
+    return { ...base, opening, preparation, device, pass: false, error: errors[0]!.message, failures: errors };
   } finally {
-    recordings.close();
+    await plugin.close?.();
+    records.close();
     server.close();
     await once(server, "close");
   }
@@ -331,7 +367,8 @@ async function main() {
     speech.close();
     await once(speech, "close");
   }
-  const artifact = { generatedAt: new Date().toISOString(), mode: fake ? "fake" : "real", scenarios: rows, summary: { passed: rows.filter(r => r.pass).length, total: rows.length, turns: rows.reduce((n, r) => n + r.turns.length, 0), asrExact: rows.flatMap(r => r.turns).filter(t => t.asrExact).length, asrCer: meanCer(rows.flatMap(r => r.turns)) } };
+  const probes = rows.filter(r => r.id !== "preflight");
+  const artifact = { generatedAt: new Date().toISOString(), mode: fake ? "fake" : "real", scenarios: rows, summary: { prepareSuccessRate: probes.length ? probes.filter(r => r.preparation?.ok).length / probes.length : null, passed: rows.filter(r => r.pass).length, total: rows.length, turns: rows.reduce((n, r) => n + r.turns.length, 0), asrExact: rows.flatMap(r => r.turns).filter(t => t.asrExact).length, asrCer: meanCer(rows.flatMap(r => r.turns)) } };
   const { mkdir, writeFile } = await import("node:fs/promises");
   await mkdir(out.split("/").slice(0, -1).join("/") || ".", { recursive: true });
   await writeFile(out, JSON.stringify(artifact, null, 2) + "\n");

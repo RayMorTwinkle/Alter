@@ -70,9 +70,9 @@ it("aggregates builtins, sources, Brain adapters and node plugins, and community
     required: ["key"], additionalProperties: false };
   const pluginTools = [{ name: "ext-example_get", description: "Get", effect: "read", parameters: pluginSchema, usedBy }];
   await mkdir(installed);
-  await writeFile(join(installed, "index.mjs"), "export default {tools:{get:()=>1}}");
-  await writeFile(join(installed, "alter-plugin.json"), JSON.stringify({ schemaVersion: 1, id: "example", version: "1",
-    displayName: "Example", description: "Example description", tools: [{ name: "get", description: "Get", effect: "read", inputSchema: pluginSchema }],
+  await writeFile(join(installed, "index.mjs"), "export default () => ({tools:{get:()=>1}})");
+  await writeFile(join(installed, "alter-plugin.json"), JSON.stringify({ apiVersion: 1, brain: { entry: "./index.mjs" }, id: "example", version: "1",
+    name: "Example", description: "Example description", tools: [{ name: "get", description: "Get", effect: "read", inputSchema: pluginSchema }],
     sources: [], secrets: [], borrows: [], resources: { memoryMB: 128, storageKB: 10, timeoutMs: 1000 } }));
   const { sha } = await (await web.post("/api/ext-plugins/install", { path: installed })).json();
   expect((await list()).find(p => p.id === "ext-example")).toMatchObject({ kind: "community", state: "pending", enabled: false });

@@ -23,7 +23,8 @@ const completions = openAICompletionsApi();
 type Meter = ReturnType<typeof startUsage>;
 const attemptContext = new AsyncLocalStorage<{ start(line: UsageStart): Meter | undefined;
   record(line: UsageLine, message?: AssistantMessage, attempt?: Meter): Promise<void>; now(): number }>();
-type Attribution = Pick<UsageLine, "watchWakeId" | "wakeId" | "wakeAt" | "wakeSource" | "taskId" | "role" | "pluginId"> & {
+type Attribution = Pick<UsageLine, "watchWakeId" | "wakeId" | "wakeAt" | "wakeSource" | "taskId" | "role" | "pluginId" | "callId" | "nodeId" | "thread"> & {
+  reportUsage?: (line: UsageLine) => void;
   proactiveRole?: "memory" | "report-due";
   conversation: Conversation; conversationId: string; entryId?: number; entryKind?: string;
   thinking?: "low" | "medium" | "high" | "max"; defaultThinking?: ModelThinkingLevel;
@@ -92,7 +93,7 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
         let recorded = false;
         const started = performance.now();
         const elapsed = () => Math.round(performance.now() - started);
-        const { conversationId, entryId, entryKind, proactiveRole: _proactiveRole, thinking: _thinking, defaultThinking: _defaultThinking, ...owner }: Partial<Attribution> = attribution ?? {};
+        const { conversationId, entryId, entryKind, proactiveRole: _proactiveRole, thinking: _thinking, defaultThinking: _defaultThinking, reportUsage, ...owner }: Partial<Attribution> = attribution ?? {};
         const trace = conversationId && traces ? traces.request({ conversation, conversationId, entryKind, entryId, taskId: owner.taskId,
           wakeId: owner.wakeId, wakeAt: owner.wakeAt, trigger: owner.wakeSource ?? proactiveRole ?? entryKind?.replace(/^alter\./, "") ?? conversation },
           context, options?.reasoning) : undefined;
@@ -113,6 +114,13 @@ export function withUsage(models: Models, budget: ProactiveBudget, dir: string |
           recorded = true;
           trace?.complete(line, message);
           const row = attributed(line);
+          if (reportUsage) {
+            if (line.outcome === "error") row.errorCode =
+              line.errorKind === "quota" ? "quota" : line.errorKind === "timeout" ? "timeout" :
+              line.errorKind === "auth" || line.errorKind === "rate_limit" ? "unavailable" :
+              options?.signal?.aborted ? (options.signal.reason?.name === "TimeoutError" ? "timeout" : "revoked") : "upstream";
+            reportUsage(row);
+          }
           if (permit) await permit.record(row, meter);
           else if (meter) await meter.finish(row);
           else if (dir) await appendUsage(dir, row);
@@ -298,7 +306,7 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
       const signal = options.signal ? AbortSignal.any([deadline.signal, options.signal]) : deadline.signal;
       const timer = setTimeout(() => deadline.abort(), config.firstTokenMs);
       let firstTokenMs: number | undefined;
-      let status: number | undefined;
+      let status: number | undefined, exhausted = false;
       let networkError = false;
       let sentImage = false;
       let start: Extract<AssistantMessageEvent, { type: "start" }> | undefined;
@@ -326,6 +334,7 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
                 ? await target.fetch(new URL(input instanceof Request ? input.url : input), init ?? {})
                 : await (options.fetch ?? fetch)(input, init);
               status = response.status;
+              exhausted = status === 429 && response.headers.get("x-alter-model-error") === "quota";
               return response;
             } catch (error) {
               networkError = true;
@@ -361,7 +370,7 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
               event.reason = message.stopReason = "error";
               message.errorMessage = `No model output within ${config.firstTokenMs} ms`;
             } else {
-              kind = modelFailureKind(status, networkError, id, message.errorMessage);
+              kind = exhausted ? "quota" : modelFailureKind(status, networkError, id, message.errorMessage);
               retryWithoutImages = !target.thinkingLocked && firstTokenMs === undefined && sentImage && isUnsupportedImageError(status, message.errorMessage);
               // Record the rejection before retrying, even if the retry fails or is cancelled.
               if (retryWithoutImages) pool.learnTextOnly(ref, target.baseUrl);

@@ -13,6 +13,7 @@ export type UsageLine = {
   role?: string;
   thinking?: string;
   pluginId?: string;
+  callId?: string; nodeId?: string | null; thread?: string; errorCode?: import("@alter/node-protocol").HostErrorCode;
   taskId?: string;
   wakeId?: string;
   wakeSource?: string;

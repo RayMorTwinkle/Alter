@@ -53,6 +53,10 @@
 
 ## 复现与局限
 
+- 2026-12-22 新协议（准备、开始、逐轮、收尾）用真实上游复测：10/10 场景通过，新增接听前失败、中途出错和重复提交三项。[结果](artifacts/call-answer-2026-12-22.json)
+  - 准备成功率 100%（9 次），耗时 1.7–4.6 秒，预算 8 秒。并行执行，最慢的是两段语音合成。
+  - 每轮合计 3.4–4.8 秒，其中识别 0.4–0.7 秒、模型 1.5–3.2 秒、合成首段 0.5–0.9 秒。来电识别 8/9 句完全一致，字错率 0.4%。
+  - 局限：来电语音是合成的，没有电话底噪和真机通路，不能代表真实通话。
 - 运行 `pnpm eval:call-answer` 复测真实上游。默认写入 `docs/evals/artifacts/call-answer.json`，可用 `--json=docs/evals/artifacts/call-answer-rerun.json` 保留基线。环境变量由调用方注入。
 - ASR 使用 `ALTER_ASR_URL`、`ALTER_ASR_API_KEY`、`ALTER_ASR_MODEL=qwen3-asr-flash`。TTS 使用 `ALTER_TTS_URL`、`ALTER_TTS_API_KEY`、`ALTER_TTS_MODEL=mimo-v2.5-tts`、`ALTER_TTS_VOICE`。文本模型使用 `ALTER_LLM_BASE_URL`、`ALTER_LLM_API_KEY`、`ALTER_TASK_MODEL` 首项。
 - `pnpm eval:call-answer --fake` 的[离线结果](artifacts/call-answer-fake.json)为 7/7 场景通过、8/8 句来电匹配，含 1 次预期打断和 7 个完整回复。假音频按映射还原文本，不能衡量供应商性能。

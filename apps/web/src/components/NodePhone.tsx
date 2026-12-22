@@ -1,10 +1,11 @@
-import { AddressBook, ArrowLeft, ChatText, Microphone, NotePencil, Robot, Phone, PhoneIncoming, PhoneOutgoing, PhoneX } from "@phosphor-icons/react";
+import { AddressBook, ArrowLeft, ChatText, NotePencil, Phone, PhoneIncoming, PhoneOutgoing, PhoneX } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api.ts";
 import { readCache, writeCache } from "../cache.ts";
-import { clock } from "../format.ts";
+import { clock, duration } from "../format.ts";
 import { useT } from "../i18n.tsx";
-import type { Node, PhoneCall, PhoneCategory, PhoneContact, PhoneRecording, PhoneRecordingInfo, PhoneSms } from "../types.ts";
+import type { Node, PhoneCall, PhoneCategory, PhoneContact, PhoneSms } from "../types.ts";
+import { PluginRecords } from "./PluginRecords.tsx";
 import { Sheet } from "./Sheets.tsx";
 import { Empty, ItemIcon, Section, Tabs } from "./Ui.tsx";
 
@@ -13,12 +14,6 @@ type Filter = PhoneCategory | "all";
 type Page<T> = { items: T[]; next?: string; error?: string; loading: boolean; more?: boolean };
 // A service brand texts from several gateway numbers; its thread gathers them by the 【Sender】 tag instead.
 type Thread = { number: string; title?: string; brand?: string };
-
-function duration(sec: number) {
-  if (sec < 60) return `${sec}s`;
-  const m = Math.floor(sec / 60);
-  return m < 60 ? `${m}:${String(sec % 60).padStart(2, "0")}` : `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
-}
 
 // Service SMS lead with 【Sender】; that names a thread better than a 20-digit gateway number.
 function brand(body: string) { return /^\s*【([^】]{1,16})】/.exec(body)?.[1]; }
@@ -220,61 +215,6 @@ function ContactList({ node, query, onDial, onText }: { node: Node; query: strin
   </>;
 }
 
-// Recordings live on the Brain, so they list even while the phone is away. 48 kHz mono PCM16 is 96,000 bytes a second.
-function RecordingList({ node }: { node: Node }) {
-  const t = useT().nodePhone;
-  const [items, setItems] = useState<PhoneRecordingInfo[] | null>(null);
-  const [error, setError] = useState("");
-  const [open, setOpen] = useState<string>();
-  async function load() {
-    setError("");
-    try { setItems(await api.phoneRecordings(node.id)); } catch (err) { setError((err as Error).message); }
-  }
-  useEffect(() => { void load(); }, [node.id]);
-  if (error && !items) return <Empty title={t.failed} hint={error} action={<button className="btn" onClick={() => void load()}>{t.retry}</button>} />;
-  if (!items) return <p className="group-hint">{t.loading}</p>;
-  if (!items.length) return <Empty title={t.noRecordings} hint={t.recordingsHint} />;
-  return (
-    <ul className="list">
-      {items.map(r => (
-        <li key={r.id}>
-          <button className="list-row phone-row" aria-expanded={open === r.id} onClick={() => setOpen(open === r.id ? undefined : r.id)}>
-            <ItemIcon icon={r.bytes ? Microphone : Robot} state={r.status.endsWith("failed") ? "alert" : "off"} />
-            <span className="list-main">
-              <span className="list-title"><b>{clock(r.start)}</b><small>{r.bytes ? duration(Math.round(r.bytes / 96000)) : t.aiAnswered}</small></span>
-              <span className="list-meta">{t.recordingStatus[r.status]}</span>
-            </span>
-          </button>
-          {open === r.id && <RecordingDetail id={r.id} audio={r.bytes > 0} onGone={() => { setOpen(undefined); void load(); }} />}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function RecordingDetail({ id, audio, onGone }: { id: string; audio: boolean; onGone: () => void }) {
-  const t = useT().nodePhone;
-  const [rec, setRec] = useState<PhoneRecording>();
-  const [note, setNote] = useState("");
-  useEffect(() => { api.phoneRecording(id).then(setRec, err => setNote((err as Error).message)); }, [id]);
-  async function act(run: () => Promise<unknown>, done: () => void) {
-    setNote("");
-    try { await run(); done(); } catch (err) { setNote((err as Error).message); }
-  }
-  return (
-    <div className="list-detail recording-detail">
-      {audio && <audio controls preload="none" src={api.phoneRecordingAudio(id)} />}
-      {rec?.summary && <p className="recording-summary">{rec.summary}</p>}
-      {rec?.transcript && <details><summary>{t.transcript}</summary><p className="recording-transcript">{rec.transcript}</p></details>}
-      <span className="recording-actions">
-        {rec?.status.endsWith("failed") && <button className="text-btn" onClick={() => void act(() => api.retryPhoneRecording(id), onGone)}>{t.retryProcess}</button>}
-        <button className="text-btn danger" onClick={() => { if (confirm(t.confirmDeleteRecording)) void act(() => api.deletePhoneRecording(id), onGone); }}>{t.deleteRecording}</button>
-      </span>
-      {note && <p className="phone-note error">{note}</p>}
-    </div>
-  );
-}
-
 // The phone in one panel: messages, calls and contacts, with dialing and texting from the phone itself.
 // A click here is the user's own confirmation, so no model approval follows.
 function PhoneCenter({ node }: { node: Node }) {
@@ -320,7 +260,7 @@ function PhoneCenter({ node }: { node: Node }) {
       {view === "sms" ? <SmsThreads node={node} query={search} onOpen={setThread} />
         : view === "calls" ? <CallList node={node} query={search} onDial={n => void dial(n)} onText={text} />
         : view === "contacts" ? <ContactList node={node} query={search} onDial={n => void dial(n)} onText={text} />
-        : <RecordingList node={node} />}
+        : <PluginRecords pluginId="phone" nodeId={node.id} />}
     </div>
   );
 }

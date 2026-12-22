@@ -1,13 +1,80 @@
-import type { ModelInput, StructuredInput, SyncInput, SyncSnapshot } from "@alter/node-protocol";
+import type { NativeNotificationAction, SourceEvent, StreamTarget, HostCapability, HostDeclaration, ModelInput, StructuredInput, SyncInput, SyncSnapshot } from "@alter/node-protocol";
+export type { SourceEvent, NativeNotificationAction, HostCapability, HostDeclaration, ModelInput, StructuredInput, SyncInput, SyncSnapshot };
 export type Item = { id: string; title: string; url?: string; body?: string; publishedAt?: string; repo?: string; type?: string };
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type HttpRequest = { url: string; method: string; headers?: Record<string,string>; body?: string; secretHeaders?: Record<string,string> };
+export type Effect = "read" | "write" | "irreversible";
+export type Schema = {
+  type: "object" | "array" | "string" | "number" | "integer" | "boolean" | "null";
+  description?: string; properties?: Record<string, Schema>; required?: string[]; additionalProperties?: boolean;
+  items?: Schema; enum?: (string | number | boolean | null)[];
+};
+export type Manifest = {
+  tasks?: { name: string; everyMs?: number }[];
+  records?: RecordKind[];
+  apiVersion: 1; id: string; version: string; name: string; description: string;
+  tools: { name: string; description: string; effect: Effect; inputSchema: Schema; outputSchema?: Schema }[];
+  sources: { name: string; minIntervalSeconds: number }[];
+  hostCapabilities?: HostDeclaration[];
+  requires?: string[];
+  network?: { host: string; methods: string[]; pathPrefixes: string[] }[];
+  secrets: { name: string; purpose: string }[]; borrows: string[];
+  brain: { entry: string }; node?: NodeDeclaration; web?: Route[];
+  resources?: { memoryMB: number; timeoutMs: number; storageKB: number };
+};
+
+// How the generic outputs panel names a kind of record. `fields` lists the raw text fields to show, in order.
+export type RecordKind = { kind: string; name: string;
+  statuses: { name: string; label: string; failed?: boolean }[]; fields: { name: string; label: string }[] };
+export type Route = { name: string; method: "GET" | "POST" | "DELETE"; path: string; maxBodyBytes?: number };
+export type NodePolicy = { name: string; caller: "adapter" | "user"; effect: Effect; allowErroredPlugin?: boolean; errorSuffix?: string; validator?: string };
+export type NodeDeclaration = {
+  sources?: { name: string; sourceId: string; bypassDisabled?: boolean }[];
+  tools?: NodePolicy[];
+  routes?: Route[];
+  streams?: string[];
+};
+export type HostFailure = { code: "quota" | "revoked" | "unavailable" | "invalid" | "timeout" | "upstream"; retryable: boolean; message: string };
+export type Notice = { id: string; title: string; body?: string; ongoing?: boolean; expiresAt?: number; expiredTitle?: string;
+  level?: "now" | "digest" | "silent"; state?: JsonObject; actions?: NativeNotificationAction[] };
+export type JsonObject = Record<string, Json>;
+export type RouteRequest = { params: Record<string,string>; query: Record<string,string>; body: Json };
+export type RouteReply = { status: number; body: Json } | { status: number; contentType: string; body: AsyncIterable<Uint8Array> };
+export type NodeContext = Context & { readonly nodeId: string; stream: { target(id: string): StreamTarget } };
+export type RecordAction = { name: string; label: string; route: string };
+export type RecordInput = { id: string; kind: string; thread?: string; at?: number; status: string;
+  meta?: JsonObject; raw?: JsonObject; actions?: RecordAction[] };
+export type PluginRecord = RecordInput & { pluginId: string; nodeId: string | null; at: number; bytes: number;
+  chunks: number; complete: boolean; expired: boolean; meta: JsonObject; raw: JsonObject; actions: RecordAction[] };
+export type RecordPatch = Partial<Pick<RecordInput, "meta" | "raw" | "status" | "actions">>;
 export type Context = {
+  records: {
+    create(input: RecordInput): Promise<PluginRecord>;
+    get(id: string): Promise<PluginRecord | null>;
+    update(id: string, patch: RecordPatch): Promise<PluginRecord>;
+    append(id: string, index: number, bytes: Uint8Array, last: boolean, format: "pcm48" | "binary"): Promise<PluginRecord>;
+    list(query: { kind?: string; status?: string; before?: number }): Promise<Omit<PluginRecord, "raw">[]>;
+    delete(id: string): Promise<void>;
+  };
+  forRecord(id: string): Promise<NodeContext>;
+  schedule(name: string, key: string, at: number): Promise<void>;
+  readonly pluginId: string;
+  readonly nodeId: string | null;
+  readonly signal: AbortSignal;
+  check(capabilities: HostCapability[]): Promise<void>;
+  granted(capability: HostCapability): Promise<boolean>;
+  speech: {
+    asr(input: { recordId: string; from: number; thread?: string }, signal?: AbortSignal): Promise<{ text: string; next: number }>;
+    asr(input: { pcm16: Uint8Array; realtime?: boolean; thread?: string }, signal?: AbortSignal): Promise<string>;
+    asr(input: { wav: Uint8Array; realtime?: boolean; thread?: string }, signal?: AbortSignal): Promise<string>;
+    tts(input: { text: string; style?: string; thread?: string }, signal?: AbortSignal): AsyncIterable<Uint8Array>;
+  };
   model(input: StructuredInput, signal?: AbortSignal): Promise<Json>;
   model(input: ModelInput, signal?: AbortSignal, onChunk?: (chunk: string) => void): Promise<string>;
   sync(input: SyncInput, signal?: AbortSignal, onSnapshot?: (snapshot: SyncSnapshot) => void): Promise<SyncSnapshot>;
   notifications: {
-    publish(item: { id: string; title: string; body?: string; ongoing?: boolean; expiresAt?: number; level?: "now" | "digest" | "silent" }): Promise<void>;
+    get(id: string): Promise<(Notice & { dismissed?: boolean }) | undefined>;
+    publish(item: Notice): Promise<void>;
     end(id: string): Promise<void>;
   };
   secrets: { get(name: string): Promise<string | undefined>; list(): Promise<string[]> };
@@ -15,13 +82,18 @@ export type Context = {
   kv: { get(key: string): Promise<Json>; set(key: string, value: Json): Promise<void>; delete(key: string): Promise<void>; list(): Promise<string[]> };
   borrow(tool: string, args: Record<string,Json>): Promise<Json>; log(message: string): Promise<void>;
 };
-type Plugin = {
+export type Plugin = {
+  tasks?: Record<string, (input: { key: string }, ctx: Context) => Promise<void>>;
+  nodeSources?: Record<string, (input: { event: SourceEvent; receivedAt: number }, ctx: NodeContext) => Promise<"consume" | "triage">>;
+  nodeRoutes?: Record<string, (input: RouteRequest, ctx: NodeContext) => Promise<RouteReply>>;
+  web?: Record<string, (input: RouteRequest, ctx: Context) => Promise<RouteReply>>;
+  validators?: Record<string, (output: string) => boolean>;
   init?(ctx: Context): void | Promise<void>;
   close?(): void | Promise<void>;
   tools?: Record<string,(args: Record<string,Json>, ctx: Context) => Json | Promise<Json>>;
   sources?: Record<string,(ctx: Context) => Item[] | Promise<Item[]>>;
 };
-export const definePlugin = <T extends Plugin>(plugin: T): T => plugin;
+export const definePlugin = (create: () => Plugin) => create;
 
 const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 function decode(s: string) {
@@ -138,3 +210,110 @@ export function githubItems(rows: unknown): (Item & { url: string })[] {
   });
 }
 
+
+// Shared by both runners. The transport owns authentication and cancellation.
+export type Transport = (method: string, data: unknown, signal?: AbortSignal,
+  emit?: (event: unknown) => void) => Promise<unknown>;
+
+export type Scope = { pluginId: string; nodeId: string | null; streams?: string[] };
+
+export function createContext(scope: Scope, signal: AbortSignal, transport: Transport): Context {
+  let activeCalls = 0;
+  const waiting: (() => void)[] = [];
+  async function rpc<T>(method: string, data: unknown, cancel?: AbortSignal, emit?: (event: unknown) => void): Promise<T> {
+    signal.throwIfAborted();
+    const active = cancel ? AbortSignal.any([signal, cancel]) : signal;
+    if (activeCalls < 8) activeCalls++;
+    else await new Promise<void>(resolve => waiting.push(resolve));
+    try {
+      active.throwIfAborted();
+      return await transport(method, data, active, emit) as T;
+    } finally {
+      const next = waiting.shift();
+      if (next) next(); else activeCalls--;
+    }
+  }
+  const { nodeId, pluginId } = scope;
+  const ctx: Context = {
+    pluginId, nodeId, signal,
+    records: {
+      create: input => rpc("records.create", input), get: id => rpc("records.get", { id }),
+      update: (id, patch) => rpc("records.update", { id, patch }),
+      list: query => rpc("records.list", query), delete: id => rpc("records.delete", { id }),
+      append: (id, index, bytes, last, format) => rpc("records.append", { id, index, data: Buffer.from(bytes).toString("base64"), last, format }),
+    },
+    async forRecord(id) {
+      const bound = await rpc<string>("records.bind", { id });
+      return createContext({ ...scope, nodeId: bound }, signal, (method, data, cancel, emit) =>
+        rpc("records.invoke", { id, method, data }, cancel, emit)) as NodeContext;
+    },
+    schedule: (name, key, at) => rpc("schedule", { name, key, at }),
+    check: capabilities => rpc("check", { capabilities }),
+    granted: capability => rpc("granted", { capability }),
+    model: ((input: ModelInput, cancel?: AbortSignal, chunk?: (text: string) => void) =>
+      rpc("model", chunk ? { ...input, stream: true } : input, cancel,
+        chunk && (value => chunk(String(value))))) as Context["model"],
+    sync: (input, cancel, snapshot) => rpc("sync", input, cancel, snapshot && (v => snapshot(v as SyncSnapshot))),
+    speech: {
+      asr: ((input: { wav?: Uint8Array; pcm16?: Uint8Array }, cancel?: AbortSignal) =>
+        rpc("speech.asr", input.wav ? { ...input, wav: Buffer.from(input.wav).toString("base64") } :
+          input.pcm16 ? { ...input, pcm16: Buffer.from(input.pcm16).toString("base64") } : input, cancel)) as Context["speech"]["asr"],
+      async *tts(input, cancel) {
+        const stop = new AbortController();
+        const queue: Uint8Array[] = [];
+        let done = false, failure: unknown, wake: (() => void) | undefined;
+        const active = cancel ? AbortSignal.any([cancel, stop.signal]) : stop.signal;
+        const work = rpc("speech.tts", input, active, value => {
+          if (queue.length >= 64) {
+            failure = Object.assign(new Error("Slow speech consumer"), { code: "unavailable", retryable: false });
+            stop.abort();
+            return;
+          }
+          queue.push(Buffer.from(String(value), "base64"));
+          wake?.();
+        }).catch(error => { failure ??= error; }).finally(() => { done = true; wake?.(); });
+        try {
+          while (!done || queue.length) {
+            if (failure) throw failure;
+            if (queue.length) yield queue.shift()!;
+            else await new Promise<void>(resolve => { wake = resolve; });
+          }
+          if (failure) throw failure;
+        } finally { stop.abort(); await work; }
+      },
+    },
+    notifications: {
+      publish: item => rpc("notifications.publish", item),
+      get: async id => (await rpc<Notice | null>("notifications.get", { id })) ?? undefined,
+      end: id => rpc("notifications.end", { id }),
+    },
+    secrets: {
+      get: async name => (await rpc<string | null>("secrets.get", { name })) ?? undefined,
+      list: () => rpc("secrets.list", {}),
+    },
+    http: { request: request => rpc("http.request", request) },
+    kv: {
+      get: key => rpc("kv.get", { key }), set: (key, value) => rpc("kv.set", { key, value }),
+      delete: key => rpc("kv.delete", { key }), list: () => rpc("kv.list", {}),
+    },
+    borrow: (tool, args) => rpc("borrow", { tool, args }),
+    log: message => rpc("log", { message }),
+  };
+  if (nodeId) Object.assign(ctx, { stream: { target(streamId: string) {
+    if (!scope.streams?.includes(streamId)) throw Object.assign(new Error("Undeclared stream"), { code: "invalid", retryable: false });
+    return { nodeId, pluginId, streamId };
+  } } });
+  return Object.freeze(ctx);
+}
+
+/** Drain the handler before releasing its invocation and host grants. */
+export async function sendRoute(reply: RouteReply, transport: Transport, signal: AbortSignal) {
+  if (!("contentType" in reply)) return reply;
+  for await (const bytes of reply.body) {
+    signal.throwIfAborted();
+    for (let i = 0; i < bytes.length; i += 65536)
+      await transport("route.write", { status: reply.status, contentType: reply.contentType,
+        data: Buffer.from(bytes.subarray(i, i + 65536)).toString("base64") }, signal);
+  }
+  return { status: reply.status, body: null };
+}

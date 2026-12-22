@@ -1,3 +1,4 @@
+import { openRecords } from "./records.ts";
 import { bindMain, MainZone } from "./main-context.ts";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -93,6 +94,7 @@ export async function openAlter(
   if (options.isolateWorkspace && !settingsDir) throw new Error("Isolated workspace requires an instance data directory");
   const workspaceBoundary = options.isolateWorkspace ? join(settingsDir!, "workspace") : undefined;
   const settings = openSettings(settingsDir, proactive.heartbeat, workspaceBoundary, now, options.pluginSettings);
+  const records = openRecords(settingsDir ? join(settingsDir, "records.sqlite") : ":memory:", now, () => settings.rawRetentionDays);
   const skills = openSkills(skillsDir, settingsDir, settings, now);
   await skills.refresh();
   if (plugins.some(plugin => plugin.capability.id === "brain")) throw new Error("Reserved capability: brain");
@@ -228,6 +230,7 @@ export async function openAlter(
         await reports.sync();
         appliedHeartbeat = config;
       }
+      records.sweep();
       await Promise.all([...settingsListeners].map(listener => listener()));
     });
     syncingSettings = sync.catch(() => {});
@@ -417,6 +420,7 @@ export async function openAlter(
     finally {
       await skills.settled();
       traceObserver?.detach();
+      records.close();
       traces?.close();
     }
   });
@@ -534,7 +538,7 @@ export async function openAlter(
     }
     return [...byName.values()];
   }
-  const app = { pluginAI: { usage: ai.usage, configure: ai.configure }, attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, skills, syncSettings, subscribeSettings, traces, debugSchedule, nodes, coreTools,
+  const app = { records, pluginAI: { check: ai.check, usage: ai.usage, configure: ai.configure }, attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, skills, syncSettings, subscribeSettings, traces, debugSchedule, nodes, coreTools,
     get modelCapabilities() { return gatewayCapabilities.get(currentModels()); },
     get modelPool() { return gatewayPools.get(currentModels()); },
     replacePlugin, finishPluginRegistration, borrowSource, demo, memory, scheduler, schedules, watches, capabilities, now, timeZone, events: host, pluginHost, reports,

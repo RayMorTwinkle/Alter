@@ -8,8 +8,8 @@ import { setup, stream } from "./web-fixture.ts";
 it("approves the proposed bytes only via authenticated plugin management and preserves the generic plugin list", async () => {
   const web = await setup(undefined, false, undefined, Date.now, (app, dir) => installedPlugins(app, dir, { ALTER_BROWSER: "off" }));
   const path = join(web.dir, "local");
-  mkdirSync(path); writeFileSync(join(path, "index.mjs"), "export default {tools:{get:()=>1}}");
-  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ schemaVersion: 1, id: "demo", version: "1", displayName: "Demo", description: "test",
+  mkdirSync(path); writeFileSync(join(path, "index.mjs"), "export default () => ({tools:{get:()=>1}})");
+  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ apiVersion: 1, brain: { entry: "./index.mjs" }, id: "demo", version: "1", name: "Demo", description: "test",
     tools: [{ name: "get", description: "get", effect: "read", inputSchema: { type: "object" } }], sources: [], network: [], borrows: [],
     secrets: [], resources: { memoryMB: 128, storageKB: 10, timeoutMs: 1000 } }));
   const base = "/api/ext-plugins", endpoint = base + "/demo";
@@ -51,7 +51,7 @@ it("approves the proposed bytes only via authenticated plugin management and pre
   expect(web.app.capabilities.toolActions.has("ext-demo_get")).toBe(false);
   expect(await (await web.read("/api/plugins")).json()).toContainEqual(expect.objectContaining({ id: "ext-demo", status: { state: "off", detail: "disabled" } }));
   expect((await web.post(endpoint + "/enable")).status).toBe(204);
-  writeFileSync(join(path, "index.mjs"), "export default {tools:{get:()=>2}}");
+  writeFileSync(join(path, "index.mjs"), "export default () => ({tools:{get:()=>2}})");
   const next = await (await web.post(base + "/install", { path })).json();
   expect((await web.post(endpoint + "/reject")).status).toBe(204);
   expect((await web.post(endpoint + "/approve", {sha:next.sha})).status).toBe(400);
@@ -65,7 +65,7 @@ it("approves the proposed bytes only via authenticated plugin management and pre
 
 it("lists external plugin status without calculating source history", async () => {
   const web = await setup(undefined, false, undefined, Date.now, (app, dir) => {
-    const manifest = { id: "fixture", displayName: "Fixture", version: "1", tools: [], secrets: [], borrows: [], sources: [{ name: "feed" }] };
+    const manifest = { id: "fixture", name: "Fixture", version: "1", tools: [], secrets: [], borrows: [], sources: [{ name: "feed" }] };
     const day = new Intl.DateTimeFormat("en-CA", { timeZone: app.timeZone }).format(new Date());
     const version = { manifest, sha: "fixture", status: "disabled", userApproved: true, sources: { feed: { baseline: true, count: 1, day } } };
     mkdirSync(join(dir, "plugins"));
@@ -99,10 +99,10 @@ it("publishes external source checkpoints over HTTP and SSE and awaits graceful 
   mkdirSync(path);
   writeFileSync(join(path, "index.mjs"), `
     import { writeFileSync } from "node:fs";
-    export default { sources: { feed: () => [{id:"old", title:"baseline"}] },
-      close: () => writeFileSync(${JSON.stringify(marker)}, "closed") };
+    export default () => ({ sources: { feed: () => [{id:"old", title:"baseline"}] },
+      close: () => writeFileSync(${JSON.stringify(marker)}, "closed") });
   `);
-  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ schemaVersion: 1, id: "feed", version: "1", displayName: "Feed", description: "test",
+  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ apiVersion: 1, brain: { entry: "./index.mjs" }, id: "feed", version: "1", name: "Feed", description: "test",
     tools: [], sources: [{ name: "feed", minIntervalSeconds: 60 }], secrets: [], borrows: [],
     resources: { memoryMB: 128, storageKB: 0, timeoutMs: 5000 } }));
   await web.login();
@@ -124,13 +124,13 @@ it("checks worker notifications under the installed plugin identity on every pub
   await web.login();
   const path = join(web.dir, "notifier");
   mkdirSync(path);
-  writeFileSync(join(path, "index.mjs"), `export default {tools:{run: async (_, ctx) => {
+  writeFileSync(join(path, "index.mjs"), `export default () => ({tools:{run: async (_, ctx) => {
     try { await ctx.notifications.publish({ id: "activity", title: "worker notice", ongoing: true }); }
     catch (err) { return err.message; }
     return "published";
-  }}}`);
-  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ schemaVersion: 1, id: "notifier", version: "1",
-    displayName: "Notifier", description: "test", hostCapabilities: [{ capability: "notify.live", purpose: "activity" }],
+  }}})`);
+  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ apiVersion: 1, brain: { entry: "./index.mjs" }, id: "notifier", version: "1",
+    name: "Notifier", description: "test", hostCapabilities: [{ capability: "notify.live", purpose: "activity" }],
     tools: [{ name: "run", description: "run", effect: "read", inputSchema: { type: "object" } }], sources: [], borrows: [],
     secrets: [], resources: { memoryMB: 128, storageKB: 10, timeoutMs: 5000 } }));
   const { sha } = await (await web.post("/api/ext-plugins/install", { path })).json();
@@ -157,13 +157,13 @@ it("runs a real worker through model and notification grants and a shared daily 
   await web.login();
   const path = join(web.dir, "assistant");
   mkdirSync(path);
-  writeFileSync(join(path, "index.mjs"), `export default {tools:{run: async (_, ctx) => {
+  writeFileSync(join(path, "index.mjs"), `export default () => ({tools:{run: async (_, ctx) => {
     const text = await ctx.model({chain:"main",prompt:"总结转写：明早回电话"});
     await ctx.model({chain:"task",prompt:"总结转写：明早回电话"});
     return ctx.notifications.publish({id:"done",title:text,body:"done"});
-  }}}`);
-  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ schemaVersion: 1, id: "assistant", version: "1",
-    displayName: "Assistant", description: "test", hostCapabilities: ["model", "notify"].map(capability => ({ capability, purpose: "来电处理" })),
+  }}})`);
+  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ apiVersion: 1, brain: { entry: "./index.mjs" }, id: "assistant", version: "1",
+    name: "Assistant", description: "test", hostCapabilities: ["model", "notify"].map(capability => ({ capability, purpose: "来电处理" })),
     tools: [{ name: "run", description: "run", effect: "read", inputSchema: { type: "object" } }], sources: [], borrows: [],
     secrets: [], resources: { memoryMB: 256, storageKB: 10, timeoutMs: 15000 } }));
   const { sha } = await (await web.post("/api/ext-plugins/install", { path })).json();
@@ -171,7 +171,7 @@ it("runs a real worker through model and notification grants and a shared daily 
   const pluginId = "ext-assistant", base = "/api/plugin-grants";
   for (const capability of ["model", "notify"])
     expect((await web.post(base, { pluginId, capability, granted: true })).status).toBe(200);
-  expect((await web.post(base + "/usage", { pluginId, dailyLimit: 2 })).status).toBe(200);
+  expect((await web.post(base + "/usage", { pluginId, dailyTokenLimit: 20, dailyCallLimit: 2000 })).status).toBe(200);
   await web.app.borrowSource("example", "ext-assistant_run", {}, AbortSignal.timeout(15000));
   expect(requests).toEqual([
     { model: "offline/main", tools: [], text: "总结转写：明早回电话" },
@@ -180,10 +180,10 @@ it("runs a real worker through model and notification grants and a shared daily 
   const state = await web.state();
   expect(state.notifications).toContainEqual(expect.objectContaining({ title: "明早回电", body: "done" }));
   expect((await (await web.read(base + "/usage")).json()).plugins).toContainEqual(expect.objectContaining({
-    pluginId, used: 2, dailyLimit: 2, inputTokens: 16, outputTokens: 6 }));
+    pluginId, usedCalls: 2, usedTokens: 22, dailyCallLimit: 2000, inputTokens: 16, outputTokens: 6 }));
   await expect(web.app.pluginHost(pluginId).model({ chain: "task", prompt: "再试" })).rejects.toThrow("quota_exceeded");
   expect((await (await web.read(base + "/ledger?limit=1")).json()).items).toMatchObject([
-    { pluginId, result: "deny", reason: "quota_exceeded", usage: { used: 2, dailyLimit: 2 } }]);
+    { pluginId, result: "deny", reason: "quota_exceeded", usage: { usedCalls: 2, usedTokens: 22, dailyCallLimit: 2000 } }]);
 }, 25000);
 
 it("bounds built-in host AI across concurrent calls, and stops on revocation", async () => {
@@ -200,14 +200,14 @@ it("bounds built-in host AI across concurrent calls, and stops on revocation", a
   const host = web.app.pluginHost(id);
   const model = () => host.model({ chain: "task", prompt: "text" });
   await web.app.nodes.setGrant(id, "model", true);
-  expect(await web.app.pluginAI.configure(id, 1)).toBe("ok");
+  expect(await web.app.pluginAI.configure(id, 2000000, 1)).toBe("ok");
   const pair = await Promise.allSettled([model(), model()]);
   expect(pair.filter(p => p.status === "fulfilled")).toHaveLength(1);
   expect(calls).toBe(1);
   await expect(model()).rejects.toThrow("quota_exceeded");
   expect((await web.app.nodes.grantLedger(100, 1)).items[0]).toMatchObject({ reason: "quota_exceeded", capability: "model" });
   hold = true;
-  await web.app.pluginAI.configure(id, 10);
+  await web.app.pluginAI.configure(id, 2000000, 10);
   const running = Promise.allSettled([model(), model()]);
   await expect.poll(() => calls, { timeout: 10000 }).toBe(3);
   await web.app.nodes.setGrant(id, "model", false);
@@ -240,7 +240,7 @@ it("validates built-in JSON, meters a cancelled first delta and isolates sync na
   expect(chunks).toEqual(["first"]);
   await web.app.nodes.setGrant("first", "model", false);
   await expect(host.model(input)).rejects.toThrow("not_granted");
-  expect((await web.app.nodes.grantLedger(100, 1)).items[0]).toMatchObject({ result: "deny", usage: { used: 6 } });
+  expect((await web.app.nodes.grantLedger(100, 1)).items[0]).toMatchObject({ result: "deny", usage: { usedCalls: 6 } });
 }, 20000);
 
 it("streams to a real worker before completion and delivers validated JSON and snapshots", async () => {
@@ -251,7 +251,7 @@ it("streams to a real worker before completion and delivers validated JSON and s
   await web.login();
   const path = join(web.dir, "consumer");
   mkdirSync(path);
-  writeFileSync(join(path, "index.mjs"), `export default {tools:{run: async (_, ctx) => {
+  writeFileSync(join(path, "index.mjs"), `export default () => ({tools:{run: async (_, ctx) => {
     const input = {chain:"main",prompt:"wait"};
     const stop = new AbortController();
     let text = "";
@@ -263,10 +263,10 @@ it("streams to a real worker before completion and delivers validated JSON and s
     let seen;
     await ctx.sync({op:"subscribe"}, end.signal, s => { seen=s.documents.x; end.abort(); }).catch(() => {});
     return ctx.notifications.publish({id:"done",title:JSON.stringify([text,error,seen])});
-  }}}`);
+  }}})`);
   const caps = ["model", "sync", "notify"];
-  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ schemaVersion: 1, id: "consumer", version: "1",
-    displayName: "Consumer", description: "test", hostCapabilities: caps.map(capability => ({ capability, purpose: "test" })),
+  writeFileSync(join(path, "alter-plugin.json"), JSON.stringify({ apiVersion: 1, brain: { entry: "./index.mjs" }, id: "consumer", version: "1",
+    name: "Consumer", description: "test", hostCapabilities: caps.map(capability => ({ capability, purpose: "test" })),
     tools: [{ name: "run", description: "run", effect: "read", inputSchema: { type: "object" } }], sources: [], borrows: [],
     secrets: [], resources: { memoryMB: 256, storageKB: 10, timeoutMs: 15000 } }));
   const { sha } = await (await web.post("/api/ext-plugins/install", { path })).json();
@@ -278,6 +278,56 @@ it("streams to a real worker before completion and delivers validated JSON and s
   await web.app.nodes.setGrant("ext-consumer", "model", false);
   await invoke();
   expect((await web.app.nodes.grantLedger(100, 1)).items[0]).toMatchObject({
-    pluginId: "ext-consumer", capability: "model", result: "deny", reason: "not_granted", usage: { used: 4 },
+    pluginId: "ext-consumer", capability: "model", result: "deny", reason: "not_granted", usage: { usedCalls: 4 },
   });
 }, 25000);
+
+it("links multi-turn model usage and grants, then denies after token settlement", async () => {
+  const web = await setup(({ messages }, res) => {
+    expect(messages.map(m => m.role)).toEqual(["user", "assistant", "user"]);
+    say(res, "ok");
+  });
+  const id = "dialogue";
+  await web.app.replacePlugin(id, { capability: { id, actions: [] }, tools: [],
+    hostCapabilities: [{ capability: "model", purpose: "dialogue" }] });
+  await web.app.nodes.setGrant(id, "model", true);
+  await web.app.pluginAI.configure(id, 1, 2000);
+  const host = web.app.pluginHost(id);
+  const run = () => host.model({ chain: "task", thread: "demo-1", messages: [
+    { role: "user", content: "hello" }, { role: "assistant", content: "hi" }, { role: "user", content: "next" },
+  ] });
+  expect(await run()).toBe("ok");
+  await expect(run()).rejects.toMatchObject({ code: "quota", retryable: false });
+  const [deny, allow] = (await web.app.nodes.grantLedger(100, 2)).items;
+  expect(deny).toMatchObject({ errorCode: "quota", thread: "demo-1", usage: { usedCalls: 1, usedTokens: 11 } });
+  expect(allow).toMatchObject({ callId: expect.any(String), thread: "demo-1", nodeId: null });
+});
+
+it("isolates a broken manifest and a throwing builtin init while starting a healthy neighbor", async () => {
+  const { externalPlugins } = await import("../src/ext-plugins.ts");
+  const { openSecrets } = await import("../src/secrets.ts");
+  const web = await setup();
+  const root = join(web.dir, "fixtures");
+  for (const name of ["bad", "broken", "healthy"]) {
+    const dir = join(root, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "alter-plugin.json"), name === "bad" ? "{" : JSON.stringify({
+      apiVersion: 1, id: name, version: "1", name, description: "test", brain: { entry: "./index.mjs" },
+      node: { sources: [{ sourceId: name, name: "messages" }] },
+    }));
+    writeFileSync(join(dir, "index.mjs"), `export default () => ({
+      init() { ${name === "broken" ? 'throw Error("bad init token=should-not-appear")' : 'return'} },
+      nodeSources: { messages: () => "consume" }
+    })`);
+  }
+  const loader = externalPlugins(web.app, root, openSecrets(root), {}, root);
+  try {
+    await loader.start();
+    expect(loader.failed().sort()).toEqual(["bad", "broken"]);
+    const audit = readFileSync(join(root, "plugins/audit.jsonl"), "utf8");
+    expect(audit).toContain("bad init");
+    expect(audit).not.toContain("should-not-appear");
+    await web.login();
+    expect((await web.state()).notifications.filter(n => n.title.includes("插件加载失败"))).toHaveLength(2);
+  } finally { await loader.close(); }
+});

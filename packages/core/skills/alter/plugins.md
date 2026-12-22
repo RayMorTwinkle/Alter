@@ -29,11 +29,57 @@
 
 ## 安装与热重载 Brain 自写包
 
-1. 按 `packages/plugin-runtime/examples/rss/` 写 `alter-plugin.json` 和 `index.mjs`。清单用 `schemaVersion: 1`，声明 `tools`、`sources`、`secrets`、`borrows`、`resources`，至少有一个工具或来源。`index.mjs` 从 `@alter/plugin-sdk` 导入 `definePlugin`，用 `export default definePlugin({...})` 导出插件对象。工具签名为 `(args, ctx)`，轮询来源为 `(ctx)`。有 npm 依赖时附 `package-lock.json`，宿主执行 `npm ci --ignore-scripts`。见 `packages/plugin-runtime/src/manifest.ts`、`packages/plugin-sdk/src/index.ts`、`packages/plugin-runtime/src/packages.ts`。
+1. 复制 `plugins/_template` 到独立目录，修改清单的 id、name、version、description 和工具。用 `apiVersion: 1`，brain.entry 为包内相对 .mjs 路径。外部包须声明 resources。有 npm 依赖时附 package-lock.json，安装使用 npm ci --ignore-scripts。入口从 @alter/plugin-sdk 导入 definePlugin，默认导出 definePlugin(() => ({ tools: { async echo(args, ctx) { return args } } }))。轮询见 packages/plugin-runtime/examples/rss，sources 中的 name 对应实现同名函数 (ctx) => Item[]。每次启用创建新实例，init(ctx) 初始化，close() 释放资源。不要缓存某次请求的 ctx。
 2. 用已登录的 Brain Web API 提交 `POST /api/ext-plugins/install`，请求体为 `{"path":"/absolute/package"}`，路径必须在 Brain 所在机器可读。请用户在网页核对权限和结果并批准待审 SHA-256。插件以宿主进程的用户权限运行，子进程提供崩溃隔离。声明所需密钥，由用户在设置里填写。见 [自写插件 Web API](../../../../docs/architecture/web-api.md#自写插件) 和 [ADR-0016 修订](../../../../docs/adr/0016-self-written-plugins.md)。
 3. Brain 从实例数据目录（`ALTER_DATA_DIR`）下的 `plugins/registry.json` 恢复已批准版本，代码存于 `plugins/packages/<sha>/`。批准新版本、启停或回滚后，宿主停止旧 worker 并重新注册，无需重启 Brain。改源目录后重新提交安装提案。见 `packages/core/src/config.ts`、`packages/plugin-runtime/src/store.ts`、`apps/brain/src/ext-plugins.ts`。
 
-Brain 自写包的兼容检查用清单 `schemaVersion`，SDK 和原生 `AlterPlugin` 当前均无独立的 `apiVersion`。清单的 `version` 记录插件自身版本。自写包的清单目前只注册工具和轮询来源，渠道、能力命令和通用设置描述走对应的原生入口。
+工具声明副作用和 inputSchema。network、secrets、borrows、hostCapabilities 逐项申请，安装后仍需授权宿主能力。开发测试从 @alter/plugin-sdk/testing 导入 mockContext(overrides)，用返回的 ctx 调用工具并检查 calls。未提供的能力会抛错。
+
+### v1 节点半边与网页
+
+仓库内插件使用工作区 package.json，将清单放在 plugins/<目录名>/alter-plugin.json，入口及运行时代码放 src。目录名应和 id 一致，以便清单损坏时保护来源。下划线开头目录不加载。外部安装包的运行时 ID 是 ext- 加清单 id，节点上报时使用这个完整 ID。节点只负责设备，模型、通知和语音调用放在 Brain 半边。参考 plugins/phone/alter-plugin.json 和 src/index.ts。
+
+例如接收一类只供本插件处理的节点消息，在模板中保留 brain 和 resources，将 tools 换成以下声明。
+
+```json
+{
+  "node": {
+    "sources": [{ "name": "inbox", "sourceId": "inbox" }],
+    "routes": [{ "name": "ping", "method": "POST", "path": "/ping" }]
+  },
+  "web": [{ "name": "last", "method": "GET", "path": "/last" }]
+}
+```
+
+入口对应如下。节点的 hello.sources 需要将 inbox 的 adapterId 设为本插件运行时 ID。事件 ID 在来源内须稳定。示例仅保存不含正文的接收时间。
+
+```js
+import { definePlugin } from "@alter/plugin-sdk";
+
+export default definePlugin(() => ({
+  nodeSources: {
+    async inbox({ receivedAt }, ctx) {
+      await ctx.kv.set("last", receivedAt);
+      return "consume";
+    }
+  },
+  nodeRoutes: {
+    async ping(request, ctx) {
+      return { status: 200, body: { device: ctx.nodeId } };
+    }
+  },
+  web: {
+    async last(request, ctx) {
+      return { status: 200, body: await ctx.kv.get("last") };
+    }
+  }
+}));
+```
+
+- 来源应在 10 秒内返回 consume 或 triage，只有 triage 才转入分诊。进程中断可导致重放，通知使用固定 id。异常和超时不分诊。timeout、upstream、unavailable 会再尝试一次，最终失败按来源合并告警。bypassDisabled 仅允许来源关闭分诊后仍处理紧急事件。
+- 节点 POST /api/node/plugins/<运行时 ID>/ping，网页 GET /api/plugins/<运行时 ID>/last。处理器收到 params、query、body。nodeId 来自认证。网页 ctx.nodeId 为 null。路由可返回 {status, contentType, body}，body 为异步字节迭代器。允许 application/octet-stream、application/x-ndjson 和 audio/wav。
+- 节点工具策略填 node.tools，validator 引用 validators 下的同名函数，输入原始结果字符串，返回布尔值。通知动作只引用自己声明的工具和流。node.streams 列出流 ID，ctx.stream.target(id) 生成当前设备的媒体目标。
+- 申请 hostCapabilities 时每项写 capability 和 purpose。ctx.model 的 prompt 和 messages 二选一，messages 只收 user / assistant 的文本。用 thread 关联同组调用。ctx.speech.asr({wav, thread}) 接收 16 kHz 单声道 PCM16 WAV。用 for await 消费 ctx.speech.tts({text, thread}) 返回的 24 kHz 单声道 PCM16 LE。worker 单个 JSON 帧上限 4 MiB，含 Base64，长音频需先切段。并发宿主调用最多八个，及时消费流。错误读取 code、retryable 和 message，业务提示使用错误码，日志不写原文或凭据。
 
 ## 接入节点执行器
 
@@ -58,16 +104,17 @@ Brain 自写包的兼容检查用清单 `schemaVersion`，SDK 和原生 `AlterPl
 节点插件在 `hostCapabilities` 逐项声明 `capability` 和面向用户的 `purpose`。在 Brain 注册的来源处理器也可提供声明。执行前检查授权，未获授权时停用对应操作。见 [ADR-0046](../../../../docs/adr/0046-plugin-host-capabilities.md)。
 
 - `notify` 发送普通通知，`notify.live` 发布可持续更新、带操作的通知。
+- `records` 管理插件自己的产出，`schedule` 登记和执行后台任务。
 - `stream` 传输实时媒体，`speech.asr` 转写语音，`speech.tts` 合成语音。
 - `model` 请求模型推理，`sync` 同步插件声明的状态。同步内容应只包含必要字段。
 
-完整示例见 [plugins/phone](../../../../plugins/phone/src/index.ts)。从 `phoneSource` 的用途声明和默认授权开始，再看 `answer.ts` 如何处理来电、`recordings.ts` 如何处理录音。
+完整示例见 [plugins/phone](../../../../plugins/phone/src/index.ts)。从 `alter-plugin.json` 的用途声明和默认授权开始，再看 `answer.ts` 如何处理来电、`recordings.ts` 如何处理录音。
 
 ## 接收外部推送
 
 - **计划中 · 手机小程序 → 节点。** 节点插件声明带令牌保护的接收端点，小程序只往端点推消息，节点把消息转成来源事件。目前没有通用端点声明、接收路由或公开的 HTTP 请求契约。见 [ADR-0037 § 插件](../../../../docs/adr/0037-open-source-shape.md#插件)。
-- **已实现 · 节点 → Brain。** 配对节点在 `hello.sources` 声明 `{ id, name, adapterId }`，再通过 WebSocket 发送 `{ type: "source.event", seq, sourceId, at, item }`。`at` 用 Unix 毫秒，`item` 至少含稳定 `id` 和非空 `title`。事件作为不可信外部数据进入分诊，不能授予工具权限或直接触发执行。见 `packages/node-protocol/src/index.ts` 和 `packages/core/src/node-sources.ts`。
-- **已实现 · 确认与重放。** 安卓 outbox 持久化帧和递增序号，按 `source.ack` 清理已确认帧，重连按 `welcome.sourceAckSeq` 补发，序号有缺口时从 `expectedSeq` 补发。Brain 按节点序号及来源内条目 ID 去重。见 `apps/android/app/src/main/java/top/raymor/alter/node/core/NodeProtocol.kt`、同目录 `NodeSocket.kt` 和 [节点协议](../../../../docs/architecture/node-protocol.md#节点消息来源adr-0041)。哈工大新消息使用此流程，Brain 在「能力 → 来源」控制是否进入分诊。见 [ADR-0041](../../../../docs/adr/0041-android-node.md) 与 [路线图 B1](../../../../docs/roadmap.md#第三批m5-渠道)。
+- **已实现 · 节点 → Brain。** 配对节点在 `hello.sources` 声明 `{ id, name, adapterId }`，再通过 WebSocket 发送 `{ type: "source.event", seq, sourceId, at, item }`。`at` 用 Unix 毫秒，`item` 至少含稳定 `id` 和非空 `title`。未被消费且允许分诊的事件作为不可信外部数据进入分诊，不能授予工具权限或直接触发执行。见 `packages/node-protocol/src/index.ts` 和 `packages/core/src/node-sources.ts`。
+- **已实现 · 确认与重放。** 安卓 outbox 持久化帧和递增序号，按 `source.ack` 清理已确认帧，重连按 `welcome.sourceAckSeq` 补发，序号有缺口时从 `expectedSeq` 补发。Brain 按节点序号及来源内条目 ID 去重。见 `apps/android/app/src/main/java/top/raymor/alter/node/core/NodeProtocol.kt`、同目录 `NodeSocket.kt` 和 [节点协议](../../../../docs/architecture/node-protocol.md#节点消息来源adr-0041)。哈工大新消息使用此流程，Brain 在「插件 → 来源」控制是否进入分诊。见 [ADR-0041](../../../../docs/adr/0041-android-node.md) 与 [路线图 B1](../../../../docs/roadmap.md#第三批m5-渠道)。
 
 ## 效果、审批与回执
 
@@ -80,3 +127,11 @@ Brain 自写包的兼容检查用清单 `schemaVersion`，SDK 和原生 `AlterPl
 - **借用浏览器只读。** 自写包在 `borrows` 列出工具名，用 `ctx.borrow(tool, args)`，例如读取已打开页面的 `browser_snapshot`。来源只能借用当前启用且本次调用实际为 `read` 的工具。小红书 #88 的方案是借用浏览器低频只读拉取，仍在计划中。见 `apps/brain/src/ext-plugins.ts` 和 [路线图 C2](../../../../docs/roadmap.md#以后)。
 - **同名服务按机制拆开。** 例如一个插件走 QQ 官方接口做对话渠道，另一个用设备侧读取提供来源。分别声明设置、效果和工具。
 - **让主会话验收。** 请主会话逐个试用插件的全部工具和已注册命令，命令先看 `--help`。写操作用测试数据并走正常审批。逐项报告调用结果、失败原因、下一步和审批表现。来源先建立基线，再加一条测试消息，检查分诊及重复投递。
+
+### 产出和任务
+
+清单 hostCapabilities 声明 records、schedule 及用途。ctx.records.create({id,kind,status,thread,meta,raw}) 创建产出，kind 须先在清单 records 声明：{kind,name,statuses:[{name,label,failed?}],fields:[{name,label}]}，网页「产出」据此显示名称、状态和 raw 里的文字字段。update(id,{status,meta,raw,actions}) 浅合并字段。号码、转写、总结等放 raw，meta 只保存允许长期保留的索引。get(id) 缺失返回 null，list({kind,status,before}) 最多返回 100 条，不含 raw。append(id,index,bytes,last,format) 连续追加同一个附件，格式 binary 或 pcm48，序号从 0 开始，相同重发幂等。pcm48 是 48 kHz 单声道 PCM16LE，每块最多 6 秒。speech.asr({recordId,from,thread}) 从块序号 from 开始，自动选取不超过 180 秒的片段，返回 {text,next}。保存 next 再继续。过期和删除后拒绝写入。
+
+清单 tasks 例如 [{"name":"process"},{"name":"sweep","everyMs":3600000}]，入口 tasks 提供同名 async ({key},ctx) 函数。节点请求中 await ctx.schedule("process",id,Date.now()) 登记一次唤醒。同名同键覆盖，成功返回后确认，异常一分钟后重试。周期任务的 key 为空。任务或网页处理器用 await ctx.forRecord(id) 取得宿主绑定原节点的 Context，不能传入任意设备编号。记录 actions 为 [{name,label,route}]，route 必须匹配清单 web 声明的 POST 路径。
+
+ctx.check(["model","speech.asr"]) 检查当前作用域的授权和额度，不预扣。每次真实调用仍可能失败。实时语音可用 ctx.speech.asr({pcm16,realtime:true,thread})，pcm16 为单声道 16 kHz 小端字节。宿主请求并发八个，路由最长 120 秒，同名任务逐个执行，每次最长 15 分钟。清单周期任务最短一秒。先保存检查点再返回。清单和 SDK 均不提供通用事件订阅或插件设置占位方法。

@@ -50,9 +50,9 @@ it("ties approval and every startup to package bytes and never runs an unapprove
   const f = await setup(worker);
   await expect(f.tool()).rejects.toThrow(); expect(worker).not.toHaveBeenCalled();
   await expect(f.r.store.approve("sample", "wrong")).rejects.toThrow();
-  writeFileSync(join(f.pkg, "index.mjs"), "export default {tools:{}}");
+  writeFileSync(join(f.pkg, "index.mjs"), "export default () => ({tools:{}})");
   await expect(f.approve()).rejects.toThrow("mismatch");
-  writeFileSync(join(f.pkg, "index.mjs"), "export default {}"); await f.approve();
+  writeFileSync(join(f.pkg, "index.mjs"), "export default () => ({})"); await f.approve();
   const path = join(f.r.store.directory(f.p.sha), "index.mjs");
   chmodSync(path, 0o600); writeFileSync(path, "changed");
   await expect(f.tool()).rejects.toThrow("integrity");
@@ -207,4 +207,13 @@ it("persists each acknowledged delivery before the next and retains the burst su
   expect(f.emit).toHaveBeenLastCalledWith(expect.objectContaining({ summary: "另外 5 条更新" }));
   expect(f.r.store.view("sample").sources[0]?.todayCount).toBe(25);
   await f.r.close();
+});
+
+it("validates v1 entry points and keeps trust outside the manifest", () => {
+  const { resources, ...builtin } = manifest;
+  expect(parseManifest(builtin, "builtin").name).toBe("Sample");
+  expect(() => parseManifest(builtin)).toThrow();
+  for (const patch of [{ apiVersion: 2 }, { schemaVersion: 1 }, { defaultGrants: ["model"] },
+    { brain: { entry: "../other.mjs" } }, { node: { routes: [{ name: "call", method: "POST", path: "/../escape" }] } }])
+    expect(() => parseManifest({ ...manifest, ...patch })).toThrow();
 });

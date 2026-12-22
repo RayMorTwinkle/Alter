@@ -259,7 +259,10 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
             const latest = accounts.find(user.id);
             if (!latest || latest.disabled) throw new HttpError(401, "Invalid model proxy token");
             const at = now(), month = quotas.month(at), period = quotas.period(latest, at);
-            if (quotas.exhausted(quotas.allowance(latest, month, period))) throw new HttpError(429, "Speech quota exhausted");
+            if (quotas.exhausted(quotas.allowance(latest, month, period))) {
+              res.setHeader("x-alter-speech-error", "quota");
+              throw new HttpError(429, "Speech quota exhausted");
+            }
             const alias = "hub/" + speech;
             accounts.addModelUsage(user.id, month, alias, source, 1);
             return tokens => accounts.addModelUsage(user.id, month, alias, source, 0, tokens, period.key);
@@ -304,7 +307,10 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
         const period = config ? undefined : quotas.period(latest, startedAt);
         if (period && period.limit !== null) {
           const message = quotas.exhausted(quotas.allowance(latest, startedMonth, period));
-          if (message) return openAIError(res, 429, message, "quota_exceeded");
+          if (message) {
+            res.setHeader("x-alter-model-error", "quota");
+            return openAIError(res, 429, message, "quota_exceeded");
+          }
         }
         if (!config && (!planUrl || !["http:", "https:"].includes(planUrl.protocol) || !planKey)) {
           throw new HttpError(503, "套餐模型供应商未配置");

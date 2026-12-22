@@ -52,7 +52,7 @@ function InstallCard({ id, proposal, upgrade }: { id: string; proposal: ExtPlugi
     <article className="ext-install">
       <header>
         <span className="ext-kicker">{upgrade ? t.upgradeTitle : t.installTitle}</span>
-        <h4>{manifest.displayName} <small>v{manifest.version}</small></h4>
+        <h4>{manifest.name} <small>v{manifest.version}</small></h4>
         <p>{manifest.description}</p>
       </header>
       <p className="ext-warning"><Warning weight="fill" />{t.fullAccess}</p>
@@ -90,7 +90,7 @@ function InstalledCard({ plugin }: { plugin: ExtPluginView }) {
     <article className={`plugin-card ${on ? "" : "off"}`}>
       <header>
         <button className="plugin-head" onClick={() => setOpen(o => !o)} aria-expanded={open}>
-          <b>{plugin.manifest.displayName}</b>
+          <b>{plugin.manifest.name}</b>
           <span className={`plugin-state ${state}`}>{t.status[plugin.status]}</span>
           {current && <small className="ext-version">v{current.version}</small>}
         </button>
@@ -122,7 +122,7 @@ function InstalledCard({ plugin }: { plugin: ExtPluginView }) {
             </select>
           )}
           <button className="text-btn danger" onClick={() => {
-            if (confirm(t.confirmRemove(plugin.manifest.displayName))) void api.deleteExtPlugin(plugin.id).catch(() => {});
+            if (confirm(t.confirmRemove(plugin.manifest.name))) void api.deleteExtPlugin(plugin.id).catch(() => {});
           }}>{t.remove}</button>
         </div>
       </>}

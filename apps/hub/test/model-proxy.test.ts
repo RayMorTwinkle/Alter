@@ -744,3 +744,13 @@ test("speech TTS returns WAV and streams PCM before completion with independent 
     { model: "hub/tts", requests: 1, inputTokens: 1, outputTokens: 2 },
   ] } });
 });
+
+test("realtime speech leaves the retry budget to the plugin", async () => {
+  const f = await speechFixture(res => { res.writeHead(503).end(); });
+  const response = await fetch(f.base + "/gateway/llm/v1/audio/transcriptions", {
+    method: "POST", body: wav,
+    headers: { authorization: "Bearer " + f.instance, "content-type": "audio/wav", "x-alter-realtime": "1" },
+  });
+  expect(response.status).toBe(502);
+  expect(f.calls).toHaveLength(1);
+});
