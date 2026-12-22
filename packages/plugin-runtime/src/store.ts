@@ -34,16 +34,6 @@ export function openStore(data: string, timeZone = Intl.DateTimeFormat().resolve
     entries = next;
   }
   const kv = openKV(root);
-  let migrated = false;
-  for (const [id, entry] of Object.entries(entries)) for (const v of entry.versions) {
-    if ("kv" in v) {
-      kv.scope(id, v.sha).migrate(v.kv);
-      Reflect.deleteProperty(v, "kv");
-      migrated = true;
-    }
-  }
-  if (migrated) save(entries);
-
   function change(id: string, fn: (e: Entry) => void) {
     const before = active(id);
     const e = structuredClone(get(id));

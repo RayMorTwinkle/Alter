@@ -6,13 +6,16 @@ import { declaredTools } from "./tools.ts";
 
 export function describeManaged({ manifest: m, skills }: Builtin): NativePluginDescription {
   return { id: m.id, name: m.name, settings: m.settings ?? [], skills,
-    provides: { channels: [], capabilities: m.tools.length ? [m.id] : [], sources: [] } };
+    provides: { channels: [], capabilities: m.tools.length ? [m.id] : [], sources: m.eventSources ?? [] } };
 }
 
 export function statusOf(value: unknown): PluginStatus {
   check(record(value) && (value.state === "ok" || value.state === "needs-config" || value.state === "error") &&
     (value.detail === undefined || typeof value.detail === "string"), "Invalid plugin status");
-  return { state: value.state, detail: value.detail };
+  const checks = value.checks;
+  if (checks !== undefined) check(Array.isArray(checks) && checks.every(c => record(c) &&
+    typeof c.id === "string" && typeof c.label === "string" && typeof c.ok === "boolean"), "Invalid checks");
+  return { state: value.state, detail: value.detail, ...(checks && { checks }) };
 }
 
 export function managedDefinition(spec: Builtin, ext: ReturnType<typeof externalPlugins>): PluginDefinition {
@@ -27,7 +30,7 @@ export function managedDefinition(spec: Builtin, ext: ReturnType<typeof external
       return tools;
     },
     async setup(notify) {
-      const update = () => { description.provides.sources = sources()?.map(s => s.name) ?? []; };
+      const update = () => { description.provides.sources = [...m.eventSources ?? [], ...sources()?.map(s => s.name) ?? []]; };
       update();
       const unsubscribe = ext.snapshots.subscribe(owner => {
         if (owner === id) { update(); notify(); }
@@ -36,6 +39,6 @@ export function managedDefinition(spec: Builtin, ext: ReturnType<typeof external
     },
     setupWeb: () => ext.setupWeb(spec),
     dynamicSources: sources,
-    open: settings => ext.open(spec,settings),
+    open: (settings,changed) => ext.open(spec,settings,changed),
   };
 }

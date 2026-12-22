@@ -420,6 +420,7 @@ export async function openAlter(
     finally {
       await skills.settled();
       traceObserver?.detach();
+      attachments.close();
       records.close();
       traces?.close();
     }

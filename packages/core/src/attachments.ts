@@ -1,3 +1,6 @@
+import { DatabaseSync } from "node:sqlite";
+import { maxAttachmentBytes, AttachmentTooLarge, imageType, type Attachment } from "@alter/plugin-sdk";
+export { maxAttachmentBytes, AttachmentTooLarge, imageType, type Attachment };
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { link, lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
@@ -6,12 +9,6 @@ import { existingWorkspace, isWorkspaceRoot, workspacePath } from "@alter/task-w
 import { inputClock } from "./clock.ts";
 import type { ToolRegistration } from "./runtime.ts";
 
-export const maxAttachmentBytes = 25 * 1024 * 1024;
-export class AttachmentTooLarge extends Error {
-  constructor() { super("文件超过 25 MB，未接收。"); }
-}
-
-export type Attachment = { path: string; name: string; type: string; size: number; sha256: string; source: string };
 export type DownloadAttachment = Omit<Attachment, "path"> & { url: string };
 export type LocalAttachment = { name: string; type: string; content: Buffer };
 export type FileDelivery = (file: LocalAttachment, recipient: string | undefined,
@@ -29,13 +26,6 @@ export function attachmentName(value: string) {
   if (extension.length > 12) return Array.from(clean).slice(0, 55).join("");
   return Array.from(clean.slice(0, clean.length - extension.join("").length)).slice(0, 55 - extension.length).join("")
     + extension.join("") || "attachment";
-}
-
-export function imageType(bytes: Buffer) {
-  if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "image/png";
-  if (bytes.subarray(0, 3).toString("hex") === "ffd8ff") return "image/jpeg";
-  if (/^GIF8[79]a$/.test(bytes.toString("ascii", 0, 6))) return "image/gif";
-  if (bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP") return "image/webp";
 }
 
 const types: Record<string, string> = { ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown",
@@ -93,10 +83,31 @@ export function openAttachments(options: { root: () => string; dataDir?: string;
     return root;
   }
 
-  async function receive(input: { name: string; type?: string; source: string; at?: number;
+  // Reserve the destination before linking. A restart between link and registration
+  // can verify the exact bytes and finish using the same path.
+  let receipts: DatabaseSync | undefined;
+  function receiptStore() {
+    if (!receipts) {
+      receipts = new DatabaseSync(options.dataDir ? join(options.dataDir,"attachment-receipts.sqlite") : ":memory:");
+      receipts.exec("CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, path TEXT NOT NULL, hash TEXT NOT NULL)");
+    }
+    return receipts;
+  }
+  let pending = Promise.resolve();
+  async function receive(input: { idempotencyKey?: string; name: string; type?: string; source: string; at?: number;
     bytes: AsyncIterable<Buffer | Uint8Array> }, register?: (file: Attachment) => Promise<void>) {
+    if (!input.idempotencyKey) return save(input,register);
+    const id = createHash("sha256").update(JSON.stringify([input.source,input.idempotencyKey])).digest("hex");
+    const work = pending.then(() => save(input,register,id));
+    pending = work.then(() => {},() => {});
+    return work;
+  }
+  async function save(input: Parameters<typeof receive>[0], register?: (file: Attachment) => Promise<void>, id?: string) {
     const root = await workspace(true);
-    const dir = await childDirectory(await childDirectory(root, "inbox"), clock(input.at).date);
+    const db = id && receiptStore();
+    const prior = db ? db.prepare("SELECT path,hash FROM receipts WHERE id=?").get(id!) : undefined;
+    const date = prior ? basename(resolve(String(prior.path),"..")) : clock(input.at).date;
+    const dir = await childDirectory(await childDirectory(root, "inbox"), date);
     const staging = join(dir, "." + randomUUID() + ".partial");
     const file = await open(staging, "wx", 0o600);
     const digest = createHash("sha256");
@@ -113,16 +124,30 @@ export function openAttachments(options: { root: () => string; dataDir?: string;
           while (written < chunk.length) written += (await file.write(chunk, written, chunk.length - written)).bytesWritten;
         }
       } finally { await file.close(); }
-      const base = attachmentName(input.name);
+      const sha256 = digest.digest("hex");
+      if (prior && (prior.hash !== sha256 || resolve(String(prior.path),"..") !== dir)) throw Error("Attachment identity conflict");
+      const base = prior ? basename(String(prior.path)) : attachmentName(input.name);
       const type = mediaType(base, sample, input.type);
       const extension = extname(base);
       const stem = extension ? base.slice(0, -extension.length) : base;
       for (let index = 0; ; index++) {
         const name = index ? `${stem}-${index}${extension}` : base;
         const path = join(dir, name);
+        const attachment = { path, name, type, size, sha256, source: input.source };
+        if (db && !prior) {
+          if (await lstat(path).then(() => true, error => { if (error.code !== "ENOENT") throw error; return false; })) continue;
+          db.prepare("INSERT OR REPLACE INTO receipts VALUES(?,?,?)").run(id!,path,sha256);
+          db.exec("DELETE FROM receipts WHERE rowid <= (SELECT max(rowid) - 32768 FROM receipts)");
+        }
         try { await link(staging, path); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") continue; throw error; }
-        const attachment = { path, name, type, size, sha256: digest.digest("hex"), source: input.source } satisfies Attachment;
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          if (!prior) continue;
+          if (!(await lstat(path)).isFile() || createHash("sha256").update((await read(path)).content).digest("hex") !== sha256)
+            throw Error("Attachment changed since delivery");
+          await register?.(attachment);
+          return attachment;
+        }
         try { await register?.(attachment); }
         catch (error) { await rm(path, { force: true }); throw error; }
         return attachment;
@@ -188,7 +213,7 @@ export function openAttachments(options: { root: () => string; dataDir?: string;
     }
   }
 
-  return { receive, read, publish, download, deliveries };
+  return { receive, read, publish, download, deliveries, close: () => receipts?.close() };
 }
 
 export type AttachmentStore = ReturnType<typeof openAttachments>;

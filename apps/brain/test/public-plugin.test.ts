@@ -1,7 +1,7 @@
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vitest";
-import { context } from "@alter/core";
+import { expect, it, vi } from "vitest";
+import { context, Events } from "@alter/core";
 import { installedPlugins } from "../src/plugins.ts";
 import { setup } from "./web-fixture.ts";
 
@@ -109,4 +109,57 @@ it("runs settings, status, sources, agenda, approval metadata and a command in a
   await ext.action("planner","disable",{});
   expect((await web.read("/api/skills/planner")).status).toBe(404);
   expect((await web.app.schedules.list()).find(e => e.id === reminder)?.nextAt).toBe(start);
+});
+
+it("runs watch, own messages, delivery and declared events through the worker transport", async () => {
+  let plugins!: ReturnType<typeof installedPlugins>;
+  const web = await setup(undefined,false,undefined,Date.now,(app,dir) =>
+    plugins = installedPlugins(app,dir,{ ALTER_BROWSER:"off" }));
+  const path = join(web.dir,"worker-messages");
+  mkdirSync(path);
+  writeFileSync(join(path,"index.mjs"),`
+    import { definePlugin } from "@alter/plugin-sdk";
+    export default definePlugin(() => {
+      const row = {source:"ext-post",ref:"inbox/1",at:1,summary:"Hello"};
+      let text;
+      return {
+        async init(ctx) {
+          let refused = false;
+          try { await ctx.emit({...row,source:"mail"}); } catch { refused = true; }
+          if (!refused) throw Error("Foreign source allowed");
+          await ctx.emit(row);
+        },
+        watchSource: {
+          async authorize(where) { if (where.channel !== row.source) throw Error("wrong channel"); },
+          async poll({where},ctx) { await ctx.watching(row); return [{...row,contact:where.contact}]; },
+        },
+        async fileDelivery({file,recipient},ctx) {
+          const saved = await ctx.attachments.receive({source:ctx.pluginId,name:file.name,idempotencyKey:"1",
+            bytes:(async function*(){for(let i=0;i<file.content.length;i+=4096) yield file.content.subarray(i,i+4096);})()});
+          const read = await ctx.attachments.read(saved.path);
+          if (!file.content.equals(read.content)) throw Error("Bytes differ");
+          text = recipient + "/" + read.content.length + "/" + saved.name;
+        },
+        async ownMessages() { return [{id:"sent",text,at:2}]; },
+      };
+    });`);
+  writeFileSync(join(path,"alter-plugin.json"),JSON.stringify({
+    apiVersion:1,id:"post",name:"Post",version:"1",description:"Fixture",brain:{entry:"./index.mjs"},
+    eventSources:["ext-post"],watchSource:true,ownMessages:true,fileDelivery:true,attachments:true,
+    resources:{memoryMB:128,timeoutMs:10000,storageKB:8},
+  }));
+  const ext = plugins.ext!;
+  const spy = vi.spyOn(web.app,"replacePlugin");
+  const {sha} = await ext.install({path});
+  await ext.action("post","approve",{sha});
+  const plugin = spy.mock.calls.find(([id]) => id === "ext-post")?.[1]!;
+  const where = {channel:"ext-post", contact:"reader"};
+  await plugin.watchSource!.authorize(where);
+  expect(await plugin.watchSource!.poll(where,0,10)).toMatchObject([{contact:"reader",untrusted:true}]);
+  const file = {name:"message.bin",type:"application/octet-stream",content:Buffer.alloc(5*1024*1024,17)};
+  for (let i=0;i<2;i++) await plugin.fileDelivery!(file,"reader",
+    {conversationId:1,taskId:2} as Parameters<NonNullable<typeof plugin.fileDelivery>>[2],context);
+  expect(await plugin.ownMessages!(0,10)).toEqual([{id:"sent",text:"reader/5242880/message.bin",at:2}]);
+  const events = await web.app.harness.snapshot(Events,web.app.main.id,context);
+  expect(events?.entries.map(r => r.source)).toEqual(["ext-post"]);
 });

@@ -11,7 +11,7 @@ import { check, record, type Manifest } from "./manifest.ts";
 
 const worker = readFileSync(new URL("./worker.mjs", import.meta.url), "utf8");
 let sdk: string | undefined;
-export type Invoke = { kind: "check" | "describe" | "tasks" | "init" | "sources" | "tools" | "nodeRoutes" | "nodeSources" | "validators" | "web"; name: string; args: unknown; nodeId?: string };
+export type Invoke = { kind: "watchSource" | "ownMessages" | "fileDelivery" | "check" | "describe" | "tasks" | "init" | "sources" | "tools" | "nodeRoutes" | "nodeSources" | "validators" | "web"; name: string; args: unknown; nodeId?: string };
 export type HostCall = (method: string, params: unknown, cancel?: AbortSignal, emit?: (value: unknown) => void | Promise<void>) => Promise<unknown>;
 const limit = 4 * 1024 * 1024;
 function frame(msg: Record<string, unknown>) {
@@ -107,7 +107,7 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
           withholdCredentials(text, secrets);
           text = text.slice(-Math.max(...secrets.map(s => s.length)));
         } else withholdCredentials(event, secrets);
-        if (!child.stdin.write(frame({ callId: m.callId, id: m.id, event })) && (m.method === "speech.tts" ||
+        if (!child.stdin.write(frame({ callId: m.callId, id: m.id, event })) && (m.method === "attachments.read" || m.method === "speech.tts" ||
             m.method === "records.invoke" && record(m.params) && m.params.method === "speech.tts"))
           return once(child.stdin, "drain", { signal: controller.signal }).then(() => {});
       })) ?? null;

@@ -56,7 +56,11 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     const values = settings(capability(m.id),m);
     return m.settings?.some(f => f.required && (values[f.key] === undefined || values[f.key] === ""));
   };
+  const statusListeners = new Map<string,() => void>();
   const runtime = openRuntime(dir, {
+    attachments: app.attachments, events: app.events,
+    sourceNames: owner => snapshots.sources(owner).map(s => "feed:" + s.name),
+    statusChanged(owner) { statusListeners.get(owner)?.(); },
     settings, now: app.now, publish: snapshots.publish, privateState: secrets,
     check: app.pluginAI.check, records: app.records, authorize: app.nodes.authorizeStorage.bind(app.nodes),
     enabled: pluginEnabled,
@@ -103,7 +107,11 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
             return nested.structuredOutput ?? null;
           },
         });
-        return id.startsWith("ext-") ? { ...reply(JSON.stringify(result)), details: { untrusted: true } } : reply(JSON.stringify(result));
+        if (record(result) && result.type === "tool-text" && typeof result.text === "string") {
+          const text = reply(result.text);
+          return result.source || id.startsWith("ext-") ? { ...text, details: { untrusted:true, source:id } } : text;
+        }
+        return id.startsWith("ext-") ? { ...reply(JSON.stringify(result)), details: { untrusted: true } as Record<string,boolean> } : reply(JSON.stringify(result));
       } catch (e) {
         if (!id.startsWith("ext-")) throw e;
         return reply(e instanceof Error ? e.message : "Plugin failed", true);
@@ -111,6 +119,25 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     });
     const index = manifest.agenda && snapshots.agenda(id);
     return { ...bindings, hostCapabilities: manifest.hostCapabilities,
+      ...(manifest.fileDelivery && { async fileDelivery(file,recipient,api,ctx) {
+        await run({kind:"fileDelivery", name:"deliver", args:{recipient}}, {
+          file, signal:ctx.abortSignal, callId:JSON.stringify([id,String(api.conversationId),String(api.taskId)]) });
+      } }),
+      ...(manifest.ownMessages && { async ownMessages(since,until) {
+        const rows = await run({kind:"ownMessages", name:"list", args:{since,until}});
+        check(Array.isArray(rows) && rows.every(r => record(r) && typeof r.text === "string" &&
+          typeof r.id === "string" && Number.isFinite(r.at)), "Invalid messages");
+        return rows;
+      } }),
+      ...(manifest.watchSource && { watchSource:{
+        async authorize(where) { await run({kind:"watchSource", name:"authorize", args:{where}}); },
+        async poll(where,since,until) {
+          const rows = await run({kind:"watchSource", name:"poll", args:{where,since,until}});
+          check(Array.isArray(rows) && rows.every(r => record(r) && r.source === id && typeof r.ref === "string" &&
+            typeof r.summary === "string" && Number.isFinite(r.at)), "Invalid watch result");
+          return rows.map(r => ({...r,author:"external",untrusted:true}));
+        },
+      } }),
       ...(index && { agenda: index.agenda, scheduleEvents: index.scheduleEvents }),
       ...(manifest.describe && { async describe(args) {
         const result = await run({ kind: "describe", name: "describe", args });
@@ -144,12 +171,13 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       showAgenda(id,true);
     }
   }
-  async function probe(run: Run): Promise<PluginView["status"]> {
-    try { return statusOf(await run({ kind: "check", name: "check", args: null })); }
+  async function probe(run: Run, active = true): Promise<PluginView["status"]> {
+    try { return statusOf(await run({ kind: "check", name: "check", args: active })); }
     catch { return { state: "error", detail: "插件检测失败" }; }
   }
-  function open(spec: Builtin, values: NodeJS.ProcessEnv) {
+  function open(spec: Builtin, values: NodeJS.ProcessEnv, changed: () => void) {
     const m = spec.manifest, id = m.id;
+    statusListeners.set(id,changed);
     configured.set(id,values);
     const instance = runtime.builtin(spec);
     const run: Run = (call,caller) => instance.invoke(call,caller?.signal ?? new AbortController().signal,caller);
@@ -158,9 +186,10 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       if (m.agenda) showAgenda(id,false);
       mount.close();
       await instance.close();
+      statusListeners.delete(id);
       configured.delete(id);
     }
-    return { routes: mount.routes, status: () => probe(run),
+    return { routes: mount.routes, status: (active = true) => probe(run,active),
       plugin: { ...plugin(id,m,run), async start() {
         try { await initialize(id,m,run); return close; }
         catch (error) { await close(); throw error; }
@@ -193,6 +222,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     for (const [id] of registered) if (!enabled.has(id)) {
       showAgenda(capability(id),false);
       statuses.delete(id);
+      statusListeners.delete(capability(id));
       await app.skills.setPluginSkills(capability(id));
       mounts.get(capability(id))?.close();
       mounts.delete(capability(id));
@@ -204,6 +234,13 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       try {
         await initialize(owner,version.manifest,run);
         statuses.set(id,await probe(run));
+        statusListeners.set(owner, () => {
+          void ordered(async () => {
+            if (registered.get(id) !== version.sha || closed) return;
+            statuses.set(id,await probe(run,false));
+            for (const notify of listeners) notify();
+          });
+        });
         await app.skills.setPluginSkills(owner,version.manifest.skills?.map(name => join(store.directory(version.sha),"skills",name)));
         await app.replacePlugin(owner, plugin(owner, version.manifest, run));
       }
@@ -230,7 +267,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     const enabled = !!version && pluginEnabled(version);
     const values = settings(capability(id),m);
     return { id: capability(id), name: m.name, enabled,
-      provides: { channels: [], capabilities: m.tools.map(t => capability(id) + "_" + t.name), sources: [...m.sources.map(s => s.name), ...snapshots.sources(capability(id)).map(s => s.name)], skills: m.skills ?? [] },
+      provides: { channels: [], capabilities: m.tools.map(t => capability(id) + "_" + t.name), sources: [...m.eventSources ?? [], ...m.sources.map(s => s.name), ...snapshots.sources(capability(id)).map(s => s.name)], skills: m.skills ?? [] },
       settings: [...m.settings ?? [], ...m.secrets.map(s => ({ key: s.name, label: s.name, type: "secret" as const, required: true, help: s.purpose }))],
       values: { ...Object.fromEntries((m.settings ?? []).map(f => [f.key,isPrivatePluginField(f) ? { set: !!values[f.key] } : values[f.key] ?? null])),
         ...Object.fromEntries(m.secrets.map(s => [s.name, { set: !!secrets.get(secretKey(id, s.name)) }])) },

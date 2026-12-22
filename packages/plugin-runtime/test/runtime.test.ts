@@ -218,33 +218,3 @@ it("validates v1 entry points and keeps trust outside the manifest", () => {
     { brain: { entry: "../other.mjs" } }, { node: { routes: [{ name: "call", method: "POST", path: "/../escape" }] } }])
     expect(() => parseManifest({ ...manifest, ...patch })).toThrow();
 });
-
-it("moves builtin and versioned worker KV to SQLite once, without reverting later writes", async () => {
-  const f = fixture();
-  const old = openStore(f.data);
-  const {sha} = await old.propose(f.pkg);
-  await old.approve("sample",sha);
-  old.kv.close();
-  const file = join(old.root,"registry.json");
-  const saved = JSON.parse(readFileSync(file,"utf8"));
-  saved.sample.versions[0].kv = { cursor: { at: 12 } };
-  writeFileSync(file,JSON.stringify(saved));
-  const path = join(old.root,"sample.kv.json");
-  writeFileSync(path,"{");
-  const store = openStore(f.data);
-  const builtin = store.kv.scope("sample");
-  expect(() => builtin.importFile()).toThrow();
-  expect(readFileSync(path,"utf8")).toBe("{");
-  writeFileSync(path,JSON.stringify({ cursor: 3 }));
-  builtin.importFile();
-  expect(builtin.get("cursor")).toBe(3);
-  expect(store.kv.scope("sample",sha).get("cursor")).toEqual({ at:12 });
-  builtin.set("cursor",4,1024);
-  store.kv.close();
-  writeFileSync(path,JSON.stringify({ cursor: 3 }));
-  const again = openStore(f.data);
-  again.kv.scope("sample").importFile();
-  expect(again.kv.scope("sample").get("cursor")).toBe(4);
-  expect(again.kv.scope("sample",sha).get("cursor")).toEqual({ at:12 });
-  again.kv.close();
-});
