@@ -14,7 +14,7 @@ import org.json.JSONException
 import org.json.JSONObject
 import top.raymor.alter.node.core.*
 
-internal data class Prepared(val token: String, val expires: Long, val greeting: ByteArray, val apology: ByteArray)
+internal data class Prepared(val token: String, val greeting: ByteArray, val apology: ByteArray)
 
 internal class AnswerFailure(val stage: String, val code: String, detail: String? = null,
                             val status: Int? = null) : Exception(detail ?: describe(stage, code)) {
@@ -76,7 +76,7 @@ internal fun prepared(body: JSONObject, id: String): Prepared {
     }
     val token = body.string("preparationId")
     if (body.opt("ok") != true || body.opt("id") != id || token.isNullOrBlank()) throw AnswerFailure("prepare", "invalid")
-    return Prepared(token, body.optLong("expiresAt", 0), audio("greeting"), audio("apology"))
+    return Prepared(token, audio("greeting"), audio("apology"))
 }
 
 internal fun readTurn(input: BufferedSource, turn: Int, emit: (ByteArray) -> Unit) {

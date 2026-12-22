@@ -91,5 +91,8 @@ it("retries synthesis before first output without repeating ASR, model or transc
     expect(f.calls.slice(before)).toEqual(["speech.asr", "model", "speech.tts", "speech.tts"]);
     expect(JSON.stringify(f.row()?.raw).match(/明天见/g)).toHaveLength(1);
     expect((await f.request("turn", { turn: 1, pcm: "AQI=" })).status).toBe(409);
+    // Turn 2 was interrupted on the phone and never arrived.
+    expect((await f.request("turn", { turn: 3, pcm: "AAA=" })).status).toBe(200);
+    expect((await f.request("turn", { turn: 2, pcm: "AAA=" })).status).toBe(409);
   } finally { f.close(); }
 });

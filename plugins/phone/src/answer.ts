@@ -75,7 +75,7 @@ async function respond(ctx: NodeContext, s: Session, number: number, pcm: Buffer
   const hash = createHash("sha256").update(pcm).digest("hex");
   const prior = s.turn;
   const repeat = prior?.number === number;
-  if (repeat ? prior.hash !== hash || prior.output || prior.terminal || prior.retried : number !== (prior?.number ?? 0) + 1)
+  if (repeat ? prior.hash !== hash || prior.output || prior.terminal || prior.retried : number <= (prior?.number ?? 0))
     return invalid("asr", true);
   let resolve!: () => void;
   const done = new Promise<void>(r => { resolve = r; });

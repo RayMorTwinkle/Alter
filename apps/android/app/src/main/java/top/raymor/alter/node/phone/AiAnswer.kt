@@ -220,12 +220,10 @@ internal class AiAnswer(private val scope: CoroutineScope, private val audio: Ca
                     lateinit var loop: AnswerPcm
                     audio.run(true, playback, privateMic = true, beforeAnswer = {
                         if (!stillRinging()) throw CallAudio.Failure("not_ringing")
-                        if (prepared.expires <= System.currentTimeMillis()) throw AnswerFailure("start", "timeout")
                         withTimeoutOrNull(deadline - elapsedRealtime()) {
                             api.start(ref, prepared.token)
                         } ?: throw AnswerFailure("start", "timeout")
-                        if (elapsedRealtime() >= deadline || prepared.expires <= System.currentTimeMillis())
-                            throw AnswerFailure("start", "timeout")
+                        if (elapsedRealtime() >= deadline) throw AnswerFailure("start", "timeout")
                         if (state.prepared(stillRinging()) != AnswerState.Action.PICK_UP) throw CallAudio.Failure("not_ringing")
                     }, accepted = {
                         start = System.currentTimeMillis()
