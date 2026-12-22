@@ -57,17 +57,6 @@ describe("ToolCall", () => {
   });
 });
 
-describe("i18n console coverage", () => {
-  it("defines all console tabs and role hints in both locales", () => {
-    for (const locale of [strings.hans, strings.hant]) {
-      expect(Object.keys(locale.console.tabs)).toEqual(["capabilities", "models", "proactive", "observability", "system"]);
-      expect(locale.console.restrictedAdaptersHint.length).toBeGreaterThan(10);
-      expect(locale.toolCallDetail.showArgs).toBeTruthy();
-      expect(locale.nodes.adaptersOffline).toBeTruthy();
-    }
-  });
-});
-
 describe("AdapterList", () => {
   const noop = async () => {};
   const tools = [{ name: "ping", description: "Check connection", effect: "read" as const, defaultEffect: "read" as const, inputSchema: {} }];

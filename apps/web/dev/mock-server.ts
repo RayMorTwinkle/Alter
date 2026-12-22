@@ -326,7 +326,14 @@ createServer(async (req, res) => {
       roots: [], harnesses: [] },
   ]);
   if (path === "/api/models") return json(res, 200, []);
-  if (path === "/api/settings/always-allowed") return json(res, 200, { capabilities: [] });
+  if (path === "/api/settings/always-allowed") return json(res, 200, { capabilities: ["calendar"] });
+  if (path === "/api/plugin-grants") return json(res, 200, [{ pluginId: "phone", name: "電話短信", enabled: true, hostCapabilities: [
+    { capability: "model", purpose: "總結通話、AI 代接時生成回覆", granted: true }, { capability: "speech.asr", purpose: "轉寫通話錄音", granted: true },
+    { capability: "notify.live", purpose: "來電時持續通知", granted: false }] }]);
+  if (path === "/api/plugin-grants/usage") return json(res, 200, { plugins: [{ pluginId: "phone", dailyLimit: 2000, used: 12, inputTokens: 8200, outputTokens: 940 }] });
+  if (path.startsWith("/api/plugin-grants/ledger")) return json(res, 200, { items: [
+    { id: 2, at: now - 60_000, pluginId: "phone", capability: "model", result: "allow" },
+    { id: 1, at: now - 120_000, pluginId: "phone", capability: "notify.live", result: "deny", reason: "not_granted" }], nextBefore: null });
   if (path === "/api/sources") return json(res, 200, []);
   if (path === "/api/sources/templates") return json(res, 200, []);
   if (path === "/api/ext-plugins") return json(res, 200, []);

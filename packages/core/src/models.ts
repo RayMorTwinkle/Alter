@@ -172,7 +172,7 @@ function checkpointUsage(attempt?: Meter) {
   };
 }
 
-export function auxiliaryModels(models: Models, dir: string | undefined, now: () => number, role: "judge" | "feedback", owner: Pick<UsageLine, "taskId" | "wakeId"> = {}): Pick<Models, "getModel" | "completeSimple"> {
+export function auxiliaryModels(models: Models, dir: string | undefined, now: () => number, role: "judge", owner: Pick<UsageLine, "taskId" | "wakeId"> = {}): Pick<Models, "getModel" | "completeSimple"> {
   if (!dir) return models;
   return {
     getModel: (provider, id) => models.getModel(provider, id),
@@ -249,7 +249,7 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
     // pi-durable passes the agent's default as reasoning. The request tag preserves its origin.
     const fromDefault = attribution?.defaultThinking !== undefined && attribution.thinking === undefined;
     const accounting = attemptContext.getStore();
-    const singleAttempt = triage || role === "feedback" || attribution?.proactiveRole === "report-due";
+    const singleAttempt = triage || attribution?.proactiveRole === "report-due";
     const chain = selected.slice(0, singleAttempt ? 1 : undefined).map(target => ({ target, imageRetry: false }));
     let lastError: Extract<AssistantMessageEvent, { type: "error" }> | undefined;
     let nextRetry: { model: Candidate["model"]; until: number } | undefined;
@@ -268,7 +268,7 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
       const at = new Date(accounting?.now() ?? Date.now()).toISOString();
       const previous = chain[index - 1]?.target.model;
       const initial: UsageStart = {
-        at, conversation: role === "judge" || role === "feedback" ? role : conversation, role: typeof role === "string" ? role : undefined, thinking,
+        at, conversation: role === "judge" ? role : conversation, role: typeof role === "string" ? role : undefined, thinking,
         ...(nodeChainId !== undefined && { source: "node" as const }),
         model: id, attempt: index + 1, fallbackFrom: previous?.id,
         fallback: !!previous && model !== previous, retry: model === previous && !previousSkipped ? 1 : 0,

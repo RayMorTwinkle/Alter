@@ -37,10 +37,10 @@ internal fun nodeFailure(
     }
     return when {
         code == 401 || code == 403 -> ConnectionFailure(ConnectionIssue.PairingRejected,
-            NodeMessage("网关拒绝节点凭证（$detail）", "網關拒絕節點憑證（$detail）"))
+            NodeMessage("服务器拒绝节点凭证（$detail）", "伺服器拒絕節點憑證（$detail）"))
         code == NodeProtocol.PROTOCOL_MISMATCH_STATUS -> ConnectionFailure(ConnectionIssue.ProtocolMismatch, NodeProtocol.protocolUpgrade(protocolBody))
         code == null && !established && (error is UnknownHostException || error is SocketTimeoutException || error is SocketException) ->
-            ConnectionFailure(ConnectionIssue.HubUnreachable, NodeMessage("无法连接 Hub（$detail）", "無法連接 Hub（$detail）"))
+            ConnectionFailure(ConnectionIssue.HubUnreachable, NodeMessage("无法连接服务器（$detail）", "無法連接伺服器（$detail）"))
         else -> ConnectionFailure(ConnectionIssue.Other, NodeMessage("节点连接失败（$detail）", "節點連接失敗（$detail）"))
     }
 }

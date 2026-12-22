@@ -350,11 +350,11 @@ internal class Controller(private val app: Context) : NodeController {
         val paired = try {
             storage.exchange(server, code, name)
         } catch (e: CancellationException) { throw e }
-        catch (_: IOException) { return@withLock s.text("无法连接网关，请检查网络和地址", "無法連接網關，請檢查網絡和地址") }
+        catch (_: IOException) { return@withLock s.text("无法连接服务器，请检查网络和地址", "無法連接伺服器，請檢查網絡和地址") }
         catch (e: InvalidOrigin) { return@withLock e.reason.render(s) }
         catch (e: IllegalStateException) { return@withLock e.message ?: s.text("配对失败", "配對失敗") }
         catch (e: IllegalArgumentException) { return@withLock e.message ?: s.text("配对响应不完整", "配對響應不完整") }
-        catch (_: Exception) { return@withLock s.text("网关配对响应不完整", "網關配對響應不完整") }
+        catch (_: Exception) { return@withLock s.text("服务器配对响应不完整", "伺服器配對響應不完整") }
         withContext(NonCancellable + Dispatchers.Main.immediate) {
             withContext(Dispatchers.IO) { storage.save(paired) }
             socket.configure(null)

@@ -77,7 +77,7 @@ async function gateway(route: string, body?: unknown, signal = AbortSignal.timeo
     ...(body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
     ...(developmentLogin ? { redirect: "error" } : {}),
   }).catch(error => {
-    throw new Error(signal.aborted ? "连接 Alter 网关超时" : "无法连接 Alter 网关，请检查网络", { cause: error });
+    throw new Error(signal.aborted ? "连接 Alter 服务器超时" : "无法连接 Alter 服务器，请检查网络", { cause: error });
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.code === "BRAIN_OFFLINE" || data.error === "Brain offline"
@@ -225,26 +225,26 @@ function bridge(updates: ReturnType<typeof createUpdater>, popup: ReturnType<typ
   });
   handle("desktop:hub", () => hubInfo(server()));
   handle("desktop:set-hub", (event, input: unknown) => {
-    if (event.senderFrame !== event.sender.mainFrame) throw new Error("请在 Alter 主窗口切换网关");
+    if (event.senderFrame !== event.sender.mainFrame) throw new Error("请在 Alter 主窗口切换服务器");
     const next = hubOrigin(input), current = server();
-    if (pairing || changingBrain) throw new Error("正在配对或迁移 Brain，请完成后再切换网关");
+    if (pairing || changingBrain) throw new Error("正在配对或迁移 Brain，请完成后再切换服务器");
     const local = loadBrain(dir);
     const brain = local?.server ?? pendingBrainServer(dir);
-    if (brain && new URL(brain).origin !== next) throw new Error("请先停用原网关的本地 Brain，再切换网关");
+    if (brain && new URL(brain).origin !== next) throw new Error("请先停用原服务器的本地 Brain，再切换服务器");
     const config = paired();
     const nodeServer = local && config?.server === `http://127.0.0.1:${local.port}` ? local.server : config?.server;
     if (nodeServer && new URL(nodeServer).origin !== next) {
-      throw new Error("请先退出登录并解除原网关的节点配对，再切换网关");
+      throw new Error("请先退出登录并解除原服务器的节点配对，再切换服务器");
     }
     if (process.env.ALTER_DESKTOP_SERVER && next !== current) {
-      throw new Error("请移除 ALTER_DESKTOP_SERVER 后重启 Alter，再切换网关");
+      throw new Error("请移除 ALTER_DESKTOP_SERVER 后重启 Alter，再切换服务器");
     }
     rememberHub(next);
     if (current !== next) {
       const sender = event.sender;
       setImmediate(() => {
         if (!sender.isDestroyed() && server() === next)
-          void sender.loadURL(new URL("/app", next).href).catch(error => console.error("加载网关失败", error));
+          void sender.loadURL(new URL("/app", next).href).catch(error => console.error("加载服务器失败", error));
       });
     }
     return hubInfo(next);
