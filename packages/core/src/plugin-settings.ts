@@ -1,14 +1,14 @@
-import type { PluginField } from "@alter/plugin-sdk";
+import type { Check as PluginCheck, PluginField } from "@alter/plugin-sdk";
 export type { PluginField } from "@alter/plugin-sdk";
 export type PluginDescription = {
-  id: string; name: string; provides: { channels: string[]; capabilities: string[]; sources: string[]; skills: string[] }; settings: PluginField[];
+  id: string; name: string; guide?: true; provides: { channels: string[]; capabilities: string[]; sources: string[]; skills: string[] }; settings: PluginField[];
 };
 export type NativePluginDescription = Omit<PluginDescription, "provides"> & {
   provides: Omit<PluginDescription["provides"], "skills">;
   /** Absolute directories in the plugin package, one per skill. Available during setup. */
   skills?: readonly string[];
 };
-export type PluginCheck = { id: string; label: string; ok: boolean; detail?: string };
+export type { Check as PluginCheck } from "@alter/plugin-sdk";
 export type PluginStatus = { state: "off" | "needs-config" | "connecting" | "ok" | "error"; detail?: string; checks?: PluginCheck[]; hint?: string };
 export type PluginView = PluginDescription & {
   enabled: boolean; values: Record<string, string | boolean | null | { set: boolean }>; status: PluginStatus;

@@ -16,10 +16,18 @@
 | 主会话工具 | 原生 `AlterPlugin` 的 `capability.actions` 与 `tools` 一一对应。主会话用 `enable_tool` 启用普通工具。节点工具通过 `hello.plugins` 上报，由 Brain 路由 `tool.call`。见 `packages/core/src/capabilities.ts`、`packages/core/src/node-plugins.ts`。 |
 | 任务工具 | 已启用的同一组工具也可供 Alter 任务调用。原生动作设 `mainOnly: true` 时只供主会话。自写包的工具名是 `ext-<id>_<name>`。见 `packages/core/src/main.ts`、`apps/brain/src/ext-plugins.ts`。 |
 | 消息来源 | Brain 自写包在清单 `sources` 声明名称和 `minIntervalSeconds`，同名处理函数返回带稳定 `id`、`title` 的条目数组。首轮成功拉取建立基线。节点来源走下文的 `source.event`。见 `packages/plugin-runtime/examples/rss/`、`packages/plugin-runtime/src/index.ts`。 |
-| 对话渠道 | 原生插件实例提供 `surface`（`AlterSurface`），由管理器启动。渠道承接用户对话，来源条目进入分诊。见 `apps/brain/src/plugin-manager.ts`、`plugins/feishu/src/settings.ts`。 |
+| 对话渠道 | 清单声明 `channel: true`，通过 `ctx.channel` 承接主人消息和审批。来源条目另走分诊。 |
 | 执行器（harness） | 节点实现 `ExecutorPlugin`，在 `apps/node/src/executors.ts` 注册，通过 `hello.harnesses` 上报。 |
 | 能力命令 | 在清单顶层声明 `command`，宿主根据工具生成子命令。详见下文。 |
 | 设置描述 | Brain 清单顶层 `settings` 声明表单，`secrets` 生成独立的密钥设置项。节点以 `settings.state` 上报 `NodeSettings.groups`，插件分组用插件本地 ID 填 `pluginId`，用 `scope` 指定放在节点详情（`anywhere`）或设备的「本机」设置（`device`）。节点处理 `settings.apply` 后回 `settings.result`，再上报状态。`local: true` 动作由设备本地执行。见 `packages/core/src/plugin-settings.ts`、`packages/node-protocol/src/settings.ts`、`apps/node/src/settings.ts` 和 [ADR-0042](../../../../docs/adr/0042-node-settings.md)。 |
+
+## 对话渠道与设置
+
+只有完全可信的插件才能作为渠道。收到消息先验证平台身份和配对主人，再调用 `ctx.channel.submit({id,text,attachments,reply})`。重投必须使用同一 id，reply 可含 taskId、notificationId、heartbeatId。非主人消息用 `ctx.emit`。只有已配对主人亲自点击匹配的审批卡片时才调用 `ctx.channel.answer(requestId,decision)`。不得由模型代点。
+
+实现 `channel.notifications(items,ctx)` 和 `channel.approvals({pending,answered},ctx)`，两者均为可重放的完整快照。发送前落盘意图与平台幂等键，保存远端回执后用 `ctx.channel.delivery(id,"delivered",at)` 确认，无法确认时报告 `"unconfirmed"`。反馈用 `ctx.channel.feedback(id,"useful")` 或 `"useless"`。审批消失时用 answered[requestId] 对账。见 SDK 的 ChannelNotice、ApprovalSnapshot 和 [ADR-0055](../../../../docs/adr/0055-one-plugin-contract.md)。
+
+设置页可声明 `statusHint` 和 `guide:true`，后者要求 setup GET /guide 返回 fields 和 steps。check 返回的检查项可含 code 和 action，见 [网页 API](../../../../docs/architecture/web-api.md)。公开回调仅允许静态 GET 路径，清单声明 publicCallback，处理函数负责验证平台或 OAuth state。
 
 ## 把 MCP / 命令行工具包成插件
 

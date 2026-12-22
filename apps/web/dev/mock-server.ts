@@ -5,7 +5,7 @@ import type { AgendaEvent, LedgerEntry, PermissionRequest, Snapshot, Task, Timel
 const port = Number(process.env.PORT ?? 4318);
 const now = Date.now();
 const notifications: Notification[] = [
-  { id: "n1", at: now - 600_000, kind: "reminder", level: "now", title: "提醒：交實驗報告", body: "操作系統實驗三，今晚 23:59 截止", source: "schedule", status: "unread" },
+  { id: "n1", at: now - 600_000, kind: "reminder", level: "now", title: "提醒：交實驗報告", body: "操作系統實驗三，今晚 23:59 截止", source: "schedule", status: "unread", delivery: { channel: "feishu", status: "unconfirmed" } },
   { id: "n2", at: now - 86_400_000, kind: "reminder", level: "digest", title: "提醒：給王老師回郵件", source: "schedule", status: "read", feedback: "useful" },
 ];
 const memory = [
@@ -155,7 +155,7 @@ function cookie(req: IncomingMessage) {
   return req.headers.cookie?.split(";").map(part => part.trim()).find(part => part.startsWith(prefix))?.slice(prefix.length);
 }
 const mockPlugins = [
-  { id: "feishu", name: "飛書", enabled: true,
+  { id: "feishu", name: "飛書", enabled: true, guide: true,
     provides: { channels: ["機器人"], capabilities: ["讀寫消息", "日曆"], sources: ["他人發給你的消息"] },
     settings: [
       { key: "appId", label: "App ID", type: "text", required: true, help: "開放平台 → 憑證與基礎信息" },
@@ -165,7 +165,8 @@ const mockPlugins = [
     values: { appId: "cli_a8f2c1d3e4b5", appSecret: { set: true }, domain: "feishu" },
     status: { state: "ok", checks: [
       { id: "credentials", label: "憑證有效", ok: true }, { id: "socket", label: "長連接已連上", ok: true },
-      { id: "paired", label: "機器人已配對", ok: true }, { id: "account", label: "用戶賬號已授權", ok: false, detail: "授權已過期，請重新授權" },
+      { id: "pairing", label: "機器人已配對", ok: false, detail: "在飛書裡把配對碼私聊發給機器人。", code: { value: "082915", expiresAt: Date.now() + 600_000 } },
+      { id: "account", label: "用戶賬號已授權", ok: true, detail: "Demo", action: { label: "斷開賬號", route: "/account/disconnect", confirm: "確定斷開？" } },
     ] } },
   { id: "mail", name: "郵件", enabled: true,
     provides: { channels: [], capabilities: ["讀郵件", "發郵件"], sources: ["新郵件"] },
@@ -305,11 +306,15 @@ createServer(async (req, res) => {
     emit("memory", memory);
     return json(res, 204);
   }
-  if (path === "/api/feishu") return json(res, 200, { paired: false, code: "482915", expiresAt: Date.now() + 600_000, account: { connected: false } });
   if (path === "/api/plugins") return json(res, 200, mockPlugins);
+  if (path === "/api/plugins/feishu/account/disconnect") {
+    const checks = mockPlugins.find(p => p.id === "feishu")!.status.checks!;
+    Object.assign(checks.find(c => c.id === "account")!, { ok: false, detail: "授權 Alter 以你的身份讀取和發送飛書消息，發送前都會先問你。", action: { label: "連接飛書賬號", href: "/oauth/start" } });
+    return json(res, 204);
+  }
   if (path.startsWith("/api/plugins/feishu/guide")) return json(res, 200, {
-    permissionsJson: JSON.stringify({ scopes: { tenant: ["im:message", "im:message:send_as_bot", "im:chat:readonly"], user: ["im:message:readonly", "calendar:calendar"] } }),
-    redirectUri: "http://127.0.0.1:4317/api/feishu/oauth/callback", eventsMode: "long-connection",
+    fields: [{ label: "權限 JSON", value: JSON.stringify({ scopes: { tenant: ["im:message", "im:message:send_as_bot", "im:chat:readonly"], user: ["im:message:readonly", "calendar:calendar"] } }) },
+      { label: "OAuth 回調地址", value: "http://127.0.0.1:4317/api/feishu/oauth/callback" }],
     steps: ["在飛書開放平台創建企業自建應用，開啟機器人能力", "權限管理中批量導入下面的權限 JSON", "事件訂閱選擇「長連接」，添加接收消息事件", "安全設置中添加下面的回調地址", "把 App ID 和 App Secret 填到下面並保存", "在飛書裡給機器人發配對碼，再授權你的賬號"],
   });
   if (path.startsWith("/api/plugins/")) return json(res, 200, mockPlugins.find(p => path.includes(p.id)));

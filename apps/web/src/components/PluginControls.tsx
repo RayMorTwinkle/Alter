@@ -1,8 +1,9 @@
 import { Brain, CalendarBlank, CaretDown, ChatsCircle, Check, Copy, EnvelopeSimple, GithubLogo, Globe, PuzzlePiece, RssSimple, X as Cross } from "@phosphor-icons/react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api.ts";
+import { clock } from "../format.ts";
 import { useT } from "../i18n.tsx";
-import type { CapabilityTool, CatalogItem, FeishuGuide, PluginField, PluginView } from "../types.ts";
+import type { CapabilityTool, CatalogItem, PluginCheck, PluginField, PluginGuide, PluginView } from "../types.ts";
 import { Empty, ItemIcon, Switch } from "./Ui.tsx";
 
 type Draft = Record<string, string | boolean>;
@@ -84,16 +85,58 @@ function Field({ field, value, draft, onChange }: {
   );
 }
 
-// A plugin's own settings: setup guide, fields it declares, and the checks behind its status.
+const digits = (value: string) => value.length === 6 ? value.slice(0, 3) + " " + value.slice(3) : value;
+
+function CheckRow({ plugin, check, onChanged }: { plugin: PluginView; check: PluginCheck; onChanged: (view: PluginView) => void }) {
+  const all = useT();
+  const t = all.settings;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const { code, action } = check;
+  async function run(route: string) {
+    if (action?.confirm && !confirm(action.confirm)) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.pluginAction(plugin.id, route);
+      onChanged(await api.checkPlugin(plugin.id));
+    } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+    finally { setBusy(false); }
+  }
+  return (
+    <li className={check.ok ? "ok" : "bad"}>
+      {check.ok ? <Check aria-label={t.ok} /> : <Cross aria-label={t.notOk} />}
+      <span>{check.label}</span>
+      {action && ("href" in action
+        ? <a className={check.ok ? "text-btn" : "btn"} href={`/api/plugins/${encodeURIComponent(plugin.id)}${action.href}`}
+            onClick={e => { if (action.confirm && !confirm(action.confirm)) e.preventDefault(); }}>{action.label}</a>
+        : <button className={check.ok ? "text-btn" : "btn"} disabled={busy} onClick={() => void run(action.route)}>{action.label}</button>)}
+      {check.detail && <small>{check.detail}</small>}
+      {code && <p className="check-code"><b className="pairing-code-value" translate="no">{digits(code.value)}</b><small>{all.gw.codeExpires(clock(code.expiresAt))}</small></p>}
+      {error && <small className="form-error">{error}</small>}
+    </li>
+  );
+}
+
+// What the plugin says about its own readiness. A check can carry a code to type elsewhere or a step to take here.
+export function PluginChecks({ plugin, checks = plugin.status.checks ?? [], onChanged }: {
+  plugin: PluginView; checks?: PluginCheck[]; onChanged: (view: PluginView) => void;
+}) {
+  return checks.length > 0 && <ul className="checks">
+    {checks.map(check => <CheckRow key={check.id} plugin={plugin} check={check} onChanged={onChanged} />)}
+  </ul>;
+}
+
+// A plugin's own settings: its setup guide and the fields it declares.
 export function PluginSettings({ plugin, onChanged }: { plugin: PluginView; onChanged: (view: PluginView) => void }) {
   const t = useT().settings;
   const [draft, setDraft] = useState<Draft>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [guide, setGuide] = useState<FeishuGuide | null>(null);
+  const [guide, setGuide] = useState<PluginGuide | null>(null);
   useEffect(() => {
-    if (plugin.id === "feishu") api.feishuGuide().then(setGuide, () => {});
-  }, [plugin.id]);
+    if (plugin.guide) api.pluginGuide(plugin.id).then(setGuide, () => {});
+  }, [plugin.id, plugin.guide]);
   async function act(run: () => Promise<PluginView>) {
     setBusy(true);
     setError("");
@@ -107,8 +150,7 @@ export function PluginSettings({ plugin, onChanged }: { plugin: PluginView; onCh
       <details className="guide" open={plugin.status.state !== "ok"}>
         <summary>{t.guideTitle}</summary>
         <ol>{guide.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
-        <Copyable label={t.permissionsJson} value={guide.permissionsJson} />
-        <Copyable label={t.redirectUri} value={guide.redirectUri} />
+        {guide.fields.map(field => <Copyable key={field.label} label={field.label} value={field.value} />)}
       </details>
     )}
     {plugin.settings.length > 0 && (
@@ -124,29 +166,18 @@ export function PluginSettings({ plugin, onChanged }: { plugin: PluginView; onCh
       </form>
     )}
     {error && <p className="form-error">{error}</p>}
-    {plugin.status.checks && plugin.status.checks.length > 0 && (
-      <ul className="checks">
-        {plugin.status.checks.map(check => (
-          <li key={check.id} className={check.ok ? "ok" : "bad"}>
-            {check.ok ? <Check aria-label={t.ok} /> : <Cross aria-label={t.notOk} />}
-            <span>{check.label}</span>
-            {check.detail && <small>{check.detail}</small>}
-          </li>
-        ))}
-      </ul>
-    )}
   </>;
 }
 
-export function PluginRow({ plugin, kind, catalog, toolCount, onChanged, onOpen, extra, extraAlways }: {
+export function PluginRow({ plugin, kind, catalog, toolCount, onChanged, onOpen }: {
   plugin: PluginView; kind?: PluginKind; catalog: CatalogItem[]; toolCount: number; onChanged: (view: PluginView) => void; onOpen: () => void;
-  extra?: ReactNode; extraAlways?: boolean;
 }) {
   const all = useT();
   const t = all.settings;
   const s = all.shell;
   const [busy, setBusy] = useState(false);
   const state = plugin.status.state;
+  const todo = plugin.status.checks?.filter(check => !check.ok && (check.code || check.action)) ?? [];
   const kinds = (["channels", "sources", "capabilities"] as const).filter(k => plugin.provides[k].length > 0);
   const k = all.capabilities;
   // On the plugins tab a row lists everything the plugin provides; elsewhere only what that tab is about.
@@ -170,7 +201,7 @@ export function PluginRow({ plugin, kind, catalog, toolCount, onChanged, onOpen,
           <Switch checked={plugin.enabled} disabled={busy} label={plugin.enabled ? t.disable : t.enable} onChange={on => void toggle(on)} />
         </span>
       </div>
-      {extraAlways && extra}
+      {kind === "channels" && plugin.enabled && <PluginChecks plugin={plugin} checks={todo} onChanged={onChanged} />}
     </li>
   );
 }

@@ -18,7 +18,6 @@
     "@alter/core": "workspace:*",
     "@alter/node-protocol": "workspace:*",
     "@alter/plugin-browser": "workspace:*",
-    "@alter/plugin-feishu": "workspace:*",
     "@alter/plugin-runtime": "workspace:*",
     "@alter/plugin-sdk": "workspace:*",
     "@alter/task-workspace": "workspace:*",
@@ -29,6 +28,7 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "@types/ws": "8.18.1",
     "@alter/plugin-sources": "workspace:*",
-    "@alter/plugin-calendar": "workspace:*"
+    "@alter/plugin-calendar": "workspace:*",
+    "@alter/plugin-feishu": "workspace:*"
   }
 }

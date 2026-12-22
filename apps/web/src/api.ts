@@ -5,7 +5,7 @@ import type { GatewayAdminUser, GatewayInfo, GatewayInvite, GatewayMode, Gateway
 import type { Node, CreatedNode, HarnessId, NativeSession, DebugPrompt, DebugSchedule, DebugTrace, DebugTracePage, DebugTraceQuery, SettingsChange } from "./types.ts";
 import type { Action } from "./store.ts";
 import type { CapabilityTools, CatalogItem, ModelPool, ModelProvider, HistoryKind, HistoryPage, SkillDetail, SkillHistoryEntry, SkillSummary } from "./types.ts";
-import type { AdapterCreate, AdapterPatch, AdapterPreset, AdapterPresetCreate, AdapterView, Agenda, AlwaysAllowedCapabilities, ApprovalDecision, ApprovalStats, ExtPluginView, FeishuGuide, FeishuPairing, Funnel, HeartbeatView, ModelCapabilities, ModelOverrides, MemoryChange, MemoryPatch, MemoryView, PluginPatch, PluginView, ServiceFlag, ServiceState, Settings, SettingsHistoryEntry, SettingsPatch, Snapshot, SourceCreate, SourceCreateResult, SourcePatch, SourcePreview, SourcePreviewResult, SourceTemplate, SourceView, Stats, StatsRange, TranscriptItem, UsageRow, SessionsOverview, SessionTranscript } from "./types.ts";
+import type { AdapterCreate, AdapterPatch, AdapterPreset, AdapterPresetCreate, AdapterView, Agenda, AlwaysAllowedCapabilities, ApprovalDecision, ApprovalStats, ExtPluginView, Funnel, HeartbeatView, ModelCapabilities, ModelOverrides, MemoryChange, MemoryPatch, MemoryView, PluginGuide, PluginPatch, PluginView, ServiceFlag, ServiceState, Settings, SettingsHistoryEntry, SettingsPatch, Snapshot, SourceCreate, SourceCreateResult, SourcePatch, SourcePreview, SourcePreviewResult, SourceTemplate, SourceView, Stats, StatsRange, TranscriptItem, UsageRow, SessionsOverview, SessionTranscript } from "./types.ts";
 
 import { clearCache, readCache, writeCache } from "./cache.ts";
 
@@ -171,7 +171,8 @@ export const api = {
   capabilityTools: () => request<CapabilityTools[]>("/api/capabilities/tools"),
   updatePlugin: (id: string, patch: PluginPatch) => request<PluginView>(`/api/plugins/${encodeURIComponent(id)}`, { method: "PATCH", body: patch }),
   checkPlugin: (id: string) => request<PluginView>(`/api/plugins/${encodeURIComponent(id)}/check`, { body: {} }),
-  feishuGuide: () => request<FeishuGuide>("/api/plugins/feishu/guide"),
+  pluginGuide: (id: string) => request<PluginGuide>(`/api/plugins/${encodeURIComponent(id)}/guide`),
+  pluginAction: (id: string, route: string) => request<void>(`/api/plugins/${encodeURIComponent(id)}${route}`, { method: "POST", body: {} }),
   sources: () => request<SourceView[]>("/api/sources"),
   sourceTemplates: () => request<SourceTemplate[]>("/api/plugins/sources/templates"),
   previewSource: (spec: SourcePreview) => request<SourcePreviewResult>("/api/plugins/sources/preview", { body: spec }),
@@ -230,8 +231,6 @@ export const api = {
     request<void>(`/api/heartbeat/${encodeURIComponent(id)}/feedback`, { body: { feedback } }),
   stats: (range: StatsRange) => request<Stats>(`/api/stats?range=${range}`),
   calendar: () => request<Agenda>("/api/calendar"),
-  feishu: () => request<FeishuPairing>("/api/feishu"),
-  disconnectFeishu: () => request<void>("/api/feishu/account/disconnect", { method: "POST", body: {} }),
   memory: () => request<MemoryView>("/api/memory"),
   memoryChanges: () => request<MemoryChange[]>("/api/memory/changes"),
   undoMemoryChange: (id: string) => request<void>(`/api/memory/changes/${encodeURIComponent(id)}/undo`, { body: {} }),

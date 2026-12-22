@@ -1,4 +1,4 @@
-import { parseApprovalDecision, type ApprovalDecision, type Notification } from "@alter/core";
+import { parseApprovalDecision, type ApprovalDecision, type ChannelNotice as Notification } from "@alter/plugin-sdk";
 import { Client, Domain, EventDispatcher, LoggerLevel, WSClient } from "@larksuiteoapi/node-sdk";
 import type { FeishuResource } from "./download.ts";
 import type { FeishuConfig } from "./config.ts";
@@ -16,8 +16,8 @@ export type FeishuHandlers = {
 };
 export type FeishuTransport = {
   start(handlers: FeishuHandlers): Promise<void>;
-  sendText(chatId: string, text: string): Promise<string | void>;
-  sendMarkdown(chatId: string, text: string): Promise<string | void>;
+  sendText(chatId: string, text: string, uuid?: string): Promise<string | void>;
+  sendMarkdown(chatId: string, text: string, uuid?: string): Promise<string | void>;
   sendCard(chatId: string, card: object, uuid: string): Promise<string>;
   updateCard(messageId: string, card: object): Promise<void>;
   react(messageId: string, emoji: string): Promise<void>;
@@ -110,6 +110,8 @@ export function spaceMarkdownTables(text: string) {
   return spaced.join("\n");
 }
 
+export class MessageRejected extends Error {}
+
 export function sdkTransport(config: FeishuConfig, changed?: () => void): FeishuTransport & { connection(): ReturnType<WSClient["getConnectionStatus"]>["state"] } {
   const options = { ...config, domain: config.domain === "lark" ? Domain.Lark : Domain.Feishu, loggerLevel: LoggerLevel.warn };
   const client = new Client(options);
@@ -118,25 +120,21 @@ export function sdkTransport(config: FeishuConfig, changed?: () => void): Feishu
   async function send(chatId: string, type: "text" | "post" | "interactive" | "image" | "file", content: object, uuid?: string, recipientType: "chat_id" | "open_id" = "chat_id") {
     const data = { receive_id: chatId, msg_type: type, content: JSON.stringify(content), uuid };
     if ((type === "post" || type === "interactive") && Buffer.byteLength(JSON.stringify(data)) > postMaxBytes) {
-      throw new Error("Feishu rich text or card request exceeds 30 KB");
+      throw new MessageRejected("Feishu rich text or card request exceeds 30 KB");
     }
     const result = await client.im.message.create({ params: { receive_id_type: recipientType }, data });
-    if (result.code || !result.data?.message_id) throw new Error(`Feishu message.create failed (${result.code})`);
+    if (typeof result.code === "number" && result.code > 0) throw new MessageRejected("Feishu message rejected (" + result.code + ")");
+    if (!result.data?.message_id) throw new Error(`Feishu message.create failed (${result.code})`);
     return result.data.message_id;
   }
-  const sendText = (chatId: string, text: string) => send(chatId, "text", { text });
+  const sendText = (chatId: string, text: string, uuid?: string) => send(chatId, "text", { text }, uuid);
   return {
     connection: () => ws.getConnectionStatus().state,
     start: handlers => ws.start({ eventDispatcher: dispatcher(handlers) }),
     sendText,
-    async sendMarkdown(chatId, text) {
+    async sendMarkdown(chatId, text, uuid) {
       const post = { zh_cn: { content: [[{ tag: "md", text: spaceMarkdownTables(text) }]] } };
-      try {
-        return await send(chatId, "post", post);
-      } catch {
-        // The surface claims the notification before sending, so fall back in this attempt.
-        return sendText(chatId, text);
-      }
+      return send(chatId,"post",post,uuid);
     },
     sendCard: (chatId, card, uuid) => send(chatId, "interactive", card, uuid),
     async updateCard(messageId, card) {

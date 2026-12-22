@@ -1,12 +1,12 @@
 import { basename } from "node:path";
-import { isPrivatePluginField, pluginFieldValue, PluginConfigError, reply, startSurface, type PluginWebExtensions, type AlterApp, type AlterPlugin, type AlterSurface, type CapabilityTool, type NativePluginDescription, type PluginStatus, type PluginView } from "@alter/core";
+import { isPrivatePluginField, pluginFieldValue, PluginConfigError, reply, type PluginWebExtensions, type AlterApp, type AlterPlugin, type CapabilityTool, type NativePluginDescription, type PluginStatus, type PluginView } from "@alter/core";
 import { openSecrets } from "@alter/adapters";
 import { HttpError } from "@alter/core/static";
 import { pluginTools } from "./tools.ts";
 import type { ListedNode, PluginCatalogEntry } from "./plugin-registry.ts";
 
 type Instance = PluginWebExtensions & {
-  plugin: AlterPlugin; surface?: AlterSurface;
+  plugin: AlterPlugin;
   refreshTools?(): Promise<AlterPlugin>;
   status(probe: boolean): PluginStatus | Promise<PluginStatus>;
 };
@@ -83,7 +83,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
         const v = value(field);
         return [field.key, isPrivatePluginField(field) ? { set: !!v } : v ?? null];
       }));
-      return { id, name: description.name, settings, provides: { ...description.provides, skills: skillNames },
+      return { id, name: description.name, ...(description.guide && {guide:true as const}), settings, provides: { ...description.provides, skills: skillNames },
         enabled: isEnabled(), values, status: statusHint ? { ...status, hint: statusHint } : status };
     }
     function tools(): CapabilityTool[] {
@@ -166,7 +166,6 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
         };
         stage = "启动连接";
         if (plugin.start) stops.push(await plugin.start(app.pluginHost(plugin.capability.id)));
-        if (instance.surface) stops.push(await startSurface(app, instance.surface));
         current = instance;
         registered = true;
         let lastTools: AlterPlugin | undefined;
@@ -210,7 +209,7 @@ export function createPluginManager(app: AlterApp, dir: string, definitions: Plu
     }
     let setup = initialize ? undefined : setupWeb?.(view);
     let dispose: (() => Promise<void>) | undefined;
-    return { view, tools, web: () => [activeWeb, initialize && isEnabled() ? undefined : setup].filter(web => web !== undefined), get current() { return current; },
+    return { view, tools, web: () => [activeWeb, initialize && activeWeb ? undefined : setup].filter(web => web !== undefined), get current() { return current; },
       close: () => ordered(async () => {
         try { await unload(); }
         finally { await dispose?.(); if (skills?.length) await app.skills.setPluginSkills(id); }

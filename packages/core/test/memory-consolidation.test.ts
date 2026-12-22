@@ -208,12 +208,9 @@ it("restores only explicitly marked user channels from SQLite without loading th
 it("uses the host's registered surfaces and keeps labels separate from user-channel membership", async () => {
   const open = (options: Parameters<typeof openAlter>[5] = {}) => openAlter(new MemoryStorage(), createModels(),
     { provider: "offline", modelId: "unused" }, undefined, {}, options);
-  let stopped = false;
-  const owner = await open({ userChannels: [{ id: "terminal" }], surfaces: [{ id: "team-chat", label: "团队聊天",
-    async start(app) {
-      await submitMessage(app.main, "连接成功", "team-chat", "connected");
-      return async () => { stopped = true; };
-    } }] });
+  const owner = await open({ userChannels: [{ id: "terminal" }] });
+  const unregister = owner.registerUserChannel({id:"team-chat",label:"团队聊天"});
+  await submitMessage(owner.main, "连接成功", "team-chat", "connected");
   try {
     const other = await open();
     try {
@@ -228,6 +225,5 @@ it("uses the host's registered surfaces and keeps labels separate from user-chan
         expect.objectContaining({ userChannel: true, sourceLabel: "团队聊天" }),
       ]);
     } finally { await other.close(); }
-  } finally { await owner.close(); }
-  expect(stopped).toBe(true);
+  } finally { unregister(); await owner.close(); }
 });

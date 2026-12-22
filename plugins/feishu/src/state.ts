@@ -28,12 +28,6 @@ export function openState(dataDir: string) {
   }
   return {
     get value() { return state; },
-    claimNotification(id: string) {
-      const ids = state.notifications ?? [];
-      if (ids.includes(id)) return false;
-      save({ ...state, notifications: [...ids.slice(-499), id] });
-      return true;
-    },
     remember(id: string, owner = state.owner) {
       save({ ...state, owner, recent: [...state.recent.slice(-499), id] });
     },

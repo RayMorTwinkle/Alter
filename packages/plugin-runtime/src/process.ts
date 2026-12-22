@@ -11,7 +11,7 @@ import { check, record, type Manifest } from "./manifest.ts";
 
 const worker = readFileSync(new URL("./worker.mjs", import.meta.url), "utf8");
 let sdk: string | undefined;
-export type Invoke = { kind: "watchSource" | "ownMessages" | "fileDelivery" | "check" | "describe" | "tasks" | "init" | "sources" | "tools" | "nodeRoutes" | "nodeSources" | "validators" | "web"; name: string; args: unknown; nodeId?: string };
+export type Invoke = { kind: "channel" | "watchSource" | "ownMessages" | "fileDelivery" | "check" | "describe" | "tasks" | "init" | "sources" | "tools" | "nodeRoutes" | "nodeSources" | "validators" | "web"; name: string; args: unknown; nodeId?: string };
 export type HostCall = (method: string, params: unknown, cancel?: AbortSignal, emit?: (value: unknown) => void | Promise<void>) => Promise<unknown>;
 const limit = 4 * 1024 * 1024;
 function frame(msg: Record<string, unknown>) {
@@ -161,7 +161,11 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
     check(available, "Worker closed");
     withholdCredentials(call, secrets);
     const callId = String(++seq);
-    const first = frame({ callId, method: "invoke", params: call, scope, expected });
+    // A full channel snapshot can aggregate many notices. Keep the RPC frame budget
+    // and deliver a single handler invocation only after the final part arrives.
+    const payload = call.kind === "channel" ? Buffer.from(JSON.stringify(call.args)) : undefined;
+    const parts = payload && payload.length > limit / 2 ? payload : undefined;
+    const first = frame({ callId, method: "invoke", params: parts ? {...call,args:null} : call, scope, expected });
     return new Promise<unknown>((resolve, reject) => {
       // A cancelled plugin can still execute native/user code. Revoke its RPCs
       // immediately and retain its original deadline until it actually returns.
@@ -181,6 +185,9 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
         else if (error) reject(error); else resolve(result);
       } });
       signal.addEventListener("abort", abort, { once: true });
+      if (parts) for (let at=0; at<parts.length; at+=524288) {
+        child.stdin.write(frame({callId,method:"snapshot",data:parts.subarray(at,at+524288).toString("base64")}));
+      }
       child.stdin.write(first);
     });
   }

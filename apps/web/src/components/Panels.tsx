@@ -41,7 +41,7 @@ export function StageChip({ stage }: { stage: TaskStage }) {
 }
 
 function Watches({ items, onCancel }: { items: Watch[]; onCancel: (id: string) => void }) {
-  const t = useT().watches;
+  const { watches: t, pluginNames: names } = useT();
   const recent = items.filter(w => w.status === "running" || Date.now() - w.until < 86_400_000)
     .sort((a, b) => Number(b.status === "running") - Number(a.status === "running") || b.createdAt - a.createdAt);
   if (!recent.length) return null;
@@ -55,7 +55,7 @@ function Watches({ items, onCancel }: { items: Watch[]; onCancel: (id: string) =
               <div className="row-title">{w.brief}</div>
               <div className="row-meta">
                 <span className="chip">{t.status[w.status]}</span>
-                <span>{w.where.channel === "mail" ? t.mail : w.where.channel === "feishu" ? t.feishu : w.where.channel}
+                <span>{names[w.where.channel] ?? w.where.channel}
                   {w.where.chatId ? ` · ${t.chat(w.where.chatId)}` : w.where.contact ? ` · ${t.contact(w.where.contact)}` : ""}</span>
                 {w.keywords.length > 0 && <span>{t.keywords(w.keywords.join("、"))}</span>}
                 <span>{w.status === "running" ? t.until(clock(w.until)) : t.ended(clock(w.until))}</span>

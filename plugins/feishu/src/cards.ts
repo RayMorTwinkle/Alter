@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { answerUserPermission, calendarTime, choices, isApprovalDecision, context, conversationDoc, type AlterApp, type Notification, type NotificationContext, type PermissionRequest } from "@alter/core";
-import { rememberMessage } from "./message-receipts.ts";
+import { choices, isApprovalDecision, type Channel, type ApprovalSnapshot, type ChannelNotice as Notification,
+  type ChannelApproval as PermissionRequest } from "@alter/plugin-sdk";
+import { calendarTime } from "@alter/plugin-sdk/calendar-time";
+import { retryable, type Receipts } from "./receipts.ts";
 import type { openState } from "./state.ts";
 import { spaceMarkdownTables, type FeishuHandlers, type FeishuTransport } from "./transport.ts";
 
-type Receipt = { messageId: string; status?: "已批准" | "已拒绝" };
-const Cards = conversationDoc<{ byId: Record<string, Receipt> }>("feishu-cards", () => ({ byId: {} }));
+type NotificationContext = NonNullable<Notification["details"]>;
 const plain = (content: string) => ({ tag: "plain_text", content });
 export const cardUuid = (chatId: string, id: string) => createHash("sha256").update(chatId + "/" + id).digest("hex").slice(0, 32);
 
@@ -37,7 +38,7 @@ function notificationFooter(item: Notification, details: NotificationContext | u
   }
   if (item.taskId && !task) lines.push("任务记录：" + item.taskId);
   const taskId = details?.taskId ?? item.taskId;
-  const url = alterOrigin && taskId ? new URL("/app", alterOrigin) : undefined;
+  const url = alterOrigin && taskId ? new URL("/app", alterOrigin) : item.url ? new URL(item.url) : undefined;
   if (url && taskId) url.searchParams.set("task", taskId);
   return [
     { tag: "collapsible_panel", expanded: false, header: { title: plain("来龙去脉"),
@@ -83,9 +84,9 @@ function card(request: PermissionRequest) {
   };
 }
 
-export function approvalCards(app: AlterApp, store: ReturnType<typeof openState>, transport: FeishuTransport) {
+export function approvalCards(channel: Channel, db:Receipts, now:()=>number, store: ReturnType<typeof openState>, transport: FeishuTransport) {
   let pending = new Map<string, PermissionRequest>();
-  const receipts = async () => (await app.harness.snapshot(Cards, app.main.id, context))?.byId ?? {};
+  let answered:ApprovalSnapshot["answered"] = {};
   let running: Promise<void> | undefined;
   let retry: NodeJS.Timeout | undefined;
   let dirty = false;
@@ -98,25 +99,25 @@ export function approvalCards(app: AlterApp, store: ReturnType<typeof openState>
   async function reconcile() {
     const owner = store.value.owner;
     if (!owner) return;
-    const sent = await receipts();
+    const sent = new Map(db.cards());
     for (const request of pending.values()) {
-      if (sent[request.id]) continue;
-      // Feishu's create UUID covers a retry between remote acceptance and the local commit.
-      const uuid = cardUuid(owner.chatId, request.id);
+      const intent = sent.get(request.id) ?? db.put("card",request.id,{uuid:cardUuid(owner.chatId,request.id),at:now()});
+      if (intent.messageId || !intent.uuid || !retryable(intent.at!,now())) continue;
       try {
-        const messageId = await transport.sendCard(owner.chatId, card(request), uuid);
-        await app.main.commit(async tx => {
-          (await tx.doc(Cards, app.main.id)).byId[request.id] = { messageId };
-          if (request.taskId) await rememberMessage(tx, messageId, { chatId: owner.chatId, taskId: request.taskId });
-        }, context);
+        const messageId = await transport.sendCard(owner.chatId, card(request), intent.uuid);
+        if (request.taskId) db.put("message",messageId,{chatId:owner.chatId,taskId:request.taskId});
+        db.put("card",request.id,{messageId});
       } catch (error) { failed("send", request.id, error); }
     }
-    for (const [id, receipt] of Object.entries(sent)) {
+    for (const [id, receipt] of sent) {
       if (pending.has(id)) continue;
-      const elements = [{ tag: "div", text: plain(receipt.status ?? "已在其他入口处理") }];
+      if (!receipt.messageId) { db.removeCard(id); continue; }
+      const decision = answered[id];
+      const status = decision ? decision === "deny" ? "已拒绝" : "已批准" : "已在其他入口处理";
+      const elements = [{ tag: "div", text: plain(receipt.status ?? status) }];
       try {
         await transport.updateCard(receipt.messageId, { config: { update_multi: true }, elements });
-        await app.main.commit(async tx => { delete (await tx.doc(Cards, app.main.id)).byId[id]; }, context);
+        db.removeCard(id);
       } catch (error) { failed("update", id, error); }
     }
   }
@@ -133,22 +134,20 @@ export function approvalCards(app: AlterApp, store: ReturnType<typeof openState>
   }
   const action: FeishuHandlers["action"] = async ({ openId, messageId, requestId, decision }) => {
     if (!openId || openId !== store.value.owner?.openId) return { toast: { type: "error", content: "只有主人可以审批" } };
-    const sent = await receipts();
-    const receipt = requestId && Object.hasOwn(sent, requestId) ? sent[requestId] : undefined;
-    if (!requestId || !receipt || receipt.messageId !== messageId || !isApprovalDecision(decision) || receipt.status) {
+    const sent = new Map(db.cards());
+    const receipt = requestId && sent.get(requestId);
+    if (!requestId || !receipt || !messageId || receipt.messageId !== messageId || !isApprovalDecision(decision) || receipt.status) {
       return { toast: { type: "info", content: "没有可处理的审批" } };
     }
     const status = decision === "deny" ? "已拒绝" : "已批准";
-    const result = await answerUserPermission(app.main, { requestId, decision }, async tx => {
-      (await tx.doc(Cards, app.main.id)).byId[requestId] = { ...receipt, status };
-    });
-    if (result.isError || result.output[0]?.text !== "delivered") return { toast: { type: "info", content: "没有可处理的审批" } };
+    if (!await channel.answer(requestId,decision)) return { toast: { type: "info", content: "没有可处理的审批" } };
     return { toast: { type: "success", content: status } };
   };
   return {
     action, schedule,
-    update(requests: PermissionRequest[]) {
-      pending = new Map(requests.filter(req => req.audience === "user").map(req => [req.id, req]));
+    update(snapshot:ApprovalSnapshot) {
+      answered = snapshot.answered;
+      pending = new Map(snapshot.pending.map(req => [req.id, req]));
       schedule();
     },
     async close() { closed = true; clearTimeout(retry); await running; },

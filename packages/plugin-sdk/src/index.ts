@@ -5,7 +5,8 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 export type HttpRequest = { url: string; method: string; headers?: Record<string,string>; body?: string; secretHeaders?: Record<string,string> };
 export type Effect = "read" | "write" | "irreversible";
 export type Schema = {
-  type: "object" | "array" | "string" | "number" | "integer" | "boolean" | "null";
+  anyOf?: Schema[]; minLength?:number; maxLength?:number; minimum?:number; maximum?:number;
+  type?: "object" | "array" | "string" | "number" | "integer" | "boolean" | "null";
   description?: string; properties?: Record<string, Schema>; required?: string[]; additionalProperties?: boolean;
   items?: Schema; enum?: (string | number | boolean | null)[];
 };
@@ -22,11 +23,15 @@ export type AttachmentStore = {
   receive(input: { name: string; type?: string; at?: number; source: string; idempotencyKey?: string;
     bytes: AsyncIterable<Uint8Array> }): Promise<Attachment>;
 };
-export type Status = { checks?: { id: string; label: string; ok: boolean }[]; state: "ok" | "needs-config" | "error"; detail?: string };
+export type Check = { id: string; label: string; ok: boolean; detail?: string;
+  code?: { value: string; expiresAt: number };
+  action?: { label: string; confirm?: string } & ({ href: string } | { route: string }) };
+export type Status = { checks?: Check[]; state: "connecting" | "ok" | "needs-config" | "error"; detail?: string };
 export type AgendaEvent = { id: string; title: string; start: number; end: number; allDay: boolean; location?: string; notes?: string };
 export type DynamicSource = { id: string; name: string; enabled: boolean; status: { error?: string | null } };
-export type FeedEvent = { kind?: string; deliveryKey?: string; chatId?: string; contact?: string; contactName?: string; text?: string; source: string; ref: string; at: number; title?: string; summary: string };
+export type FeedEvent = { author?: "user"|"external"; kind?: string; deliveryKey?: string; chatId?: string; contact?: string; contactName?: string; text?: string; source: string; ref: string; at: number; title?: string; summary: string };
 export type Manifest = {
+  channel?: true; statusHint?: string; guide?: true;
   order?: number; settings?: PluginField[]; skills?: string[]; summary?: string;
   eventSources?: string[]; watchSource?: true; ownMessages?: true; fileDelivery?: true; attachments?: true;
   describe?: boolean; dynamicSources?: boolean; agenda?: boolean;
@@ -34,7 +39,7 @@ export type Manifest = {
   tasks?: { name: string; everyMs?: number }[];
   records?: RecordKind[];
   apiVersion: 1; id: string; version: string; name: string; description: string;
-  tools: { name: string; description: string; effect: Effect; replay?: "safe"; requireAny?: { keys: string[]; message: string }; inputSchema: Schema; outputSchema?: Schema }[];
+  tools: { name: string; description: string; effect: Effect; replay?: "safe"; selector?: { keys: string[]; discriminator: string }; requireAny?: { keys: string[]; message: string }; inputSchema: Schema; outputSchema?: Schema }[];
   sources: { name: string; minIntervalSeconds: number }[];
   hostCapabilities?: HostDeclaration[];
   requires?: string[];
@@ -47,7 +52,7 @@ export type Manifest = {
 // How the generic outputs panel names a kind of record. `fields` lists the raw text fields to show, in order.
 export type RecordKind = { kind: string; name: string;
   statuses: { name: string; label: string; failed?: boolean }[]; fields: { name: string; label: string }[] };
-export type Route = { setup?: true; name: string; method: "GET" | "POST" | "PATCH" | "DELETE"; path: string; maxBodyBytes?: number };
+export type Route = { publicCallback?: true; setup?: true; name: string; method: "GET" | "POST" | "PATCH" | "DELETE"; path: string; maxBodyBytes?: number };
 export type NodePolicy = { name: string; caller: "adapter" | "user"; effect: Effect; allowErroredPlugin?: boolean; errorSuffix?: string; validator?: string };
 export type NodeDeclaration = {
   sources?: { name: string; sourceId: string; bypassDisabled?: boolean }[];
@@ -59,7 +64,7 @@ export type HostFailure = { code: "quota" | "revoked" | "unavailable" | "invalid
 export type Notice = { id: string; title: string; body?: string; ongoing?: boolean; expiresAt?: number; expiredTitle?: string;
   level?: "now" | "digest" | "silent"; state?: JsonObject; actions?: NativeNotificationAction[] };
 export type JsonObject = Record<string, Json>;
-export type RouteRequest = { params: Record<string,string>; query: Record<string,string>; body: Json };
+export type RouteRequest = { origin?: string; params: Record<string,string>; query: Record<string,string>; body: Json };
 export type RouteReply = { status: number; body: Json } | { status: number; contentType: string; body: AsyncIterable<Uint8Array> };
 export type NodeContext = Context & { readonly nodeId: string; stream: { target(id: string): StreamTarget } };
 export type RecordAction = { name: string; label: string; route: string };
@@ -68,7 +73,27 @@ export type RecordInput = { id: string; kind: string; thread?: string; at?: numb
 export type PluginRecord = RecordInput & { pluginId: string; nodeId: string | null; at: number; bytes: number;
   chunks: number; complete: boolean; expired: boolean; meta: JsonObject; raw: JsonObject; actions: RecordAction[] };
 export type RecordPatch = Partial<Pick<RecordInput, "meta" | "raw" | "status" | "actions">>;
+export type ChannelMessage = { id: string; text: string; attachments?: Attachment[]; at?: number; chatId?: string; contact?: string;
+  reply?: { taskId?: string; notificationId?: string; heartbeatId?: string } };
+export type ChannelApproval = { id: string; taskId: string; capability: string; tool: string; arguments: unknown; expiresAt: number;
+  title?: string; commandLine?: string; onceOnly?: true; choices?: ApprovalDecision[];
+  preview?: { path: string; fromLastValid?: boolean; diff: string };
+  statement?: { tool: string; target?: string; purpose?: string; isNew: boolean }[] };
+export type ApprovalSnapshot = { pending: ChannelApproval[]; answered: Record<string, ApprovalDecision> };
+type ChannelTask = { brief: string; startedAt?: number; endedAt?: number; source: "plugin"|"heartbeat"|"scheduled"|"user";
+  status: "queued"|"running"|"completed"|"failed"|"interrupted"|"cancelled" };
+export type ChannelNotice = { id: string; title: string; body?: string; kind: string; taskId?: string; heartbeatId?: string;
+  heartbeatAt?: number; askFeedback?: boolean; feedback?: "useful"|"useless"; url?: string;
+  details?: { taskId?: string; task?: ChannelTask; inspection?: { at?: number; conclusion?: string; counts?: Record<string, number>;
+    followups: ChannelTask[]; otherFollowups?: number; exploration?: ChannelTask } } };
+export type Channel = {
+  submit(message: ChannelMessage): Promise<{ error?: string }>;
+  answer(requestId: string, decision: ApprovalDecision): Promise<boolean>;
+  feedback(id: string, feedback: "useful"|"useless"): Promise<ChannelNotice | null>;
+  delivery(id: string, status: "delivered"|"unconfirmed", at?: number): Promise<void>;
+};
 export type Context = {
+  channel: Channel;
   readonly setupOnly: boolean;
   readonly callId: string;
   readonly dataDir: string;
@@ -121,12 +146,16 @@ export type Context = {
   borrow(tool: string, args: Record<string,Json>): Promise<Json>; log(message: string): Promise<void>;
 };
 export type Plugin = {
+  channel?: {
+    notifications(snapshot: ChannelNotice[], ctx: Context): Promise<void>;
+    approvals(snapshot: ApprovalSnapshot, ctx: Context): Promise<void>;
+  };
   watchSource?: {
     authorize(where: WatchWhere, ctx: Context): Promise<void>;
     poll(input: { where: WatchWhere; since: number; until: number }, ctx: Context): Promise<FeedEvent[]>;
   };
   ownMessages?(input: { since: number; until: number }, ctx: Context): Promise<Message[]>;
-  fileDelivery?(input: { file: LocalAttachment; recipient?: string }, ctx: Context): Promise<void>;
+  fileDelivery?(input: { file: LocalAttachment; recipient?: string; taskId?: string }, ctx: Context): Promise<void>;
   check?(ctx: Context, probe?: boolean): Status | Promise<Status>;
   describe?(input: { tool: string; arguments: Record<string, Json> }, ctx: Context): Json | undefined | Promise<Json | undefined>;
   tasks?: Record<string, (input: { key: string }, ctx: Context) => Promise<void>>;
@@ -287,6 +316,12 @@ export function createContext(scope: Scope, signal: AbortSignal, transport: Tran
     settings: Object.freeze({ ...scope.settings }),
     publishSources: items => rpc("publishSources", { items }),
     publishAgenda: items => rpc("publishAgenda", { items }),
+    channel: {
+      submit: message => rpc("channel.submit", message),
+      answer: (requestId, decision) => rpc("channel.answer", { requestId, decision }),
+      feedback: (id, feedback) => rpc("channel.feedback", { id, feedback }),
+      delivery: (id, status, at) => rpc("channel.delivery", { id, status, at }),
+    },
     statusChanged: () => rpc("statusChanged", {}),
     watching: event => rpc("watching", event),
     receivedAttachments: (source,ref,files,rejected,summary) => rpc("receivedAttachments",{source,ref,files,rejected,summary}),
@@ -433,11 +468,11 @@ export function textResult(text: string, source?: string) {
 
 // Both runners dispatch these handlers identically. An empty path is reserved for the current delivery.
 export async function dispatchMessage(plugin: Plugin, kind: string, name: string, input: unknown, ctx: Context) {
-  const args = input as { where: WatchWhere; since: number; until: number; recipient?: string };
+  const args = input as { where: WatchWhere; since: number; until: number; taskId?: string; recipient?: string };
   if (kind === "watchSource") return name === "authorize"
     ? plugin.watchSource!.authorize(args.where,ctx) : plugin.watchSource!.poll(args,ctx);
   if (kind === "ownMessages") return plugin.ownMessages!(args,ctx);
-  return plugin.fileDelivery!({ file: await ctx.attachments.read(""), recipient: args.recipient },ctx);
+  return plugin.fileDelivery!({ file: await ctx.attachments.read(""), recipient: args.recipient, taskId: args.taskId },ctx);
 }
 
 export function validateHandlers(plugin: Plugin, expected: Record<string,string[]>) {
@@ -447,4 +482,29 @@ export function validateHandlers(plugin: Plugin, expected: Record<string,string[
         names.some(n => !Object.hasOwn(group,n) || typeof Reflect.get(group,n) !== "function"))
       throw Error("Manifest mismatch: " + key);
   }
+}
+
+export const choices = ["once", "capability", "always", "deny"] as const;
+
+export type ApprovalDecision = typeof choices[number] | "window";
+
+export const isApprovalDecision = (value: unknown): value is ApprovalDecision =>
+  value === "window" || choices.some(choice => choice === value);
+
+export function parseApprovalDecision(value: unknown) {
+  return isApprovalDecision(value) ? value : undefined;
+}
+
+export function selectorIssue(rule: NonNullable<Manifest["tools"][number]["selector"]>, args: object) {
+  const keys = rule.keys.filter(k => Object.hasOwn(args,k));
+  if (keys.length !== 1) return "provide exactly one of " + rule.keys.map(k => JSON.stringify(k)).join(" or ");
+  if (Reflect.get(args,rule.discriminator) !== undefined && Reflect.get(args,rule.discriminator) !== keys[0])
+    return JSON.stringify(rule.discriminator) + " must match the supplied " + JSON.stringify(keys[0]);
+}
+export function alterOriginFromRedirect(redirectUri: string | undefined) {
+  if (!redirectUri) return;
+  const url = URL.parse(redirectUri);
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password) return;
+  if (/^(?:localhost\.?|.*\.localhost\.?|127\.|0\.0\.0\.0$|\[::(?:1)?\]$)/.test(url.hostname)) return;
+  return url.origin;
 }

@@ -39,9 +39,6 @@ importers:
       '@alter/plugin-browser':
         specifier: workspace:*
         version: link:../../plugins/browser
-      '@alter/plugin-feishu':
-        specifier: workspace:*
-        version: link:../../plugins/feishu
       '@alter/plugin-runtime':
         specifier: workspace:*
         version: link:../../packages/plugin-runtime
@@ -58,6 +55,9 @@ importers:
       '@alter/plugin-calendar':
         specifier: workspace:*
         version: link:../../plugins/calendar
+      '@alter/plugin-feishu':
+        specifier: workspace:*
+        version: link:../../plugins/feishu
       '@alter/plugin-mail':
         specifier: workspace:*
         version: link:../../plugins/mail
@@ -322,12 +322,16 @@ importers:
 
   plugins/feishu:
     dependencies:
-      '@alter/core':
+      '@alter/plugin-sdk':
         specifier: workspace:*
-        version: link:../../packages/core
+        version: link:../../packages/plugin-sdk
       '@larksuiteoapi/node-sdk':
         specifier: 1.76.0
         version: 1.76.0
+    devDependencies:
+      '@alter/core':
+        specifier: workspace:*
+        version: link:../../packages/core
 
   plugins/mail:
     dependencies:

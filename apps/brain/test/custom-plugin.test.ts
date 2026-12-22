@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { context, defineTool, reply, schema, submitMessage, type AlterApp, type PluginRouteContext, type PluginSseFeed } from "@alter/core";
+import { context, defineTool, reply, schema, submitMessage, type PluginRouteContext, type PluginSseFeed } from "@alter/core";
 import { MemoryInbox } from "../../../packages/core/src/memory-inbox.ts";
 import { say, toolCall } from "../../../packages/core/test/fixtures/gateway.ts";
 import { createPluginManager, type PluginDefinition } from "../src/plugin-manager.ts";
@@ -14,7 +14,6 @@ it("hosts a new messaging and agenda plugin across authenticated HTTP, SSE, SQLi
   const authorize = vi.fn(async () => {});
   const polls = vi.fn(async () => [{ source: "wechat", kind: "message", chatId: "team", at: start + 10,
     ref: "team-1", summary: "会议确定", untrusted: true as const }]);
-  const senders: ((text: string) => Promise<string>)[] = [];
   const editions: ReturnType<typeof edition>[] = [];
   function edition(version: number) {
     let due = start + version * 300_000;
@@ -27,10 +26,6 @@ it("hosts a new messaging and agenda plugin across authenticated HTTP, SSE, SQLi
       instance: { externalDelivery: true, status: () => ({ state: "ok" as const }), sse: [feed],
         routes: [{ method: "GET" as const, path: "/api/team/agenda",
           handle: ({ json }: PluginRouteContext) => json(200, snapshot()) }],
-        surface: { id: "wechat", label: "微信", async start(app: AlterApp) {
-          senders.push(text => submitMessage(app.main, text, "wechat"));
-          return async () => {};
-        } },
         plugin: { capability: { id: "wechat", summary, actions: [{ name: "meeting", effect: "read" as const }] },
           tools: [defineTool({ name: "wechat_meeting", description: "Read team meeting time.", parameters: schema.obj({}),
             execute: async () => reply(String(due)) })],
@@ -58,7 +53,9 @@ it("hosts a new messaging and agenda plugin across authenticated HTTP, SSE, SQLi
   const agenda = async () => (await web.read(path)).json();
   expect(await agenda()).toEqual({ version: 1, due: start + 300_000 });
   await feed.seen(e => e.event === "team-agenda" && e.data?.version === 1);
-  const id = await senders[0]!("留意会议");
+  const unregister = web.app.registerUserChannel({id:"wechat",label:"微信"});
+  const id = await submitMessage(web.app.main,"留意会议","wechat");
+  unregister();
   await web.app.main.waitForIdle(context);
   expect(prompts.join("\n")).toContain(summary);
   expect(prompts.join("\n")).toContain("[用户消息 · 微信 · ");

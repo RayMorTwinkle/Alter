@@ -22,6 +22,7 @@ export type Notification = {
   status: "unread" | "read"; feedback?: "useful" | "useless"; feedbackAt?: number; actedAt?: number;
   ongoing?: boolean; dismissed?: boolean; expiresAt?: number; nativePush?: true; expiredTitle?: string;
   state?: NativeNotification["state"]; nodeId?: string; actions?: NativeNotificationAction[];
+  delivery?: { channel: string; status: "unconfirmed" };
   pushedAt?: number; taskId?: string; heartbeatAt?: number; heartbeatId?: string; askFeedback?: true;
 };
 export const Notifications = conversationDoc<{ entries: Notification[] }>("notifications", () => ({ entries: [] }));
@@ -359,7 +360,7 @@ export function readNotification(main: Conversation, id: string) {
 }
 
 export function updateNotification(main: Conversation, id: string, patch: {
-  status?: "read"; feedback?: Notification["feedback"]; pushedAt?: number; acted?: true; reply?: { heartbeatId?: string };
+  delivery?: Notification["delivery"]; status?: "read"; feedback?: Notification["feedback"]; pushedAt?: number; acted?: true; reply?: { heartbeatId?: string };
 }, at = (mainContext(main)?.now ?? Date.now)()) {
   return main.commit(async tx => {
     const item = await findNotification(tx, main.id, id);
@@ -370,8 +371,10 @@ export function updateNotification(main: Conversation, id: string, patch: {
     if (!item) return false;
     if (patch.feedback || patch.status || patch.acted || patch.reply) await interacted(tx, at);
     if (patch.status) item.status = patch.status;
+    if (patch.delivery && item.pushedAt === undefined) item.delivery = patch.delivery;
     if (patch.pushedAt !== undefined && item.pushedAt === undefined) {
       await recordDeliveries(tx, [item], patch.pushedAt);
+      delete item.delivery;
       item.pushedAt = patch.pushedAt;
     }
     if (patch.feedback) {

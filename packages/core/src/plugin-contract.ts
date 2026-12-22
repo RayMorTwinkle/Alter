@@ -1,4 +1,4 @@
-import type { AgendaEvent, Manifest } from "@alter/plugin-sdk";
+import { selectorIssue, type AgendaEvent, type Manifest } from "@alter/plugin-sdk";
 import { calendarTime } from "@alter/plugin-sdk/calendar-time";
 import type { AlterPlugin } from "./capabilities.ts";
 import { createPluginCommand } from "./commands.ts";
@@ -12,6 +12,7 @@ export function contractTools(id: string, manifest: Manifest, execute: (name: st
   const tools = manifest.tools.map(t => {
     const tool: ToolRegistration = { name: id + "_" + t.name, description: t.description,
       parameters: t.inputSchema, ...(t.replay && { replay: t.replay }), execute: execute(t.name) };
+    if (t.selector) return withStrictToolArguments(tool, args => selectorIssue(t.selector!, args as object));
     const rule = t.requireAny;
     return rule ? withStrictToolArguments(tool, args => rule.keys.some(key => Object.hasOwn(args as object, key)) ? undefined : rule.message) : tool;
   });

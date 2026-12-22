@@ -28,13 +28,15 @@ type Host = {
   events?: AlterApp["events"];
   attachments?: AlterApp["attachments"];
   sourceNames?(owner: string): string[];
+  restarted?(owner:string):void;
+  channel?(owner: string, method: string, args: unknown): Promise<unknown>;
   statusChanged?(owner: string): void;
   check?: AlterApp["pluginAI"]["check"];
   records?: AlterApp["records"];
   authorize?: AlterApp["nodes"]["authorizeStorage"];
   enabled?(version: Version): boolean;
   secrets(id: string, names: string[]): Record<string, string>;
-  emit(event: ExternalEvent & { author: "external" }): Promise<void>;
+  emit(event: ExternalEvent & { author: "external"|"user" }): Promise<void>;
   borrowSource?(id: string, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
   identity?(id: string): string;
   granted?(id: string, capability: string): Promise<boolean>;
@@ -175,6 +177,11 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
           return [key(k),v];
         })));
       }
+      if (method.startsWith("channel.")) {
+        rpcSignal.throwIfAborted();
+        checkInput(m.channel && host.channel && !caller?.setupOnly,"Channel not enabled");
+        return host.channel(owner, method, p);
+      }
       if (method === "statusChanged") return host.statusChanged?.(owner);
       if (method.startsWith("attachments.")) {
         checkInput(host.attachments && (m.attachments || (m.fileDelivery && caller?.file && method === "attachments.read" &&
@@ -204,7 +211,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         const optional = Object.fromEntries(["title","contact","contactName","chatId","text","deliveryKey"]
           .flatMap(k => typeof p[k] === "string" ? [[k,p[k]]] : []));
         const event = { ...optional, source:p.source, ref:p.ref, at:p.at, summary:p.summary,
-          kind:typeof p.kind === "string" ? p.kind : "new-message", author:"external" as const, untrusted:true as const };
+          kind:typeof p.kind === "string" ? p.kind : "new-message", author:m.channel && p.author === "user" ? "user" as const : "external" as const, untrusted:true as const };
         return method === "emit" ? host.emit(event) : host.events?.watching?.(event);
       }
       if (method === "route.write") {
@@ -412,12 +419,14 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         else {
           const pluginId = host.identity?.(id) ?? id;
           if (!session.worker?.available) {
+            const restarting = !!session.worker;
             const worker = session.worker = createWorkerHost(dir, m.resources, values, names, m.brain.entry,
               (method, error) => failure(pluginId, method, error, values));
             const init: Invoke = { kind: "init", name: "init", args: null };
             const lifetime = session.stop.signal;
             session.ready = worker.invoke(init, hostRequests(version, init, "read", lifetime, secrets, { setupOnly: caller?.setupOnly }), lifetime,
               scope(pluginId, m, init, { setupOnly: caller?.setupOnly }), declarations(m));
+            if (restarting && m.channel) void session.ready.then(() => host.restarted?.(pluginId),()=>{});
           }
           const worker = session.worker;
           await session.ready;
@@ -488,7 +497,11 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
     const version = store.active(id);
     check(version && version.sha === sha, "Plugin is not enabled");
     if (caller?.setupOnly) {
-      check(version.userApproved && !enabled(version) && ["enabled","disabled"].includes(version.status) &&
+      const m = version.manifest;
+      const settings = host.settings?.(host.identity?.(id) ?? id,m);
+      const incomplete = m.settings?.some(f => f.required && (settings?.[f.key] === undefined || settings[f.key] === "")) ||
+        m.secrets.some(s => !host.secrets(id,[s.name])[s.name]);
+      check(version.userApproved && (!enabled(version) || incomplete) && ["enabled","disabled"].includes(version.status) &&
         call.kind === "web" && version.manifest.web?.some(r => r.setup && r.name === call.name), "Not a setup route");
       const session: Session = { secrets: {}, stop: new AbortController(), polls: new Set(), jobs: new Set() };
       try { return await execute(session,version,call,caller); }

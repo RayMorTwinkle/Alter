@@ -2,6 +2,7 @@ import { validHostDeclarations, type HostDeclaration } from "@alter/core";
 import { isIP } from "node:net";
 import { toolArgumentError } from "@alter/core/tool-validation";
 
+import { selectorIssue } from "@alter/plugin-sdk";
 import type { Manifest as Declaration, Schema, Effect } from "@alter/plugin-sdk";
 export type { Schema, Effect };
 export type Manifest = Declaration & { defaultGrants?: NonNullable<Declaration["hostCapabilities"]>[number]["capability"][] } & Required<Pick<Declaration, "resources">>;
@@ -36,13 +37,19 @@ const nameOf = (v: unknown) => (v as { name: string }).name;
 const effects: Effect[] = ["read", "write", "irreversible"];
 function schema(s: unknown, depth = 0) {
   check(depth <= 12 && record(s), "Invalid schema depth or type");
-  const base = "type description enum minLength minimum maximum minItems uniqueItems";
-  for (const key of ["minLength", "minimum", "maximum", "minItems"]) {
+  if ("anyOf" in s) {
+    fields(s,"anyOf");
+    check(Array.isArray(s.anyOf) && s.anyOf.length > 0 && s.anyOf.length <= 8, "Invalid union");
+    for (const entry of s.anyOf) schema(entry,depth+1);
+    return;
+  }
+  const base = "type description enum maxLength minLength minimum maximum minItems uniqueItems";
+  for (const key of ["maxLength", "minLength", "minimum", "maximum", "minItems"]) {
     if (key in s) check(Number.isSafeInteger(s[key]), "Invalid schema constraint");
   }
   if ("uniqueItems" in s) check(typeof s.uniqueItems === "boolean", "Invalid uniqueItems");
   fields(s, base + (s.type === "object" ? " properties required additionalProperties" : s.type === "array" ? " items" : ""));
-  check(["object", "array", "string", "number", "integer", "boolean", "null"].includes(typeof s.type === "string" ? s.type : ""), "Invalid schema type");
+  check((!s.type && Array.isArray(s.enum)) || ["object", "array", "string", "number", "integer", "boolean", "null"].includes(typeof s.type === "string" ? s.type : ""), "Invalid schema type");
   if ("description" in s) label(s.description);
   if ("enum" in s) {
     check(Array.isArray(s.enum) && s.enum.length > 0, "Empty schema enum");
@@ -63,6 +70,7 @@ function schema(s: unknown, depth = 0) {
 export function validateToolInput(tool: Manifest["tools"][number], value: unknown) {
   const rule = tool.requireAny;
   const issue = toolArgumentError(tool.inputSchema, value) ??
+    (tool.selector && record(value) ? selectorIssue(tool.selector,value) : undefined) ??
     (rule && record(value) && !rule.keys.some(k => Object.hasOwn(value, k)) ? rule.message : undefined);
   if (issue) throw new PluginError("Invalid arguments for tool " + JSON.stringify(tool.name) + ": " + issue);
 }
@@ -70,7 +78,9 @@ export function validateToolInput(tool: Manifest["tools"][number], value: unknow
 // Output schemas keep their declared semantics. Unlike calls, outputs can carry
 // undeclared properties unless their manifest explicitly closes the object.
 export function matches(s: Schema, value: unknown): boolean {
+  if ("anyOf" in s && Array.isArray(s.anyOf)) return s.anyOf.some(t => matches(t,value));
   if (s.enum && !s.enum.some(v => v === value)) return false;
+  if (!s.type && s.enum) return true;
   if (s.type === "object") return record(value) && (s.required ?? []).every(k => Object.hasOwn(value, k)) &&
     Object.entries(value).every(([k, v]) => s.properties && Object.hasOwn(s.properties, k) ? matches(s.properties[k]!, v) : s.additionalProperties !== false);
   if (s.type === "array") return Array.isArray(value) && (!s.items || value.every(v => matches(s.items!, v)));
@@ -80,7 +90,7 @@ export function matches(s: Schema, value: unknown): boolean {
 }
 
 export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker"): Manifest {
-  fields(v, "apiVersion id version name description tools sources network requires secrets borrows resources hostCapabilities brain node web tasks records order settings skills command summary describe agenda dynamicSources eventSources watchSource ownMessages fileDelivery attachments" + (origin === "builtin" ? " defaultGrants" : ""));
+  fields(v, "apiVersion id version name description tools sources network requires secrets borrows resources hostCapabilities brain node web tasks records order settings skills command summary describe agenda dynamicSources eventSources watchSource ownMessages fileDelivery attachments channel guide statusHint" + (origin === "builtin" ? " defaultGrants" : ""));
   if ("hostCapabilities" in v) check(validHostDeclarations(v.hostCapabilities), "Invalid hostCapabilities");
   check(v.apiVersion === 1, "Unsupported apiVersion");
   check(typeof v.id === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(v.id) && !Object.hasOwn(Object.prototype, v.id), "Invalid plugin id");
@@ -92,7 +102,7 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
   check(record(v), "Invalid manifest");
   validateExtensions(v);
   {
-    for (const name of ["describe","agenda","dynamicSources","watchSource","ownMessages","fileDelivery","attachments"]) if (name in v) check(v[name] === true, "Invalid declaration");
+    for (const name of ["channel","guide","describe","agenda","dynamicSources","watchSource","ownMessages","fileDelivery","attachments"]) if (name in v) check(v[name] === true, "Invalid declaration");
     if ("order" in v) bounded(v.order, 0, 128);
     if ("summary" in v) label(v.summary);
     if ("eventSources" in v) {
@@ -132,9 +142,16 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
     const declared = (v.hostCapabilities ?? []) as HostDeclaration[];
     array(v.defaultGrants, cap => check(cap !== "sync" && declared.some(d => d.capability === cap), "Invalid default grant"), self);
   }
+  if ("statusHint" in v) label(v.statusHint);
   label(v.version); label(v.name); label(v.description);
   array(v.tools, t => {
-    fields(t, "name description effect inputSchema outputSchema replay requireAny");
+    fields(t, "name description effect inputSchema outputSchema replay requireAny selector");
+    if ("selector" in t) {
+      fields(t.selector,"keys discriminator"); array(t.selector.keys,label,self); label(t.selector.discriminator);
+      const props = record(t.inputSchema) && t.inputSchema.properties;
+      check(!t.requireAny && record(props) && Array.isArray(t.selector.keys) && t.selector.keys.length >= 2 &&
+        [...t.selector.keys,t.selector.discriminator].every(k=>Object.hasOwn(props,k)),"Invalid selector");
+    }
     if ("requireAny" in t) {
       fields(t.requireAny, "keys message"); label(t.requireAny.message); array(t.requireAny.keys, label, self);
       const props = record(t.inputSchema) && t.inputSchema.properties;
@@ -160,7 +177,8 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
   fields(v.resources, "memoryMB timeoutMs storageKB");
   bounded(v.resources.memoryMB, 32, 1024); bounded(v.resources.timeoutMs, 1, 300_000); bounded(v.resources.storageKB, 0, 16384);
   const m = v as Manifest;
-  check(m.eventSources?.length || m.fileDelivery || m.ownMessages || m.dynamicSources || m.agenda || m.settings?.length || m.skills?.length || m.tasks?.length || m.sources.length || m.tools.length || m.node?.routes?.length || m.node?.sources?.length ||
+  if (m.guide) check(m.web?.some(r => r.setup && r.path === "/guide" && r.method === "GET"),"Missing guide route");
+  check(m.channel || m.eventSources?.length || m.fileDelivery || m.ownMessages || m.dynamicSources || m.agenda || m.settings?.length || m.skills?.length || m.tasks?.length || m.sources.length || m.tools.length || m.node?.routes?.length || m.node?.sources?.length ||
     m.node?.streams?.length || m.node?.tools?.length || m.web?.length, "Empty plugin declaration");
   return m;
 }
@@ -178,6 +196,8 @@ export function permissions(m: Manifest) {
     ...(m.agenda ? ["发布日程"] : []),
     ...(m.eventSources ?? []).map(s => "投递事件 " + s),
     ...(m.attachments ? ["读写工作区附件"] : []),
+    ...(m.channel ? ["对话渠道：可读取通知和审批，代表主人发消息和批准或拒绝操作。仅安装完全信任的渠道。"] : []),
+    ...m.web?.filter(r => r.publicCallback).map(r => "免登录 GET /api/ext-" + m.id + r.path) ?? [],
     ...(m.fileDelivery ? ["交付文件"] : []),
     ...(m.watchSource ? ["监听消息"] : []),
     ...(m.ownMessages ? ["提供本人消息"] : []),
@@ -211,7 +231,9 @@ function validateExtensions(v: Record<string, unknown>) {
   function routes(value: unknown, node: boolean) {
     const paths = new Set<string>();
     array(value, r => {
-      fields(r, "name method path maxBodyBytes setup");
+      fields(r, "name method path maxBodyBytes setup publicCallback");
+      if ("publicCallback" in r) check(!node && r.publicCallback === true && r.method === "GET" && !r.setup &&
+        typeof r.path === "string" && !r.path.includes(":"), "Invalid public callback");
       if ("setup" in r) check(!node && r.setup === true, "Invalid setup route");
       identifier(r.name);
       check(r.method === "POST" || (!node && (r.method === "PATCH" || r.method === "GET" || r.method === "DELETE")), "Invalid route method");

@@ -69,12 +69,22 @@ async function close() {
   try { await (await loading)?.close?.(); }
   finally { process.exit(0); }
 }
+const snapshots = new Map();
 lines.once("close", close);
 lines.on("line", async line => {
   const msg = JSON.parse(line);
   if (closing) return;
   if (msg.method === "close") return close();
+  if (msg.method === "snapshot") {
+    if (!snapshots.has(msg.callId)) snapshots.set(msg.callId,[]);
+    snapshots.get(msg.callId).push(Buffer.from(msg.data,"base64"));
+    return;
+  }
   if (msg.method === "invoke") {
+    if (snapshots.has(msg.callId)) {
+      msg.params.args = JSON.parse(Buffer.concat(snapshots.get(msg.callId)).toString("utf8"));
+      snapshots.delete(msg.callId);
+    }
     const call = { callId: msg.callId, seq: 0, waiters: new Map(), running: new Set(), controller: new AbortController(), cancelled: false };
     calls.set(msg.callId, call);
     await current.run(call, async () => {

@@ -40,6 +40,7 @@ export function discover(root: string, failed?: (id: string, cause: unknown) => 
 
 export function declarations(m: Manifest) {
   return {
+    channel: m.channel ? ["notifications","approvals"] : [],
     watchSource: m.watchSource ? ["authorize","poll"] : [],
     handlers: [...(m.ownMessages ? ["ownMessages"] : []), ...(m.fileDelivery ? ["fileDelivery"] : [])],
     tasks: m.tasks?.map(t => t.name) ?? [],

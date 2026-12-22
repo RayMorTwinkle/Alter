@@ -9,8 +9,8 @@ import { SkillsPanel } from "./Skills.tsx";
 import { PluginRecords } from "./PluginRecords.tsx";
 import { ExtPlugins } from "./ExtPlugins.tsx";
 import { NodeBrowser } from "./NodeBrowser.tsx";
-import { needsYou, pluginIcon, pluginPlace, PluginRow, PluginSettings, tabOf, ToolList, type PluginKind as Kind } from "./PluginControls.tsx";
-import type { CapabilityTools, CatalogItem, ExtPluginView, FeishuPairing, Node, PluginView, ServiceState, SourceCreate, SourceItem, SourceTemplate, SourceView } from "../types.ts";
+import { needsYou, pluginIcon, PluginChecks, pluginPlace, PluginRow, PluginSettings, tabOf, ToolList, type PluginKind as Kind } from "./PluginControls.tsx";
+import type { CapabilityTools, CatalogItem, ExtPluginView, Node, PluginView, ServiceState, SourceCreate, SourceItem, SourceTemplate, SourceView } from "../types.ts";
 import { Empty, ItemIcon, Lead, Section, SettingRow, Switch, Tabs } from "./Ui.tsx";
 import { appName } from "./Nodes.tsx";
 
@@ -152,46 +152,6 @@ function Sources() {
   );
 }
 
-function useFeishu() {
-  const [feishu, setFeishu] = useState<FeishuPairing | null>(null);
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = () => api.feishu().then(status => {
-      setFeishu(status);
-      if (!status.paired) timer = setTimeout(poll, 15_000);
-    }, () => setFeishu(null));
-    void poll();
-    return () => clearTimeout(timer);
-  }, [tick]);
-  return { feishu, refresh: () => setTick(n => n + 1) };
-}
-
-function FeishuState({ feishu, onChanged }: { feishu: FeishuPairing; onChanged: () => void }) {
-  const all = useT();
-  const s = all.shell;
-  if (!feishu.paired) return (
-    <div className="plugin-extra">
-      <small>{s.feishuPairTitle}</small>
-      <b className="pairing-code-value">{feishu.code.slice(0, 3)} {feishu.code.slice(3)}</b>
-    </div>
-  );
-  if (!feishu.account.connected) return (
-    <div className="plugin-extra">
-      <small>{all.feishuConnectHint}</small>
-      <a className="btn" href="/api/feishu/oauth/start">{all.feishuConnect}</a>
-    </div>
-  );
-  return (
-    <div className="plugin-extra">
-      <small>{s.feishuAccount(feishu.account.name ?? all.feishuConnected)}</small>
-      <button className="text-btn" onClick={() => {
-        if (confirm(all.feishuDisconnectConfirm)) void api.disconnectFeishu().then(onChanged, () => {});
-      }}>{all.feishuDisconnect}</button>
-    </div>
-  );
-}
-
 type Tab = "plugins" | "channels" | "sources" | "tools" | "records" | "skills";
 
 // Capabilities: the plugins Alter has, then each kind of capability they register — where you talk to it,
@@ -213,7 +173,6 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
   const [tools, setTools] = useState<CapabilityTools[]>(() => peek<CapabilityTools[]>("/api/capabilities/tools") ?? []);
   const [open, setOpen] = useState<string | null>(openPlugin ?? null);
   const [error, setError] = useState("");
-  const { feishu, refresh } = useFeishu();
   const reloadMeta = () => {
     api.catalog().then(setCatalog, () => {});
     api.capabilityTools().then(setTools, () => {});
@@ -222,6 +181,13 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
     api.plugins().then(setPlugins, err => setError(String(err.message ?? err)));
     reloadMeta();
   }, []);
+  // A setup code rotates and is redeemed on another device, so follow it while one is on screen.
+  const waiting = !!plugins?.some(p => p.enabled && p.status.checks?.some(check => check.code));
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(() => void api.plugins().then(setPlugins, () => {}), 15_000);
+    return () => clearInterval(timer);
+  }, [waiting]);
   const replace = (view: PluginView) => { setPlugins(list => list?.map(p => p.id === view.id ? view : p) ?? null); reloadMeta(); };
   const list = plugins ?? [];
   const visible = list.filter(p => p.id !== "sources");
@@ -232,11 +198,8 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
   const catalogOf = (id: string) => catalog.filter(item => item.kind === "builtin" && (item.id === id || item.id.startsWith(id + "-")));
   const toolsOf = (id: string) => tools.filter(x => x.id === id || x.id.startsWith(id + "-")).flatMap(x => x.tools)
     .filter((tool, i, arr) => arr.findIndex(y => y.name === tool.name) === i);
-  const feishuExtra = (plugin: PluginView) => plugin.id === "feishu" && feishu ? <FeishuState feishu={feishu} onChanged={refresh} /> : undefined;
   const row = (plugin: PluginView, kind?: Kind) => (
-    <PluginRow key={plugin.id} plugin={plugin} kind={kind} toolCount={toolsOf(plugin.id).length} onChanged={replace} onOpen={() => setOpen(plugin.id)} catalog={catalogOf(plugin.id)}
-      extra={kind === "channels" ? feishuExtra(plugin) : undefined}
-      extraAlways={kind === "channels" && plugin.id === "feishu" && !!feishu && plugin.enabled && (!feishu.paired || !feishu.account.connected)} />
+    <PluginRow key={plugin.id} plugin={plugin} kind={kind} toolCount={toolsOf(plugin.id).length} onChanged={replace} onOpen={() => setOpen(plugin.id)} catalog={catalogOf(plugin.id)} />
   );
   const opened = list.find(p => p.id === open);
   const sourcesEngine = list.find(p => p.id === "sources");
@@ -370,7 +333,7 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
                   onChange={on => void api.updatePlugin(opened.id, { enabled: on }).then(replace, () => {})} />
               </SettingRow>
             </ul>
-            {feishuExtra(opened)}
+            {opened.enabled && <PluginChecks plugin={opened} onChanged={replace} />}
           </Section>
           <Section title={k.provides} hint={k.providesHint}>
             <div className="chip-row">
@@ -386,7 +349,7 @@ export function CapabilitiesPage({ extPlugins = [], nodes = [], onOpenComputers,
           </Section>
           {/* The browser is set up per computer; the same controls as on the node page, one block per computer. */}
           {opened.id === "browser" && <BrowserComputers nodes={nodes} onOpenComputers={onOpenComputers} />}
-          {opened.id !== "browser" && (opened.settings.length > 0 || opened.id === "feishu" || (opened.status.checks?.length ?? 0) > 0) && (
+          {opened.id !== "browser" && (opened.settings.length > 0 || opened.guide) && (
             <Section title={k.config}><PluginSettings plugin={opened} onChanged={replace} /></Section>
           )}
           {opened.provides.capabilities.length > 0 && (

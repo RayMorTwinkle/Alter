@@ -11,16 +11,9 @@ import {
 import { AllowedCapabilities, configFailure, type SettingsApproval } from "./settings.ts";
 import { ScopeDoc, TaskIdentity, Tasks, type PermissionItem, type TaskRecord } from "./state.ts";
 
-export const choices = ["once", "capability", "always", "deny"] as const;
+import { choices, isApprovalDecision, type ApprovalDecision } from "@alter/plugin-sdk";
+export { choices, isApprovalDecision, parseApprovalDecision, type ApprovalDecision } from "@alter/plugin-sdk";
 export const shellChoices = ["once", "window", "always", "deny"] as const;
-export type ApprovalDecision = typeof choices[number] | "window";
-
-export const isApprovalDecision = (value: unknown): value is ApprovalDecision =>
-  value === "window" || choices.some(choice => choice === value);
-
-export function parseApprovalDecision(value: unknown) {
-  return isApprovalDecision(value) ? value : undefined;
-}
 
 export function builtinToolAction(name: string): (ToolAction & { control?: true }) | undefined {
   switch (name) {
