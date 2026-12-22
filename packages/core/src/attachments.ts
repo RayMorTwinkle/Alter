@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { maxAttachmentBytes, AttachmentTooLarge, imageType, type Attachment } from "@alter/plugin-sdk";
+import { maxAttachmentBytes, AttachmentError, AttachmentTooLarge, imageType, type Attachment } from "@alter/plugin-sdk";
 export { maxAttachmentBytes, AttachmentTooLarge, imageType, type Attachment };
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -44,7 +44,7 @@ export function localAttachment(path: string, content: Buffer): LocalAttachment 
 async function childDirectory(parent: string, name: string) {
   const path = join(parent, name);
   await mkdir(path, { mode: 0o700 }).catch(error => { if (error.code !== "EEXIST") throw error; });
-  if (!(await lstat(path)).isDirectory() || await realpath(path) !== path) throw new Error("附件目录必须是本地目录。");
+  if (!(await lstat(path)).isDirectory() || await realpath(path) !== path) throw new AttachmentError("附件目录必须是本地目录。");
   return path;
 }
 
@@ -52,7 +52,7 @@ async function openRegular(path: string) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await file.stat();
-    if (!stat.isFile()) throw new Error("附件必须是普通文件。");
+    if (!stat.isFile()) throw new AttachmentError("附件必须是普通文件。");
     if (stat.size > maxAttachmentBytes) throw new AttachmentTooLarge();
     return { file, size: stat.size };
   } catch (error) { await file.close(); throw error; }
@@ -65,11 +65,11 @@ export function openAttachments(options: { root: () => string; dataDir?: string;
   async function workspace(create = false) {
     const requested = workspacePath(options.root());
     const boundary = options.boundary && resolve(options.boundary);
-    if (boundary && !insideDirectory(boundary, requested)) throw new Error("附件工作区必须在当前用户的工作区内。");
+    if (boundary && !insideDirectory(boundary, requested)) throw new AttachmentError("附件工作区必须在当前用户的工作区内。");
     if (create && boundary) {
       await mkdir(boundary, { recursive: true, mode: 0o700 });
       let parent = await realpath(boundary);
-      if (parent !== join(await realpath(resolve(boundary, "..")), basename(boundary))) throw new Error("附件工作区不能是符号链接。");
+      if (parent !== join(await realpath(resolve(boundary, "..")), basename(boundary))) throw new AttachmentError("附件工作区不能是符号链接。");
       const subpath = relative(boundary, requested);
       for (const part of subpath ? subpath.split(sep) : []) parent = await childDirectory(parent, part);
       return parent;
@@ -78,7 +78,7 @@ export function openAttachments(options: { root: () => string; dataDir?: string;
     const root = await existingWorkspace(requested);
     if (boundary) {
       const canonical = join(await realpath(resolve(boundary, "..")), basename(boundary));
-      if (!insideDirectory(canonical, root)) throw new Error("附件工作区必须在当前用户的工作区内。");
+      if (!insideDirectory(canonical, root)) throw new AttachmentError("附件工作区必须在当前用户的工作区内。");
     }
     return root;
   }
@@ -125,7 +125,7 @@ export function openAttachments(options: { root: () => string; dataDir?: string;
         }
       } finally { await file.close(); }
       const sha256 = digest.digest("hex");
-      if (prior && (prior.hash !== sha256 || resolve(String(prior.path),"..") !== dir)) throw Error("Attachment identity conflict");
+      if (prior && (prior.hash !== sha256 || resolve(String(prior.path),"..") !== dir)) throw new AttachmentError("Attachment identity conflict");
       const base = prior ? basename(String(prior.path)) : attachmentName(input.name);
       const type = mediaType(base, sample, input.type);
       const extension = extname(base);
@@ -144,7 +144,7 @@ export function openAttachments(options: { root: () => string; dataDir?: string;
           if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
           if (!prior) continue;
           if (!(await lstat(path)).isFile() || createHash("sha256").update((await read(path)).content).digest("hex") !== sha256)
-            throw Error("Attachment changed since delivery");
+            throw new AttachmentError("Attachment changed since delivery");
           await register?.(attachment);
           return attachment;
         }
@@ -159,9 +159,9 @@ export function openAttachments(options: { root: () => string; dataDir?: string;
     const root = await workspace();
     const absolute = isWorkspaceRoot(path) ? workspacePath(path) : resolve(root, path);
     const invalidPath = "附件不存在或不在当前工作区。";
-    if (!insideDirectory(root, absolute) && !insideDirectory(workspacePath(options.root()), absolute)) throw new Error(invalidPath);
-    const resolved = await realpath(absolute).catch(() => { throw new Error(invalidPath); });
-    if (!insideDirectory(root, resolved)) throw new Error(invalidPath);
+    if (!insideDirectory(root, absolute) && !insideDirectory(workspacePath(options.root()), absolute)) throw new AttachmentError(invalidPath);
+    const resolved = await realpath(absolute).catch(() => { throw new AttachmentError(invalidPath); });
+    if (!insideDirectory(root, resolved)) throw new AttachmentError(invalidPath);
     const { file, size } = await openRegular(resolved);
     try {
       const content = Buffer.alloc(size + 1);
@@ -171,7 +171,7 @@ export function openAttachments(options: { root: () => string; dataDir?: string;
         if (!result.bytesRead) break;
         bytesRead += result.bytesRead;
       }
-      if (bytesRead !== size) throw new Error("文件在读取时发生变化，请重试。");
+      if (bytesRead !== size) throw new AttachmentError("文件在读取时发生变化，请重试。");
       return localAttachment(absolute, content.subarray(0, size));
     } finally { await file.close(); }
   }

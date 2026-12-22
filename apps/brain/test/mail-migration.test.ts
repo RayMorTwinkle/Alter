@@ -59,7 +59,7 @@ it.each(["attachment","emit"])("reopens after %s before cursor commit, including
     await migrateMail("mail",dir,app);
     const state = openMailState(join(dir,"plugins/state/mail"));
     let stopped = false;
-    const stop = await watchInbox(config,fake.clients,{...app.events,async emit(event) {
+    const {stop} = watchInbox(config,fake.clients,{...app.events,async emit(event) {
       if (!interrupt || fault === "emit") await app.events.emit({...event,kind:"new-message",untrusted:true});
       if (interrupt) { stopped=true;throw Error("simulated interruption"); }
     }},undefined,undefined,state);
@@ -72,7 +72,7 @@ it.each(["attachment","emit"])("reopens after %s before cursor commit, including
         const other = {...config,address:"second@example.test"};
         const otherAccount = JSON.stringify([other.imap.host,other.imap.port,other.address]);
         state.put("inbox",otherAccount,{validity:"11",lastUid:41,seen:{}});
-        const stopOther = await watchInbox(other,fake.clients,{emit:app.events.emit},undefined,undefined,state);
+        const {stop:stopOther} = watchInbox(other,fake.clients,{emit:app.events.emit},undefined,undefined,state);
         try { await expect.poll(async () => (await entries()).length).toBe(2); }
         finally { await stopOther(); }
         expect(new Set((await entries()).map(e=>e.deliveryKey)).size).toBe(2);

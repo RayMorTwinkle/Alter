@@ -35,9 +35,10 @@ await withImap(config, defaultClients, async client => {
 });
 // 163 has no IDLE, so this also covers the polling fallback: watch, self-send, wait for the event.
 let received = 0;
-const stop = await watchInbox(config, defaultClients, {
+const {stop,ready} = watchInbox(config, defaultClients, {
   async emit(event) { received++; console.log(event); },
 }, 10_000);
+await ready;
 try {
   const probe = { to: config.address, subject: "Alter 163 watch check", text: new Date().toISOString() };
   await defaultClients.smtp(config, config.address, await compose(config, probe));

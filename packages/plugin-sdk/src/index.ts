@@ -414,7 +414,8 @@ export function externalEventTitle(sourceName: string, itemTitle?: string) {
 }
 
 export const maxAttachmentBytes = 25 * 1024 * 1024;
-export class AttachmentTooLarge extends Error {
+export class AttachmentError extends Error {}
+export class AttachmentTooLarge extends AttachmentError {
   constructor() { super("文件超过 25 MB，未接收。"); }
 }
 

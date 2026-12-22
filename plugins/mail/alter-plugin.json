@@ -5,6 +5,7 @@
   "name": "邮件",
   "description": "邮件检索、阅读、草稿与发送",
   "order": 2,
+  "resources": { "memoryMB": 128, "timeoutMs": 300000, "storageKB": 1024 },
   "brain": {
     "entry": "./src/index.ts"
   },

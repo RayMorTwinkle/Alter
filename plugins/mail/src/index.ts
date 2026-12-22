@@ -103,8 +103,9 @@ export default definePlugin(() => {
       instance = mailInstance(env, () => { void ctx.statusChanged().catch(() => {}); });
       state = openMailState(ctx.dataDir);
       handlers = mailHandlers(config,defaultClients,state);
-      stopSent = await startSentReconciliation(config,defaultClients,state);
-      stopInbox = await watchInbox(config, defaultClients, ctx, undefined, instance.connection, state);
+      // Neither server availability nor a backlog of Sent checks gates initialization.
+      stopSent = startSentReconciliation(config,defaultClients,state).stop;
+      stopInbox = watchInbox(config, defaultClients, ctx, undefined, instance.connection, state).stop;
     },
     check: (_,probe) => instance.status(probe),
     describe: (args,ctx) => handlers.describe!(args,ctx),

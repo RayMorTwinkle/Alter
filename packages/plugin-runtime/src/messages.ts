@@ -1,6 +1,12 @@
 import { PassThrough } from "node:stream";
 import { maxAttachmentBytes, type Attachment, type AttachmentStore, type LocalAttachment } from "@alter/plugin-sdk";
-import { check, record } from "./manifest.ts";
+import { HostError } from "@alter/core";
+import { record } from "./manifest.ts";
+
+// Only pass constant diagnostics here. Filesystem and transport errors stay private.
+export function checkInput(value: unknown, message: string): asserts value {
+  if (!value) throw new HostError(message,"invalid");
+}
 
 export function transfers(store: AttachmentStore, signal: AbortSignal, owner: string, delivery?: LocalAttachment) {
   type Upload = { stream: PassThrough; result: Promise<Attachment>; size: number };
@@ -10,11 +16,11 @@ export function transfers(store: AttachmentStore, signal: AbortSignal, owner: st
     uploads.clear();
   }, { once: true });
   return async (method: string, p: unknown, emit?: (value: unknown) => void | Promise<void>) => {
-    check(record(p), "Invalid transfer");
+    checkInput(record(p), "Invalid transfer");
     if (method === "attachments.read") {
-      check(typeof p.path === "string", "Invalid attachment path");
+      checkInput(typeof p.path === "string", "Invalid attachment path");
       const file = p.path ? await store.read(p.path) : delivery;
-      check(file && file.content.length <= maxAttachmentBytes, "Invalid attachment");
+      checkInput(file && file.content.length <= maxAttachmentBytes, "Invalid attachment");
       for (let i = 0; i < file.content.length; i += 262144) {
         signal.throwIfAborted();
         await emit?.(file.content.subarray(i,i+262144).toString("base64"));
@@ -22,7 +28,7 @@ export function transfers(store: AttachmentStore, signal: AbortSignal, owner: st
       return { name: file.name, type: file.type };
     }
     if (method === "attachments.open") {
-      check(uploads.size < 8 && typeof p.name === "string" && p.source === owner, "Invalid upload");
+      checkInput(uploads.size < 8 && typeof p.name === "string" && p.source === owner, "Invalid upload");
       const id = crypto.randomUUID(), stream = new PassThrough();
       stream.on("error", () => {}); // May be cancelled before the store starts reading.
       const result = store.receive({ name:p.name, source:owner, bytes:stream,
@@ -32,14 +38,14 @@ export function transfers(store: AttachmentStore, signal: AbortSignal, owner: st
       uploads.set(id,{stream,result,size:0});
       return id;
     }
-    check(typeof p.id === "string", "Invalid upload");
+    checkInput(typeof p.id === "string", "Invalid upload");
     const upload = uploads.get(p.id);
-    check(upload, "Unknown upload");
+    checkInput(upload, "Unknown upload");
     const {stream,result} = upload;
     if (method === "attachments.write") {
-      check(typeof p.data === "string" && p.data.length <= 350000, "Invalid upload chunk");
+      checkInput(typeof p.data === "string" && p.data.length <= 350000, "Invalid upload chunk");
       const bytes = Buffer.from(p.data,"base64");
-      check((upload.size += bytes.length) <= maxAttachmentBytes, "Attachment too large");
+      checkInput((upload.size += bytes.length) <= maxAttachmentBytes, "Attachment too large");
       await new Promise<void>((resolve,reject) => stream.write(bytes, err => err ? reject(err) : resolve()));
       return;
     }

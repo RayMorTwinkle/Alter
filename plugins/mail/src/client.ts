@@ -39,7 +39,7 @@ export type Message = { to: string | string[]; cc?: string[]; subject: string; t
   inReplyTo?: string; references?: string[]; attachments?: MessageAttachment[] };
 export type MailClients = {
   imap(options: ImapFlowOptions): MailConnection;
-  smtp(config: MailConfig, to: string | string[], raw: Buffer): Promise<void>;
+  smtp(config: MailConfig, to: string | string[], raw: Buffer, signal?: AbortSignal): Promise<void>;
 };
 export function smtpTransport(config: MailConfig, checking = false) {
   return createTransport({
@@ -51,10 +51,11 @@ export function smtpTransport(config: MailConfig, checking = false) {
 
 export const defaultClients: MailClients = {
   imap: options => new ImapFlow(options),
-  async smtp(config, to, raw) {
+  async smtp(config, to, raw, signal) {
+    signal?.throwIfAborted();
     const transport = smtpTransport(config);
     try {
-      const result = await transport.sendMail({ envelope: { from: config.address, to: Array.isArray(to) ? to : [to] }, raw });
+      const result = await transport.sendMail({ signal, envelope: { from: config.address, to: Array.isArray(to) ? to : [to] }, raw });
       if (result.rejected.length) throw new Error("SMTP rejected some recipients");
     } finally {
       transport.close();

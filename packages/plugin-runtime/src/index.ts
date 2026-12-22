@@ -1,5 +1,5 @@
-import { transfers } from "./messages.ts";
-import type { Scope, LocalAttachment } from "@alter/plugin-sdk";
+import { checkInput, transfers } from "./messages.ts";
+import { AttachmentError, type Scope, type LocalAttachment } from "@alter/plugin-sdk";
 import { monoPcm16Header } from "@alter/core/audio";
 import { mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -159,7 +159,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       if (caller?.setupOnly) check(["publishSources","private.get","private.patch","route.write","log"].includes(method), "Setup only");
       if (method === "publishSources" || method === "publishAgenda") {
         const agenda = method === "publishAgenda";
-        check(host.publish && (agenda ? m.agenda : m.dynamicSources) && record(p) && Array.isArray(p.items), "Invalid publication");
+        checkInput(host.publish && (agenda ? m.agenda : m.dynamicSources) && record(p) && Array.isArray(p.items), "Invalid publication");
         return host.publish(owner, agenda ? "agenda" : "sources", p.items);
       }
       if (method === "private.get" || method === "private.patch") {
@@ -177,29 +177,30 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       }
       if (method === "statusChanged") return host.statusChanged?.(owner);
       if (method.startsWith("attachments.")) {
-        check(host.attachments && (m.attachments || (m.fileDelivery && caller?.file && method === "attachments.read" &&
+        checkInput(host.attachments && (m.attachments || (m.fileDelivery && caller?.file && method === "attachments.read" &&
           record(p) && p.path === "")), "Attachments undeclared");
         transfer ??= transfers(host.attachments,builtin ? rpcSignal : signal,owner,caller?.file);
         return transfer(method,p,emit);
       }
       if (method === "receivedAttachments") {
-        check(m.attachments && host.events?.receivedAttachments && record(p) && p.source === owner &&
+        checkInput(m.attachments && host.events?.receivedAttachments && record(p) && p.source === owner &&
           m.eventSources?.includes(owner) && typeof p.ref === "string" && Array.isArray(p.files) &&
           typeof p.rejected === "number" && typeof p.summary === "string", "Invalid attachment delivery");
-        check(host.attachments && Number.isSafeInteger(p.rejected) && p.rejected >= 0, "Invalid attachment count");
+        checkInput(host.attachments && Number.isSafeInteger(p.rejected) && p.rejected >= 0, "Invalid attachment count");
         for (const file of p.files) {
-          check(record(file) && file.source === owner && typeof file.path === "string", "Invalid attachment");
+          checkInput(record(file) && file.source === owner && typeof file.path === "string", "Invalid attachment");
           const saved = await host.attachments.read(file.path);
-          check(file.name === basename(file.path) && typeof file.type === "string" && file.size === saved.content.length &&
+          checkInput(file.name === basename(file.path) && typeof file.type === "string" && file.size === saved.content.length &&
             file.sha256 === createHash("sha256").update(saved.content).digest("hex"), "Invalid attachment receipt");
         }
         return host.events.receivedAttachments(owner,p.ref,p.files,p.rejected,p.summary);
       }
       if (method === "emit" || method === "watching") {
-        check(record(p) && typeof p.source === "string" && (m.eventSources?.includes(p.source) ||
-          (m.dynamicSources && host.sourceNames?.(owner).includes(p.source))) &&
-          typeof p.ref === "string" && p.ref && typeof p.summary === "string" &&
-          typeof p.at === "number" && Number.isFinite(p.at), "Invalid event or undeclared source");
+        if (!record(p) || typeof p.source !== "string" || !(m.eventSources?.includes(p.source) ||
+          (m.dynamicSources && host.sourceNames?.(owner).includes(p.source))))
+          throw new HostError("Undeclared source. Declare eventSources or publish the dynamic source first.","invalid");
+        checkInput(typeof p.ref === "string" && p.ref && typeof p.summary === "string" &&
+          typeof p.at === "number" && Number.isFinite(p.at), "Invalid event: expected ref, summary and finite at.");
         const optional = Object.fromEntries(["title","contact","contactName","chatId","text","deliveryKey"]
           .flatMap(k => typeof p[k] === "string" ? [[k,p[k]]] : []));
         const event = { ...optional, source:p.source, ref:p.ref, at:p.at, summary:p.summary,
@@ -347,6 +348,9 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       } catch (error) {
         failure(owner, method, error, values);
         if (error instanceof HostError) throw new HostError(error.message, error.code, error.retryable);
+        if (error instanceof AttachmentError) throw new HostError(error.message,"invalid");
+        if (method === "attachments.read" && ["ENOENT","ENOTDIR","EACCES","ELOOP"].includes((error as NodeJS.ErrnoException)?.code ?? ""))
+          throw new HostError("附件不存在或不在当前工作区。","invalid");
         if (error instanceof Error && ["plugin_disabled", "not_granted", "undeclared"].includes(error.message)) throw new HostError(error.message, "revoked");
         throw error;
       }
@@ -418,7 +422,8 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
           const worker = session.worker;
           await session.ready;
           signal.throwIfAborted();
-          if (call.kind !== "init") result = await worker.invoke(call, dispatch, signal, scope(pluginId, m, call, caller));
+          if (call.kind !== "init") result = await worker.invoke(call, dispatch, signal, scope(pluginId, m, call, caller), undefined,
+            effect !== "read" || call.kind === "fileDelivery");
         }
         signal.throwIfAborted();
         withholdCredentials(result, values);

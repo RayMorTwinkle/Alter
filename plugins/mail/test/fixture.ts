@@ -30,9 +30,10 @@ export function createMailPlugin(config: MailConfig, clients: MailClients = defa
     },
     async start(host) {
       ctx.attachments = host.attachments!;
-      const sent = await startSentReconciliation(config,clients,state);
-      const inbox = await watchInbox(config,clients,host,undefined,undefined,state);
-      return async () => {await Promise.all([sent(),inbox()]);state.close();};
+      const sent = startSentReconciliation(config,clients,state);
+      const inbox = watchInbox(config,clients,host,undefined,undefined,state);
+      await Promise.all([sent.ready,inbox.ready]);
+      return async () => {await Promise.all([sent.stop(),inbox.stop()]);state.close();};
     },
   };
 }

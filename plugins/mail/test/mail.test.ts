@@ -233,7 +233,8 @@ it("polls servers without IDLE and finds the cursor when SELECT omits UIDNEXT", 
   function arrive(uid: number) { app.inbox.set(uid, { uid, seq: uid, envelope: { subject: "Message " + uid, from: [{ address: "a@b.test" }] } }); }
   arrive(3);
   const emit = vi.fn(async (_event: ExternalEvent) => {});
-  const stop = await watchInbox(config, app.clients, { emit }, 20);
+  const {stop,ready} = watchInbox(config, app.clients, { emit }, 20);
+  await ready;
   try {
     arrive(7);
     await expect.poll(() => emit.mock.calls.map(([event]) => event.ref)).toEqual(["INBOX/11/7"]);
@@ -312,7 +313,8 @@ it("archives new IMAP attachments and reports oversize parts without publishing 
   const emit = vi.fn(async () => {});
   const receivedAttachments = vi.fn<NonNullable<import("@alter/core").PluginHost["receivedAttachments"]>>();
   const attachments = openAttachments({ root: () => root, timeZone: "UTC", now: () => at });
-  const stop = await watchInbox(config, f.clients, { emit, attachments, receivedAttachments });
+  const {stop,ready} = watchInbox(config, f.clients, { emit, attachments, receivedAttachments });
+  await ready;
   try {
     f.parts.set("2", Buffer.from("small"));
     f.parts.set("3", Buffer.alloc(maxAttachmentBytes + 1));

@@ -24,14 +24,29 @@ function receivedAt(row: FetchMessageObject) {
   return Number.isFinite(ms) ? ms : undefined;
 }
 
+// Keep credential checks at the host boundary. Remove matches before any
+// watched text, envelope or attachment metadata crosses that boundary.
+function redact(config: MailConfig, text: string) {
+  return config.authCode ? text.replaceAll(config.authCode, "＊＊＊") : text;
+}
+
+function diagnostic(config: MailConfig, error: unknown) {
+  if (!(error instanceof Error)) return "unknown IMAP error";
+  const clean = redact(config,error.message)
+    .replaceAll(Buffer.from(config.authCode).toString("base64"),"＊＊＊")
+    .replace(/(\b(?:AUTH(?:ENTICATE)?|LOGIN|Bearer|password)\b).*/gi,"$1 [hidden]")
+    .replace(/[\r\n]+/g," ");
+  return clean.slice(0,300);
+}
+
 function mailEvent(config: MailConfig, row: FetchMessageObject, validity: bigint, at: number): ExternalEvent {
   const { from, subject } = summary(row);
   const sender = row.envelope?.from?.[0];
-  const title = externalEventTitle("邮件", subject);
-  return { source: "mail", kind: "new-message", summary: `${from} — ${subject}`, ref: `INBOX/${validity}/${row.uid}`,
+  const title = externalEventTitle("邮件", redact(config,subject));
+  return { source: "mail", kind: "new-message", summary: redact(config,`${from} — ${subject}`), ref: `INBOX/${validity}/${row.uid}`,
     deliveryKey: createHash("sha256").update(JSON.stringify([mailAccount(config),String(validity),row.uid])).digest("hex"),
     at, untrusted: true, ...(title && { title }),
-    ...(sender?.address && { contact: sender.address }), ...(sender?.name && { contactName: sender.name }) };
+    ...(sender?.address && { contact: redact(config,sender.address) }), ...(sender?.name && { contactName: redact(config,sender.name) }) };
 }
 
 export function mailWatchSource(config: MailConfig, clients: MailClients) {
@@ -56,7 +71,7 @@ export function mailWatchSource(config: MailConfig, clients: MailClients) {
             if (at === undefined) throw new Error("IMAP 未返回收件时间");
             const event = mailEvent(config, row, box.uidValidity, at);
             if (event.at < since || event.at >= until || (contact && ![event.contact, event.contactName].some(v => v?.toLowerCase() === contact.toLowerCase()))) continue;
-            event.text = event.summary + "\n" + (await read(client, row.uid)).text;
+            event.text = event.summary + "\n" + redact(config,(await read(client, row.uid)).text);
             events.push(event);
           }
         }
@@ -67,7 +82,7 @@ export function mailWatchSource(config: MailConfig, clients: MailClients) {
 }
 
 // Servers without IDLE (163) get a search every pollMs instead of push wake-ups.
-export async function watchInbox(config: MailConfig, clients: MailClients, host: PluginHost, pollMs = 60_000, connection?: (ok: boolean) => void, state = openMailState()) {
+export function watchInbox(config: MailConfig, clients: MailClients, host: PluginHost, pollMs = 60_000, connection?: (ok: boolean) => void, state = openMailState()) {
   const controller = new AbortController();
   const { signal } = controller;
   let connected!: () => void;
@@ -146,8 +161,8 @@ export async function watchInbox(config: MailConfig, clients: MailClients, host:
               }
               const event = mailEvent(config, row, box.uidValidity, at ?? Date.now());
               if (await host.watching?.(event)) {
-                try { event.text = event.summary + "\n" + (await read(client, row.uid)).text; }
-                catch { console.warn("Alter mail watch could not read body for", event.ref); }
+                try { event.text = event.summary + "\n" + redact(config,(await read(client, row.uid)).text); }
+                catch (error) { console.warn("Alter mail watch could not read body for",event.ref,diagnostic(config,error)); }
               }
               const messageId = row.envelope?.messageId?.trim();
               const ownDelivery = messageId && row.envelope?.from?.length === 1 &&
@@ -158,7 +173,11 @@ export async function watchInbox(config: MailConfig, clients: MailClients, host:
                 const batch = pending;
                 for (const item of parts(row.bodyStructure).attachments.slice(batch.nextPart)) {
                   if (signal.aborted) return;
-                  try { batch.files.push(await receiveMailAttachment(host.attachments, client, row.uid, item, event.at, JSON.stringify([account,key,item.part,item.index]))); }
+                  try {
+                    const part = { ...item, filename:redact(config,item.filename), type:redact(config,item.type) };
+                    batch.files.push(await receiveMailAttachment(host.attachments, client, row.uid, part, event.at,
+                      JSON.stringify([account,key,item.part,item.index])));
+                  }
                   catch (error) {
                     if (error instanceof AttachmentTooLarge) batch.rejected++;
                     else throw error;
@@ -187,8 +206,8 @@ export async function watchInbox(config: MailConfig, clients: MailClients, host:
           }
           backoff = 1000;
         }
-      } catch {
-        if (!signal.aborted) console.warn("Alter mail INBOX watch interrupted, retrying");
+      } catch (error) {
+        if (!signal.aborted) console.warn("Alter mail INBOX watch interrupted, retrying:", diagnostic(config,error));
       } finally {
         connection?.(false);
         clearInterval(poll);
@@ -204,7 +223,12 @@ export async function watchInbox(config: MailConfig, clients: MailClients, host:
       }
     }
   }
-  const running = run().catch(error => { if (!signal.aborted) throw error; });
-  await Promise.race([ready, running]);
-  return async () => { controller.abort(); await running; };
+  const running = run().catch(error => {
+    if (!signal.aborted) {
+      console.warn("Alter mail INBOX stopped:",diagnostic(config,error));
+      connection?.(false);
+    }
+    connected();
+  });
+  return { ready, async stop() { controller.abort(); await running; } };
 }

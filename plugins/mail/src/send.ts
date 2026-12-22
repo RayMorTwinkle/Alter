@@ -10,6 +10,7 @@ export const mailAccount = (config: MailConfig) => JSON.stringify([config.imap.h
 export type SendAttempt = {
   messageId: string; created: number;
   phase?: Phase;
+  signal?: AbortSignal;
   claim(to?: string, mimeHash?: string): Promise<Phase>;
   mark(phase: "accepted" | "filed"): Promise<void>;
 };
@@ -31,8 +32,9 @@ export async function toolAttempt(config: MailConfig, to: string | undefined, st
     return receipt;
   });
   return {
-    messageId, created, phase,
+    messageId, created, phase, signal: ctx.signal,
     claim: async (recipients, mimeHash) => state.transaction(() => {
+      ctx.signal.throwIfAborted();
       const receipt = state.get("send",key)!;
       if (recipients !== undefined && receipt.to !== undefined && receipt.to !== recipients) throw new Error("Recipient changed during send recovery");
       const phase = receipt.phase;
@@ -83,13 +85,15 @@ export async function saveDraft(config: MailConfig, clients: MailClients, prepar
     const path = folderPath(await client.list(), "Drafts");
     await client.mailboxOpen(path, { readOnly: true });
     if (!(await messageIdMatches(client, draft.messageId)).length) {
-      await append(client, path, await compose(config, await prepare(), draft.messageId, new Date(draft.at)), ["\\Draft"]);
+      const raw = await compose(config, await prepare(), draft.messageId, new Date(draft.at));
+      ctx.signal.throwIfAborted();
+      await append(client, path, raw, ["\\Draft"]);
     }
     state.put("draft",key,{...draft,filed:true});
   });
 }
 
-export async function startSentReconciliation(config: MailConfig, clients: MailClients, state: MailState) {
+export function startSentReconciliation(config: MailConfig, clients: MailClients, state: MailState) {
   const account = mailAccount(config);
   const controller = new AbortController();
   const { signal } = controller;
@@ -136,39 +140,50 @@ export async function startSentReconciliation(config: MailConfig, clients: MailC
   }
   const reconcile = () => run().catch(() => { if (!signal.aborted) console.warn("Alter mail Sent reconciliation will retry"); });
   let work = reconcile();
-  await work;
+  const ready = work;
   const timer = setInterval(() => { work = work.then(reconcile); }, day).unref();
-  return async () => { clearInterval(timer); controller.abort(); await work; };
+  return { ready, async stop() { clearInterval(timer); controller.abort(); await work; } };
 }
 
 export async function send(config: MailConfig, clients: MailClients, client: MailConnection, prepare: Message | (() => Promise<Message>), attempt: SendAttempt) {
-  const { messageId } = attempt;
+  const { messageId, signal } = attempt;
+  function uncertain() {
+    return new Error(`Delivery uncertain for ${messageId}. Check delivery before sending again.`);
+  }
+  signal?.throwIfAborted();
   if (attempt.phase === "filed") return messageId;
   const sent = folderPath(await client.list(), "Sent");
   await client.mailboxOpen(sent, { readOnly: true });
   if (!await inSent(client, messageId)) {
-    if (attempt.phase === "sending") throw new Error(`Delivery uncertain for ${messageId}. Check delivery before sending again.`);
+    if (attempt.phase === "sending") throw uncertain();
     const message = typeof prepare === "function" ? await prepare() : prepare;
     if (typeof prepare === "function") await client.mailboxOpen(sent, { readOnly: true });
     const raw = await compose(config, message, messageId, new Date(attempt.created));
     const recipients = [message.to, message.cc ?? []].flat();
     const phase = await attempt.claim(recipients.join(","), createHash("sha256").update(raw).digest("hex"));
+    if (signal?.aborted) throw uncertain();
     if (phase === "filed") return messageId;
-    if (phase === "sending") throw new Error(`Delivery uncertain for ${messageId}. Check delivery before sending again.`);
+    if (phase === "sending") throw uncertain();
     if (phase === "ready") {
       try {
-        await clients.smtp(config, recipients.length === 1 ? recipients[0]! : recipients, raw);
+        await clients.smtp(config, recipients.length === 1 ? recipients[0]! : recipients, raw, signal);
       } catch (cause) {
+        if (signal?.aborted) throw uncertain();
         throw new Error(`SMTP did not confirm delivery of ${messageId}. Check delivery before sending again.`, { cause });
       }
+      if (signal?.aborted) throw uncertain();
       await attempt.mark("accepted");
     }
     try {
-      if (!await inSent(client, messageId)) await append(client, sent, raw, ["\\Seen"]);
+      const filed = await inSent(client, messageId);
+      if (signal?.aborted) throw uncertain();
+      if (!filed) await append(client, sent, raw, ["\\Seen"]);
     } catch (cause) {
+      if (signal?.aborted) throw uncertain();
       throw new Error(`SMTP accepted ${messageId}, but Sent filing is unconfirmed. Check Sent before any new send.`, { cause });
     }
   }
+  if (signal?.aborted) throw uncertain();
   await attempt.mark("filed");
   return messageId;
 }
