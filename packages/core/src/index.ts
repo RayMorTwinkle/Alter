@@ -55,7 +55,7 @@ export { NodeRpcError, PairingError } from "./nodes.ts";
 export { validHarness } from "./node-state.ts";
 export { nodePluginActionName, nodeCapability } from "./node-plugins.ts";
 export { validModelInput, validSyncInput, validHostDeclarations, type HostDeclaration } from "@alter/node-protocol";
-export { nodeSourceHandlers, NodeSourceHandlerRegistry, type NodeSourceHandler } from "./node-source-handlers.ts";
+export type { NodeBinding } from "./node-bindings.ts";
 export { nodeChatInput, nodeChatResult, nodeChatTool } from "./node-chat.ts";
 export type { UserChannel } from "./user-channels.ts";
 export { isPrivatePluginField, pluginFieldValue, PluginConfigError, type CapabilityTool, type CapabilityTools, type CatalogItem, type NativePluginDescription, type PluginCheck, type PluginDescription, type PluginField, type PluginStatus, type PluginView } from "./plugin-settings.ts";

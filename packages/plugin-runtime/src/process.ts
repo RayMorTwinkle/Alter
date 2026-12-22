@@ -20,7 +20,7 @@ function frame(msg: Record<string, unknown>) {
 }
 
 type Pending = {
-  active: Map<number, AbortController>; host: HostCall; requests: number; cancelled: boolean;
+  active: Map<number, AbortController>; host: HostCall; requests: number; methods: number; cancelled: boolean;
   finish(error?: Error, result?: unknown): void;
   timer: NodeJS.Timeout;
 };
@@ -71,7 +71,10 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
     const call = calls.get(m.callId);
     check(call, "Unknown invocation");
     if (!("method" in m)) {
-      if (m.error || !Object.hasOwn(m, "result")) finish(m.callId, new Error("Plugin invocation failed"));
+      if (record(m.error) && typeof m.error.code === "string" &&
+          ["revoked", "quota", "timeout", "upstream", "unavailable", "invalid"].includes(m.error.code)) {
+        finish(m.callId, new HostAIError("Plugin invocation failed", m.error.code as HostAIError["code"], m.error.retryable === true));
+      } else if (m.error || !Object.hasOwn(m, "result")) finish(m.callId, new Error("Plugin invocation failed"));
       else {
         try { withholdCredentials(m.result, secrets); }
         catch { finish(m.callId, new Error("Credential withheld")); return; }
@@ -83,7 +86,7 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
       call.active.get(m.id)?.abort();
       return;
     }
-    check(typeof m.method === "string" && m.id === ++call.requests && call.requests <= 512 && call.active.size < 8, "Invalid RPC request");
+    check(typeof m.method === "string" && m.id === ++call.requests && (m.method === "route.write" || ++call.methods <= 512) && call.active.size < 8, "Invalid RPC request");
     const controller = new AbortController();
     call.active.set(call.requests, controller);
     let response: string;
@@ -156,7 +159,7 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
         finish(callId, new Error("Plugin timeout"));
         kill(new WorkerReset("Plugin worker reset after invocation timeout"));
       }, resources.timeoutMs);
-      calls.set(callId, { active: new Map(), host, requests: 0, timer, cancelled: false, finish(error, result) {
+      calls.set(callId, { active: new Map(), host, requests: 0, methods: 0, timer, cancelled: false, finish(error, result) {
         signal.removeEventListener("abort", abort);
         if (error) reject(error); else resolve(result);
       } });

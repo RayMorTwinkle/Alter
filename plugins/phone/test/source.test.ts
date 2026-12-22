@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { Notification, PluginNotifications } from "@alter/core";
-import { phoneSource } from "../src/index.ts";
+import type { NodeContext } from "@alter/plugin-sdk";
+import create from "../src/index.ts";
 
 it("declares the stream and local controls and derives both titles from state", async () => {
   const now = 123_456;
@@ -12,9 +13,10 @@ it("declares the stream and local controls and derives both titles from state", 
     },
     async end(id) { entries.delete(id); },
   };
+  const handler = create().nodeSources!.messages!;
   function send(seq: number, type: string, title: string) {
-    return phoneSource.handle(notices, "n", { type: "source.event", seq, sourceId: "phone-messages", at: now + seq,
-      item: { id: String(seq), title, type, ref: "r" } }, now + seq);
+    return handler({ event: { type: "source.event", seq, sourceId: "phone-messages", at: now + seq,
+      item: { id: String(seq), title, type, ref: "r" } }, receivedAt: now + seq }, { notifications: notices, nodeId: "n" } as NodeContext);
   }
   await send(1, "phone.ringing", "来电：未知（已静音）");
   const ring = () => entries.get("ring-r")!;

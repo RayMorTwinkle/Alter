@@ -1,5 +1,5 @@
 import { HostAIError } from "@alter/core";
-import { createContext, type Plugin, type Scope } from "@alter/plugin-sdk";
+import { createContext, sendRoute, type Plugin, type Scope } from "@alter/plugin-sdk";
 import { readFileSync, readdirSync, realpathSync, existsSync } from "node:fs";
 import { join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -61,7 +61,8 @@ export function inProcess({ manifest, entry }: Builtin) {
       const group = plugin[call.kind];
       check(group && Object.hasOwn(group, call.name), "Undeclared handler");
       const handler = Reflect.get(group as object, call.name);
-      return call.kind === "sources" ? handler(ctx) : handler(call.args, ctx);
+      const result = call.kind === "sources" ? await handler(ctx) : await handler(call.args, ctx);
+      return call.kind === "web" || call.kind === "nodeRoutes" ? sendRoute(result, host, active) : result;
     };
     try {
       return await Promise.race([execute(), new Promise<never>((_, reject) =>

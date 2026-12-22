@@ -1599,7 +1599,7 @@ it("keeps OTP out of triage, updates a live ring across nodes, and reads only th
   phone.send({ type: "source.event", sourceId, seq: 8, at: web.app.now(), item: { id: "8", title: "仅分流", type: "sms" } });
   expect(await phone.take("source.ack")).toMatchObject({ error: { code: "capability_denied" } });
   expect((await web.state()).notifications.some(n => n.title === "仅分流")).toBe(false);
-  expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries).toHaveLength(3);
+  expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries).toHaveLength(2);
   const action = web.app.capabilities.toolActions.get(nodeCapability(pairing.id, "phone") + "_phone_send_sms");
   expect(action?.explicitApproval?.({})).toBeDefined();
   const path = "/api/nodes/" + pairing.id + "/plugins/phone/tools/phone_";
@@ -2133,3 +2133,58 @@ it("answers a ring through metered speech, streams the first PCM before EOF and 
   await web.app.nodes.setGrant("phone", "speech.tts", false);
   expect((await upload("prepare")).status).toBe(403);
 }, 15000);
+
+it("binds contract routes to authenticated peers and consumes failed worker events before ACK", async () => {
+  const { installedPlugins } = await import("../src/plugins.ts");
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const web = await setup(undefined, false, undefined, Date.now, (app, dir) => installedPlugins(app, dir, { ALTER_BROWSER: "off" }));
+  await web.login();
+  const path = join(web.dir, "contract");
+  await mkdir(path);
+  await writeFile(join(path, "alter-plugin.json"), JSON.stringify({
+    apiVersion: 1, id: "probe", name: "Probe", version: "1", description: "Test node bindings", brain: { entry: "./index.mjs" },
+    resources: { memoryMB: 128, storageKB: 4, timeoutMs: 5000 },
+    node: { sources: [{ name: "events", sourceId: "inbox" }], routes: [
+      { name: "probe", method: "POST", path: "/echo/:key" }, { name: "stream", method: "POST", path: "/stream" },
+    ] },
+    web: [{ name: "status", method: "GET", path: "/status" }],
+  }));
+  await writeFile(join(path, "index.mjs"), `export default () => ({
+    nodeRoutes: {
+      async probe({params}, ctx) { return { status: 200, body: [ctx.nodeId, ctx.pluginId, params.key] }; },
+      async stream() { return { status: 200, contentType: "application/octet-stream",
+        body: (async function* () { yield Uint8Array.of(1,2); yield Uint8Array.of(3); })() }; },
+    },
+    web: { async status(_, ctx) { return { status: 200, body: [ctx.nodeId, await ctx.kv.get("count")] }; } },
+    nodeSources: { async events(_, ctx) {
+      await ctx.kv.set("count", (await ctx.kv.get("count") ?? 0) + 1);
+      throw new Error("private event");
+    } }
+  })`);
+  const { sha } = await (await web.post("/api/ext-plugins/install", { path })).json();
+  expect((await web.post("/api/ext-plugins/probe/approve", { sha })).status).toBe(204);
+  const peer = (await web.app.nodes.create("probe"))!;
+  const node = await socket(web, peer.token);
+  const id = "ext-probe";
+  await node.hello([], { ...android, plugins: [{ ...native, id }], sources: [{ id: "inbox", name: "probe", adapterId: id }] });
+  const request = (suffix: string, token = peer.token) => fetch(web.base + "/api/node/plugins/" + id + suffix, {
+    method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify({ nodeId: "spoof" }),
+  });
+  expect((await request("/echo/x", "wrong")).status).toBe(401);
+  expect(await (await request("/echo/x")).json()).toEqual([peer.id, id, "x"]);
+  expect([...new Uint8Array(await (await request("/stream")).arrayBuffer())]).toEqual([1, 2, 3]);
+  const msg = { type: "source.event" as const, sourceId: "inbox", seq: 1, at: web.app.now(), item: { id: "secret", title: "private event" } };
+  node.send(msg);
+  expect(await node.take("source.ack")).toMatchObject({ seq: 1, error: { code: "capability_denied", message: "unavailable" } });
+  node.send({ ...msg, seq: 2 });
+  expect(await node.take("source.ack")).toMatchObject({ seq: 2, error: { code: "duplicate_item" } });
+  expect(await (await web.read("/api/plugins/ext-probe/status")).json()).toEqual([null, 1]);
+  expect(await (await web.read("/api/sources")).json()).toContainEqual(expect.objectContaining({ status: expect.objectContaining({ error: "unavailable" }) }));
+  expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries ?? []).toHaveLength(0);
+  await web.post("/api/ext-plugins/probe/disable", {});
+  expect((await request("/echo/x")).status).toBe(404);
+  node.send({ ...msg, seq: 3, item: { id: "after-disable", title: "must not reach triage" } });
+  expect(await node.take("source.ack")).toMatchObject({ seq: 3, error: { message: "revoked" } });
+  expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries ?? []).toHaveLength(0);
+});

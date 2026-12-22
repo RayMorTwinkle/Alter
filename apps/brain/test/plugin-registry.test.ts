@@ -2,7 +2,7 @@ import { setup } from "./web-fixture.ts";
 import { expect, it } from "vitest";
 import { createPluginRegistry, type PluginProvider } from "../src/plugin-registry.ts";
 import { HttpError } from "@alter/core/static";
-import { NodeSourceHandlerRegistry, selectNativeNotifications, type Notification } from "@alter/core";
+import { selectNativeNotifications, type Notification } from "@alter/core";
 
 it("dispatches plugin lookups, views, tools, web extensions and lifecycle across uniform providers", async () => {
   const events: string[] = [];
@@ -47,13 +47,6 @@ it("selects generic native-pushed and ongoing notifications from any plugin sour
   const selected = selectNativeNotifications(items, now);
   expect(selected.map(n => n.id)).toEqual(["n1", "n2"]);
   expect(selected[0]).toMatchObject({ source: "node-wechat-1", nodeId: "node-1", actions: [{ id: "accept", label: "接听" }] });
-
-  const handlers = new NodeSourceHandlerRegistry();
-  const stop = handlers.register({ id: "wechat", match: s => s.adapterId === "wechat", handle: async () => true });
-  expect(handlers.find({ id: "wx-1", name: "WeChat", adapterId: "wechat" })?.id).toBe("wechat");
-  expect(handlers.find({ id: "other", name: "Other", adapterId: "other" })).toBeUndefined();
-  stop();
-  expect(handlers.find({ id: "wx-1", name: "WeChat", adapterId: "wechat" })).toBeUndefined();
 });
 
 it("scopes Brain notifications, keeps undated ones and expires the latest title", async () => {

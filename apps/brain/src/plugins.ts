@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pluginSpeech } from "./speech.ts";
-import { openRecordings, phoneSource } from "@alter/plugin-phone";
-import { nodeSourceHandlers, nodePluginActionName, type AlterApp, type CatalogItem } from "@alter/core";
+import { openRecordings, phoneId } from "@alter/plugin-phone";
+import { nodePluginActionName, type AlterApp, type CatalogItem } from "@alter/core";
 import { isPlaywrightBackend } from "@alter/node-protocol";
 import { browserDescription, browserInstance, createBrowserPlugin } from "@alter/plugin-browser";
 import { calendarDescription, calendarInstance, createCalendarPlugin } from "@alter/plugin-calendar";
@@ -17,7 +17,7 @@ import { createPluginRegistry, type ListedNode, type PluginCatalogEntry, type Pl
 import { openSecrets } from "./secrets.ts";
 import { browserNodeTools, declaredTools, pluginTools } from "./tools.ts";
 
-nodeSourceHandlers.register(phoneSource);
+
 
 export type WebPluginManager = PluginManager & {
   registry: PluginRegistry;
@@ -212,6 +212,7 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
   const extProvider: PluginProvider = {
     id: "ext",
     list: () => ext.views(),
+    web: ext.web,
     owns: id => id.startsWith("ext-"),
     get: id => ext.get(id),
     start: () => ext.start(),
@@ -234,13 +235,13 @@ export function installedPlugins(app: AlterApp, dataDir: string, env = process.e
     },
   };
 
-  const speech = pluginSpeech(app.nodes, env, phoneSource.id);
+  const speech = pluginSpeech(app.nodes, env, phoneId);
   const recordings = openRecordings(join(dataDir, "recordings.sqlite"), {
-    host: nodeId => app.nodes.pluginAI(nodeId, phoneSource.id),
+    host: nodeId => app.nodes.pluginAI(nodeId, phoneId),
     transcribe: speech.transcribe,
     answer: {
-      notices: nodeId => app.nodes.pluginNotifications(nodeId, phoneSource.id),
-      grants: async () => (await app.nodes.grants()).find(p => p.pluginId === phoneSource.id)
+      notices: nodeId => app.nodes.pluginNotifications(nodeId, phoneId),
+      grants: async () => (await app.nodes.grants()).find(p => p.pluginId === phoneId)
         ?.hostCapabilities.filter(c => c.granted).map(c => c.capability) ?? [],
       streamPcm: speech.streamPcm,
     },

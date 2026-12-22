@@ -552,7 +552,13 @@ date 是 Brain 时区的自然日。准入检查两项已用量，结束后结�
 - `ctx.sync({op:"set",key,value})`、`ctx.sync({op:"delete",key})`、`ctx.sync({op:"read"})` 返回 `{version,documents}`。键为 1 至 128 个英数字、点、下划线或短横线。值可为 null。每插件最多 64 个键，documents 的 JSON 最多 32 KiB。Brain 按提交顺序覆盖。
 - `ctx.sync({op:"subscribe"}, signal, onSnapshot)` 先回调当前完整快照，变更时整份替换。订阅保持到取消或撤权，Promise 以 cancelled 拒绝。worker 返回后订阅结束。电话插件 latestRecording 为 `{id,status}`，status 为 ready、asr_failed 或 summary_failed。
 
-节点仅通过插件路由、来源与流连接 Brain 半边，宿主能力由 Brain 调用。
+节点仅通过插件路由、来源与流连接 Brain 半边，宿主能力由 Brain 调用。模型和语音的授权记录、用量行共享 callId、nodeId、可选的 thread，失败时带 errorCode。授权被拒不会产生上游用量。
+
+### 插件声明路由
+
+- 节点使用 `POST /api/node/plugins/<运行时 ID>/<相对路径>`，带节点 bearer 与 JSON 对象。未认证返回 401，节点未启用对应插件返回 403。nodeId 由认证结果注入，忽略正文里的身份。GET 网页路由不能作为节点入口。
+- 网页使用 `/api/plugins/<运行时 ID>/<相对路径>`，走网页登录和已有请求保护。允许 GET、POST、DELETE，POST 的 /check 留给插件管理。两类接口均按清单匹配，未知路由返回 404。POST 默认上限 1 MiB。插件返回 JSON 或有界二进制流，不能访问认证信息或任意设置响应头。
+- 仓库内插件运行时 ID 等于清单 id。已安装插件使用 ext- 前缀，节点上报、通知和 API 路径使用完整运行时 ID。
 
 ### 在线语音（ADR-0049）
 
@@ -777,7 +783,7 @@ type ExtPluginView = {
 
 包入口是 `index.mjs`，从 `@alter/plugin-sdk` 导入 `definePlugin`，默认导出 `Plugin` 对象。`tools`、`sources`、`init?(ctx)` 和 `close?()` 都可省略，两个生命周期钩子可以同步或异步。工具签名为 `(args, ctx)`，来源为 `(ctx)`，返回含 `id`、`title` 和可选 `url`、`body`、`repo`、`type`、`publishedAt` 的条目数组。
 
-安装响应、待审批列表和 SSE 的提案均通过 `manifest.tools[]` 提供工具的 `name`、`description` 和 `effect`。升级时核对 `pending.manifest` 中的新版本。清单 schemaVersion 为 1，工具效果只接受 `read / write / irreversible`。输入输出使用显式类型 JSON Schema 子集，支持 properties、required、additionalProperties、items、enum 和 description。未知关键字在安装时拒绝。
+安装响应、待审批列表和 SSE 的提案均通过 `manifest.tools[]` 提供工具的 `name`、`description` 和 `effect`。升级时核对 `pending.manifest` 中的新版本。清单 apiVersion 为 1，name 为显示名称，brain.entry 为包内相对入口，工具效果只接受 `read / write / irreversible`。输入输出使用显式类型 JSON Schema 子集，支持 properties、required、additionalProperties、items、enum 和 description。未知关键字在安装时拒绝。
 清单可省略 `network` 和 `requires`。`network` 的每项包含主机、HTTP 方法和字面路径前缀，仅作展示和版本差异比较。`requires` 为字符串数组，每项写明所需的外部程序或设备及用途，例如 `["adb（查询设备）", "已连接的安卓手机"]`。
 
 `summary` 为多行文本。首行固定为「此插件以你的权限运行，可以读写文件、联网、执行命令」。其余列出插件说明、直接 npm 依赖、外部程序或设备、声明的网络用途、密钥用途、工具及其副作用、消息来源、借用能力和代码目录。`codeUrl` 是源目录的本地文件 URL。`dependencies` 将直接依赖名映射到 package.json 声明的版本或来源。

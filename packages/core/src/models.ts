@@ -306,7 +306,7 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
       const signal = options.signal ? AbortSignal.any([deadline.signal, options.signal]) : deadline.signal;
       const timer = setTimeout(() => deadline.abort(), config.firstTokenMs);
       let firstTokenMs: number | undefined;
-      let status: number | undefined;
+      let status: number | undefined, exhausted = false;
       let networkError = false;
       let sentImage = false;
       let start: Extract<AssistantMessageEvent, { type: "start" }> | undefined;
@@ -334,6 +334,7 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
                 ? await target.fetch(new URL(input instanceof Request ? input.url : input), init ?? {})
                 : await (options.fetch ?? fetch)(input, init);
               status = response.status;
+              exhausted = status === 429 && response.headers.get("x-alter-model-error") === "quota";
               return response;
             } catch (error) {
               networkError = true;
@@ -369,7 +370,7 @@ function chainStreams(config: Config, conversation: Conversation, candidates: Ca
               event.reason = message.stopReason = "error";
               message.errorMessage = `No model output within ${config.firstTokenMs} ms`;
             } else {
-              kind = modelFailureKind(status, networkError, id, message.errorMessage);
+              kind = exhausted ? "quota" : modelFailureKind(status, networkError, id, message.errorMessage);
               retryWithoutImages = !target.thinkingLocked && firstTokenMs === undefined && sentImage && isUnsupportedImageError(status, message.errorMessage);
               // Record the rejection before retrying, even if the retry fails or is cancelled.
               if (retryWithoutImages) pool.learnTextOnly(ref, target.baseUrl);

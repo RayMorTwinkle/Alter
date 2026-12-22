@@ -307,7 +307,10 @@ export function modelProxy(accounts: Accounts, instances: Instances, { env, secr
         const period = config ? undefined : quotas.period(latest, startedAt);
         if (period && period.limit !== null) {
           const message = quotas.exhausted(quotas.allowance(latest, startedMonth, period));
-          if (message) return openAIError(res, 429, message, "quota_exceeded");
+          if (message) {
+            res.setHeader("x-alter-model-error", "quota");
+            return openAIError(res, 429, message, "quota_exceeded");
+          }
         }
         if (!config && (!planUrl || !["http:", "https:"].includes(planUrl.protocol) || !planKey)) {
           throw new HttpError(503, "套餐模型供应商未配置");

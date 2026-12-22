@@ -80,8 +80,7 @@ export function createHostAI(deps: {
     return row;
   }
 
-  async function admit(tx: Tx, pluginId: string, nodeId: string | null, capability: "model" | "sync" | SpeechCapability, unavailable?: string, callId?: string, thread?: string) {
-    const { date, at } = clock();
+  async function admit(tx: Tx, pluginId: string, nodeId: string | null, capability: "model" | "sync" | SpeechCapability, unavailable?: string, callId?: string, thread?: string, { date, at } = clock()) {
     const applicant = (await deps.applicants(tx)).find(p => p.id === pluginId && p.nodeId === nodeId);
     const row = applicant && await policy(tx, pluginId, date);
     const usage = row && { date, usedCalls: row.usedCalls, usedTokens: row.usedTokens, dailyCallLimit: row.dailyCallLimit, dailyTokenLimit: row.dailyTokenLimit };
@@ -102,8 +101,9 @@ export function createHostAI(deps: {
     try {
       signal.throwIfAborted();
       const error = await main().commit(tx => {
-        date = clock().date;
-        return admit(tx, pluginId, nodeId, capability, undefined, callId, thread);
+        const now = clock();
+        date = now.date;
+        return admit(tx, pluginId, nodeId, capability, undefined, callId, thread, now);
       }, context);
       if (error) throw new HostAIError(error);
       signal.throwIfAborted();

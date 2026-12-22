@@ -35,6 +35,52 @@
 
 工具声明副作用和 inputSchema。network、secrets、borrows、hostCapabilities 逐项申请，安装后仍需授权宿主能力。开发测试从 @alter/plugin-sdk/testing 导入 mockContext(overrides)，用返回的 ctx 调用工具并检查 calls。未提供的能力会抛错。
 
+### v1 节点半边与网页
+
+仓库内放在 plugins/<目录名>/alter-plugin.json。下划线开头目录不加载。外部安装包的运行时 ID 是 ext- 加清单 id，节点上报时使用这个完整 ID。节点只负责设备，模型、通知和语音调用放在 Brain 半边。参考 plugins/phone/alter-plugin.json 和 src/index.ts。
+
+例如接收一类只供本插件处理的节点消息，在模板中保留 brain 和 resources，将 tools 换成以下声明。
+
+```json
+{
+  "node": {
+    "sources": [{ "name": "inbox", "sourceId": "inbox" }],
+    "routes": [{ "name": "ping", "method": "POST", "path": "/ping" }]
+  },
+  "web": [{ "name": "last", "method": "GET", "path": "/last" }]
+}
+```
+
+入口对应如下。节点的 hello.sources 需要将 inbox 的 adapterId 设为本插件运行时 ID。事件 ID 在来源内须稳定。示例仅保存不含正文的接收时间。
+
+```js
+import { definePlugin } from "@alter/plugin-sdk";
+
+export default definePlugin(() => ({
+  nodeSources: {
+    async inbox({ receivedAt }, ctx) {
+      await ctx.kv.set("last", receivedAt);
+      return "consume";
+    }
+  },
+  nodeRoutes: {
+    async ping(request, ctx) {
+      return { status: 200, body: { device: ctx.nodeId } };
+    }
+  },
+  web: {
+    async last(request, ctx) {
+      return { status: 200, body: await ctx.kv.get("last") };
+    }
+  }
+}));
+```
+
+- 来源应在 10 秒内返回 consume 或 triage，只有 triage 才转入分诊。进程中断可导致重放，通知使用固定 id。异常和超时不分诊。bypassDisabled 仅允许来源关闭分诊后仍处理紧急事件。
+- 节点 POST /api/node/plugins/<运行时 ID>/ping，网页 GET /api/plugins/<运行时 ID>/last。处理器收到 params、query、body。nodeId 来自认证。网页 ctx.nodeId 为 null。路由可返回 {status, contentType, body}，body 为异步字节迭代器。允许 application/octet-stream、application/x-ndjson 和 audio/wav。
+- 节点工具策略填 node.tools，validator 引用 validators 下的同名函数，输入原始结果字符串，返回布尔值。通知动作只引用自己声明的工具和流。node.streams 列出流 ID，ctx.stream.target(id) 生成当前设备的媒体目标。
+- 申请 hostCapabilities 时每项写 capability 和 purpose。ctx.model 的 prompt 和 messages 二选一，messages 只收 user / assistant 的文本。用 thread 关联同组调用。ctx.speech.asr({wav, thread}) 接收 16 kHz 单声道 PCM16 WAV。用 for await 消费 ctx.speech.tts({text, thread}) 返回的 24 kHz 单声道 PCM16 LE。worker 单个 JSON 帧上限 4 MiB，含 Base64，长音频需先切段。并发宿主调用最多八个，及时消费流。错误读取 code、retryable 和 message，业务提示使用错误码，日志不写原文或凭据。
+
 ## 接入节点执行器
 
 以 `apps/node/src/executor-plugin.ts` 的草案契约为准。导入 `apiVersion`（当前为 `1`），提供 `id`、`name`、插件自身的 `version` 和 `settings`，可选填 `command`。`id` 用 1–48 个小写字母、数字或连字符，首字符须为字母或数字。注册表拒绝版本不符或重名的插件。节点通信另有 `packages/node-protocol/src/index.ts` 的 `protocolVersion = 1`。
@@ -66,7 +112,7 @@
 ## 接收外部推送
 
 - **计划中 · 手机小程序 → 节点。** 节点插件声明带令牌保护的接收端点，小程序只往端点推消息，节点把消息转成来源事件。目前没有通用端点声明、接收路由或公开的 HTTP 请求契约。见 [ADR-0037 § 插件](../../../../docs/adr/0037-open-source-shape.md#插件)。
-- **已实现 · 节点 → Brain。** 配对节点在 `hello.sources` 声明 `{ id, name, adapterId }`，再通过 WebSocket 发送 `{ type: "source.event", seq, sourceId, at, item }`。`at` 用 Unix 毫秒，`item` 至少含稳定 `id` 和非空 `title`。事件作为不可信外部数据进入分诊，不能授予工具权限或直接触发执行。见 `packages/node-protocol/src/index.ts` 和 `packages/core/src/node-sources.ts`。
+- **已实现 · 节点 → Brain。** 配对节点在 `hello.sources` 声明 `{ id, name, adapterId }`，再通过 WebSocket 发送 `{ type: "source.event", seq, sourceId, at, item }`。`at` 用 Unix 毫秒，`item` 至少含稳定 `id` 和非空 `title`。未被消费且允许分诊的事件作为不可信外部数据进入分诊，不能授予工具权限或直接触发执行。见 `packages/node-protocol/src/index.ts` 和 `packages/core/src/node-sources.ts`。
 - **已实现 · 确认与重放。** 安卓 outbox 持久化帧和递增序号，按 `source.ack` 清理已确认帧，重连按 `welcome.sourceAckSeq` 补发，序号有缺口时从 `expectedSeq` 补发。Brain 按节点序号及来源内条目 ID 去重。见 `apps/android/app/src/main/java/top/raymor/alter/node/core/NodeProtocol.kt`、同目录 `NodeSocket.kt` 和 [节点协议](../../../../docs/architecture/node-protocol.md#节点消息来源adr-0041)。哈工大新消息使用此流程，Brain 在「能力 → 来源」控制是否进入分诊。见 [ADR-0041](../../../../docs/adr/0041-android-node.md) 与 [路线图 B1](../../../../docs/roadmap.md#第三批m5-渠道)。
 
 ## 效果、审批与回执

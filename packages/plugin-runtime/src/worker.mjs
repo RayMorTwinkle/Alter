@@ -55,7 +55,7 @@ function rpc(method, params, signal, onEvent) {
   }
   return work;
 }
-const { createContext } = await import(sdk);
+const { createContext, sendRoute } = await import(sdk);
 function cancel(call) {
   call.cancelled = true;
   call.controller.abort();
@@ -95,12 +95,13 @@ lines.on("line", async line => {
         if (closing || call.cancelled) throw new Error();
         const { kind, name, args } = msg.params;
         if (kind !== "init" && !Object.hasOwn(plugin[kind], name)) throw new Error();
-        const result = kind === "init" ? null : kind === "sources" ? await plugin.sources[name](ctx) : await plugin[kind][name](args, ctx);
+        let result = kind === "init" ? null : kind === "sources" ? await plugin.sources[name](ctx) : await plugin[kind][name](args, ctx);
+        if (kind === "web" || kind === "nodeRoutes") result = await sendRoute(result, rpc, ctx.signal);
         await Promise.allSettled(call.running);
         write({ callId: msg.callId, result: result ?? null });
-      } catch {
+      } catch (error) {
         await Promise.allSettled(call.running);
-        write({ callId: msg.callId, error: { code: -32000, message: "Plugin invocation failed" } });
+        write({ callId: msg.callId, error: { code: error?.code, retryable: error?.retryable, message: "Plugin invocation failed" } });
       } finally {
         for (const waiter of call.waiters.values()) waiter.clear();
         calls.delete(msg.callId);

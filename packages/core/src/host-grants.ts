@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { hostCapabilities, type HostErrorCode, type HostCapability, type HostDeclaration, type NodePluginReport } from "@alter/node-protocol";
-import { nodeSourceHandlers } from "./node-source-handlers.ts";
+import type { NodeBinding } from "./node-bindings.ts";
 import { conversationDoc, ROOT_CONVERSATION_ID, type Tx } from "./runtime.ts";
 
 export type SpeechCapability = Extract<HostCapability, `speech.${string}`>;
@@ -17,14 +17,14 @@ type State = { sequence: number; decisions: Decision[]; entries: Entry[] };
 const Grants = conversationDoc<State>("host-grants", () => ({ sequence: 0, decisions: [], entries: [] }));
 const state = (tx: Tx) => tx.doc(Grants, ROOT_CONVERSATION_ID);
 export type GrantReport = Pick<NodePluginReport, "id" | "name" | "enabled" | "hostCapabilities" | "streams">;
-export type Applicant = { id: string; name: string; enabled: boolean; declarations: HostDeclaration[]; nodeId: string | null };
+export type Applicant = { defaultGrants?: HostCapability[]; id: string; name: string; enabled: boolean; declarations: HostDeclaration[]; nodeId: string | null };
 
-export function nodeApplicant(nodeId: string, plugin: GrantReport): Applicant {
+export function nodeApplicant(nodeId: string, plugin: GrantReport, binding?: NodeBinding): Applicant {
   const { id, name, enabled } = plugin;
-  const declarations = [...(nodeSourceHandlers.get(id)?.hostCapabilities ?? plugin.hostCapabilities ?? [])];
-  if (plugin.streams?.length && !declarations.some(d => d.capability === "stream"))
+  const declarations = [...(binding?.hostCapabilities ?? plugin.hostCapabilities ?? [])];
+  if (!binding && plugin.streams?.length && !declarations.some(d => d.capability === "stream"))
     declarations.push({ capability: "stream", purpose: "连接节点声明的媒体流" });
-  return { id, name, enabled, declarations: declarations.filter(d => hostCapabilities.includes(d.capability)), nodeId };
+  return { id, name, enabled, defaultGrants: binding?.defaultGrants, declarations: declarations.filter(d => hostCapabilities.includes(d.capability)), nodeId };
 }
 
 function record(doc: State, at: number, pluginId: string, capability: HostCapability, nodeId: string | null,
@@ -41,7 +41,7 @@ export async function initializeGrants(tx: Tx, applicants: Applicant[], at: numb
   const doc = await state(tx);
   for (const p of applicants) {
     if (!p.enabled) continue;
-    const defaults = p.nodeId ? nodeSourceHandlers.get(p.id)?.defaultGrants : undefined;
+    const defaults = p.defaultGrants;
     for (const { capability } of p.declarations) {
       if (capability === "sync" || decision(doc, p.id, capability)) continue;
       if (!defaults?.includes(capability)) continue;

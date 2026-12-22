@@ -4,7 +4,7 @@ import { toolArgumentError } from "@alter/core/tool-validation";
 
 import type { Manifest as Declaration, Schema, Effect } from "@alter/plugin-sdk";
 export type { Schema, Effect };
-export type Manifest = Declaration & Required<Pick<Declaration, "resources">>;
+export type Manifest = Declaration & { defaultGrants?: NonNullable<Declaration["hostCapabilities"]>[number]["capability"][] } & Required<Pick<Declaration, "resources">>;
 export class PluginError extends Error {
   status: number;
   constructor(message: string, status = 400) { super(message); this.status = status; }
@@ -74,7 +74,7 @@ export function matches(s: Schema, value: unknown): boolean {
 }
 
 export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker"): Manifest {
-  fields(v, "apiVersion id version name description tools sources network requires secrets borrows resources hostCapabilities brain node web");
+  fields(v, "apiVersion id version name description tools sources network requires secrets borrows resources hostCapabilities brain node web" + (origin === "builtin" ? " defaultGrants" : ""));
   if ("hostCapabilities" in v) check(validHostDeclarations(v.hostCapabilities), "Invalid hostCapabilities");
   check(v.apiVersion === 1, "Unsupported apiVersion");
   check(typeof v.id === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(v.id) && !Object.hasOwn(Object.prototype, v.id), "Invalid plugin id");
@@ -85,6 +85,10 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
     resources: { memoryMB: 128, timeoutMs: 30000, storageKB: 1024 } } : {}), ...v };
   check(record(v), "Invalid manifest");
   validateExtensions(v);
+  if ("defaultGrants" in v) {
+    const declared = (v.hostCapabilities ?? []) as HostDeclaration[];
+    array(v.defaultGrants, cap => check(cap !== "sync" && declared.some(d => d.capability === cap), "Invalid default grant"), self);
+  }
   label(v.version); label(v.name); label(v.description);
   array(v.tools, t => {
     fields(t, "name description effect inputSchema outputSchema");
@@ -106,7 +110,8 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
   fields(v.resources, "memoryMB timeoutMs storageKB");
   bounded(v.resources.memoryMB, 32, 1024); bounded(v.resources.timeoutMs, 1, 300_000); bounded(v.resources.storageKB, 0, 16384);
   const m = v as Manifest;
-  check(m.sources.length || m.tools.length || m.node || m.web?.length, "Expected at least one tool or source");
+  check(m.sources.length || m.tools.length || m.node?.routes?.length || m.node?.sources?.length ||
+    m.node?.streams?.length || m.node?.tools?.length || m.web?.length, "Empty plugin declaration");
   return m;
 }
 
@@ -117,6 +122,11 @@ function toolPermission(t: Manifest["tools"][number]) {
 export function permissions(m: Manifest) {
   return [
     ...m.tools.map(toolPermission),
+    ...(m.node?.sources ?? []).map(s => "节点来源 " + s.sourceId + (s.bypassDisabled ? "（分诊关闭时仍处理）" : "")),
+    ...(m.node?.tools ?? []).map(t => "节点工具 " + t.name + " " + t.caller + " " + t.effect),
+    ...(m.node?.routes ?? []).map(r => "节点接口 " + r.method + " " + r.path),
+    ...(m.node?.streams ?? []).map(id => "节点流 " + id),
+    ...(m.web ?? []).map(r => "网页接口 " + r.method + " " + r.path),
     ...(m.hostCapabilities ?? []).map(h => "申请宿主能力 " + h.capability + " " + h.purpose),
     ...m.sources.map(s => "订阅 " + s.name),
     ...(m.requires ?? []).map(item => "外部程序或设备 " + item),
@@ -144,6 +154,9 @@ function validateExtensions(v: Record<string, unknown>) {
       identifier(r.name);
       check(r.method === "POST" || (!node && (r.method === "GET" || r.method === "DELETE")), "Invalid route method");
       check(typeof r.path === "string" && /^(\/(?:[a-z0-9_-]+|:[a-z][a-z0-9_]*))+$/.test(r.path), "Invalid route path");
+      const params = r.path.split("/").filter(s => s.startsWith(":"));
+      check(new Set(params).size === params.length, "Duplicate parameter");
+      check(node || r.method !== "POST" || r.path !== "/check", "Reserved plugin path");
       const key = r.method + r.path.replace(/:[^/]+/g, ":");
       check(!paths.has(key), "Duplicate route");
       paths.add(key);

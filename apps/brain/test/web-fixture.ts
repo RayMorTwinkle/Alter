@@ -10,6 +10,8 @@ import { calendarWeb, createCalendarPlugin } from "@alter/plugin-calendar";
 import { feishuSetupWeb, feishuWeb, type createFeishuConnector, type FeishuPairing } from "@alter/plugin-feishu";
 import { sourcesWeb } from "@alter/plugin-sources";
 import { fakeGateway, say } from "../../../packages/core/test/fixtures/gateway.ts";
+import { externalPlugins } from "../src/ext-plugins.ts";
+import { openSecrets } from "../src/secrets.ts";
 import { builtinCatalogEntries, nodeProvider, type WebPluginManager } from "../src/plugins.ts";
 import { createPluginRegistry } from "../src/plugin-registry.ts";
 import type { PluginManager } from "../src/plugin-manager.ts";
@@ -51,8 +53,9 @@ export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) 
     const manager = builtins && ("registry" in builtins ? builtins : { ...builtins, registry: createPluginRegistry([
       { id: "fixture", catalog: (app, nodes) => builtinCatalogEntries(app, builtins, nodes, []) }, nodeProvider,
     ]) });
-    const closeManager = manager && closeOnce(manager.close);
-    await manager?.start();
+    const contracts = manager ?? externalPlugins(app, dir, openSecrets(dir));
+    const closeManager = closeOnce(contracts.close);
+    await contracts.start();
     const webExtensions: PluginWebExtensions[] = [];
     if (calendar) webExtensions.push(calendarWeb(calendar));
     if (feishu || connector?.account) webExtensions.push(feishuWeb(feishu, connector?.account));

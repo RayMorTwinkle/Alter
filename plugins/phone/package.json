@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@alter/plugin-sdk": "workspace:*",
     "@alter/core": "workspace:*",
     "@alter/node-protocol": "workspace:*"
   }

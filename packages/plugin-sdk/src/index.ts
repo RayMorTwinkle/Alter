@@ -254,3 +254,15 @@ export function createContext(scope: Scope, signal: AbortSignal, transport: Tran
   } } });
   return Object.freeze(ctx);
 }
+
+/** Drain the handler before releasing its invocation and host grants. */
+export async function sendRoute(reply: RouteReply, transport: Transport, signal: AbortSignal) {
+  if (!("contentType" in reply)) return reply;
+  for await (const bytes of reply.body) {
+    signal.throwIfAborted();
+    for (let i = 0; i < bytes.length; i += 65536)
+      await transport("route.write", { status: reply.status, contentType: reply.contentType,
+        data: Buffer.from(bytes.subarray(i, i + 65536)).toString("base64") }, signal);
+  }
+  return { status: reply.status, body: null };
+}

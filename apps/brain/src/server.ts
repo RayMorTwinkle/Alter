@@ -1,4 +1,4 @@
-import { nodePluginUpload, nodeToolRoute, attachmentUploadPath, isNodeModelPath, nodeBearer } from "@alter/node-protocol";
+import { nodePluginRoute, nodeToolRoute, attachmentUploadPath, isNodeModelPath, nodeBearer } from "@alter/node-protocol";
 import type { PluginRegistry } from "./plugin-registry.ts";
 export { createPluginRegistry } from "./plugin-registry.ts";
 import { capabilityTools, catalog } from "./catalog.ts";
@@ -129,12 +129,12 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
     }
     const routeContext = { req, res, path, origin: () => requestOrigin(req), body: () => body(req),
       json: (status: number, data: unknown) => json(res, status, data), mutation };
-    if (nodePluginUpload.test(path)) {
-      if (!route || method !== "POST") throw new HttpError(404, "Unknown upload");
+    if (nodePluginRoute.test(path)) {
+      if (!route || method !== "POST") throw new HttpError(404, "Unknown node plugin route");
       const bearer = nodeBearer(req.headers.authorization);
       const nodeId = bearer && await app.nodes.authenticate(bearer);
       if (!nodeId) throw new HttpError(401, "Unauthorized node");
-      const plugin = nodePluginUpload.exec(path)![1];
+      const plugin = nodePluginRoute.exec(path)![1];
       const node = (await app.nodes.all()).find(n => n.id === nodeId);
       if (!node?.plugins?.some(p => p.id === plugin && p.enabled)) throw new HttpError(403, "Plugin disabled");
       return route.handle({ ...routeContext, nodeId });

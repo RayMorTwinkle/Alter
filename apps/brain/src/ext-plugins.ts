@@ -1,6 +1,8 @@
+import { fileURLToPath } from "node:url";
+import { mountContract } from "./contract-routes.ts";
 import { pluginSpeech } from "./speech.ts";
-import { withAbortSignal, actionEffect, permitsBorrow, defineTool, reply, type AlterApp, type AlterPlugin, type PluginView } from "@alter/core";
-import { openRuntime, PluginError, check, fields, record, type Version } from "@alter/plugin-runtime";
+import { context, withAbortSignal, actionEffect, permitsBorrow, defineTool, reply, type AlterApp, type AlterPlugin, type PluginView } from "@alter/core";
+import { discover, openRuntime, type Manifest, type Caller, type Invoke, PluginError, check, fields, record, type Version } from "@alter/plugin-runtime";
 import type { openSecrets } from "@alter/adapters";
 
 const capability = (id: string) => "ext-" + id;
@@ -49,14 +51,17 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     notify: (id, reason) => app.notifications.alert("ext-plugin:" + id, reason),
   }, { timeZone: app.timeZone });
   const { store } = runtime;
-  function plugin(v: Version): AlterPlugin {
-    const { id, tools } = v.manifest;
-    return { hostCapabilities: v.manifest.hostCapabilities, capability: { id: capability(id), actions: tools.map(t => ({ name: t.name, effect: t.effect })) },
-      tools: tools.map(t => defineTool({ name: capability(id) + "_" + t.name, description: t.description, parameters: t.inputSchema,
+  type Run = (call: Invoke, caller?: Caller) => Promise<unknown>;
+  const mounts = new Map<string, ReturnType<typeof mountContract>>();
+  const locals = new Map<string, ReturnType<typeof runtime.builtin>>();
+  function plugin(id: string, manifest: Manifest, run: Run): AlterPlugin {
+    const { tools } = manifest;
+    return { hostCapabilities: manifest.hostCapabilities, capability: { id, actions: tools.map(t => ({ name: t.name, effect: t.effect })) },
+      tools: tools.map(t => defineTool({ name: id + "_" + t.name, description: t.description, parameters: t.inputSchema,
         async execute(args, api, ctx) {
           let seq = 0;
           try {
-            const result = await runtime.invoke(id, v.sha, { kind: "tools", name: t.name, args }, {
+            const result = await run({ kind: "tools", name: t.name, args }, {
               signal: ctx.abortSignal,
               borrow: async (name, params, effect, signal) => {
                 const descriptor = app.capabilities.toolActions.get(name);
@@ -76,10 +81,27 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     const enabled = new Map(store.activeVersions().filter(v => pluginEnabled(v) && v.manifest.secrets.every(s => secrets.get(secretKey(v.manifest.id, s.name))))
       .map(v => [v.manifest.id, v]));
     for (const [id] of registered) if (!enabled.has(id)) {
+      mounts.get(capability(id))?.close();
+      mounts.delete(capability(id));
       await app.replacePlugin(capability(id)); registered.delete(id);
     }
     for (const [id, version] of enabled) if (registered.get(id) !== version.sha) {
-      await app.replacePlugin(capability(id), plugin(version)); registered.set(id, version.sha);
+      const owner = capability(id);
+      const run: Run = (call, caller) => runtime.invoke(id, version.sha, call, caller);
+      try { await run({ kind: "init", name: "init", args: null }); }
+      catch {
+        await runtime.stop(id);
+        store.update(id, version.sha, v => { v.status = "paused"; });
+        mounts.get(owner)?.close();
+        mounts.delete(owner);
+        if (registered.delete(id)) await app.replacePlugin(owner);
+        await app.notifications.alert("ext-plugin:" + id, "插件初始化失败，请检查入口和清单声明");
+        continue;
+      }
+      await app.replacePlugin(owner, plugin(owner, version.manifest, run));
+      mounts.get(owner)?.close();
+      mounts.set(owner, mountContract(app, owner, version.manifest, run));
+      registered.set(id, version.sha);
     }
   }
   function pluginView({ status, manifest: m }: Pick<ReturnType<typeof store.view>, "status" | "manifest">): PluginView {
@@ -134,12 +156,37 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
   return {
     list: store.list, views: () => store.activeVersions().map(pluginView),
     subscribe(cb: () => void) { listeners.add(cb); return () => listeners.delete(cb); },
-    start: () => ordered(async () => { await runtime.start(); await reconcile(); appliedOverrides = enabledVersions(); started = true; }),
+    web: () => [...mounts.values()].map(({ routes }) => ({ routes })),
+    start: () => ordered(async () => {
+      for (const spec of discover(fileURLToPath(new URL("../../../plugins/", import.meta.url)))) {
+        const { manifest } = spec, { id } = manifest;
+        check(!app.capabilities.manifests.some(m => m.id === id), "Duplicate plugin " + id);
+        const local = runtime.builtin(spec);
+        locals.set(id, local);
+        const run: Run = (call, caller) => local.invoke(call, caller?.signal ?? new AbortController().signal, caller);
+        await run({ kind: "init", name: "init", args: null });
+        if (manifest.tools.length || !manifest.node) await app.replacePlugin(id, plugin(id, manifest, run));
+        mounts.set(id, mountContract(app, id, manifest, run));
+      }
+      await runtime.start();
+      await reconcile();
+      await app.main.commit(tx => app.nodes.initializeGrants(tx), context);
+      appliedOverrides = enabledVersions();
+      started = true;
+    }),
     async close() {
       if (closed) return;
       closed = true;
       stopSettings();
-      await runtime.close(); await queue;
+      await queue;
+      for (const mount of mounts.values()) mount.close();
+      mounts.clear();
+      for (const [id, local] of locals) {
+        await local.close();
+        if (app.capabilities.manifests.some(m => m.id === id)) await app.replacePlugin(id, undefined, true);
+      }
+      locals.clear();
+      await runtime.close();
       for (const id of registered.keys()) await app.replacePlugin(capability(id), undefined, true);
       registered.clear();
     },

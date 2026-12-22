@@ -352,6 +352,9 @@ importers:
 
   plugins/phone:
     dependencies:
+      '@alter/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
       '@alter/core':
         specifier: workspace:*
         version: link:../../packages/core

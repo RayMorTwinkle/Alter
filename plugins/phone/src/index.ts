@@ -1,9 +1,8 @@
-import type { NativeNotificationAction, SourceEvent } from "@alter/node-protocol";
-import type { NodeSourceHandler, PluginNotifications } from "@alter/core";
-import { phoneId, phoneActions, emptyPhoneAction, validPhonePage, type PhoneAction } from "./types.ts";
+import { definePlugin, type Context, type NativeNotificationAction, type SourceEvent } from "@alter/plugin-sdk";
+import { phoneId, phoneActions, validPhonePage, type PhoneResource } from "./types.ts";
 
 function ring(nodeId: string, caller: string, muted: boolean, aiRef?: string) {
-  const pluginId = phoneSource.id;
+  const pluginId = phoneId;
   const label = caller + (muted ? "（已静音）" : "");
   const actions: NativeNotificationAction[] = [
     { id: "answer", label: "接听", style: "primary", type: "stream", stream: { nodeId, pluginId, streamId: "audio" } },
@@ -17,7 +16,7 @@ function ring(nodeId: string, caller: string, muted: boolean, aiRef?: string) {
   return { title: "来电：" + label, expiredTitle: "来电已结束 · " + label, actions, state: { muted, caller, ai: !!aiRef } };
 }
 
-async function phoneNotification(notices: PluginNotifications, node: string, event: SourceEvent, now: number) {
+async function phoneNotification(notices: Context["notifications"], node: string, event: SourceEvent, now: number) {
   const { item, at } = event;
   const ringId = "ring-" + item.ref;
   if (item.type === "phone.ended") {
@@ -57,41 +56,22 @@ async function phoneNotification(notices: PluginNotifications, node: string, eve
   return item.type?.startsWith("phone.") === true;
 }
 
-export const phoneSource: NodeSourceHandler = {
-  id: phoneId,
-  hostCapabilities: [
-    { capability: "notify", purpose: "推送短信、验证码和未接来电" },
-    { capability: "notify.live", purpose: "显示来电和接听、静音、挂断操作" },
-    { capability: "stream", purpose: "远程接听时双向传输通话音频" },
-    { capability: "speech.asr", purpose: "在线转写录音及 AI 代接来电语音" },
-    { capability: "model", purpose: "生成代接回答和通话总结，提取待办" },
-    { capability: "speech.tts", purpose: "合成 AI 代接开场白及逐轮回答" },
-    { capability: "sync", purpose: "同步最近一条录音的记录 ID 和处理状态，不含号码、音频、转写或总结" },
-  ],
-  defaultGrants: ["notify", "notify.live", "stream", "speech.asr", "speech.tts", "model"],
-  match: source => source.adapterId === phoneSource.id && source.id === "phone-messages",
-  bypassDisabled: true,
-  handle: phoneNotification,
-  toolAdapter(tool) {
-    for (const resource of ["sms", "calls", "contacts"] as const) {
-      if (tool === "phone_" + resource) return {
-        caller: "adapter", effect: "read", allowErroredPlugin: true,
-        validOutput(output) {
-          try { return validPhonePage(JSON.parse(output), resource); } catch { return false; }
-        },
-      };
-    }
-    if (tool === phoneActions.aiAnswer || tool === phoneActions.takeover) return {
-      caller: "user", effect: "irreversible", allowErroredPlugin: true, validOutput: output => !!output.trim(),
-    };
-    const op = (Object.keys(phoneActions) as PhoneAction[]).find(key => phoneActions[key] === tool);
-    if (!op) return;
-    return {
-      caller: emptyPhoneAction(op) ? "user" : "adapter",
-      effect: "irreversible", allowErroredPlugin: true,
-      validOutput: output => !!output.trim(),
-      errorSuffix: op === "sms" ? " 请先核对手机短信，勿自动重发。" : undefined,
-    };
+function page(resource: PhoneResource) {
+  return (output: string) => {
+    try { return validPhonePage(JSON.parse(output), resource); } catch { return false; }
+  };
+}
+
+export default definePlugin(() => ({
+  nodeSources: {
+    async messages({ event, receivedAt }, ctx) {
+      return await phoneNotification(ctx.notifications, ctx.nodeId, event, receivedAt) ? "consume" : "triage";
+    },
   },
-};
+  validators: {
+    sms: page("sms"), calls: page("calls"), contacts: page("contacts"), receipt: output => !!output.trim(),
+  },
+}));
+
+export { phoneId };
 export { openRecordings } from "./recordings.ts";

@@ -31,7 +31,8 @@ type Host = {
   notify(id: string, reason: string): Promise<void>;
   changed(): void;
 };
-type Caller = { signal?: AbortSignal; borrow(name: string, args: Record<string, unknown>, effect: Effect, signal: AbortSignal): Promise<unknown> };
+export type { Invoke };
+export type Caller = { signal?: AbortSignal; write?(chunk: unknown): Promise<void>; borrow?(name: string, args: Record<string, unknown>, effect: Effect, signal: AbortSignal): Promise<unknown> };
 
 class InvalidItems extends Error {}
 function items(value: unknown) {
@@ -49,6 +50,7 @@ type Session = {
   secrets: Record<string, string>;
   stop: AbortController; polls: Set<string>; jobs: Set<Promise<unknown>>;
   worker?: ReturnType<typeof createWorkerHost>;
+  ready?: Promise<unknown>;
 };
 export function openRuntime(data: string, host: Host, adapters: { run?: typeof run; proxy?: typeof createProxy; timeZone?: string } = {}) {
   const timeZone = adapters.timeZone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
@@ -108,6 +110,10 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
     const values = Object.values(secrets), names = m.secrets.map(s => s.name);
     async function request(method: string, p: unknown, rpcSignal: AbortSignal, emit?: (value: unknown) => void | Promise<void>) {
       signal.throwIfAborted();
+      if (method === "route.write") {
+        check((call.kind === "web" || call.kind === "nodeRoutes") && caller?.write, "No active route");
+        return caller.write(p);
+      }
       if (method === "secrets.get") {
         fields(p, "name");
         check(typeof p.name === "string", "Invalid secret name");
@@ -155,7 +161,12 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         fields(p, method !== "notifications.publish" ? "id" : "id title body ongoing expiresAt level actions state expiredTitle");
         check(host.notifications && typeof p.id === "string" && p.id.length && p.id.length <= 256, "Invalid notification");
         const notices = host.notifications(owner, node);
-        if (method === "notifications.get") return notices.get(p.id);
+        if (method === "notifications.get") {
+          const notice = await notices.get(p.id);
+          if (!notice) return;
+          const { title, body, ongoing, expiresAt, expiredTitle, level, state, actions, dismissed } = notice;
+          return { id: p.id, title, body, ongoing, expiresAt, expiredTitle, level, state, actions, dismissed };
+        }
         if (method === "notifications.end") return notices.end(p.id);
         const { title, body, ongoing, expiresAt, level } = p;
         check(typeof title === "string" && title.trim() && title.length <= 256 &&
@@ -175,8 +186,8 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         fields(p, "tool args");
         check(typeof p.tool === "string" && m.borrows.includes(p.tool) && record(p.args), "Undeclared or unavailable borrow");
         audit({ plugin: id, borrow: p.tool, caller: call.name });
-        check(caller || call.kind === "sources" && host.borrowSource, "No broker context");
-        return caller ? await caller.borrow(p.tool, p.args, effect, signal) : await host.borrowSource!(id, p.tool, p.args, signal);
+        check(caller?.borrow || call.kind === "sources" && host.borrowSource, "No broker context");
+        return caller?.borrow ? await caller.borrow(p.tool, p.args, effect, signal) : await host.borrowSource!(id, p.tool, p.args, signal);
       }
       if (method === "log") {
         fields(p, "message"); check(typeof p.message === "string", "Invalid log");
@@ -271,10 +282,20 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         let result: unknown;
         if (adapters.run) result = await adapters.run(dir, m.resources, call, dispatch, signal, values, names);
         else {
-          if (!session.worker?.available) session.worker = createWorkerHost(dir, m.resources, values, names, m.brain.entry);
-          result = await session.worker.invoke(call, dispatch, signal, {
-            pluginId: host.identity?.(id) ?? id, nodeId: call.nodeId ?? null, streams: m.node?.streams,
-          }, declarations(m));
+          const pluginId = host.identity?.(id) ?? id;
+          if (!session.worker?.available) {
+            const worker = session.worker = createWorkerHost(dir, m.resources, values, names, m.brain.entry);
+            const init: Invoke = { kind: "init", name: "init", args: null };
+            const lifetime = session.stop.signal;
+            session.ready = worker.invoke(init, hostRequests(version, init, "read", lifetime, secrets), lifetime,
+              { pluginId, nodeId: null }, declarations(m));
+          }
+          const worker = session.worker;
+          await session.ready;
+          signal.throwIfAborted();
+          if (call.kind !== "init") result = await worker.invoke(call, dispatch, signal, {
+            pluginId, nodeId: call.nodeId ?? null, streams: m.node?.streams,
+          });
         }
         signal.throwIfAborted();
         withholdCredentials(result, values);
@@ -310,17 +331,18 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       const result = await invokeWorker();
       signal.throwIfAborted();
       check(call.kind !== "tools" || !tool?.outputSchema || matches(tool.outputSchema, result), "Invalid tool output");
-      if (store.active(id)!.failures) store.update(id, sha, v => { v.failures = 0; });
+      if (call.kind === "tools" && store.active(id)!.failures) store.update(id, sha, v => { v.failures = 0; });
       return result;
     } catch (cause) {
       const reason = safeReason(cause);
       if (!signal.aborted && !(cause instanceof WorkerReset)) {
         audit({ plugin: id, decision: "failure", reason });
-        if (!source) {
+        if (call.kind === "tools") {
           store.update(id, sha, v => { v.failures++; });
           if (store.active(id)!.failures >= 5) await trip("paused", "工具连续失败 5 次，插件已暂停");
         }
       }
+      if (cause instanceof HostAIError) throw cause;
       throw new Error(reason);
     } finally {
       controller.abort();
@@ -328,7 +350,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         session.polls.delete(call.name);
         if (scheduled.has(id)) schedule(id);
       }
-      host.changed();
+      if (call.kind !== "init") host.changed();
     }
   }
   async function invoke(id: string, sha: string, call: Invoke, caller?: Caller): Promise<unknown> {

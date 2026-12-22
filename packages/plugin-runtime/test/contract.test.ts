@@ -13,7 +13,7 @@ it.each(["direct", "worker"])("runs the same scoped SDK contract via %s", async 
   f.write(spec);
   writeFileSync(entry, `
     export default () => ({
-      async init(ctx) { await ctx.kv.set("count", 0); },
+      async init(ctx) { if (ctx.nodeId !== null) throw Error("init must be unbound"); await ctx.kv.set("count", 0); },
       nodeRoutes: { async probe(args, ctx) {
         const count = await ctx.kv.get("count");
         await ctx.kv.set("count", count + 1);
@@ -41,6 +41,7 @@ it.each(["direct", "worker"])("runs the same scoped SDK contract via %s", async 
   try {
     const { sha } = await runtime.store.propose(f.pkg);
     await runtime.store.approve(spec.id, sha);
+    if (mode === "direct") await local.invoke({ kind: "init", name: "init", args: null }, AbortSignal.timeout(3000));
     const call = { kind: "nodeRoutes" as const, nodeId: "mobile", name: "probe", args: {} };
     for (const count of [0, 1]) {
       const result = mode === "worker" ? await runtime.invoke(spec.id, sha, call) : await local.invoke(call, AbortSignal.timeout(3000));

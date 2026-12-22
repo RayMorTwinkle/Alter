@@ -43,3 +43,55 @@ Brain 持续收音会增加带宽和打断往返。把整通电话交给可调�
 | 5 | 310 | 6 | 10 | 3 | 21 | 350 |
 
 首帧中位数 348 ms。上一组五轮为 350 ms。两组均未测实际 AudioTrack、蜂窝、真实供应商、环境声隔离或跨端 WebRTC 接管。真机由来电端征得同意后录下交替报数和抢话，按最后语音与第一应答波形读差值，同时比对 AlterCallAudio 下 AI first PCM 与 Server-Timing。任一轮超过 2500 ms 都应保留该轮分段排查。
+
+## 修订（2026-12-22，ADR-0055 的目标协议）
+
+本节供 Android 与 Brain 对接。**提交 1–4 尚未切换代接接口**。提交 7 两端一起切换，删除旧的 /upload/answer，不能混用。
+
+### 请求
+
+统一 POST `/api/node/plugins/phone/answer`，节点 bearer，Content-Type 为 application/json，禁止缓存。请求上限 1 MiB。id 为手机为本次代接生成的 UUID，同一 session 内不变，也作为 thread。设备只取认证结果，同一节点只允许一个准备中或活动中的会话。时间均为 Unix 毫秒。
+
+```ts
+type Failure = {
+  stage: "prepare" | "asr" | "model" | "greeting" | "apology" | "start" | "tts" | "transport" | "playback" | "finish";
+  code: "quota" | "revoked" | "unavailable" | "invalid" | "timeout" | "upstream";
+  retryable: boolean;
+  message: string;
+};
+type DeviceOutcome = {
+  apology: "played" | "failed" | "skipped";
+  hangup: "completed" | "failed" | "not-needed";
+};
+type RequestBody = { id: string } & (
+  | { op: "prepare"; ringRef: string; greeting: string; instructions: string }
+  | { op: "start"; ringRef: string; preparationId: string }
+  | { op: "connected" }
+  | { op: "turn"; turn: number; pcm: string }
+  | { op: "finish"; reason: "ended" | "takeover" | "failed" | "idle" | "cancelled";
+      failure?: Failure; deviceOutcome?: DeviceOutcome }
+  | { op: "link"; callId: string }
+);
+type Audio = { encoding: "pcm_s16le"; sampleRate: 24000; channels: 1; data: string };
+type Prepared = { ok: true; id: string; preparationId: string; expiresAt: number; greeting: Audio; apology: Audio };
+type Failed = { ok: false; id?: string; turn?: number; error: Failure };
+type Frame =
+  | { type: "audio"; seq: number; data: string }
+  | { type: "end"; turn: number }
+  | { type: "error"; error: Failure };
+```
+
+### 响铃到接通
+
+1. 手机仍在响铃时 prepare。ringRef 为当前响铃引用，greeting 最多 100 字符，instructions 最多 500 字符。总预算 8 秒。Brain 检查授权、节点开关和额度，真实执行短 ASR 探测、短模型探测、开场合成，准备固定道歉语。开场强制加「你好，我是机主的 AI 助理。本通话会在线转写。」。道歉语「抱歉，现在无法继续，请稍后联系或通过其他方式找我」首次合成成功后由 Brain 在内存复用，失败不得缓存。每次仍须通过语音授权并合成开场。
+2. 成功 200 返回 Prepared，凭据有效 30 秒。两段 data 为完整的标准 Base64，解码后为非空、偶数字节的单声道 24 kHz PCM16 LE。手机缓存两段、检查本地音频通路，再确认未超时、同一响铃、无人接管。任何准备失败均不接、不挂、不静音，保持响铃并提示原因。同一响铃不再自动尝试。
+3. 手机接起前发 start。Brain 校验节点、ringRef、凭据和授权，持久化 starting，200 返回 `{"ok":true}`。重复 start 不创建第二条记录。手机确认仍为原响铃才接起。未接通发 finish/cancelled。OFFHOOK 后静音回读并确认可注入，发 connected，与本地播放开场可并行。Brain 切到 answering 并发布持续通知，重复 connected 幂等。手机须在发送首轮前确认 connected 成功。
+
+### 通话和结束
+
+- turn 从 1 递增。pcm 为标准 Base64，原始 16 kHz 单声道 PCM16 LE，每段 1–640000 字节且字节数为偶数。无语音返回 204。正常返回 200 application/x-ndjson，逐行 UTF-8 Frame，audio.seq 每个响应从 0 递增，data 与开场采样格式相同。必须收到 end 才算完成。error、序号中断、无结束帧的 EOF 都是失败，HTTP 状态已发后不得再改写。
+- 同一 turn 缓存音频摘要和已完成的 heard、reply。原音频重发复用已完成阶段，不重复入历史。旧轮、同轮不同音频或已输出后要求重播返回 409。新轮抢话取消旧轮与播放队列。取消、对端挂断、人工接管不触发故障道歉。
+- 每轮共享一次重试机会。Brain 对可重试的失败只重试失败阶段一次，Hub 实时 ASR 不隐式重试。手机仅在未收到音频且连接异常时重发一次相同 turn 和 pcm，重发也消耗该轮剩余机会，不增加 resume。Brain 按轮串行处理，若原执行尚在进行先合并等待或取消并确认退出。已收到明确错误、预算耗尽或已输出部分音频就不重播。额度、撤权和无效输入不重试。
+- 流开始前的错误为 Failed。invalid 对应 400 或状态冲突 409，revoked 403，quota 429，unavailable 503，timeout 504，upstream 502。网关或认证层若只返回状态，手机将 401/403 视为 revoked，无法识别的网络故障归为 transport 阶段。通知保留可读原因，不含上游原始报文。
+- 不可恢复故障时手机清空普通 Tx，确认仍在同一次 AI 通话，离线播放缓存道歉语，播放完成或最长 8 秒后再次确认无人接管才挂断，恢复本次音频改动。播放失败仍尝试安全挂断。保留 75 秒空闲保护和 Brain 90 秒收尾。人工接管优先，任何时刻接管都取消自动挂断。
+- finish 与 link、connected 的普通成功响应均为 200 `{"ok":true}`。失败结束附 failure 与 deviceOutcome，离线可恢复连接后补交。Brain 收尾和总结幂等，迟到的回执只补结果，不能重复总结或复活已删除记录。未收到回执时不能宣称已经播放或挂断。手机断网或 Brain 通知权限不足时由手机本地提示。link 可晚于 finish，callId 为 1–20 位十进制字符串，相同值幂等，不同值冲突。
