@@ -1,15 +1,15 @@
 // Builds Alter.app, signs it with the fixed self-signed identity, and produces the DMG, pkg and update zip.
 // One-time setup: scripts/signing-identity.sh. Output: release/.
 import { execFileSync } from "node:child_process";
-import { realpathSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { realpathSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { Arch, build, Platform } from "electron-builder";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const dist = join(here, "dist"), stage = join(here, "stage");
+const dist = join(here, "dist");
 const signing = process.env.ALTER_SIGNING_DIR || join(homedir(), ".alter-signing");
 const keychain = join(signing, "alter-signing.keychain-db");
 const identity = "Alter Self-Signed";
@@ -17,8 +17,6 @@ if (!existsSync(keychain)) throw new Error("缺少签名身份，先运行 scrip
 
 execFileSync(process.execPath, [join(here, "build.mjs")], { stdio: "inherit" });
 
-// Package from a staging directory holding only the bundled scripts, so electron-builder does not
-// walk the pnpm workspace for dependencies that are already inlined.
 const electronDir = dirname(createRequire(import.meta.url).resolve("electron/package.json"));
 let uvBinary;
 try { uvBinary = process.env.ALTER_UV_PATH || execFileSync("which", ["uv"], { encoding: "utf8" }).trim(); } catch { /* checked below */ }
@@ -26,8 +24,10 @@ if (!uvBinary || !existsSync(uvBinary)) throw new Error("打包 Alter 必须提�
 execFileSync(uvBinary, ["--version"]);
 execFileSync("/usr/bin/lipo", [uvBinary, "-verify_arch", process.env.ALTER_DESKTOP_ARCH === "x64" ? "x86_64" : "arm64"]);
 const { version } = JSON.parse(readFileSync(join(here, "package.json"), "utf8"));
-rmSync(stage, { recursive: true, force: true });
-mkdirSync(stage);
+// Package from a staging directory holding only the bundled scripts. It lives outside the repo because
+// electron-builder searches parent directories for a workspace and packs dependencies that are already inlined.
+const stage = realpathSync(mkdtempSync(join(tmpdir(), "alter-package-")));
+process.on("exit", () => rmSync(stage, { recursive: true, force: true }));
 for (const file of ["main.cjs", "preload.cjs"]) cpSync(join(dist, file), join(stage, file));
 // DMG contents must live under the project root; `files` below keeps it out of the app itself.
 cpSync(join(here, "build/安装说明.txt"), join(stage, "安装说明.txt"));
@@ -71,6 +71,7 @@ await build({
       hardenedRuntime: false, gatekeeperAssess: false, darkModeSupport: true },
     afterPack: context => {
       const app = join(context.appOutDir, "Alter.app");
+      if (statSync(join(app, "Contents/Resources/app.asar")).size > 10_000_000) throw new Error("app.asar 混入了工作区依赖");
       // electron-builder always drops node_modules from extraResources, and npm needs its bundled ones.
       cpSync(join(dist, "npm"), join(app, "Contents/Resources/npm"), { recursive: true, verbatimSymlinks: true });
       sign(app);
