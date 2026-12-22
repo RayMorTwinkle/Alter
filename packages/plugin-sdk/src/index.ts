@@ -11,6 +11,7 @@ export type Schema = {
 };
 export type Manifest = {
   tasks?: { name: string; everyMs?: number }[];
+  records?: RecordKind[];
   apiVersion: 1; id: string; version: string; name: string; description: string;
   tools: { name: string; description: string; effect: Effect; inputSchema: Schema; outputSchema?: Schema }[];
   sources: { name: string; minIntervalSeconds: number }[];
@@ -22,6 +23,9 @@ export type Manifest = {
   resources?: { memoryMB: number; timeoutMs: number; storageKB: number };
 };
 
+// How the generic outputs panel names a kind of record. `fields` lists the raw text fields to show, in order.
+export type RecordKind = { kind: string; name: string;
+  statuses: { name: string; label: string; failed?: boolean }[]; fields: { name: string; label: string }[] };
 export type Route = { name: string; method: "GET" | "POST" | "DELETE"; path: string; maxBodyBytes?: number };
 export type NodePolicy = { name: string; caller: "adapter" | "user"; effect: Effect; allowErroredPlugin?: boolean; errorSuffix?: string; validator?: string };
 export type NodeDeclaration = {

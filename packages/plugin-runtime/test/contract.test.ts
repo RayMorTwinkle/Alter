@@ -70,6 +70,7 @@ it.each(["direct", "worker"])("keeps attachment ASR and scheduled calls scoped v
   const records = openRecords(":memory:", Date.now, () => 30);
   const f = fixture(), entry = join(f.pkg, "index.mjs");
   const spec = { ...manifest, tools: [], sources: [], tasks: [{ name: "process" }],
+    records: [{ kind: "clip", name: "片段", statuses: [{ name: "new", label: "新建" }], fields: [{ name: "text", label: "转写" }] }],
     hostCapabilities: [{ capability: "records" as const, purpose: "store" }, { capability: "schedule" as const, purpose: "run" }],
     node: { routes: [{ name: "save", method: "POST" as const, path: "/save" }] } };
   f.write(spec);

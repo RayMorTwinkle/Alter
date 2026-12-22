@@ -74,7 +74,7 @@ export function matches(s: Schema, value: unknown): boolean {
 }
 
 export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker"): Manifest {
-  fields(v, "apiVersion id version name description tools sources network requires secrets borrows resources hostCapabilities brain node web tasks" + (origin === "builtin" ? " defaultGrants" : ""));
+  fields(v, "apiVersion id version name description tools sources network requires secrets borrows resources hostCapabilities brain node web tasks records" + (origin === "builtin" ? " defaultGrants" : ""));
   if ("hostCapabilities" in v) check(validHostDeclarations(v.hostCapabilities), "Invalid hostCapabilities");
   check(v.apiVersion === 1, "Unsupported apiVersion");
   check(typeof v.id === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(v.id) && !Object.hasOwn(Object.prototype, v.id), "Invalid plugin id");
@@ -89,6 +89,12 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
     fields(task, "name everyMs"); identifier(task.name);
     if ("everyMs" in task) bounded(task.everyMs, 1000, 2_147_483_647);
   }, nameOf);
+  if ("records" in v) array(v.records, r => {
+    fields(r, "kind name statuses fields"); identifier(r.kind); label(r.name);
+    array(r.statuses, s => { fields(s, "name label failed"); identifier(s.name); label(s.label);
+      check(!("failed" in s) || typeof s.failed === "boolean", "Invalid record status"); }, nameOf);
+    array(r.fields, f => { fields(f, "name label"); identifier(f.name); label(f.label); }, nameOf);
+  }, r => (r as { kind: string }).kind);
   if ("defaultGrants" in v) {
     const declared = (v.hostCapabilities ?? []) as HostDeclaration[];
     array(v.defaultGrants, cap => check(cap !== "sync" && declared.some(d => d.capability === cap), "Invalid default grant"), self);

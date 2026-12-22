@@ -369,9 +369,7 @@ export const hant = {
     mute: "靜麥", unmute: "取消靜麥", leave: "不在這裡聽", collapse: "收起", expand: "展開", leaveHint: "只停止這台設備的聲音，對方那邊不受影響",
   },
   nodePhone: {
-    aiAnswered: "AI 代接", recordings: "錄音", noRecordings: "還沒有通話錄音", recordingsHint: "在節點設置裡打開通話錄音或 AI 代接後，通話的轉寫和總結會出現在這裡。",
-    recordingStatus: { uploading: "上傳中", processing: "轉寫中", asr_failed: "轉寫失敗", summary_failed: "總結失敗", ready: "已總結" },
-    transcript: "轉寫全文", retryProcess: "重新處理", deleteRecording: "刪除", confirmDeleteRecording: "刪除這段錄音和轉寫、總結？",
+    recordings: "錄音",
     title: "電話短信", entry: "短信、通話記錄、聯繫人", entryHint: "在這台手機上看短信、回短信、撥號", open: "打開",
     sms: "短信", callLog: "通話記錄", contacts: "聯繫人", me: "我", back: "返回", older: "更早的短信",
     compose: "寫短信", dialPad: "撥號", dial: "在手機上撥出", text: "發短信", hangup: "掛斷", send: "發送", working: "處理中…",
@@ -494,6 +492,14 @@ export const hant = {
     empty: "目前沒有。",
     revoke: "撤銷",
   },
+  records: {
+    failed: "讀取失敗", retry: "重試", filter: "按插件篩選", all: "全部插件", more: "更早的",
+    keep: (days: number) => `錄音、轉寫和總結保留 ${days} 天，之後只留記錄資訊。可在設置 → 審批與安全調整。`, keepForever: "原始內容永久保留。可在設置 → 審批與安全調整。",
+    empty: "還沒有產出", emptyHint: "插件生成的錄音、總結等會出現在這裡。", expired: "內容已過期", expiredHint: "原始內容已按保留期刪除。",
+    noText: "還沒有文字內容。", download: "下載附件", remove: "刪除", confirmDelete: "刪除這條產出？附件和文字一起刪除，無法恢復。",
+    calls: "調用記錄", noCalls: "沒有保留調用記錄。", ok: "成功",
+    errors: { quota: "額度用完", revoked: "未授權", unavailable: "服務不可用", invalid: "請求無效", timeout: "超時", upstream: "上游出錯" } as Record<string, string>,
+  },
   pluginGrants: {
     tokens: "每日 token 上限",
     quota: "每日次數上限",
@@ -577,7 +583,7 @@ export const hant = {
   },
   capabilities: {
     title: "插件", lead: "Alter 靠插件做事：從哪裡聽你說話、從哪裡收到外面的事、能用哪些工具；技能告訴它怎麼做事。",
-    tabs: { plugins: "全部", channels: "對話渠道", sources: "消息來源", tools: "工具", skills: "技能" },
+    tabs: { plugins: "全部", channels: "對話渠道", sources: "消息來源", tools: "工具", records: "產出", skills: "技能" },
     builtin: "內置插件", skillCount: (n: number) => `${n} 個技能`, builtinHint: "關掉插件，它提供的渠道、消息來源、工具和技能會一起停用；點開看設置和它的每個工具。",
     status: "狀態", provides: "提供", providesHint: "點一下跳到對應分頁。", config: "設置",
     noTools: "沒有可用的工具。", paramCount: (n: number) => n ? `${n} 個參數` : "無參數", noParams: "這個工具不需要參數。", required: "必填",

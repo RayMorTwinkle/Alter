@@ -156,6 +156,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     });
   });
   const failures = new Set<string>();
+  const builtins: Manifest[] = [];
   const initializers = new Map<string, () => Promise<void>>();
   function failed(id: string, error: unknown) {
     failures.add(id);
@@ -171,6 +172,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
         return invoke(call, caller);
       };
       mounts.set(id, mountContract(app, id, manifest, run, runtime.failure));
+      builtins.push(manifest);
       initializers.set(id, async () => {
         const local = runtime.builtin(spec);
         locals.set(id, local);
@@ -188,6 +190,8 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     failed: () => [...failures],
     list: store.list, views: () => store.activeVersions().map(pluginView),
     subscribe(cb: () => void) { listeners.add(cb); return () => listeners.delete(cb); },
+    recordTypes: () => [...builtins.map(m => ({ pluginId: m.id, name: m.name, records: m.records ?? [] })),
+      ...store.activeVersions().map(({ manifest: m }) => ({ pluginId: capability(m.id), name: m.name, records: m.records ?? [] }))].filter(p => p.records.length),
     web: () => [...mounts.values()].map(({ routes }) => ({ routes })),
     start: () => ordered(async () => {
       for (const [id, initialize] of initializers) {

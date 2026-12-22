@@ -173,6 +173,9 @@ importers:
       '@alter/plugin-phone':
         specifier: workspace:*
         version: link:../../plugins/phone
+      '@alter/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0

@@ -154,6 +154,40 @@
       }
     ]
   },
+  "records": [
+    {
+      "kind": "recording",
+      "name": "通话录音",
+      "statuses": [
+        { "name": "uploading", "label": "上传中" },
+        { "name": "processing", "label": "整理中" },
+        { "name": "asr_failed", "label": "转写失败", "failed": true },
+        { "name": "summary_failed", "label": "总结失败", "failed": true },
+        { "name": "ready", "label": "已总结" }
+      ],
+      "fields": [
+        { "name": "summary", "label": "总结" },
+        { "name": "transcript", "label": "转写全文" }
+      ]
+    },
+    {
+      "kind": "answer",
+      "name": "AI 代接",
+      "statuses": [
+        { "name": "starting", "label": "接通中" },
+        { "name": "answering", "label": "通话中" },
+        { "name": "cancelled", "label": "未接通" },
+        { "name": "processing", "label": "整理中" },
+        { "name": "asr_failed", "label": "转写失败", "failed": true },
+        { "name": "summary_failed", "label": "总结失败", "failed": true },
+        { "name": "ready", "label": "已总结" }
+      ],
+      "fields": [
+        { "name": "summary", "label": "总结" },
+        { "name": "transcript", "label": "转写全文" }
+      ]
+    }
+  ],
   "tasks": [
     {
       "name": "process"

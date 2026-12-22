@@ -148,6 +148,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
           check(typeof device === "string", "Missing record device");
           return request(p.method, p.data, rpcSignal, emit, device, true);
         }
+        if (method === "records.create") check(m.records?.some(r => r.kind === p.kind), "Undeclared record kind");
         const patch = method === "records.update" && record(p.patch) ? p.patch : p;
         if (Array.isArray(patch.actions)) for (const a of patch.actions)
           check(record(a) && m.web?.some(r => r.method === "POST" &&

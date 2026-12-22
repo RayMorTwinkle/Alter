@@ -36,3 +36,9 @@ export function seconds(ms: number) {
 export function toolName(name: string) {
   return name.replace(/^[a-z][a-z0-9-]*?-[0-9a-f]{8,}(?:-[0-9a-f]{4,})*_/i, "");
 }
+
+export function duration(sec: number) {
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  return m < 60 ? `${m}:${String(sec % 60).padStart(2, "0")}` : `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+}

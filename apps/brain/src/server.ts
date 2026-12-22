@@ -422,7 +422,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       const limit = Number(query.get("limit") ?? 50);
       if (!Number.isSafeInteger(before) || before < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
         throw new HttpError(400, "Invalid before or limit");
-      return json(res, 200, await app.nodes.grantLedger(before, limit));
+      return json(res, 200, await app.nodes.grantLedger(before, limit, query.get("thread") || undefined));
     } else if (path === "/api/records" || path.startsWith("/api/records/")) {
       const rawRetentionDays = app.records.retention();
       res.setHeader("Cache-Control", "no-store");
@@ -434,7 +434,7 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
           else if (["pluginId", "kind", "thread", "nodeId", "status"].includes(key)) query[key] = value;
           else throw new HttpError(400, "Invalid record filter");
         }
-        return json(res, 200, { rawRetentionDays, items: app.records.list(query) });
+        return json(res, 200, { rawRetentionDays, types: plugins?.ext?.recordTypes() ?? [], items: app.records.list(query) });
       }
       const match = /^\/api\/records\/([\w-]+)\/([\w-]+)(\/attachment)?$/.exec(path);
       const row = match && app.records.get(match[1]!, match[2]!);

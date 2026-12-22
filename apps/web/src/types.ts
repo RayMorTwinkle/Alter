@@ -1,9 +1,10 @@
 // Mirrors docs/architecture/web-api.md (v1.30).
 
-import type { HostCapability, HostDeclaration, BrowserDetection as NodeBrowserDetection, Hello, HarnessId, NodeAdapterToolSummary, NodePluginReport, NodeSettings, TaskEnd } from "@alter/node-protocol";
+import type { RecordKind } from "@alter/plugin-sdk";
+import type { HostCapability, HostErrorCode, HostDeclaration, BrowserDetection as NodeBrowserDetection, Hello, HarnessId, NodeAdapterToolSummary, NodePluginReport, NodeSettings, TaskEnd } from "@alter/node-protocol";
 
 export type { StreamMessage, StreamTarget, NativeNotificationAction } from "@alter/node-protocol";
-export type { PhoneRecordingInfo, PhoneRecording, PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneOperation, PhoneReceipt, PhoneSendSms, PhoneCategory, PhonePage, PhoneQuery, SmsQuery } from "@alter/plugin-phone/types";
+export type { PhoneSms, PhoneCall, PhoneContact, ContactQuery, PhoneOperation, PhoneReceipt, PhoneSendSms, PhoneCategory, PhonePage, PhoneQuery, SmsQuery } from "@alter/plugin-phone/types";
 export type { HarnessId, NativeSession, NodeAdapterToolSummary, NodeSettings, SettingGroup, SettingItem, SettingAction, SettingsChange } from "@alter/node-protocol";
 export type BrowserDetection = NodeBrowserDetection;
 export type BrowserPatch = { backend: "ego" | "off" } | { backend: "existing"; browser: string; extensionToken?: string | null } | { backend: "profile"; browser: string };
@@ -336,11 +337,17 @@ export type PluginAIUsage = {
   plugins: (PluginAIPolicy & { date: string; usedCalls: number; usedTokens: number; inputTokens: number; outputTokens: number })[];
 };
 export type PluginGrantLedger = {
-  items: { id: number; at: number; pluginId: string; capability: HostCapability; nodeId: string | null;
+  items: { id: number; at: number; pluginId: string; capability: HostCapability; nodeId: string | null; thread?: string; errorCode?: HostErrorCode;
     usage?: { date: string; usedCalls: number; usedTokens: number; dailyTokenLimit: number; dailyCallLimit: number };
     result: "grant" | "revoke" | "allow" | "deny"; reason: string | null }[];
   nextBefore: number | null;
 };
+// What a plugin produced. `raw` and the attachment expire with the retention setting, the rest stays.
+export type PluginRecordInfo = { pluginId: string; id: string; nodeId: string | null; kind: string; thread?: string; at: number; status: string;
+  bytes: number; complete: boolean; expired: boolean; format?: "binary" | "pcm48" };
+export type PluginRecord = PluginRecordInfo & { raw: Record<string, unknown>; actions: { name: string; label: string; route: string }[] };
+export type PluginRecordType = { pluginId: string; name: string; records: RecordKind[] };
+export type PluginRecordPage = { rawRetentionDays: number | "forever"; types: PluginRecordType[]; items: PluginRecordInfo[] };
 export type PluginPatch = { enabled?: boolean; settings?: Record<string, string | boolean | null> };
 export type { CapabilityTool, CapabilityTools, CatalogItem } from "@alter/core";
 export type FeishuGuide = { permissionsJson: string; redirectUri: string; eventsMode: "long-connection"; steps: string[] };

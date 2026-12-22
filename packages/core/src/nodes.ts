@@ -128,8 +128,8 @@ export class NodeHub {
     return this.main().commit(async tx => listGrants(tx, await this.applicants(tx)), context);
   }
 
-  grantLedger(before: number, limit: number) {
-    return this.main().commit(tx => grantLedger(tx, before, limit), context);
+  grantLedger(before: number, limit: number, thread?: string) {
+    return this.main().commit(tx => grantLedger(tx, before, limit, thread), context);
   }
 
   private streamRevocations = new Set<(id: string) => void>();

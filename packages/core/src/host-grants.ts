@@ -124,12 +124,12 @@ export async function checkGrant(tx: Tx, pluginId: string, capability: HostCapab
   return reason;
 }
 
-export async function grantLedger(tx: Tx, before: number, limit: number) {
+export async function grantLedger(tx: Tx, before: number, limit: number, thread?: string) {
   const { entries } = await state(tx);
   const items: Entry[] = [];
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i]!;
-    if (!hostCapabilities.includes(entry.capability) || entry.id >= before) continue;
+    if (!hostCapabilities.includes(entry.capability) || entry.id >= before || thread && entry.thread !== thread) continue;
     if (items.length === limit) return { items, nextBefore: items.at(-1)!.id };
     items.push({ ...entry, ...(entry.usage && { usage: { ...entry.usage } }) });
   }
