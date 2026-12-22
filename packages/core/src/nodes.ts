@@ -172,6 +172,13 @@ export class NodeHub {
 
   get runSpeech() { return this.services.ai().runSpeech; }
 
+  authorizeStorage(pluginId: string, nodeId: string | null, capability: "records" | "schedule") {
+    return this.main().commit(async tx => {
+      const applicant = (await this.applicants(tx)).find(p => p.enabled && p.id === pluginId && (!nodeId || p.nodeId === nodeId));
+      return checkGrant(tx, pluginId, capability, nodeId, this.now(), applicant);
+    }, context);
+  }
+
   authorizeStream(nodeId: string, pluginId: string, unavailable?: string) {
     return this.main().commit(async tx => {
       const node = (await tx.doc(Nodes, this.main().id)).records.find(n => n.id === nodeId);

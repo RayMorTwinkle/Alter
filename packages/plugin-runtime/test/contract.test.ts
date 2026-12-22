@@ -64,3 +64,43 @@ it("isolates a malformed manifest from the next directory", async () => {
   expect(discover(f.pkg, id => errors.push(id))).toHaveLength(1);
   expect(errors).toEqual(["bad"]);
 });
+
+it.each(["direct", "worker"])("keeps attachment ASR and scheduled calls scoped via %s", async mode => {
+  const { openRecords } = await import("@alter/core");
+  const records = openRecords(":memory:", Date.now, () => 30);
+  const f = fixture(), entry = join(f.pkg, "index.mjs");
+  const spec = { ...manifest, tools: [], sources: [], tasks: [{ name: "process" }],
+    hostCapabilities: [{ capability: "records" as const, purpose: "store" }, { capability: "schedule" as const, purpose: "run" }],
+    node: { routes: [{ name: "save", method: "POST" as const, path: "/save" }] } };
+  f.write(spec);
+  writeFileSync(entry, `export default () => ({
+    nodeRoutes: { async save(_, ctx) {
+      await ctx.records.create({ id: "one", kind: "clip", status: "new" });
+      await ctx.records.append("one", 0, new Uint8Array(960), true, "pcm48");
+      await ctx.schedule("process", "one", 1);
+      return { status: 200, body: null };
+    } },
+    tasks: { async process({key}, ctx) {
+      const bound = await ctx.forRecord(key);
+      const raw = await bound.speech.asr({ recordId: key, from: 0 });
+      await bound.records.update(key, { raw });
+    } }
+  })`);
+  const runtime = openRuntime(f.data, { records, authorize: async () => null,
+    secrets: () => ({}), changed() {}, async notify() {}, async emit() {},
+    speech: () => ({ async transcribe(wav, _, node) {
+      expect(node).toBe("device"); expect(wav.length).toBe(364); return "heard";
+    }, async streamPcm() {} }),
+  });
+  const local = runtime.builtin({ entry, manifest: spec });
+  try {
+    const { sha } = await runtime.store.propose(f.pkg);
+    await runtime.store.approve(spec.id, sha);
+    const invoke = (call: import("../src/index.ts").Invoke) => mode === "worker" ? runtime.invoke(spec.id, sha, call) :
+      local.invoke(call, AbortSignal.timeout(3000));
+    await invoke({ kind: "nodeRoutes", name: "save", nodeId: "device", args: {} });
+    const job = records.due(spec.id)!;
+    await invoke({ kind: "tasks", name: job.name, args: { key: job.key } });
+    expect(records.get(spec.id, "one")?.raw).toEqual({ text: "heard", next: 1 });
+  } finally { await local.close(); await runtime.close(); records.close(); }
+});

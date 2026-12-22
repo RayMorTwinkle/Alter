@@ -74,7 +74,7 @@ export function matches(s: Schema, value: unknown): boolean {
 }
 
 export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker"): Manifest {
-  fields(v, "apiVersion id version name description tools sources network requires secrets borrows resources hostCapabilities brain node web" + (origin === "builtin" ? " defaultGrants" : ""));
+  fields(v, "apiVersion id version name description tools sources network requires secrets borrows resources hostCapabilities brain node web tasks" + (origin === "builtin" ? " defaultGrants" : ""));
   if ("hostCapabilities" in v) check(validHostDeclarations(v.hostCapabilities), "Invalid hostCapabilities");
   check(v.apiVersion === 1, "Unsupported apiVersion");
   check(typeof v.id === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(v.id) && !Object.hasOwn(Object.prototype, v.id), "Invalid plugin id");
@@ -85,6 +85,10 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
     resources: { memoryMB: 128, timeoutMs: 30000, storageKB: 1024 } } : {}), ...v };
   check(record(v), "Invalid manifest");
   validateExtensions(v);
+  if ("tasks" in v) array(v.tasks, task => {
+    fields(task, "name everyMs"); identifier(task.name);
+    if ("everyMs" in task) bounded(task.everyMs, 1000, 2_147_483_647);
+  }, nameOf);
   if ("defaultGrants" in v) {
     const declared = (v.hostCapabilities ?? []) as HostDeclaration[];
     array(v.defaultGrants, cap => check(cap !== "sync" && declared.some(d => d.capability === cap), "Invalid default grant"), self);
@@ -110,7 +114,7 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
   fields(v.resources, "memoryMB timeoutMs storageKB");
   bounded(v.resources.memoryMB, 32, 1024); bounded(v.resources.timeoutMs, 1, 300_000); bounded(v.resources.storageKB, 0, 16384);
   const m = v as Manifest;
-  check(m.sources.length || m.tools.length || m.node?.routes?.length || m.node?.sources?.length ||
+  check(m.tasks?.length || m.sources.length || m.tools.length || m.node?.routes?.length || m.node?.sources?.length ||
     m.node?.streams?.length || m.node?.tools?.length || m.web?.length, "Empty plugin declaration");
   return m;
 }

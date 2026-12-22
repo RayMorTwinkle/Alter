@@ -10,6 +10,7 @@ export type Schema = {
   items?: Schema; enum?: (string | number | boolean | null)[];
 };
 export type Manifest = {
+  tasks?: { name: string; everyMs?: number }[];
   apiVersion: 1; id: string; version: string; name: string; description: string;
   tools: { name: string; description: string; effect: Effect; inputSchema: Schema; outputSchema?: Schema }[];
   sources: { name: string; minIntervalSeconds: number }[];
@@ -36,12 +37,29 @@ export type JsonObject = Record<string, Json>;
 export type RouteRequest = { params: Record<string,string>; query: Record<string,string>; body: Json };
 export type RouteReply = { status: number; body: Json } | { status: number; contentType: string; body: AsyncIterable<Uint8Array> };
 export type NodeContext = Context & { readonly nodeId: string; stream: { target(id: string): StreamTarget } };
+export type RecordAction = { name: string; label: string; route: string };
+export type RecordInput = { id: string; kind: string; thread?: string; at?: number; status: string;
+  meta?: JsonObject; raw?: JsonObject; actions?: RecordAction[] };
+export type PluginRecord = RecordInput & { pluginId: string; nodeId: string | null; at: number; bytes: number;
+  chunks: number; complete: boolean; expired: boolean; meta: JsonObject; raw: JsonObject; actions: RecordAction[] };
+export type RecordPatch = Partial<Pick<RecordInput, "meta" | "raw" | "status" | "actions">>;
 export type Context = {
+  records: {
+    create(input: RecordInput): Promise<PluginRecord>;
+    get(id: string): Promise<PluginRecord | null>;
+    update(id: string, patch: RecordPatch): Promise<PluginRecord>;
+    append(id: string, index: number, bytes: Uint8Array, last: boolean, format: "pcm48" | "binary"): Promise<PluginRecord>;
+    list(query: { kind?: string; status?: string; before?: number }): Promise<Omit<PluginRecord, "raw">[]>;
+    delete(id: string): Promise<void>;
+  };
+  forRecord(id: string): Promise<NodeContext>;
+  schedule(name: string, key: string, at: number): Promise<void>;
   readonly pluginId: string;
   readonly nodeId: string | null;
   readonly signal: AbortSignal;
   granted(capability: HostCapability): Promise<boolean>;
   speech: {
+    asr(input: { recordId: string; from: number; thread?: string }, signal?: AbortSignal): Promise<{ text: string; next: number }>;
     asr(input: { wav: Uint8Array; realtime?: boolean; thread?: string }, signal?: AbortSignal): Promise<string>;
     tts(input: { text: string; style?: string; thread?: string }, signal?: AbortSignal): AsyncIterable<Uint8Array>;
   };
@@ -59,6 +77,7 @@ export type Context = {
   borrow(tool: string, args: Record<string,Json>): Promise<Json>; log(message: string): Promise<void>;
 };
 export type Plugin = {
+  tasks?: Record<string, (input: { key: string }, ctx: Context) => Promise<void>>;
   nodeSources?: Record<string, (input: { event: SourceEvent; receivedAt: number }, ctx: NodeContext) => Promise<"consume" | "triage">>;
   nodeRoutes?: Record<string, (input: RouteRequest, ctx: NodeContext) => Promise<RouteReply>>;
   web?: Record<string, (input: RouteRequest, ctx: Context) => Promise<RouteReply>>;
@@ -211,13 +230,26 @@ export function createContext(scope: Scope, signal: AbortSignal, transport: Tran
   const { nodeId, pluginId } = scope;
   const ctx: Context = {
     pluginId, nodeId, signal,
+    records: {
+      create: input => rpc("records.create", input), get: id => rpc("records.get", { id }),
+      update: (id, patch) => rpc("records.update", { id, patch }),
+      list: query => rpc("records.list", query), delete: id => rpc("records.delete", { id }),
+      append: (id, index, bytes, last, format) => rpc("records.append", { id, index, data: Buffer.from(bytes).toString("base64"), last, format }),
+    },
+    async forRecord(id) {
+      const bound = await rpc<string>("records.bind", { id });
+      return createContext({ ...scope, nodeId: bound }, signal, (method, data, cancel, emit) =>
+        rpc("records.invoke", { id, method, data }, cancel, emit)) as NodeContext;
+    },
+    schedule: (name, key, at) => rpc("schedule", { name, key, at }),
     granted: capability => rpc("granted", { capability }),
     model: ((input: ModelInput, cancel?: AbortSignal, chunk?: (text: string) => void) =>
       rpc("model", chunk ? { ...input, stream: true } : input, cancel,
         chunk && (value => chunk(String(value))))) as Context["model"],
     sync: (input, cancel, snapshot) => rpc("sync", input, cancel, snapshot && (v => snapshot(v as SyncSnapshot))),
     speech: {
-      asr: ({ wav, ...input }, cancel) => rpc("speech.asr", { ...input, wav: Buffer.from(wav).toString("base64") }, cancel),
+      asr: ((input: { wav?: Uint8Array }, cancel?: AbortSignal) =>
+        rpc("speech.asr", input.wav ? { ...input, wav: Buffer.from(input.wav).toString("base64") } : input, cancel)) as Context["speech"]["asr"],
       async *tts(input, cancel) {
         const stop = new AbortController();
         const queue: Uint8Array[] = [];

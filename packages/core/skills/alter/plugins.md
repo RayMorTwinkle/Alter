@@ -126,3 +126,9 @@ export default definePlugin(() => ({
 - **借用浏览器只读。** 自写包在 `borrows` 列出工具名，用 `ctx.borrow(tool, args)`，例如读取已打开页面的 `browser_snapshot`。来源只能借用当前启用且本次调用实际为 `read` 的工具。小红书 #88 的方案是借用浏览器低频只读拉取，仍在计划中。见 `apps/brain/src/ext-plugins.ts` 和 [路线图 C2](../../../../docs/roadmap.md#以后)。
 - **同名服务按机制拆开。** 例如一个插件走 QQ 官方接口做对话渠道，另一个用设备侧读取提供来源。分别声明设置、效果和工具。
 - **让主会话验收。** 请主会话逐个试用插件的全部工具和已注册命令，命令先看 `--help`。写操作用测试数据并走正常审批。逐项报告调用结果、失败原因、下一步和审批表现。来源先建立基线，再加一条测试消息，检查分诊及重复投递。
+
+### 产出和任务
+
+清单 hostCapabilities 声明 records、schedule 及用途。ctx.records.create({id,kind,status,thread,meta,raw}) 创建产出，update(id,{status,meta,raw,actions}) 浅合并字段。号码、转写、总结等放 raw，meta 只保存允许长期保留的索引。get(id) 缺失返回 null，list({kind,status,before}) 最多返回 100 条，不含 raw。append(id,index,bytes,last,format) 连续追加同一个附件，格式 binary 或 pcm48，序号从 0 开始，相同重发幂等。pcm48 是 48 kHz 单声道 PCM16LE，每块最多 6 秒。speech.asr({recordId,from,thread}) 从块序号 from 开始，自动选取不超过 180 秒的片段，返回 {text,next}。保存 next 再继续。过期和删除后拒绝写入。
+
+清单 tasks 例如 [{"name":"process"},{"name":"sweep","everyMs":3600000}]，入口 tasks 提供同名 async ({key},ctx) 函数。节点请求中 await ctx.schedule("process",id,Date.now()) 登记一次唤醒。同名同键覆盖，成功返回后确认，异常一分钟后重试。周期任务的 key 为空。任务或网页处理器用 await ctx.forRecord(id) 取得宿主绑定原节点的 Context，不能传入任意设备编号。记录 actions 为 [{name,label,route}]，route 必须匹配清单 web 声明的 POST 路径。

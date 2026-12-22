@@ -1,3 +1,4 @@
+import { deadline } from "./runner.ts";
 import { once } from "node:events";
 import type { Scope } from "@alter/plugin-sdk";
 import { HostError } from "@alter/core";
@@ -10,7 +11,7 @@ import { check, record, type Manifest } from "./manifest.ts";
 
 const worker = readFileSync(new URL("./worker.mjs", import.meta.url), "utf8");
 let sdk: string | undefined;
-export type Invoke = { kind: "init" | "sources" | "tools" | "nodeRoutes" | "nodeSources" | "validators" | "web"; name: string; args: unknown; nodeId?: string };
+export type Invoke = { kind: "tasks" | "init" | "sources" | "tools" | "nodeRoutes" | "nodeSources" | "validators" | "web"; name: string; args: unknown; nodeId?: string };
 export type HostCall = (method: string, params: unknown, cancel?: AbortSignal, emit?: (value: unknown) => void | Promise<void>) => Promise<unknown>;
 const limit = 4 * 1024 * 1024;
 function frame(msg: Record<string, unknown>) {
@@ -159,7 +160,7 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
       const timer = setTimeout(() => {
         finish(callId, new Error("Plugin timeout"));
         kill(new WorkerReset("Plugin worker reset after invocation timeout"));
-      }, resources.timeoutMs);
+      }, deadline(call.kind, resources.timeoutMs));
       calls.set(callId, { method: call.kind + "." + call.name, active: new Map(), host, requests: 0, methods: 0, timer, cancelled: false, finish(error, result) {
         signal.removeEventListener("abort", abort);
         if (error) reject(error); else resolve(result);

@@ -35,6 +35,7 @@ export function discover(root: string, failed?: (id: string, cause: unknown) => 
 
 export function declarations(m: Manifest) {
   return {
+    tasks: m.tasks?.map(t => t.name) ?? [],
     tools: m.tools.map(t => t.name), sources: m.sources.map(s => s.name),
     nodeSources: m.node?.sources?.map(s => s.name) ?? [],
     nodeRoutes: m.node?.routes?.map(r => r.name) ?? [], web: m.web?.map(r => r.name) ?? [],
@@ -42,12 +43,16 @@ export function declarations(m: Manifest) {
   };
 }
 
+export function deadline(kind: Invoke["kind"], fallback: number) {
+  return kind === "tasks" ? 900_000 : kind === "web" || kind === "nodeRoutes" ? 120_000 : fallback;
+}
+
 export function inProcess({ manifest, entry }: Builtin) {
   const lifetime = new AbortController();
   let loading: Promise<Plugin> | undefined;
   async function invoke(call: Invoke, host: HostCall, signal: AbortSignal, scope: Scope) {
     const stop = new AbortController();
-    const active = AbortSignal.any([signal, stop.signal, lifetime.signal, AbortSignal.timeout(manifest.resources.timeoutMs)]);
+    const active = AbortSignal.any([signal, stop.signal, lifetime.signal, AbortSignal.timeout(deadline(call.kind, manifest.resources.timeoutMs))]);
     active.throwIfAborted();
     const ctx = createContext(scope, active, async (...args) => {
       try { return await host(...args); }

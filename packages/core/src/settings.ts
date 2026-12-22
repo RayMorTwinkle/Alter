@@ -24,7 +24,7 @@ export const heartbeatFrequencies = { more: 0.5, default: 1, less: 2 } as const;
 export type HeartbeatSettings = { enabled: boolean; start: string; end: string };
 export type HeartbeatOverrides = { intervalHours: number | null; frequency: keyof typeof heartbeatFrequencies | null };
 export type HeartbeatConfig = HeartbeatSettings & HeartbeatOverrides;
-type Overrides = { approvalModel?: ApprovalMode; compactAtTokens?: number; workspaceRoot?: string; heartbeat?: Partial<HeartbeatConfig>;
+type Overrides = { rawRetentionDays?: 14 | 30 | "forever"; approvalModel?: ApprovalMode; compactAtTokens?: number; workspaceRoot?: string; heartbeat?: Partial<HeartbeatConfig>;
   skills?: { disabled: string[] }; plugins?: Record<string, PluginOverrides>; nodes?: NodeOverrides };
 type PluginOverrides = Record<string, string | boolean>;
 type PluginFields = ReadonlyMap<string, NativePluginDescription["settings"]>;
@@ -100,7 +100,7 @@ function changedSettings(before: unknown, after: unknown, path: string): string[
 type OverrideShape = { readonly [key: string]: OverrideShape | true } |
   ((key: string) => OverrideShape | true | undefined);
 const heartbeatKeys = { enabled: true, start: true, end: true, intervalHours: true, frequency: true } as const;
-const settingsKeys = { approvalModel: true, compactAtTokens: true, workspaceRoot: true, heartbeat: heartbeatKeys,
+const settingsKeys = { rawRetentionDays: true, approvalModel: true, compactAtTokens: true, workspaceRoot: true, heartbeat: heartbeatKeys,
   skills: { disabled: true }, plugins: true, nodes: true } as const;
 
 function publicPluginField(pluginFields: PluginFields | undefined, id: string, key: string) {
@@ -139,6 +139,8 @@ function overrides(value: unknown, patch = false, pluginFields?: PluginFields): 
       Object.keys(value).some(key => !Object.hasOwn(settingsKeys, key) || patch && (key === "plugins" || key === "nodes"))) {
     throw new SettingsError("Invalid settings keys");
   }
+  if ("rawRetentionDays" in value && ![14, 30, "forever"].includes(value.rawRetentionDays as number))
+    throw new SettingsError("Invalid rawRetentionDays");
   if ("approvalModel" in value && !isApprovalMode(value.approvalModel)) throw new SettingsError("approvalModel must be on or off");
   if ("compactAtTokens" in value && !isCompactAtTokens(value.compactAtTokens)) throw new SettingsError("Invalid compactAtTokens");
   if ("workspaceRoot" in value && !isWorkspaceRoot(value.workspaceRoot)) throw new SettingsError("Invalid workspaceRoot");
@@ -205,7 +207,7 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
   };
   const mode = process.env.ALTER_APPROVAL_MODEL ?? "on";
   if (!isApprovalMode(mode)) throw new Error("approvalModel must be on or off");
-  const system = { approvalModel: mode, compactAtTokens: defaultCompactAtTokens, workspaceRoot: workspaceBoundary ?? defaultWorkspaceRoot };
+  const system = { rawRetentionDays: 30 as const, approvalModel: mode, compactAtTokens: defaultCompactAtTokens, workspaceRoot: workspaceBoundary ?? defaultWorkspaceRoot };
   const allowsWorkspaceRoot = (value: string) => !workspaceBoundary || insideDirectory(workspaceBoundary, workspacePath(value));
   const initialHeartbeat: HeartbeatConfig = { ...defaults, intervalHours: null, frequency: null };
   function effective(user: Overrides) {
@@ -416,6 +418,7 @@ export function openSettings(dir: string | undefined, defaults: HeartbeatSetting
         return { result, changed };
       } finally { shellBaseline = undefined; }
     },
+    get rawRetentionDays() { refresh(); return current.rawRetentionDays; },
     get approvalModel() { refresh(); return current.approvalModel; },
     get heartbeat() { refresh(); return { ...current.heartbeat }; },
     get compactAtTokens() { refresh(); return current.compactAtTokens; },

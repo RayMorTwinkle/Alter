@@ -499,7 +499,7 @@ export const hant = {
     hint: "插件向 Alter 申請的權限。關掉後立即生效，所有設備一起收回。",
     empty: "目前沒有插件申請權限。",
     disabled: "未啟用",
-    names: { notify: "通知", "notify.live": "持續通知", stream: "實時音頻", model: "調用模型", sync: "跨設備同步", "speech.asr": "語音轉文字", "speech.tts": "文字轉語音" } as Record<string, string>,
+    names: { records: "產出", schedule: "排程", notify: "通知", "notify.live": "持續通知", stream: "實時音頻", model: "調用模型", sync: "跨設備同步", "speech.asr": "語音轉文字", "speech.tts": "文字轉語音" } as Record<string, string>,
     ledger: "最近使用",
     ledgerHint: "插件每次使用、被拒或權限變更都記在這裡，保留最近 2000 條。",
     ledgerEmpty: "還沒有記錄。",

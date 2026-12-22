@@ -423,6 +423,32 @@ export async function createWebServer(app: AlterApp, options: WebOptions) {
       if (!Number.isSafeInteger(before) || before < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
         throw new HttpError(400, "Invalid before or limit");
       return json(res, 200, await app.nodes.grantLedger(before, limit));
+    } else if (path === "/api/records" || path.startsWith("/api/records/")) {
+      const rawRetentionDays = app.records.retention();
+      res.setHeader("Cache-Control", "no-store");
+      if (method === "GET" && path === "/api/records") {
+        const params = new URL(req.url!, "http://localhost").searchParams;
+        const query: Record<string, string | number> = {};
+        for (const [key, value] of params) {
+          if (["from", "before", "offset"].includes(key) && /^\d+$/.test(value) && Number.isSafeInteger(Number(value))) query[key] = Number(value);
+          else if (["pluginId", "kind", "thread", "nodeId", "status"].includes(key)) query[key] = value;
+          else throw new HttpError(400, "Invalid record filter");
+        }
+        return json(res, 200, { rawRetentionDays, items: app.records.list(query) });
+      }
+      const match = /^\/api\/records\/([\w-]+)\/([\w-]+)(\/attachment)?$/.exec(path);
+      const row = match && app.records.get(match[1]!, match[2]!);
+      if (!row || !match) throw new HttpError(404, "Unknown record");
+      if (match[3] && method === "GET" && row.bytes && !row.expired) {
+        const pcm = row.format === "pcm48";
+        res.writeHead(200, { "Content-Type": pcm ? "audio/wav" : "application/octet-stream", "Content-Length": row.bytes + (pcm ? 44 : 0),
+          "Content-Disposition": (pcm ? "inline" : "attachment") + '; filename="' + row.id + (pcm ? '.wav"' : '.bin"') });
+        const { pipeline } = await import("node:stream/promises");
+        return pipeline(app.records.attachment(row), res);
+      }
+      if (!match[3] && method === "GET") return json(res, 200, { rawRetentionDays, item: row });
+      if (!match[3] && method === "DELETE") return mutation(200, { ok: app.records.remove(row.pluginId, row.id) });
+      throw new HttpError(404, "Unknown record operation");
     } else if (method === "GET" && path === "/api/plugins") {
       return json(res, 200, plugins?.list() ?? []);
     } else if (method === "GET" && path === "/api/catalog") {

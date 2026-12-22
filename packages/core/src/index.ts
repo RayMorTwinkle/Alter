@@ -68,3 +68,4 @@ export { AllowedCapabilities, isCompactAtTokens, isApprovalMode, SettingsError, 
 export { SkillError } from "./skill-files.ts";
 export { recordBrainRevision, type BrainBuild } from "./brain-update.ts";
 export { PublicOrigin, alterOriginFromRedirect } from "./public-origin.ts";
+export { openRecords } from "./records.ts";

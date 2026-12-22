@@ -2,7 +2,7 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { declarations, inProcess, type Builtin } from "./runner.ts";
 export { discover, type Builtin } from "./runner.ts";
-import { HostError, validSyncInput, validModelInput, externalEventTitle, type PluginAI, type ExternalEvent, type PluginNotifications } from "@alter/core";
+import { type AlterApp, HostError, validSyncInput, validModelInput, externalEventTitle, type PluginAI, type ExternalEvent, type PluginNotifications } from "@alter/core";
 import { runPollBatch, type PollerState } from "@alter/plugin-sdk/poller";
 import { createHash, randomUUID } from "node:crypto";
 import { openAudit } from "./audit.ts";
@@ -15,6 +15,8 @@ import { openStore, freshProgress, type Version } from "./store.ts";
 export { PluginError, check, fields, record, type Effect, type Manifest } from "./manifest.ts";
 export type { Version } from "./store.ts";
 type Host = {
+  records?: AlterApp["records"];
+  authorize?: AlterApp["nodes"]["authorizeStorage"];
   enabled?(version: Version): boolean;
   secrets(id: string, names: string[]): Record<string, string>;
   emit(event: ExternalEvent & { author: "external" }): Promise<void>;
@@ -111,10 +113,15 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
   function hostRequests(version: Pick<Version, "manifest" | "sha">, call: Invoke, effect: Effect, signal: AbortSignal,
     secrets: Record<string, string>, caller?: Caller, local?: { kv: Version["kv"]; save(kv: Version["kv"]): void }): HostCall {
     const m = version.manifest, id = m.id, sha = version.sha;
-    const node = call.nodeId ?? null;
+    async function storage(node: string | null, cap: "records" | "schedule") {
+      if (!host.records || !host.authorize || !m.hostCapabilities?.some(c => c.capability === cap) ||
+          await host.authorize(owner, node, cap)) throw new HostError("Storage capability denied", "revoked");
+      return host.records;
+    }
     const owner = local ? id : host.identity?.(id) ?? id;
     const values = Object.values(secrets), names = m.secrets.map(s => s.name);
-    async function request(method: string, p: unknown, rpcSignal: AbortSignal, emit?: (value: unknown) => void | Promise<void>) {
+    async function request(method: string, p: unknown, rpcSignal: AbortSignal, emit?: (value: unknown) => void | Promise<void>,
+      node = call.nodeId ?? null, bound = false): Promise<unknown> {
       signal.throwIfAborted();
       if (method === "route.write") {
         check((call.kind === "web" || call.kind === "nodeRoutes") && caller?.write, "No active route");
@@ -128,6 +135,30 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         return Object.hasOwn(secrets, p.name) ? secrets[p.name] : undefined;
       }
       withholdCredentials(p, values);
+      if (method.startsWith("records.")) {
+        check(record(p), "Invalid record request");
+        const store = await storage(node, "records");
+        rpcSignal.throwIfAborted();
+        if (method === "records.invoke") {
+          check(!bound && typeof p.method === "string" && p.method !== "secrets.get" && p.method !== "route.write", "Invalid scoped request");
+          const device = store.request(owner, node, "records.bind", p);
+          check(typeof device === "string", "Missing record device");
+          return request(p.method, p.data, rpcSignal, emit, device, true);
+        }
+        const patch = method === "records.update" && record(p.patch) ? p.patch : p;
+        if (Array.isArray(patch.actions)) for (const a of patch.actions)
+          check(record(a) && m.web?.some(r => r.method === "POST" &&
+            new RegExp("^" + r.path.replace(/:[a-z][a-z0-9_]*/g, "[A-Za-z0-9_-]+") + "$").test(String(a.route))), "Unknown record action");
+        return store.request(owner, node, method, p);
+      }
+      if (method === "schedule") {
+        fields(p, "name key at");
+        check(typeof p.name === "string" && typeof p.key === "string" && typeof p.at === "number" &&
+          m.tasks?.some(t => t.name === p.name && !t.everyMs), "Unknown task");
+        const store = await storage(node, "schedule");
+        rpcSignal.throwIfAborted();
+        return store.schedule(owner, p.name, p.key, p.at);
+      }
       if (method === "secrets.list") { fields(p, ""); return names; }
       if (method === "http.request") return proxy(m, p, { effect, secrets, signal });
       if (method === "granted") {
@@ -137,9 +168,13 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       if (method === "speech.asr" || method === "speech.tts") {
         if (!host.speech) throw new HostError("Speech unavailable", "unavailable");
         const speech = host.speech(owner);
-        fields(p, method === "speech.asr" ? "wav realtime thread" : "text style thread");
+        fields(p, method === "speech.asr" ? "wav realtime thread recordId from" : "text style thread");
         check(p.thread === undefined || typeof p.thread === "string", "Invalid thread");
         if (method === "speech.asr") {
+          if ("recordId" in p) {
+            const { wav, next } = (await storage(node, "records")).segment(owner, node, p.recordId, p.from);
+            return { text: await speech.transcribe(wav, rpcSignal, node, false, p.thread), next };
+          }
           check(typeof p.wav === "string" && (p.realtime === undefined || typeof p.realtime === "boolean"), "Invalid ASR");
           const wav = Buffer.from(p.wav, "base64");
           check(wav.length > 44 && wav.toString("base64") === p.wav, "Invalid audio");

@@ -5,7 +5,7 @@ import { check, record, type Caller, type Invoke, type Manifest } from "@alter/p
 
 type Run = (call: Invoke, caller?: Caller) => Promise<unknown>;
 
-export function mountContract(app: AlterApp, id: string, manifest: Manifest, run: Run) {
+export function mountContract(app: AlterApp, id: string, manifest: Manifest, run: Run, failure: (id: string, method: string, error: unknown) => void) {
   const routes: PluginRoute[] = [];
   for (const node of [true, false]) {
     for (const spec of (node ? manifest.node?.routes : manifest.web) ?? []) {
@@ -58,5 +58,25 @@ export function mountContract(app: AlterApp, id: string, manifest: Manifest, run
       return !t.validator || await run({ kind: "validators", name: t.validator, args: output }) === true;
     } })),
   });
-  return { routes, close() { unbind?.(); } };
+  const stop = new AbortController();
+  let busy = false;
+  async function tick() {
+    if (busy || stop.signal.aborted) return;
+    const job = app.records.due(id);
+    if (!job) return;
+    busy = true;
+    try {
+      if (manifest.tasks?.some(t => t.name === job.name)) {
+        if (await app.nodes.authorizeStorage(id, null, "schedule")) return;
+        await run({ kind: "tasks", name: job.name, args: { key: job.key } }, { signal: stop.signal });
+      }
+      if (!stop.signal.aborted) app.records.settle(job, true);
+    } catch (error) {
+      if (!stop.signal.aborted) { app.records.settle(job, false); failure(id, job.name, error); }
+    } finally { busy = false; }
+  }
+  for (const task of manifest.tasks ?? []) if (task.everyMs)
+    app.records.schedule(id, task.name, "", app.now() + task.everyMs, task.everyMs);
+  const timer = manifest.tasks?.length ? setInterval(() => void tick().catch(error => failure(id, "schedule", error)), 500).unref() : undefined;
+  return { routes, close() { clearInterval(timer); stop.abort(); unbind?.(); } };
 }

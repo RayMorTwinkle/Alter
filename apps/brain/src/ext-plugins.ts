@@ -26,6 +26,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
   }
   const speech = new Map<string, ReturnType<typeof pluginSpeech>>();
   const runtime = openRuntime(dir, {
+    records: app.records, authorize: app.nodes.authorizeStorage.bind(app.nodes),
     enabled: pluginEnabled,
     secrets(id, names) {
       return Object.fromEntries(names.flatMap(name => {
@@ -100,7 +101,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       }
       await app.replacePlugin(owner, plugin(owner, version.manifest, run));
       mounts.get(owner)?.close();
-      mounts.set(owner, mountContract(app, owner, version.manifest, run));
+      mounts.set(owner, mountContract(app, owner, version.manifest, run, runtime.failure));
       registered.set(id, version.sha);
     }
   }
@@ -168,7 +169,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
         if (!invoke || closed) throw new HostError("Plugin unavailable", "unavailable");
         return invoke(call, caller);
       };
-      mounts.set(id, mountContract(app, id, manifest, run));
+      mounts.set(id, mountContract(app, id, manifest, run, runtime.failure));
       initializers.set(id, async () => {
         const local = runtime.builtin(spec);
         locals.set(id, local);

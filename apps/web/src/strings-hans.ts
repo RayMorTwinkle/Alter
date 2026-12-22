@@ -495,7 +495,7 @@ export const hans: Strings = {
     hint: "插件向 Alter 申请的权限。关掉后立即生效，所有设备一起收回。",
     empty: "目前没有插件申请权限。",
     disabled: "未启用",
-    names: { notify: "通知", "notify.live": "持续通知", stream: "实时音频", model: "调用模型", sync: "跨设备同步", "speech.asr": "语音转文字", "speech.tts": "文字转语音" } as Record<string, string>,
+    names: { records: "产出", schedule: "排程", notify: "通知", "notify.live": "持续通知", stream: "实时音频", model: "调用模型", sync: "跨设备同步", "speech.asr": "语音转文字", "speech.tts": "文字转语音" } as Record<string, string>,
     ledger: "最近使用",
     ledgerHint: "插件每次使用、被拒或权限变更都记在这里，保留最近 2000 条。",
     ledgerEmpty: "还没有记录。",
