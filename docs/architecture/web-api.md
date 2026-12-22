@@ -1108,16 +1108,16 @@ WebSocket 消息结构以 `packages/node-protocol/src/index.ts` 为准。任务�
 | phone.instructions | string | 0–500，默认空。仅写必要信息及披露、承诺边界，模型无法保证保密 |
 | phone.autoSeconds | string | "0" 关闭（默认），"5"–"60" 响铃到触发，另加开场合成时间 |
 
-- 依赖 notify.live、speech.asr、speech.tts、model。普通报告用 notify，远程接管用 stream。使用 model 整理。开场扣一次，正常每轮扣三次，整理另计。75 秒无新切句或代接异常会尝试挂断。
-- 来电动作 `phone_ai_answer` 和持续通知的 `phone_takeover` 均按声明用 `POST /api/nodes/:id/plugins/phone/tools/:tool`，参数 `{ref}` 原样取自 invoke.args，禁止自动重试。持续通知 title 为 AI 代接中，body 更新最近来电语句，远程接管用现有 audio stream。
-- 退出后 `GET /api/phone/recordings?nodeId=…&callId=…`，可省略 callId。bytes 为 0 表示代接文字记录，隐藏时长与播放器，audio 返回 404。系统通话记录可能稍后关联，无法唯一匹配时 callId 为 null。详情 transcript 含来电转写与可能被打断的 AI 生成稿，summary 含要点和待办。沿用 processing、ready、summary_failed、重试与删除。另开录音时同一 callId 可能有两条。文本保留 30 天，通知与任务报告独立。
-- 仅节点插件使用 `POST /api/node/plugins/phone/upload/answer`。以配对令牌认证，JSON 携带 id（本次响铃 UUID）、op。prepare 和 start 传 greeting，先预合成，30 秒内接起并登记。turn 传 instructions、pcm（16 kHz 单声道 PCM16 LE Base64，最多 20 秒）。prepare 和 turn 响应为 24 kHz 单声道 PCM16 LE 流，无转写返回 204。finish 收尾，link 用字符串 callId 关联。控制操作成功返回 `{"ok":true}`。详见 [ADR-0050](../adr/0050-ai-answer.md)。
+- 代接需要 notify、notify.live、speech.asr、speech.tts、model、records 和 schedule，远程接管另需 stream。准备首次成功扣四次，复用道歉语后扣三次，正常每轮三次，整理另计。
+- 来电动作 phone_ai_answer 和持续通知的 phone_takeover 按声明用 POST /api/nodes/:id/plugins/phone/tools/:tool。参数 {ref} 原样取自 invoke.args，禁止自动重试。
+- 仅节点使用 POST /api/node/plugins/phone/answer，完整请求响应与手机时序见 [ADR-0050 修订](../adr/0050-ai-answer.md)。录音仍向 POST /api/node/plugins/phone/upload 顺序上传 {id,start,callId?,index,last,pcm}，每块 6 秒 48 kHz 单声道 PCM16 LE 的 Base64，末块可更短。成功返回 {ok:true,next}。
+- 网页按 pluginId=phone 和 nodeId 查询下述接口。kind 为 recording 或 answer。meta.callId 可迟到，meta.processed 为已完成的录音块数。raw.transcript 和 raw.summary 含转写和总结。无附件时隐藏播放器。失败时按 actions 提交 POST /api/plugins/phone/records/:id/retry，成功返回 202。
 
 ### 插件产出
 
-以下接口使用网页会话认证。时间统一为 Unix 毫秒。列表和详情都返回 rawRetentionDays，值为 14、30（默认）或 "forever"。用 PATCH /api/settings 修改同名字段，缩短保留期会立即清理，延长不会恢复。
+以下接口使用网页会话认证。时间统一为 Unix 毫秒。列表和详情都返回 rawRetentionDays，值为 14、30（默认）或 "forever"。用 PATCH /api/settings 修改同名字段，缩短保留期会立即清理，延长不会恢复。网页入口在设置的审批与安全页。该策略只覆盖产出原始字段和附件，历史通知和调用记录按各自策略处理。
 
-- GET /api/records 支持 pluginId、nodeId、kind、thread、status 精确过滤，from 含下界，before 不含上界，offset 默认 0。按 at 降序、pluginId 和 id 排序，返回 {rawRetentionDays, items}，每页最多 100 条。每项含 pluginId、id、nodeId、kind、thread（可选）、at、status、meta、bytes、chunks、complete、format（可选）、expired 和 actions。列表不含 raw。
+- GET /api/records 支持 pluginId、nodeId、kind、thread、status 精确过滤，from 含下界，before 不含上界，offset 默认 0。按 at 降序、pluginId 和 id 升序排序，返回 {rawRetentionDays, items}，每页最多 100 条。每项含 pluginId、id、nodeId、kind、thread（可选）、at、status、meta、bytes、chunks、complete、format（可选）、expired 和 actions。列表不含 raw。
 - GET /api/records/:pluginId/:id 返回 {rawRetentionDays, item}，item 另含 raw。expired 为 true 表示原始内容已过期，此时 raw 为空对象，附件不可用，bytes 仍为原大小。
 - GET /api/records/:pluginId/:id/attachment 返回 PCM 原采样率 WAV 或二进制文件，无附件或已过期返回 404。
 - DELETE /api/records/:pluginId/:id 带 application/json 和空对象，返回 {ok:true}。删除后同一 id 不可再创建。

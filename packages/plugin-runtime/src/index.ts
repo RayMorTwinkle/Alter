@@ -1,3 +1,4 @@
+import { monoPcm16Header } from "@alter/core/audio";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { declarations, inProcess, type Builtin } from "./runner.ts";
@@ -15,6 +16,7 @@ import { openStore, freshProgress, type Version } from "./store.ts";
 export { PluginError, check, fields, record, type Effect, type Manifest } from "./manifest.ts";
 export type { Version } from "./store.ts";
 type Host = {
+  check?: AlterApp["pluginAI"]["check"];
   records?: AlterApp["records"];
   authorize?: AlterApp["nodes"]["authorizeStorage"];
   enabled?(version: Version): boolean;
@@ -61,10 +63,11 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
   const auditLog = openAudit(store.root);
   const audit = auditLog.write;
   function failure(plugin: string, method: string, error: unknown, secrets: string[] = []) {
-    const message = error instanceof Error ? error.message : "Unknown failure";
+    const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+    const message = cause instanceof SyntaxError ? "Invalid syntax" : cause instanceof Error ? cause.message : "Unknown failure";
     const clean = (s: string) => containsCredential(s, secrets) ? "[redacted]" :
-      s.replace(/(bearer\s+|(?:token|password|secret|authorization|api[-_]?key)["']?\s*[:=]\s*["']?).*/ig, "$1[redacted]").slice(0, 512);
-    audit({ plugin, method: clean(method), callId: randomUUID(), reason: clean(message) });
+      s.replace(/(https?:\/\/)[^/\s@]+@/gi, "$1[redacted]@").replace(/(bearer\s+|(?:token|password|secret|authorization|api[-_]?key)["']?\s*[:=]\s*["']?).*/ig, "$1[redacted]").slice(0, 512);
+    audit({ plugin, method: clean(method), callId: error instanceof HostError && error.callId || randomUUID(), reason: clean(message) });
   }
   const proxy = (adapters.proxy ?? createProxy)(audit);
   const sessions = new Map<string, Session>();
@@ -161,6 +164,12 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       }
       if (method === "secrets.list") { fields(p, ""); return names; }
       if (method === "http.request") return proxy(m, p, { effect, secrets, signal });
+      if (method === "check") {
+        fields(p, "capabilities");
+        check(host.check && Array.isArray(p.capabilities) && p.capabilities.length <= 16 &&
+          p.capabilities.every(cap => m.hostCapabilities?.some(d => d.capability === cap)), "Invalid capabilities");
+        return host.check(owner, node, p.capabilities);
+      }
       if (method === "granted") {
         fields(p, "capability");
         return !!host.granted && !!m.hostCapabilities?.some(c => c.capability === p.capability) && host.granted(owner, String(p.capability));
@@ -168,12 +177,17 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       if (method === "speech.asr" || method === "speech.tts") {
         if (!host.speech) throw new HostError("Speech unavailable", "unavailable");
         const speech = host.speech(owner);
-        fields(p, method === "speech.asr" ? "wav realtime thread recordId from" : "text style thread");
+        fields(p, method === "speech.asr" ? "wav pcm16 realtime thread recordId from" : "text style thread");
         check(p.thread === undefined || typeof p.thread === "string", "Invalid thread");
         if (method === "speech.asr") {
           if ("recordId" in p) {
             const { wav, next } = (await storage(node, "records")).segment(owner, node, p.recordId, p.from);
             return { text: await speech.transcribe(wav, rpcSignal, node, false, p.thread), next };
+          }
+          if (typeof p.pcm16 === "string") {
+            const pcm = Buffer.from(p.pcm16, "base64");
+            check(pcm.length && !(pcm.length % 2) && pcm.toString("base64") === p.pcm16, "Invalid PCM");
+            p.wav = Buffer.concat([monoPcm16Header(pcm.length, 16000), pcm]).toString("base64");
           }
           check(typeof p.wav === "string" && (p.realtime === undefined || typeof p.realtime === "boolean"), "Invalid ASR");
           const wav = Buffer.from(p.wav, "base64");
@@ -255,7 +269,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         return structuredClone(result);
       } catch (error) {
         failure(owner, method, error, values);
-        if (error instanceof HostError) throw error;
+        if (error instanceof HostError) throw new HostError(error.message, error.code, error.retryable);
         if (error instanceof Error && ["plugin_disabled", "not_granted", "undeclared"].includes(error.message)) throw new HostError(error.message, "revoked");
         throw error;
       }

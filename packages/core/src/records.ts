@@ -118,7 +118,8 @@ export function openRecords(path: string, now: () => number, retention: () => 14
       typeof last === "boolean" && typeof data === "string" && data.length <= 1400000 &&
       (format === "pcm48" || format === "binary") && (!row.format || row.format === format));
     const bytes = Buffer.from(data, "base64");
-    requireValid(bytes.length && bytes.toString("base64") === data && (format !== "pcm48" || bytes.length % 2 === 0));
+    requireValid(bytes.length && bytes.toString("base64") === data &&
+      (format !== "pcm48" || bytes.length <= 576000 && bytes.length % 2 === 0));
     if (index < row.chunks) {
       requireValid(chunk(row, index).equals(bytes) && last === (row.complete && index === row.chunks - 1));
       return row;
@@ -148,8 +149,8 @@ export function openRecords(path: string, now: () => number, retention: () => 14
     db.prepare("INSERT OR " + (period ? "IGNORE" : "REPLACE") + " INTO jobs(plugin,name,key,due,period) VALUES(?,?,?,?,?)")
       .run(plugin, task, key, due, period);
   }
-  function due(plugin: string) {
-    return db.prepare("SELECT * FROM jobs WHERE plugin=? AND due<=? ORDER BY due LIMIT 1").get(plugin, now()) as Job | undefined;
+  function due(plugin: string, name?: string) {
+    return db.prepare("SELECT * FROM jobs WHERE plugin=? AND due<=? AND (? IS NULL OR name=?) ORDER BY due LIMIT 1").get(plugin, now(), name ?? null, name ?? null) as Job | undefined;
   }
   function settle(job: Job, ok: boolean) {
     if (ok && !job.period) db.prepare("DELETE FROM jobs WHERE seq=?").run(job.seq);

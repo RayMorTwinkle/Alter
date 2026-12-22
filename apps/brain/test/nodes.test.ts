@@ -1558,6 +1558,7 @@ it("protects OTP before plugin startup and merges failures without message text"
   const notices = (await web.state()).notifications.filter(n => n.id.startsWith("source-failure-"));
   expect(notices).toHaveLength(1);
   expect(JSON.stringify([web.modelInputs, notices])).not.toContain("secret123");
+  expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries ?? []).toHaveLength(0);
   await phone.close();
 });
 
@@ -2074,14 +2075,14 @@ it("answers a ring through metered speech, streams the first PCM before EOF and 
     for await (const part of req) chunks.push(part);
     const body = Buffer.concat(chunks);
     if (req.url?.endsWith("transcriptions")) {
-      if (body.readUInt32LE(24) !== 16000 || !body.subarray(44).equals(tone)) return res.writeHead(400).end();
+      if (body.readUInt32LE(24) !== 16000 || (!body.subarray(44).equals(tone) && body.length !== 16044)) return res.writeHead(400).end();
       return res.end(JSON.stringify({ text: "请明天回电" }));
     }
     const { text, stream } = JSON.parse(body.toString());
     if (!stream) return res.writeHead(400).end();
     spoken.push(text);
     res.write(tone.subarray(0, 961));
-    if (spoken.length === 2) await new Promise<void>(resolve => { release = resolve; });
+    if (text === "好的，我会转达。") await new Promise<void>(resolve => { release = resolve; });
     res.end(tone.subarray(961));
   });
   hub.listen(0, "127.0.0.1");
@@ -2122,34 +2123,44 @@ it("answers a ring through metered speech, streams the first PCM before EOF and 
     expect((await result).ok).toBe(true);
   }
   await invoke("phone_ai_answer");
-  const upload = (op: string) => fetch(web.base + "/api/node/plugins/phone/upload/answer", { method: "POST",
+  const upload = (op: string, extra = {}) => fetch(web.base + "/api/node/plugins/phone/answer", { method: "POST",
     headers: { authorization: "Bearer " + node.token, "Content-Type": "application/json" },
-    body: JSON.stringify({ op, id, greeting: "请留言。", instructions: "只代为记录", pcm: tone.toString("base64"), callId: "7" }) });
-  expect(Buffer.from(await (await upload("prepare")).arrayBuffer())).toEqual(tone);
-  expect(spoken[0]).toMatch(/^你好，我是机主的 AI 助理.*请留言。$/);
-  expect((await upload("start")).status).toBe(200);
-  const response = await upload("turn");
+    body: JSON.stringify({ op, id, ...extra }) });
+  const input = { ringRef: id, greeting: "请留言。", instructions: "只代为记录" };
+  const prepared = await (await upload("prepare", input)).json();
+  expect(prepared).toMatchObject({ ok: true, id });
+  expect(Buffer.from(prepared.greeting.data, "base64")).toEqual(tone);
+  expect(Buffer.from(prepared.apology.data, "base64")).toEqual(tone);
+  expect(spoken).toContainEqual(expect.stringMatching(/^你好，我是机主的 AI 助理.*请留言。$/));
+  for (let i = 0; i < 2; i++)
+    expect((await upload("start", { preparationId: prepared.preparationId, ringRef: id })).status).toBe(200);
+  expect((await upload("connected")).status).toBe(200);
+  const inputTurn = { turn: 1, pcm: tone.toString("base64") };
+  const response = await upload("turn", inputTurn);
   const reader = response.body!.getReader();
   const head = await reader.read();
-  expect(response.headers.get("server-timing")).toMatch(/asr;dur=\d+, model;dur=\d+, tts;dur=\d+/);
+  expect(response.headers.get("content-type")).toBe("application/x-ndjson");
   release!();
-  expect(head.value?.byteLength).toBe(960);
   const parts = [head.value!];
   for (;;) { const part = await reader.read(); if (part.done) break; parts.push(part.value); }
-  expect(Buffer.concat(parts)).toEqual(tone);
-  expect(spoken[1]).toBe("好的，我会转达。");
+  const frames = Buffer.concat(parts).toString().trim().split("\n").map(line => JSON.parse(line));
+  expect(frames.pop()).toEqual({ type: "end", turn: 1 });
+  expect(Buffer.concat(frames.map(f => Buffer.from(f.data, "base64")))).toEqual(tone);
+  expect(spoken.at(-1)).toBe("好的，我会转达。");
+  expect((await upload("turn", inputTurn)).status).toBe(409);
   expect((await web.state()).notifications.find(n => n.title === "AI 代接中")).toMatchObject({ ongoing: true, body: "请明天回电" });
   await invoke("phone_takeover");
-  expect((await upload("finish")).ok).toBe(true);
-  expect((await upload("link")).ok).toBe(true);
-  await expect.poll(async () => (await web.read("/api/phone/recordings/" + id)).json()).toMatchObject({
-    status: "ready", callId: "7", bytes: 0, transcript: expect.stringContaining("来电：请明天回电"), summary: expect.stringContaining("待办"),
+  expect((await upload("finish", { reason: "takeover" })).ok).toBe(true);
+  expect((await upload("link", { callId: "7" })).ok).toBe(true);
+  await expect.poll(async () => (await web.read("/api/records/phone/" + id)).json()).toMatchObject({
+    item: { status: "ready", meta: { callId: "7" }, bytes: 0, raw: {
+      transcript: expect.stringContaining("来电：请明天回电"), summary: expect.stringContaining("待办") } },
   });
   expect(toolsSeen).toEqual([]);
   await expect.poll(async () => (await web.state()).notifications.some(n => !n.ongoing && n.body?.includes("待办"))).toBe(true);
-  expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", usedCalls: 5 }));
+  expect((await web.app.pluginAI.usage()).plugins).toContainEqual(expect.objectContaining({ pluginId: "phone", usedCalls: 8 }));
   await web.app.nodes.setGrant("phone", "speech.tts", false);
-  expect((await upload("prepare")).status).toBe(403);
+  expect((await upload("prepare", { ...input, id: randomUUID() })).status).toBe(403);
 }, 15000);
 
 it("binds contract routes to authenticated peers and consumes failed worker events before ACK", async () => {
@@ -2197,7 +2208,8 @@ it("binds contract routes to authenticated peers and consumes failed worker even
   expect(await node.take("source.ack")).toMatchObject({ seq: 1, error: { code: "capability_denied", message: "unavailable" } });
   node.send({ ...msg, seq: 2 });
   expect(await node.take("source.ack")).toMatchObject({ seq: 2, error: { code: "duplicate_item" } });
-  expect(await (await web.read("/api/plugins/ext-probe/status")).json()).toEqual([null, 1]);
+  // One initial attempt and one transient retry. The duplicated item runs neither.
+  expect(await (await web.read("/api/plugins/ext-probe/status")).json()).toEqual([null, 2]);
   expect(await (await web.read("/api/sources")).json()).toContainEqual(expect.objectContaining({ status: expect.objectContaining({ error: "unavailable" }) }));
   expect((await web.app.harness.snapshot(Events, web.app.main.id, context))?.entries ?? []).toHaveLength(0);
   await web.post("/api/ext-plugins/probe/disable", {});

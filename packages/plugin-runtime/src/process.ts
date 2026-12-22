@@ -103,7 +103,8 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
           withholdCredentials(text, secrets);
           text = text.slice(-Math.max(...secrets.map(s => s.length)));
         } else withholdCredentials(event, secrets);
-        if (!child.stdin.write(frame({ callId: m.callId, id: m.id, event })) && m.method === "speech.tts")
+        if (!child.stdin.write(frame({ callId: m.callId, id: m.id, event })) && (m.method === "speech.tts" ||
+            m.method === "records.invoke" && record(m.params) && m.params.method === "speech.tts"))
           return once(child.stdin, "drain", { signal: controller.signal }).then(() => {});
       })) ?? null;
       if (m.method === "secrets.get") {

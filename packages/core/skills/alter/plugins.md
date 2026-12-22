@@ -37,7 +37,7 @@
 
 ### v1 节点半边与网页
 
-仓库内放在 plugins/<目录名>/alter-plugin.json。下划线开头目录不加载。外部安装包的运行时 ID 是 ext- 加清单 id，节点上报时使用这个完整 ID。节点只负责设备，模型、通知和语音调用放在 Brain 半边。参考 plugins/phone/alter-plugin.json 和 src/index.ts。
+仓库内插件使用工作区 package.json，将清单放在 plugins/<目录名>/alter-plugin.json，入口及运行时代码放 src。目录名应和 id 一致，以便清单损坏时保护来源。下划线开头目录不加载。外部安装包的运行时 ID 是 ext- 加清单 id，节点上报时使用这个完整 ID。节点只负责设备，模型、通知和语音调用放在 Brain 半边。参考 plugins/phone/alter-plugin.json 和 src/index.ts。
 
 例如接收一类只供本插件处理的节点消息，在模板中保留 brain 和 resources，将 tools 换成以下声明。
 
@@ -76,7 +76,7 @@ export default definePlugin(() => ({
 }));
 ```
 
-- 来源应在 10 秒内返回 consume 或 triage，只有 triage 才转入分诊。进程中断可导致重放，通知使用固定 id。异常和超时不分诊。bypassDisabled 仅允许来源关闭分诊后仍处理紧急事件。
+- 来源应在 10 秒内返回 consume 或 triage，只有 triage 才转入分诊。进程中断可导致重放，通知使用固定 id。异常和超时不分诊。timeout、upstream、unavailable 会再尝试一次，最终失败按来源合并告警。bypassDisabled 仅允许来源关闭分诊后仍处理紧急事件。
 - 节点 POST /api/node/plugins/<运行时 ID>/ping，网页 GET /api/plugins/<运行时 ID>/last。处理器收到 params、query、body。nodeId 来自认证。网页 ctx.nodeId 为 null。路由可返回 {status, contentType, body}，body 为异步字节迭代器。允许 application/octet-stream、application/x-ndjson 和 audio/wav。
 - 节点工具策略填 node.tools，validator 引用 validators 下的同名函数，输入原始结果字符串，返回布尔值。通知动作只引用自己声明的工具和流。node.streams 列出流 ID，ctx.stream.target(id) 生成当前设备的媒体目标。
 - 申请 hostCapabilities 时每项写 capability 和 purpose。ctx.model 的 prompt 和 messages 二选一，messages 只收 user / assistant 的文本。用 thread 关联同组调用。ctx.speech.asr({wav, thread}) 接收 16 kHz 单声道 PCM16 WAV。用 for await 消费 ctx.speech.tts({text, thread}) 返回的 24 kHz 单声道 PCM16 LE。worker 单个 JSON 帧上限 4 MiB，含 Base64，长音频需先切段。并发宿主调用最多八个，及时消费流。错误读取 code、retryable 和 message，业务提示使用错误码，日志不写原文或凭据。
@@ -104,6 +104,7 @@ export default definePlugin(() => ({
 节点插件在 `hostCapabilities` 逐项声明 `capability` 和面向用户的 `purpose`。在 Brain 注册的来源处理器也可提供声明。执行前检查授权，未获授权时停用对应操作。见 [ADR-0046](../../../../docs/adr/0046-plugin-host-capabilities.md)。
 
 - `notify` 发送普通通知，`notify.live` 发布可持续更新、带操作的通知。
+- `records` 管理插件自己的产出，`schedule` 登记和执行后台任务。
 - `stream` 传输实时媒体，`speech.asr` 转写语音，`speech.tts` 合成语音。
 - `model` 请求模型推理，`sync` 同步插件声明的状态。同步内容应只包含必要字段。
 
@@ -132,3 +133,5 @@ export default definePlugin(() => ({
 清单 hostCapabilities 声明 records、schedule 及用途。ctx.records.create({id,kind,status,thread,meta,raw}) 创建产出，update(id,{status,meta,raw,actions}) 浅合并字段。号码、转写、总结等放 raw，meta 只保存允许长期保留的索引。get(id) 缺失返回 null，list({kind,status,before}) 最多返回 100 条，不含 raw。append(id,index,bytes,last,format) 连续追加同一个附件，格式 binary 或 pcm48，序号从 0 开始，相同重发幂等。pcm48 是 48 kHz 单声道 PCM16LE，每块最多 6 秒。speech.asr({recordId,from,thread}) 从块序号 from 开始，自动选取不超过 180 秒的片段，返回 {text,next}。保存 next 再继续。过期和删除后拒绝写入。
 
 清单 tasks 例如 [{"name":"process"},{"name":"sweep","everyMs":3600000}]，入口 tasks 提供同名 async ({key},ctx) 函数。节点请求中 await ctx.schedule("process",id,Date.now()) 登记一次唤醒。同名同键覆盖，成功返回后确认，异常一分钟后重试。周期任务的 key 为空。任务或网页处理器用 await ctx.forRecord(id) 取得宿主绑定原节点的 Context，不能传入任意设备编号。记录 actions 为 [{name,label,route}]，route 必须匹配清单 web 声明的 POST 路径。
+
+ctx.check(["model","speech.asr"]) 检查当前作用域的授权和额度，不预扣。每次真实调用仍可能失败。实时语音可用 ctx.speech.asr({pcm16,realtime:true,thread})，pcm16 为单声道 16 kHz 小端字节。宿主请求并发八个，路由最长 120 秒，同名任务逐个执行，每次最长 15 分钟。清单周期任务最短一秒。先保存检查点再返回。清单和 SDK 均不提供通用事件订阅或插件设置占位方法。

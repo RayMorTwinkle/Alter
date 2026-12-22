@@ -86,6 +86,10 @@ export function inProcess({ manifest, entry }: Builtin) {
   return { invoke, async close() {
     if (lifetime.signal.aborted) return;
     lifetime.abort();
-    await (await loading?.catch(() => undefined))?.close?.();
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([loading?.then(plugin => plugin.close?.(), () => {}),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Error("Plugin close timeout")), 3000); })]);
+    } finally { clearTimeout(timer); }
   } };
 }

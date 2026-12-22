@@ -45,6 +45,7 @@ const userTemplate = `# 在下方取消注释以覆盖 Alter 的默认配置。�
 #   frequency: default  # more 更频繁，default 标准，less 更少，覆盖学习到的频率偏好。
 # approvalModel: "on"   # 开启或关闭自动审批模型。
 # compactAtTokens: 400000 # 主会话触发上下文压缩的 token 阈值。
+# rawRetentionDays: 30 # 插件产出原始内容保留 14 天、30 天或 forever。
 # workspaceRoot: "/path/to/workspace" # 任务工作区的根目录。
 # skills: { disabled: [] } # 填写要停用的技能名称，alter 始终启用。
 # plugins:

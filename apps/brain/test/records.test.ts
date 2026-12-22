@@ -19,8 +19,14 @@ it("serves private outputs, expires raw data without a plugin and refuses resurr
   expect(list).toMatchObject({ rawRetentionDays: 30, items: [{ id: "id", bytes: 2 }] });
   expect(JSON.stringify(list)).not.toContain("private");
   expect(await (await web.read(path)).json()).toMatchObject({ item: { raw: { text: "private" } } });
-  web.app.settings.patch({ rawRetentionDays: 14 });
-  await web.app.syncSettings();
+  const retention = (rawRetentionDays: string | number) => fetch(web.base + "/api/settings", {
+    method: "PATCH", headers: { "Content-Type": "application/json", cookie: web.sessionCookie() },
+    body: JSON.stringify({ rawRetentionDays }),
+  });
+  expect((await retention(7)).status).toBe(400);
+  expect((await retention("forever")).ok).toBe(true);
+  expect(await (await web.read(path)).json()).toMatchObject({ rawRetentionDays: "forever", item: { expired: false } });
+  expect((await retention(14)).ok).toBe(true);
   expect(await (await web.read(path)).json()).toMatchObject({ rawRetentionDays: 14, item: { expired: true, raw: {} } });
   expect((await web.read(path + "/attachment")).status).toBe(404);
   expect((await fetch(web.base + path, { method: "DELETE", headers: { "Content-Type": "application/json", cookie: web.sessionCookie() } })).ok).toBe(true);

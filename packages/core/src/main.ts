@@ -538,7 +538,7 @@ export async function openAlter(
     }
     return [...byName.values()];
   }
-  const app = { records, pluginAI: { usage: ai.usage, configure: ai.configure }, attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, skills, syncSettings, subscribeSettings, traces, debugSchedule, nodes, coreTools,
+  const app = { records, pluginAI: { check: ai.check, usage: ai.usage, configure: ai.configure }, attachments, registerUserChannel: (channel: UserChannel) => registerUserChannel(main, channel), harness, main, settings, skills, syncSettings, subscribeSettings, traces, debugSchedule, nodes, coreTools,
     get modelCapabilities() { return gatewayCapabilities.get(currentModels()); },
     get modelPool() { return gatewayPools.get(currentModels()); },
     replacePlugin, finishPluginRegistration, borrowSource, demo, memory, scheduler, schedules, watches, capabilities, now, timeZone, events: host, pluginHost, reports,

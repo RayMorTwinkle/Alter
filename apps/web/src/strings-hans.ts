@@ -267,6 +267,9 @@ export const hans: Strings = {
     compactTitle: "整理对话上下文", compactHint: "把较早的对话整理成摘要，主会话从摘要接着聊。工具大更新后用一次，旧记录就不会误导它。",
     compactNow: "立即整理", compacting: "整理中…", compacted: (before: string, after: string) => `已整理：${before} → ${after} tokens`, compactDone: "已整理",
     approvalCounts: (allowed: number, asked: number, approved: number, denied: number) => `审批模型放行 ${allowed} 次 · 问你 ${asked} 次（批准 ${approved}、拒绝 ${denied}）`,
+    outputs: "插件产出", rawRetention: "原始内容保留期", days: "天", forever: "永久",
+    retentionHint: "到期后删除附件、转写和总结，保留记录信息。停用插件后也会清理。",
+    confirmShorter: "缩短保留期会立即删除超期内容，无法恢复。确定继续？",
     approvalHints: {
       on: "写入类调用由审批模型对照权限说明判断，范围内直接放行；范围外和不可逆操作才问你。",
       off: "所有写入类调用都问你。",

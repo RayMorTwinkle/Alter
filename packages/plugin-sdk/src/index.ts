@@ -57,9 +57,11 @@ export type Context = {
   readonly pluginId: string;
   readonly nodeId: string | null;
   readonly signal: AbortSignal;
+  check(capabilities: HostCapability[]): Promise<void>;
   granted(capability: HostCapability): Promise<boolean>;
   speech: {
     asr(input: { recordId: string; from: number; thread?: string }, signal?: AbortSignal): Promise<{ text: string; next: number }>;
+    asr(input: { pcm16: Uint8Array; realtime?: boolean; thread?: string }, signal?: AbortSignal): Promise<string>;
     asr(input: { wav: Uint8Array; realtime?: boolean; thread?: string }, signal?: AbortSignal): Promise<string>;
     tts(input: { text: string; style?: string; thread?: string }, signal?: AbortSignal): AsyncIterable<Uint8Array>;
   };
@@ -242,14 +244,16 @@ export function createContext(scope: Scope, signal: AbortSignal, transport: Tran
         rpc("records.invoke", { id, method, data }, cancel, emit)) as NodeContext;
     },
     schedule: (name, key, at) => rpc("schedule", { name, key, at }),
+    check: capabilities => rpc("check", { capabilities }),
     granted: capability => rpc("granted", { capability }),
     model: ((input: ModelInput, cancel?: AbortSignal, chunk?: (text: string) => void) =>
       rpc("model", chunk ? { ...input, stream: true } : input, cancel,
         chunk && (value => chunk(String(value))))) as Context["model"],
     sync: (input, cancel, snapshot) => rpc("sync", input, cancel, snapshot && (v => snapshot(v as SyncSnapshot))),
     speech: {
-      asr: ((input: { wav?: Uint8Array }, cancel?: AbortSignal) =>
-        rpc("speech.asr", input.wav ? { ...input, wav: Buffer.from(input.wav).toString("base64") } : input, cancel)) as Context["speech"]["asr"],
+      asr: ((input: { wav?: Uint8Array; pcm16?: Uint8Array }, cancel?: AbortSignal) =>
+        rpc("speech.asr", input.wav ? { ...input, wav: Buffer.from(input.wav).toString("base64") } :
+          input.pcm16 ? { ...input, pcm16: Buffer.from(input.pcm16).toString("base64") } : input, cancel)) as Context["speech"]["asr"],
       async *tts(input, cancel) {
         const stop = new AbortController();
         const queue: Uint8Array[] = [];

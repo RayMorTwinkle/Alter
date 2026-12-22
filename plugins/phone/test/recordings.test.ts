@@ -10,7 +10,7 @@ function fixture(asr: (wav: Buffer) => Promise<string>, model: (prompt: string) 
   const ctx = createContext({ pluginId: "phone", nodeId: "n" }, new AbortController().signal, async (method, params) => {
     let p = params as Record<string, unknown>;
     if (method === "records.invoke") { method = String(p.method); p = p.data as Record<string, unknown>; }
-    if (method === "schedule" || method === "granted") return false;
+    if (method === "check" || method === "schedule" || method === "granted") return false;
     if (method === "speech.asr") {
       const { wav, next } = db.segment("phone", "n", p.recordId, p.from);
       return { text: await asr(wav), next };

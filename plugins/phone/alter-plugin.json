@@ -145,6 +145,12 @@
         "method": "POST",
         "path": "/upload",
         "maxBodyBytes": 1000000
+      },
+      {
+        "name": "answer",
+        "method": "POST",
+        "path": "/answer",
+        "maxBodyBytes": 1048576
       }
     ]
   },
@@ -155,6 +161,9 @@
     {
       "name": "cleanup",
       "everyMs": 3600000
+    },
+    {
+      "name": "expire"
     }
   ],
   "web": [

@@ -1,3 +1,4 @@
+import { answers } from "./answer.ts";
 import { upload, retry, processRecord, cleanup } from "./recordings.ts";
 import { definePlugin, type Context, type NativeNotificationAction, type SourceEvent } from "@alter/plugin-sdk";
 import { phoneId, phoneActions, validPhonePage, type PhoneResource } from "./types.ts";
@@ -63,19 +64,20 @@ function page(resource: PhoneResource) {
   };
 }
 
-export default definePlugin(() => ({
-  tasks: { process: processRecord, cleanup },
-  nodeRoutes: { upload },
-  web: { retry },
-  nodeSources: {
-    async messages({ event, receivedAt }, ctx) {
-      return await phoneNotification(ctx.notifications, ctx.nodeId, event, receivedAt) ? "consume" : "triage";
+export default definePlugin(() => {
+  const { answer, expire, close } = answers();
+  return {
+    close,
+    tasks: { process: processRecord, cleanup, expire },
+    nodeRoutes: { upload, answer },
+    web: { retry },
+    nodeSources: {
+      async messages({ event, receivedAt }, ctx) {
+        return await phoneNotification(ctx.notifications, ctx.nodeId, event, receivedAt) ? "consume" : "triage";
+      },
     },
-  },
-  validators: {
-    sms: page("sms"), calls: page("calls"), contacts: page("contacts"), receipt: output => !!output.trim(),
-  },
-}));
-
-export { phoneId };
-export { openRecordings } from "./legacy.ts";
+    validators: {
+      sms: page("sms"), calls: page("calls"), contacts: page("contacts"), receipt: output => !!output.trim(),
+    },
+  };
+});

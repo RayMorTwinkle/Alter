@@ -67,6 +67,22 @@ export function SettingsPage({ section: initial = "models", onToggleLocale, user
               </Section>
             )}
             <AlwaysAllowed />
+            {settings && <Section title={t.outputs}>
+              <ul className="list">
+                <SettingRow title={t.rawRetention} hint={t.retentionHint}>
+                  <select aria-label={t.rawRetention} value={settings.rawRetentionDays ?? 30} onChange={event => {
+                    const next = event.target.value === "forever" ? "forever" : event.target.value === "14" ? 14 : 30;
+                    const current = settings.rawRetentionDays ?? 30;
+                    if (next !== "forever" && (current === "forever" || next < current) && !window.confirm(t.confirmShorter)) return;
+                    void patch({ rawRetentionDays: next });
+                  }}>
+                    <option value="14">14 {t.days}</option>
+                    <option value="30">30 {t.days}</option>
+                    <option value="forever">{t.forever}</option>
+                  </select>
+                </SettingRow>
+              </ul>
+            </Section>}
             <PluginGrants />
             {settings && <WorkspaceRoot value={settings.workspaceRoot} onSave={workspaceRoot => patch({ workspaceRoot })} />}
           </>}

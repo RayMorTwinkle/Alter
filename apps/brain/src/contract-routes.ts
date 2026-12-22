@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { type AlterApp, type PluginRoute, PluginHttpError } from "@alter/core";
+import { HostError, type AlterApp, type PluginRoute, PluginHttpError } from "@alter/core";
 import { jsonObject, readBody } from "@alter/core/http";
 import { check, record, type Caller, type Invoke, type Manifest } from "@alter/plugin-runtime";
 
@@ -14,6 +14,7 @@ export function mountContract(app: AlterApp, id: string, manifest: Manifest, run
       routes.push({ method: spec.method, path: pattern, async handle(ctx) {
         if (node !== !!ctx.nodeId) throw new PluginHttpError(403, "Invalid route scope");
         const { req, res } = ctx;
+        res.setHeader("Cache-Control", "no-store");
         if (spec.method === "POST" && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json")
           throw new PluginHttpError(415, "Expected JSON");
         const stop = new AbortController();
@@ -42,6 +43,10 @@ export function mountContract(app: AlterApp, id: string, manifest: Manifest, run
           else ctx.json(reply.status, reply.body);
         } catch (error) {
           if (res.headersSent) { res.destroy(); return; }
+          if (error instanceof HostError) {
+            const status = { revoked: 403, invalid: 400, quota: 429, unavailable: 503, upstream: 502, timeout: 504 };
+            return ctx.json(status[error.code], { ok: false, error: { code: error.code, retryable: error.retryable, message: error.message } });
+          }
           throw error;
         }
       } });
@@ -59,24 +64,26 @@ export function mountContract(app: AlterApp, id: string, manifest: Manifest, run
     } })),
   });
   const stop = new AbortController();
-  let busy = false;
-  async function tick() {
-    if (busy || stop.signal.aborted) return;
-    const job = app.records.due(id);
+  const busy = new Set<string>();
+  async function tick(name: string) {
+    if (busy.has(name) || stop.signal.aborted) return;
+    const job = app.records.due(id, name);
     if (!job) return;
-    busy = true;
+    busy.add(name);
     try {
-      if (manifest.tasks?.some(t => t.name === job.name)) {
-        if (await app.nodes.authorizeStorage(id, null, "schedule")) return;
-        await run({ kind: "tasks", name: job.name, args: { key: job.key } }, { signal: stop.signal });
-      }
+      const denied = await app.nodes.authorizeStorage(id, null, "schedule");
+      if (stop.signal.aborted) return;
+      if (denied) { app.records.settle(job, false); return; }
+      await run({ kind: "tasks", name: job.name, args: { key: job.key } }, { signal: stop.signal });
       if (!stop.signal.aborted) app.records.settle(job, true);
     } catch (error) {
       if (!stop.signal.aborted) { app.records.settle(job, false); failure(id, job.name, error); }
-    } finally { busy = false; }
+    } finally { busy.delete(name); }
   }
   for (const task of manifest.tasks ?? []) if (task.everyMs)
     app.records.schedule(id, task.name, "", app.now() + task.everyMs, task.everyMs);
-  const timer = manifest.tasks?.length ? setInterval(() => void tick().catch(error => failure(id, "schedule", error)), 500).unref() : undefined;
+  const timer = manifest.tasks?.length ? setInterval(() => {
+    for (const task of manifest.tasks!) void tick(task.name).catch(error => failure(id, "schedule", error));
+  }, 500).unref() : undefined;
   return { routes, close() { clearInterval(timer); stop.abort(); unbind?.(); } };
 }

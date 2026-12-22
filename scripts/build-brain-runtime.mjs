@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { packBrainDirectory } from "@alter/node-protocol/brain-archive";
@@ -43,7 +43,7 @@ async function copyPackage(source) {
     const parts = relative(source, file).split(sep);
     if (parts.some(part => part === "node_modules" || /^\.env(?:\.|$)/i.test(part))) return false;
     if (!workspace) return true;
-    return !parts[0] || parts[0] === "package.json" || parts[0] === "skills" || (parts[0] === "src" &&
+    return !parts[0] || parts[0] === "package.json" || parts[0] === "alter-plugin.json" || parts[0] === "skills" || (parts[0] === "src" &&
       !parts.some(part => /^(?:test|tests|__tests__|__fixtures__)$|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(part)));
   } });
   const required = { ...meta.dependencies, ...meta.peerDependencies };
@@ -64,6 +64,12 @@ async function copyPackage(source) {
 
 try {
   await copyPackage(join(root, "apps/brain"));
+  // Manifest entry points are loaded dynamically and have no static import from Brain.
+  for (const dir of await readdir(join(root, "plugins"), { withFileTypes: true })) {
+    if (!dir.isDirectory() || dir.name.startsWith("_")) continue;
+    const base = join(root, "plugins", dir.name);
+    if ((await readdir(base)).includes("alter-plugin.json")) await copyPackage(base);
+  }
   await cp(web, join(stage, "apps/web/dist"), { recursive: true,
     filter: file => !/^\.env(?:\.|$)/i.test(basename(file)) });
   const archive = join(temp, "runtime.tgz");

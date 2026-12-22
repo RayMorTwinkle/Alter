@@ -89,7 +89,7 @@ lines.on("line", async line => {
           }
           await plugin.init?.(ctx);
           return plugin;
-        }).catch(() => process.exit(1));
+        });
         const plugin = await loading;
         if (closing || call.cancelled) throw new Error();
         const { kind, name, args } = msg.params;

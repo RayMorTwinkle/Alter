@@ -271,6 +271,9 @@ export const hant = {
     compactTitle: "整理對話上下文", compactHint: "把較早的對話整理成摘要，主會話從摘要接著聊。工具大更新後用一次，舊記錄就不會誤導它。",
     compactNow: "立即整理", compacting: "整理中…", compacted: (before: string, after: string) => `已整理：${before} → ${after} tokens`, compactDone: "已整理",
     approvalCounts: (allowed: number, asked: number, approved: number, denied: number) => `審批模型放行 ${allowed} 次 · 問你 ${asked} 次（批准 ${approved}、拒絕 ${denied}）`,
+    outputs: "插件產出", rawRetention: "原始內容保留期", days: "天", forever: "永久",
+    retentionHint: "到期後刪除附件、轉寫和總結，保留記錄資訊。停用插件後也會清理。",
+    confirmShorter: "縮短保留期會立即刪除超期內容，無法恢復。確定繼續？",
     approvalHints: {
       on: "寫入類調用由審批模型對照權限說明判斷，範圍內直接放行；範圍外和不可逆操作才問你。",
       off: "所有寫入類調用都問你。",

@@ -24,6 +24,7 @@ const policies = (tx: Tx) => tx.doc(Policies, ROOT_CONVERSATION_ID);
 const defaults = (pluginId: string, date: string): Policy => ({ pluginId, date, dailyTokenLimit: 2_000_000, dailyCallLimit: 2000, usedCalls: 0, usedTokens: 0 });
 
 export class HostError extends Error {
+  callId?: string;
   readonly code: HostErrorCode;
   readonly retryable: boolean;
   constructor(message: string, code: HostErrorCode,
@@ -111,6 +112,8 @@ export function createHostAI(deps: {
     } catch (error) {
       const fault = signal.aborted ? signal.reason?.name === "TimeoutError" ? new HostError("timeout", "timeout") : new HostError("cancelled", "revoked") :
         error instanceof HostError ? error : new HostError("host_failed", "upstream");
+      fault.callId = callId;
+      if (error instanceof Error && error !== fault) fault.cause = error;
       failure = fault.code;
       throw fault;
     } finally {
@@ -261,5 +264,18 @@ export function createHostAI(deps: {
     }
     return { plugins };
   }
-  return { bind, runSpeech, usage, configure, abortCalls, forget };
+  async function check(plugin: string, node: string | null, capabilities: import("@alter/node-protocol").HostCapability[]) {
+    const error = await main().commit(async tx => {
+      const applicant = (await deps.applicants(tx)).find(p => p.id === plugin && p.nodeId === node);
+      const { at, date } = clock();
+      const row = await policy(tx, plugin, date);
+      for (const cap of capabilities) {
+        const full = meteredCapabilities.has(cap) && (row.usedCalls >= row.dailyCallLimit || row.usedTokens >= row.dailyTokenLimit);
+        const reason = await checkGrant(tx, plugin, cap, node, at, applicant, full ? "quota_exceeded" : undefined);
+        if (reason) return reason;
+      }
+    }, context);
+    if (error) throw new HostError(error, denialCode(error));
+  }
+  return { check, bind, runSpeech, usage, configure, abortCalls, forget };
 }

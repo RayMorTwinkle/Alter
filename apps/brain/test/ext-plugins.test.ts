@@ -302,3 +302,32 @@ it("links multi-turn model usage and grants, then denies after token settlement"
   expect(deny).toMatchObject({ errorCode: "quota", thread: "demo-1", usage: { usedCalls: 1, usedTokens: 11 } });
   expect(allow).toMatchObject({ callId: expect.any(String), thread: "demo-1", nodeId: null });
 });
+
+it("isolates a broken manifest and a throwing builtin init while starting a healthy neighbor", async () => {
+  const { externalPlugins } = await import("../src/ext-plugins.ts");
+  const { openSecrets } = await import("../src/secrets.ts");
+  const web = await setup();
+  const root = join(web.dir, "fixtures");
+  for (const name of ["bad", "broken", "healthy"]) {
+    const dir = join(root, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "alter-plugin.json"), name === "bad" ? "{" : JSON.stringify({
+      apiVersion: 1, id: name, version: "1", name, description: "test", brain: { entry: "./index.mjs" },
+      node: { sources: [{ sourceId: name, name: "messages" }] },
+    }));
+    writeFileSync(join(dir, "index.mjs"), `export default () => ({
+      init() { ${name === "broken" ? 'throw Error("bad init token=should-not-appear")' : 'return'} },
+      nodeSources: { messages: () => "consume" }
+    })`);
+  }
+  const loader = externalPlugins(web.app, root, openSecrets(root), {}, root);
+  try {
+    await loader.start();
+    expect(loader.failed().sort()).toEqual(["bad", "broken"]);
+    const audit = readFileSync(join(root, "plugins/audit.jsonl"), "utf8");
+    expect(audit).toContain("bad init");
+    expect(audit).not.toContain("should-not-appear");
+    await web.login();
+    expect((await web.state()).notifications.filter(n => n.title.includes("插件加载失败"))).toHaveLength(2);
+  } finally { await loader.close(); }
+});

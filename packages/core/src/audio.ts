@@ -23,7 +23,7 @@ export function segmentLength(frames: Buffer[]) {
   for (let i = 30; i >= 25; i--) {
     const left = frames[i - 1]!, right = frames[i]!;
     let sum = 0;
-    for (let j = 0; j < 4800; j += 2) {
+    for (let j = 0; j < 4800 && j < left.length; j += 2) {
       sum += left.readInt16LE(left.length - j - 2) ** 2;
       if (j < right.length) sum += right.readInt16LE(j) ** 2;
     }

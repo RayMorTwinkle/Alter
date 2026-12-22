@@ -7,7 +7,8 @@ import type { openSecrets } from "@alter/adapters";
 
 const capability = (id: string) => "ext-" + id;
 const secretKey = (id: string, name: string) => "ext:" + id + ":" + name;
-export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<typeof openSecrets>, env = process.env) {
+export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<typeof openSecrets>, env = process.env,
+  root = fileURLToPath(new URL("../../../plugins/", import.meta.url))) {
   const listeners = new Set<() => void>();
   const registered = new Map<string, string>();
   const pluginEnabled = (version: Version) => version.userApproved === true && (version.status === "enabled" || version.status === "disabled") &&
@@ -26,7 +27,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
   }
   const speech = new Map<string, ReturnType<typeof pluginSpeech>>();
   const runtime = openRuntime(dir, {
-    records: app.records, authorize: app.nodes.authorizeStorage.bind(app.nodes),
+    check: app.pluginAI.check, records: app.records, authorize: app.nodes.authorizeStorage.bind(app.nodes),
     enabled: pluginEnabled,
     secrets(id, names) {
       return Object.fromEntries(names.flatMap(name => {
@@ -160,7 +161,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     failures.add(id);
     runtime.failure(id, "load", error);
   }
-  for (const spec of discover(fileURLToPath(new URL("../../../plugins/", import.meta.url)), failed)) {
+  for (const spec of discover(root, failed)) {
     const { manifest } = spec, { id } = manifest;
     try {
       check(!app.capabilities.manifests.some(m => m.id === id), "Duplicate plugin " + id);
@@ -184,6 +185,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     mounts.set(id, { routes: [], close });
   }
   return {
+    failed: () => [...failures],
     list: store.list, views: () => store.activeVersions().map(pluginView),
     subscribe(cb: () => void) { listeners.add(cb); return () => listeners.delete(cb); },
     web: () => [...mounts.values()].map(({ routes }) => ({ routes })),
@@ -207,7 +209,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       for (const mount of mounts.values()) mount.close();
       mounts.clear();
       for (const [id, local] of locals) {
-        await local.close();
+        await local.close().catch(error => runtime.failure(id, "close", error));
         if (app.capabilities.manifests.some(m => m.id === id)) await app.replacePlugin(id, undefined, true);
       }
       locals.clear();

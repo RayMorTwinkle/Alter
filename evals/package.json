@@ -13,6 +13,7 @@
     "@alter/plugin-calendar": "workspace:*",
     "@alter/plugin-mail": "workspace:*",
     "@earendil-works/chord": "1.6.0",
+    "@alter/plugin-sdk": "workspace:*",
     "@alter/plugin-phone": "workspace:*",
     "@alter/brain": "workspace:*",
     "@alter/hub": "workspace:*"
