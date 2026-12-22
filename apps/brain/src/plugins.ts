@@ -17,8 +17,6 @@ import { createPluginRegistry, type ListedNode, type PluginCatalogEntry, type Pl
 import { openSecrets } from "./secrets.ts";
 import { browserNodeTools, declaredTools, pluginTools } from "./tools.ts";
 
-
-
 export type WebPluginManager = PluginManager & {
   registry: PluginRegistry;
   builtin?: PluginManager["list"];

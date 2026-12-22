@@ -570,17 +570,21 @@ export class NodeHub {
     };
     const decision = await main.commit(async tx => prepareSource(tx, await current(tx), msg, this.bindings), context);
     if (decision.execute && decision.handler) {
-      const signal = AbortSignal.timeout(10_000);
-      try {
-        const result = await Promise.race([
-          decision.handler.handle(id, structuredClone(msg), at, signal),
-          new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })),
-        ]);
-        if (result !== "triage" && result !== "consume") decision.failure = "invalid";
-        else decision.result = result;
-      } catch (error) {
-        const code = error instanceof Error && "code" in error ? String(error.code) : "";
-        decision.failure = signal.aborted ? "timeout" : ["invalid", "revoked", "quota", "timeout", "upstream"].includes(code) ? code : "unavailable";
+      for (let attempt = 0; attempt < 2; attempt++) {
+        delete decision.failure;
+        const signal = AbortSignal.timeout(10_000);
+        try {
+          const result = await Promise.race([
+            decision.handler.handle(id, structuredClone(msg), at, signal),
+            new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })),
+          ]);
+          if (result !== "triage" && result !== "consume") decision.failure = "invalid";
+          else decision.result = result;
+        } catch (error) {
+          const code = error instanceof Error && "code" in error ? String(error.code) : "";
+          decision.failure = signal.aborted ? "timeout" : ["invalid", "revoked", "quota", "timeout", "upstream"].includes(code) ? code : "unavailable";
+        }
+        if (!decision.failure || !["timeout", "unavailable", "upstream"].includes(decision.failure)) break;
       }
     }
     const reply = await main.commit(async tx => {

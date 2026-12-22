@@ -1,3 +1,4 @@
+import { Notifications, addNotification } from "./notifications.ts";
 import type { NodeBinding } from "./node-bindings.ts";
 import type { GrantReport } from "./host-grants.ts";
 import { createHash } from "node:crypto";
@@ -92,6 +93,13 @@ export async function acceptSourceEvent(tx: Tx, main: Conversation, node: NodeSo
   if (handler || decision.failure) {
     if (decision.failure || !decision.result) {
       const message = decision.failure ?? "unavailable";
+      const reasons: Record<string, string> = { timeout: "超时", revoked: "未授权", upstream: "上游出错", invalid: "格式错误", quota: "额度用尽" };
+      const id = "source-failure-" + digest(key);
+      const { entries } = await tx.doc(Notifications, main.id);
+      const prior = entries.findIndex(n => n.id === id);
+      if (prior >= 0) entries.splice(prior, 1);
+      await addNotification(tx, { id, at: receivedAt, source: key, kind: "notify", status: "unread", level: "now",
+        title: source.name + "：有消息未处理成功（" + (reasons[message] ?? "暂不可用") + "），请在设备上查看" });
       node.sourceErrors ??= {};
       node.sourceErrors[statKey] = message;
       return { ...ack, error: { code: "capability_denied", message } };

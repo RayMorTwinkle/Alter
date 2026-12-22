@@ -1,4 +1,4 @@
-import { HostAIError } from "@alter/core";
+import { HostError } from "@alter/core";
 import { createContext, sendRoute, type Plugin, type Scope } from "@alter/plugin-sdk";
 import { readFileSync, readdirSync, realpathSync, existsSync } from "node:fs";
 import { join, sep } from "node:path";
@@ -7,19 +7,28 @@ import { check, parseManifest, type Manifest } from "./manifest.ts";
 import type { HostCall, Invoke } from "./process.ts";
 
 export type Builtin = { manifest: Manifest; entry: string };
-export function discover(root: string): Builtin[] {
+export function discover(root: string, failed?: (id: string, cause: unknown) => void): Builtin[] {
   const ids = new Set<string>();
   const found: Builtin[] = [];
   for (const dir of readdirSync(root, { withFileTypes: true })) {
     if (!dir.isDirectory() || dir.name.startsWith("_")) continue;
-    const base = realpathSync(join(root, dir.name)), file = join(base, "alter-plugin.json");
-    if (!existsSync(file)) continue;
-    const manifest = parseManifest(JSON.parse(readFileSync(file, "utf8")), "builtin");
-    check(!ids.has(manifest.id) && !manifest.id.startsWith("ext-"), "Duplicate or reserved plugin id " + manifest.id);
-    ids.add(manifest.id);
-    const entry = realpathSync(join(base, manifest.brain.entry));
-    check(entry.startsWith(base + sep), "Entry escapes plugin");
-    found.push({ manifest, entry });
+    let id = dir.name;
+    try {
+      const base = realpathSync(join(root, dir.name)), file = join(base, "alter-plugin.json");
+      if (!existsSync(file)) continue;
+      const raw = JSON.parse(readFileSync(file, "utf8"));
+      if (typeof raw?.id === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(raw.id)) id = raw.id;
+      const manifest = parseManifest(raw, "builtin");
+      check(!ids.has(manifest.id) && !manifest.id.startsWith("ext-"), "Duplicate or reserved plugin id " + manifest.id);
+      ids.add(manifest.id);
+      const entry = realpathSync(join(base, manifest.brain.entry));
+      check(entry.startsWith(base + sep), "Entry escapes plugin");
+      found.push({ manifest, entry });
+    } catch (cause) {
+      if (!failed) throw cause;
+      failed(id, cause);
+      if (id !== dir.name) failed(dir.name, cause);
+    }
   }
   return found;
 }
@@ -42,7 +51,7 @@ export function inProcess({ manifest, entry }: Builtin) {
     active.throwIfAborted();
     const ctx = createContext(scope, active, async (...args) => {
       try { return await host(...args); }
-      catch (error) { throw error instanceof HostAIError ? error : new HostAIError("Host request refused", "invalid"); }
+      catch (error) { throw error instanceof HostError ? error : new HostError("Host request refused", "invalid"); }
     });
     const execute = async () => {
       loading ??= import(pathToFileURL(entry).href).then(async module => {

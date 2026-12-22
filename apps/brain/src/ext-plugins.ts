@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { mountContract } from "./contract-routes.ts";
 import { pluginSpeech } from "./speech.ts";
-import { context, withAbortSignal, actionEffect, permitsBorrow, defineTool, reply, type AlterApp, type AlterPlugin, type PluginView } from "@alter/core";
+import { HostError, context, withAbortSignal, actionEffect, permitsBorrow, defineTool, reply, type AlterApp, type AlterPlugin, type PluginView } from "@alter/core";
 import { discover, openRuntime, type Manifest, type Caller, type Invoke, PluginError, check, fields, record, type Version } from "@alter/plugin-runtime";
 import type { openSecrets } from "@alter/adapters";
 
@@ -153,21 +153,45 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       changed();
     });
   });
+  const failures = new Set<string>();
+  const initializers = new Map<string, () => Promise<void>>();
+  function failed(id: string, error: unknown) {
+    failures.add(id);
+    runtime.failure(id, "load", error);
+  }
+  for (const spec of discover(fileURLToPath(new URL("../../../plugins/", import.meta.url)), failed)) {
+    const { manifest } = spec, { id } = manifest;
+    try {
+      check(!app.capabilities.manifests.some(m => m.id === id), "Duplicate plugin " + id);
+      let invoke: Run | undefined;
+      const run: Run = async (call, caller) => {
+        if (!invoke || closed) throw new HostError("Plugin unavailable", "unavailable");
+        return invoke(call, caller);
+      };
+      mounts.set(id, mountContract(app, id, manifest, run));
+      initializers.set(id, async () => {
+        const local = runtime.builtin(spec);
+        locals.set(id, local);
+        await local.invoke({ kind: "init", name: "init", args: null }, new AbortController().signal);
+        if (manifest.tools.length || !manifest.node) await app.replacePlugin(id, plugin(id, manifest, run));
+        invoke = (call, caller) => local.invoke(call, caller?.signal ?? new AbortController().signal, caller);
+      });
+    } catch (error) { failed(id, error); }
+  }
+  for (const id of failures) if (!mounts.has(id) && !id.startsWith("ext-")) {
+    const close = app.nodes.bindPlugin(id, { hostCapabilities: [], sources: [], tools: [] });
+    mounts.set(id, { routes: [], close });
+  }
   return {
     list: store.list, views: () => store.activeVersions().map(pluginView),
     subscribe(cb: () => void) { listeners.add(cb); return () => listeners.delete(cb); },
     web: () => [...mounts.values()].map(({ routes }) => ({ routes })),
     start: () => ordered(async () => {
-      for (const spec of discover(fileURLToPath(new URL("../../../plugins/", import.meta.url)))) {
-        const { manifest } = spec, { id } = manifest;
-        check(!app.capabilities.manifests.some(m => m.id === id), "Duplicate plugin " + id);
-        const local = runtime.builtin(spec);
-        locals.set(id, local);
-        const run: Run = (call, caller) => local.invoke(call, caller?.signal ?? new AbortController().signal, caller);
-        await run({ kind: "init", name: "init", args: null });
-        if (manifest.tools.length || !manifest.node) await app.replacePlugin(id, plugin(id, manifest, run));
-        mounts.set(id, mountContract(app, id, manifest, run));
+      for (const [id, initialize] of initializers) {
+        try { await initialize(); }
+        catch (error) { failed(id, error); }
       }
+      for (const id of failures) await app.notifications.alert("plugin:" + id, id + " 插件加载失败，请检查清单和入口");
       await runtime.start();
       await reconcile();
       await app.main.commit(tx => app.nodes.initializeGrants(tx), context);

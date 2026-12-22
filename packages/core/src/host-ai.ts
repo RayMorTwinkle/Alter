@@ -23,12 +23,10 @@ const Policies = conversationDoc<{ rows: Policy[] }>("plugin-ai", () => ({ rows:
 const policies = (tx: Tx) => tx.doc(Policies, ROOT_CONVERSATION_ID);
 const defaults = (pluginId: string, date: string): Policy => ({ pluginId, date, dailyTokenLimit: 2_000_000, dailyCallLimit: 2000, usedCalls: 0, usedTokens: 0 });
 
-export class HostAIError extends Error {
+export class HostError extends Error {
   readonly code: HostErrorCode;
   readonly retryable: boolean;
-  constructor(message: string, code: HostErrorCode = message.startsWith("invalid_") ? "invalid" :
-    message === "cancelled" ? "revoked" : message === "timeout" ? "timeout" :
-    message.startsWith("structured_") || message === "model_failed" || message === "host_failed" ? "upstream" : denialCode(message),
+  constructor(message: string, code: HostErrorCode,
     retryable = code === "timeout" || code === "upstream") {
     super(message);
     this.code = code;
@@ -36,7 +34,7 @@ export class HostAIError extends Error {
   }
 }
 export function publicAIError(error: unknown) {
-  return error instanceof HostAIError ? error.message : "host_failed";
+  return error instanceof HostError ? error.message : "host_failed";
 }
 
 function outputValidator(schema: Record<string, unknown>) {
@@ -47,7 +45,7 @@ function outputValidator(schema: Record<string, unknown>) {
     const validate = new Ajv({ strict: true, strictRequired: false, ownProperties: true, logger: false }).compile(JSON.parse(json));
     if ("$async" in validate) throw Error();
     return { json, validate };
-  } catch { throw new HostAIError("invalid_schema"); }
+  } catch { throw new HostError("invalid_schema", "invalid"); }
 }
 
 export function createHostAI(deps: {
@@ -93,7 +91,7 @@ export function createHostAI(deps: {
   async function run<T>(pluginId: string, nodeId: string | null, capability: "model" | SpeechCapability,
     caller: AbortSignal | undefined, thread: string | undefined,
     invoke: (signal: AbortSignal, callId: string, report: (count: number) => void) => Promise<T>) {
-    if (thread !== undefined && !validThread(thread)) throw new HostAIError("invalid_thread");
+    if (thread !== undefined && !validThread(thread)) throw new HostError("invalid_thread", "invalid");
     const controller = new AbortController(), callId = randomUUID();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000), ...(caller ? [caller] : [])]);
     let date = "", tokens = 0, failure: HostErrorCode | undefined;
@@ -105,14 +103,14 @@ export function createHostAI(deps: {
         date = now.date;
         return admit(tx, pluginId, nodeId, capability, undefined, callId, thread, now);
       }, context);
-      if (error) throw new HostAIError(error);
+      if (error) throw new HostError(error, denialCode(error));
       signal.throwIfAborted();
       const result = await invoke(signal, callId, n => { tokens += n; });
       signal.throwIfAborted();
       return result;
     } catch (error) {
-      const fault = signal.aborted ? new HostAIError(signal.reason?.name === "TimeoutError" ? "timeout" : "cancelled") :
-        error instanceof HostAIError ? error : new HostAIError("host_failed");
+      const fault = signal.aborted ? signal.reason?.name === "TimeoutError" ? new HostError("timeout", "timeout") : new HostError("cancelled", "revoked") :
+        error instanceof HostError ? error : new HostError("host_failed", "upstream");
       failure = fault.code;
       throw fault;
     } finally {
@@ -137,7 +135,7 @@ export function createHostAI(deps: {
         return result;
       } catch (error) {
         failure = signal.aborted ? (signal.reason?.name === "TimeoutError" ? "timeout" : "revoked") :
-          error instanceof HostAIError ? error.code : "upstream";
+          error instanceof HostError ? error.code : "upstream";
         throw error;
       } finally {
         if (tokens) report(tokens.inputTokens + tokens.outputTokens);
@@ -153,7 +151,7 @@ export function createHostAI(deps: {
     function model(input: ModelInput, caller?: AbortSignal, onChunk?: (chunk: string) => void): Promise<string>;
     async function model(input: ModelInput, caller?: AbortSignal, onChunk?: (chunk: string) => void): Promise<HostJson> {
       if (!validModelInput(input) || input.stream && !onChunk || input.schema && onChunk)
-        throw new HostAIError("invalid_input");
+        throw new HostError("invalid_input", "invalid");
       const { chain, prompt, instructions, schema } = input;
       return run(pluginId, nodeId, "model", caller, input.thread, async (signal, callId, report) => {
         const output = schema && outputValidator(schema);
@@ -161,7 +159,7 @@ export function createHostAI(deps: {
         const ref = chain === "main" ? deps.mainModel : deps.taskModel;
         const client = deps.models();
         const selected = client.getModel(ref.provider, ref.modelId);
-        if (!selected) throw new HostAIError("model_unavailable");
+        if (!selected) throw new HostError("model_unavailable", "unavailable");
         const messages = input.messages ?? [{ role: "user" as const, content: prompt! }];
         let modelError: HostErrorCode | undefined;
         const request = tagRequest(messages.map(m => m.role === "user"
@@ -180,13 +178,13 @@ export function createHostAI(deps: {
         for await (const event of events) {
           if (event.type === "text_delta" && !signal.aborted) onChunk?.(event.delta);
           if (event.type === "done" && event.reason === "stop") text = contentText(event.message.content);
-          if (event.type === "error") throw new HostAIError("model_failed", modelError);
+          if (event.type === "error") throw new HostError("model_failed", modelError ?? "upstream");
         }
-        if (!text.trim()) throw new HostAIError("model_failed");
+        if (!text.trim()) throw new HostError("model_failed", "upstream");
         if (!output) return text;
         let value: HostJson;
-        try { value = JSON.parse(text); } catch { throw new HostAIError("structured_invalid_json"); }
-        if (!output.validate(value)) throw new HostAIError("structured_schema_mismatch");
+        try { value = JSON.parse(text); } catch { throw new HostError("structured_invalid_json", "upstream"); }
+        if (!output.validate(value)) throw new HostError("structured_schema_mismatch", "upstream");
         return value;
       });
     }
@@ -194,9 +192,9 @@ export function createHostAI(deps: {
     return {
       model,
       async sync(request, caller, onSnapshot) {
-        if (!validSyncInput(request) || (request.op === "subscribe") !== !!onSnapshot) throw new HostAIError("invalid_input");
+        if (!validSyncInput(request) || (request.op === "subscribe") !== !!onSnapshot) throw new HostError("invalid_input", "invalid");
         const input: SyncInput = JSON.parse(JSON.stringify(request));
-        if (!validSyncInput(input)) throw new HostAIError("invalid_input");
+        if (!validSyncInput(input)) throw new HostError("invalid_input", "invalid");
         const controller = new AbortController();
         const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal;
         let latest: SyncSnapshot | undefined;
@@ -215,7 +213,7 @@ export function createHostAI(deps: {
             signal.throwIfAborted();
             return syncDocuments(tx, pluginId, input, error => admit(tx, pluginId, nodeId, "sync", error));
           }, context);
-          if (!result.snapshot) throw new HostAIError(result.error);
+          if (!result.snapshot) throw new HostError(result.error, denialCode(result.error));
           if (result.changed) for (const sub of pending.values())
             if (sub.capability === "sync" && sub.pluginId === pluginId) sub.send(result.snapshot);
           if (!onSnapshot) return result.snapshot;
@@ -223,9 +221,9 @@ export function createHostAI(deps: {
           ready = true;
           if (!signal.aborted) onSnapshot(structuredClone(latest!));
           if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
-          throw new HostAIError("cancelled");
+          throw new HostError("cancelled", "revoked");
         } catch (error) {
-          throw new HostAIError(signal.aborted ? "cancelled" : publicAIError(error));
+          throw signal.aborted ? new HostError("cancelled", "revoked") : error instanceof HostError ? error : new HostError("host_failed", "upstream");
         } finally { pending.delete(controller); }
       },
     };

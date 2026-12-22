@@ -24,7 +24,7 @@ afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
 export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) => say(res, "ok"), withCalendar = false, feishu?: { pairing(): FeishuPairing; connector?: ReturnType<typeof createFeishuConnector> }, now = Date.now,
   makePlugins?: (app: Awaited<ReturnType<typeof openAlter>>, dir: string) => PluginManager | WebPluginManager, service?: ServiceOptions,
-  alterOptions: { leasing?: boolean; approvalDefaultMs?: number; approvalTimeoutMs?: number } = {}) {
+  alterOptions: { deferStart?: boolean; leasing?: boolean; approvalDefaultMs?: number; approvalTimeoutMs?: number } = {}) {
   const gateway = await fakeGateway(route);
   cleanup.push(gateway.close);
   const dir = await mkdtemp(join(tmpdir(), "alter-web-"));
@@ -55,7 +55,7 @@ export async function setup(route: Parameters<typeof fakeGateway>[0] = (_, res) 
     ]) });
     const contracts = manager ?? externalPlugins(app, dir, openSecrets(dir));
     const closeManager = closeOnce(contracts.close);
-    await contracts.start();
+    if (!alterOptions.deferStart) await contracts.start();
     const webExtensions: PluginWebExtensions[] = [];
     if (calendar) webExtensions.push(calendarWeb(calendar));
     if (feishu || connector?.account) webExtensions.push(feishuWeb(feishu, connector?.account));

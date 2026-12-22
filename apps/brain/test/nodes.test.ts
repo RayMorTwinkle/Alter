@@ -46,7 +46,7 @@ async function socket(web: Pick<Web, "base">, token: string) {
   return { ws, send, take, hello, frames, closed, close: async () => { ws.close(); await closed; } };
 }
 
-async function fixture({ now, judge, ...alterOptions }: { now?: () => number; approvalDefaultMs?: number; approvalTimeoutMs?: number;
+async function fixture({ now, judge, ...alterOptions }: { deferStart?: boolean; now?: () => number; approvalDefaultMs?: number; approvalTimeoutMs?: number;
   judge?: (input: string) => boolean } = {}) {
   const modelInputs: string[] = [];
   const modelTools: string[][] = [];
@@ -1542,6 +1542,23 @@ it("reuses a finished Brain task conversation and returns incremental transcript
   expect(continued).toMatchObject({ taskId, running: false,
     items: expect.arrayContaining([expect.objectContaining({ kind: "user", text: "  使用者續接  " })]) });
   expect(continued.items.every((item: { at: number }) => item.at > since)).toBe(true);
+});
+
+it("protects OTP before plugin startup and merges failures without message text", async () => {
+  const web = await fixture({ deferStart: true });
+  const phone = await socket(web, web.created.token);
+  const sourceId = "phone-messages";
+  await phone.hello([], { ...android, plugins: [{ id: "phone", name: "电话", enabled: true, state: "ok", tools: [] }],
+    sources: [{ id: sourceId, adapterId: "phone", name: "短信" }] });
+  for (const seq of [1, 2]) {
+    phone.send({ type: "source.event", sourceId, seq, at: web.app.now(),
+      item: { id: String(seq), title: "secret123", type: "phone.otp", ref: "otp" } });
+    expect(await phone.take("source.ack")).toMatchObject({ seq, error: { message: "unavailable" } });
+  }
+  const notices = (await web.state()).notifications.filter(n => n.id.startsWith("source-failure-"));
+  expect(notices).toHaveLength(1);
+  expect(JSON.stringify([web.modelInputs, notices])).not.toContain("secret123");
+  await phone.close();
 });
 
 it("keeps OTP out of triage, updates a live ring across nodes, and reads only the selected phone", async () => {

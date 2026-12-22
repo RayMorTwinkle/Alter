@@ -107,13 +107,13 @@ export default definePlugin(() => ({
 - `stream` 传输实时媒体，`speech.asr` 转写语音，`speech.tts` 合成语音。
 - `model` 请求模型推理，`sync` 同步插件声明的状态。同步内容应只包含必要字段。
 
-完整示例见 [plugins/phone](../../../../plugins/phone/src/index.ts)。从 `phoneSource` 的用途声明和默认授权开始，再看 `answer.ts` 如何处理来电、`recordings.ts` 如何处理录音。
+完整示例见 [plugins/phone](../../../../plugins/phone/src/index.ts)。从 `alter-plugin.json` 的用途声明和默认授权开始，再看 `answer.ts` 如何处理来电、`recordings.ts` 如何处理录音。
 
 ## 接收外部推送
 
 - **计划中 · 手机小程序 → 节点。** 节点插件声明带令牌保护的接收端点，小程序只往端点推消息，节点把消息转成来源事件。目前没有通用端点声明、接收路由或公开的 HTTP 请求契约。见 [ADR-0037 § 插件](../../../../docs/adr/0037-open-source-shape.md#插件)。
 - **已实现 · 节点 → Brain。** 配对节点在 `hello.sources` 声明 `{ id, name, adapterId }`，再通过 WebSocket 发送 `{ type: "source.event", seq, sourceId, at, item }`。`at` 用 Unix 毫秒，`item` 至少含稳定 `id` 和非空 `title`。未被消费且允许分诊的事件作为不可信外部数据进入分诊，不能授予工具权限或直接触发执行。见 `packages/node-protocol/src/index.ts` 和 `packages/core/src/node-sources.ts`。
-- **已实现 · 确认与重放。** 安卓 outbox 持久化帧和递增序号，按 `source.ack` 清理已确认帧，重连按 `welcome.sourceAckSeq` 补发，序号有缺口时从 `expectedSeq` 补发。Brain 按节点序号及来源内条目 ID 去重。见 `apps/android/app/src/main/java/top/raymor/alter/node/core/NodeProtocol.kt`、同目录 `NodeSocket.kt` 和 [节点协议](../../../../docs/architecture/node-protocol.md#节点消息来源adr-0041)。哈工大新消息使用此流程，Brain 在「能力 → 来源」控制是否进入分诊。见 [ADR-0041](../../../../docs/adr/0041-android-node.md) 与 [路线图 B1](../../../../docs/roadmap.md#第三批m5-渠道)。
+- **已实现 · 确认与重放。** 安卓 outbox 持久化帧和递增序号，按 `source.ack` 清理已确认帧，重连按 `welcome.sourceAckSeq` 补发，序号有缺口时从 `expectedSeq` 补发。Brain 按节点序号及来源内条目 ID 去重。见 `apps/android/app/src/main/java/top/raymor/alter/node/core/NodeProtocol.kt`、同目录 `NodeSocket.kt` 和 [节点协议](../../../../docs/architecture/node-protocol.md#节点消息来源adr-0041)。哈工大新消息使用此流程，Brain 在「插件 → 来源」控制是否进入分诊。见 [ADR-0041](../../../../docs/adr/0041-android-node.md) 与 [路线图 B1](../../../../docs/roadmap.md#第三批m5-渠道)。
 
 ## 效果、审批与回执
 

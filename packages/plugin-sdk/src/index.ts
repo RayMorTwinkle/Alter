@@ -193,9 +193,20 @@ export type Transport = (method: string, data: unknown, signal?: AbortSignal,
 export type Scope = { pluginId: string; nodeId: string | null; streams?: string[] };
 
 export function createContext(scope: Scope, signal: AbortSignal, transport: Transport): Context {
+  let activeCalls = 0;
+  const waiting: (() => void)[] = [];
   async function rpc<T>(method: string, data: unknown, cancel?: AbortSignal, emit?: (event: unknown) => void): Promise<T> {
     signal.throwIfAborted();
-    return await transport(method, data, cancel ? AbortSignal.any([signal, cancel]) : signal, emit) as T;
+    const active = cancel ? AbortSignal.any([signal, cancel]) : signal;
+    if (activeCalls < 8) activeCalls++;
+    else await new Promise<void>(resolve => waiting.push(resolve));
+    try {
+      active.throwIfAborted();
+      return await transport(method, data, active, emit) as T;
+    } finally {
+      const next = waiting.shift();
+      if (next) next(); else activeCalls--;
+    }
   }
   const { nodeId, pluginId } = scope;
   const ctx: Context = {

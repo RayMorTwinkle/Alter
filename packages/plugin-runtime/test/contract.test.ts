@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { HostAIError } from "@alter/core";
+import { HostError } from "@alter/core";
 import { openRuntime } from "../src/index.ts";
 import { fixture, manifest } from "./fixtures.ts";
 
@@ -15,7 +15,7 @@ it.each(["direct", "worker"])("runs the same scoped SDK contract via %s", async 
     export default () => ({
       async init(ctx) { if (ctx.nodeId !== null) throw Error("init must be unbound"); await ctx.kv.set("count", 0); },
       nodeRoutes: { async probe(args, ctx) {
-        const count = await ctx.kv.get("count");
+        const [count] = await Promise.all(Array.from({length: 24}, () => ctx.kv.get("count")));
         await ctx.kv.set("count", count + 1);
         const chunks = [];
         for await (const bytes of ctx.speech.tts({ text: "hello" })) chunks.push(...bytes);
@@ -28,7 +28,7 @@ it.each(["direct", "worker"])("runs the same scoped SDK contract via %s", async 
   const runtime = openRuntime(f.data, {
     secrets: () => ({}), changed() {}, async notify() {}, async emit() {},
     speech: () => ({
-      async transcribe() { throw new HostAIError("quota_exceeded"); },
+      async transcribe() { throw new HostError("quota_exceeded", "quota"); },
       async streamPcm(node, _, signal, write) {
         expect(node).toBe("mobile");
         expect(signal.aborted).toBe(false);
@@ -49,4 +49,18 @@ it.each(["direct", "worker"])("runs the same scoped SDK contract via %s", async 
         code: ["quota", false, "quota_exceeded"], target: { pluginId: spec.id, nodeId: "mobile", streamId: "audio" } } });
     }
   } finally { await local.close(); await runtime.close(); }
+});
+
+it("isolates a malformed manifest from the next directory", async () => {
+  const { discover } = await import("../src/index.ts");
+  const { mkdirSync } = await import("node:fs");
+  const f = fixture();
+  for (const id of ["bad", "ok"]) {
+    mkdirSync(join(f.pkg, id));
+    writeFileSync(join(f.pkg, id, "alter-plugin.json"), id === "bad" ? "{" : JSON.stringify(manifest));
+    writeFileSync(join(f.pkg, id, "index.mjs"), "");
+  }
+  const errors: string[] = [];
+  expect(discover(f.pkg, id => errors.push(id))).toHaveLength(1);
+  expect(errors).toEqual(["bad"]);
 });

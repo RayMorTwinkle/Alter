@@ -47,7 +47,6 @@ function rpc(method, params, signal, onEvent) {
       write({ callId: call.callId, id, method, params });
     });
   }
-  if (call.waiters.size >= 8) return Promise.reject(Object.assign(new Error("Too many pending host calls"), { code: "unavailable", retryable: true }));
   const work = start();
   if (!(method === "sync" && params.op === "subscribe")) {
     call.running.add(work);
@@ -101,7 +100,7 @@ lines.on("line", async line => {
         write({ callId: msg.callId, result: result ?? null });
       } catch (error) {
         await Promise.allSettled(call.running);
-        write({ callId: msg.callId, error: { code: error?.code, retryable: error?.retryable, message: "Plugin invocation failed" } });
+        write({ callId: msg.callId, error: { code: error?.code, retryable: error?.retryable, message: String(error?.message ?? "Plugin invocation failed").slice(0, 1024) } });
       } finally {
         for (const waiter of call.waiters.values()) waiter.clear();
         calls.delete(msg.callId);

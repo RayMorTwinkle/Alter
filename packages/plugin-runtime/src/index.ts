@@ -2,9 +2,9 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { declarations, inProcess, type Builtin } from "./runner.ts";
 export { discover, type Builtin } from "./runner.ts";
-import { HostAIError, validSyncInput, validModelInput, externalEventTitle, type PluginAI, type ExternalEvent, type PluginNotifications } from "@alter/core";
+import { HostError, validSyncInput, validModelInput, externalEventTitle, type PluginAI, type ExternalEvent, type PluginNotifications } from "@alter/core";
 import { runPollBatch, type PollerState } from "@alter/plugin-sdk/poller";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { openAudit } from "./audit.ts";
 import { containsCredential, withholdCredentials } from "./credentials.ts";
 import { createProxy } from "./http.ts";
@@ -58,6 +58,12 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
   const store = openStore(data, timeZone, id => { void stop(id); }, enabled);
   const auditLog = openAudit(store.root);
   const audit = auditLog.write;
+  function failure(plugin: string, method: string, error: unknown, secrets: string[] = []) {
+    const message = error instanceof Error ? error.message : "Unknown failure";
+    const clean = (s: string) => containsCredential(s, secrets) ? "[redacted]" :
+      s.replace(/(bearer\s+|(?:token|password|secret|authorization|api[-_]?key)["']?\s*[:=]\s*["']?).*/ig, "$1[redacted]").slice(0, 512);
+    audit({ plugin, method: clean(method), callId: randomUUID(), reason: clean(message) });
+  }
   const proxy = (adapters.proxy ?? createProxy)(audit);
   const sessions = new Map<string, Session>();
   const draining = new Map<string, Promise<void>>();
@@ -129,7 +135,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         return !!host.granted && !!m.hostCapabilities?.some(c => c.capability === p.capability) && host.granted(owner, String(p.capability));
       }
       if (method === "speech.asr" || method === "speech.tts") {
-        if (!host.speech) throw new HostAIError("Speech unavailable", "unavailable");
+        if (!host.speech) throw new HostError("Speech unavailable", "unavailable");
         const speech = host.speech(owner);
         fields(p, method === "speech.asr" ? "wav realtime thread" : "text style thread");
         check(p.thread === undefined || typeof p.thread === "string", "Invalid thread");
@@ -213,8 +219,9 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         if (method !== "secrets.get") withholdCredentials(result, values);
         return structuredClone(result);
       } catch (error) {
-        if (error instanceof HostAIError) throw error;
-        if (error instanceof Error && ["plugin_disabled", "not_granted", "undeclared"].includes(error.message)) throw new HostAIError(error.message);
+        failure(owner, method, error, values);
+        if (error instanceof HostError) throw error;
+        if (error instanceof Error && ["plugin_disabled", "not_granted", "undeclared"].includes(error.message)) throw new HostError(error.message, "revoked");
         throw error;
       }
     };
@@ -239,7 +246,8 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       if (call.kind === "tools") { check(tool, "Unknown tool"); validateToolInput(tool, call.args); }
       const secrets = host.secrets(id, manifest.secrets.map(s => s.name));
       const dispatch = hostRequests({ manifest, sha: "" }, call, tool?.effect ?? "read", signal, secrets, caller, local);
-      const result = await runner.invoke(call, dispatch, signal, { pluginId: id, nodeId: call.nodeId ?? null, streams: manifest.node?.streams });
+      const result = await runner.invoke(call, dispatch, signal, { pluginId: id, nodeId: call.nodeId ?? null, streams: manifest.node?.streams })
+        .catch(error => { failure(id, call.kind + "." + call.name, error, Object.values(secrets)); throw error; });
       if (call.kind === "tools" && tool?.outputSchema) check(matches(tool.outputSchema, result), "Invalid tool output");
       return result;
     }
@@ -284,7 +292,8 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         else {
           const pluginId = host.identity?.(id) ?? id;
           if (!session.worker?.available) {
-            const worker = session.worker = createWorkerHost(dir, m.resources, values, names, m.brain.entry);
+            const worker = session.worker = createWorkerHost(dir, m.resources, values, names, m.brain.entry,
+              (method, error) => failure(pluginId, method, error, values));
             const init: Invoke = { kind: "init", name: "init", args: null };
             const lifetime = session.stop.signal;
             session.ready = worker.invoke(init, hostRequests(version, init, "read", lifetime, secrets), lifetime,
@@ -342,7 +351,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
           if (store.active(id)!.failures >= 5) await trip("paused", "工具连续失败 5 次，插件已暂停");
         }
       }
-      if (cause instanceof HostAIError) throw cause;
+      if (cause instanceof HostError) throw cause;
       throw new Error(reason);
     } finally {
       controller.abort();
@@ -375,7 +384,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
     try { return await work; }
     finally { session.jobs.delete(work); }
   }
-  return { store, invoke, schedule, stop, builtin,
+  return { store, invoke, schedule, stop, builtin, failure,
     async start() {
       auditLog.start();
       for (const p of store.list()) {

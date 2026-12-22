@@ -2,7 +2,7 @@ import { request as http, type IncomingMessage } from "node:http";
 import { request as https } from "node:https";
 import { buffer, json } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
-import { HostAIError, type AlterApp } from "@alter/core";
+import { HostError, type AlterApp } from "@alter/core";
 import { modelProxyPath } from "@alter/core/model-upstream";
 import { speechUsageHeader } from "@alter/node-protocol";
 import { localSpeechToken, readGatewaySecret } from "@alter/core/gateway-trust";
@@ -13,7 +13,7 @@ function connection(env: NodeJS.ProcessEnv) {
   if (base?.endsWith(modelProxyPath) && key && /^(brain|instance)\./.test(key)) return { base, key };
   const port = Number(env.ALTER_GATEWAY_PORT || 4300);
   const secret = env.ALTER_AUTH === "gateway" && readGatewaySecret(env);
-  if (!secret || !Number.isInteger(port)) throw new HostAIError("Hub required", "unavailable");
+  if (!secret || !Number.isInteger(port)) throw new HostError("Hub required", "unavailable");
   return { base: "http://127.0.0.1:" + port + modelProxyPath, key: localSpeechToken(secret) };
 }
 
@@ -44,8 +44,8 @@ export function pluginSpeech(nodes: AlterApp["nodes"], env: NodeJS.ProcessEnv, p
       try {
         if (response.statusCode !== 200) {
           const status = response.statusCode;
-          if (response.headers["x-alter-speech-error"] === "quota") throw new HostAIError("Speech quota exhausted", "quota");
-          throw new HostAIError(`Speech unavailable (HTTP ${status ?? "unknown"})`,
+          if (response.headers["x-alter-speech-error"] === "quota") throw new HostError("Speech quota exhausted", "quota");
+          throw new HostError(`Speech unavailable (HTTP ${status ?? "unknown"})`,
             status === 400 || status === 413 || status === 415 ? "invalid" :
             status === 403 || status === 401 ? "revoked" : status === 503 || status === 429 ? "unavailable" :
             status === 504 ? "timeout" : "upstream", status === 429 || (status ?? 500) >= 500);

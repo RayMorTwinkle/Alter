@@ -19,7 +19,7 @@ export { toolArgumentError, withStrictToolArguments } from "./tool-validation.ts
 
 // ---- Policy, capabilities & approvals ------------------------------------
 export { approvalStats, choices, isApprovalDecision, parseApprovalDecision, type ApprovalDecision, answerUserPermission, Audit, Requests, type PermissionState } from "./broker.ts";
-export { HostAIError, type PluginAI } from "./host-ai.ts";
+export { HostError, type PluginAI } from "./host-ai.ts";
 export { judge, type ApprovalCall, type ApprovalContext, type Judgment } from "./approval-model.ts";
 export {
   actionEffect, createCapabilityRegistry, externalEventTitle, permitsBorrow, ToolLocations,
