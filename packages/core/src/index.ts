@@ -54,7 +54,7 @@ export { createPublicHttpFetch, fakeIpRanges, publicAddress } from "./net.ts";
 export { NodeRpcError, PairingError } from "./nodes.ts";
 export { validHarness } from "./node-state.ts";
 export { nodePluginActionName, nodeCapability } from "./node-plugins.ts";
-export { validModelInput, validSyncInput, validHostDeclarations, type HostDeclaration } from "@alter/node-protocol";
+export { validModelInput, validSyncInput, validHostDeclarations, serviceTimeoutMaxMs, type HostDeclaration } from "@alter/node-protocol";
 export type { NodeBinding } from "./node-bindings.ts";
 export { nodeChatInput, nodeChatResult, nodeChatTool } from "./node-chat.ts";
 export type { UserChannel } from "./user-channels.ts";

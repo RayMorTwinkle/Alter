@@ -1,4 +1,4 @@
-import { validHostDeclarations, type HostDeclaration } from "@alter/core";
+import { serviceTimeoutMaxMs, validHostDeclarations, type HostDeclaration } from "@alter/core";
 import { isIP } from "node:net";
 import { toolArgumentError } from "@alter/core/tool-validation";
 
@@ -6,6 +6,8 @@ import { selectorIssue } from "@alter/plugin-sdk";
 import type { Manifest as Declaration, Schema, Effect } from "@alter/plugin-sdk";
 export type { Schema, Effect };
 export type Manifest = Declaration & { defaultGrants?: NonNullable<Declaration["hostCapabilities"]>[number]["capability"][] } & Required<Pick<Declaration, "resources">>;
+// A tool may wait for one full-length node operation and still report its outcome.
+const toolTimeoutMaxMs = serviceTimeoutMaxMs + 120_000;
 export class PluginError extends Error {
   status: number;
   constructor(message: string, status = 400) { super(message); this.status = status; }
@@ -145,7 +147,8 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
   if ("statusHint" in v) label(v.statusHint);
   label(v.version); label(v.name); label(v.description);
   array(v.tools, t => {
-    fields(t, "name description effect inputSchema outputSchema replay requireAny selector");
+    fields(t, "name description effect inputSchema outputSchema replay timeoutMs requireAny selector");
+    if ("timeoutMs" in t) bounded(t.timeoutMs, 1, toolTimeoutMaxMs);
     if ("selector" in t) {
       fields(t.selector,"keys discriminator"); array(t.selector.keys,label,self); label(t.selector.discriminator);
       const props = record(t.inputSchema) && t.inputSchema.properties;
@@ -179,7 +182,7 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
   const m = v as Manifest;
   if (m.guide) check(m.web?.some(r => r.setup && r.path === "/guide" && r.method === "GET"),"Missing guide route");
   check(m.channel || m.eventSources?.length || m.fileDelivery || m.ownMessages || m.dynamicSources || m.agenda || m.settings?.length || m.skills?.length || m.tasks?.length || m.sources.length || m.tools.length || m.node?.routes?.length || m.node?.sources?.length ||
-    m.node?.streams?.length || m.node?.tools?.length || m.web?.length, "Empty plugin declaration");
+    m.node?.streams?.length || m.node?.tools?.length || m.node?.service?.length || m.web?.length, "Empty plugin declaration");
   return m;
 }
 
@@ -205,6 +208,7 @@ export function permissions(m: Manifest) {
     ...(m.describe ? ["提供审批上下文"] : []),
     ...(m.node?.sources ?? []).map(s => "节点来源 " + s.sourceId + (s.bypassDisabled ? "（分诊关闭时仍处理）" : "")),
     ...(m.node?.tools ?? []).map(t => "节点工具 " + t.name + " " + t.caller + " " + t.effect),
+    ...(m.node?.service ?? []).map(op => "调用自己的节点插件 " + op.name + " " + op.effect + (op.management ? "（节点后端关闭时仍可用）" : "")),
     ...(m.node?.routes ?? []).map(r => "节点接口 " + r.method + " " + r.path),
     ...(m.node?.streams ?? []).map(id => "节点流 " + id),
     ...(m.web ?? []).map(r => "网页接口 " + r.method + " " + r.path + (r.setup ? "（停用时仍可配置）" : "")),
@@ -250,7 +254,17 @@ function validateExtensions(v: Record<string, unknown>) {
   if ("web" in v) routes(v.web, false);
   if (!("node" in v)) return;
   const n = v.node;
-  fields(n, "sources tools streams routes");
+  fields(n, "sources tools streams routes service");
+  if ("service" in n) {
+    check(!("tools" in n), "A node plugin offers either tools or a service");
+    array(n.service, op => {
+      fields(op, "name effect management timeoutMs");
+      identifier(op.name);
+      check(effects.includes(op.effect as Effect), "Unsupported effect");
+      if ("management" in op) check(op.management === true, "Invalid management operation");
+      if ("timeoutMs" in op) bounded(op.timeoutMs, 1, serviceTimeoutMaxMs);
+    }, nameOf);
+  }
   if ("routes" in n) routes(n.routes, true);
   if ("streams" in n) array(n.streams, identifier, self);
   const ids = new Set<string>();

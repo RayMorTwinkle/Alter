@@ -158,3 +158,18 @@ it("accepts only fixed anonymous GET callbacks",async()=>{
   }
   expect(()=>parseManifest({...manifest,node:{routes:[{...route,method:"POST"}]}})).toThrow();
 });
+
+it("accepts bound node operations and shows each of them for approval", async () => {
+  const { parseManifest, permissions } = await import("../src/manifest.ts");
+  const spec = { ...manifest, sources: [], tools: [{ ...manifest.tools[0]!, timeoutMs: 1_920_000 }], node: { service: [
+    { name: "run", effect: "write" as const, timeoutMs: 1_800_000 }, { name: "detect", effect: "read" as const, management: true as const },
+  ] } };
+  for (const origin of ["worker", "builtin"] as const) {
+    const parsed = parseManifest(spec, origin);
+    expect(permissions(parsed)).toEqual(expect.arrayContaining(["调用自己的节点插件 run write", "调用自己的节点插件 detect read（节点后端关闭时仍可用）"]));
+    for (const service of [[{ name: "run", effect: "admin" }], [{ name: "run", effect: "read", timeoutMs: 1_800_001 }], [{ name: "run", effect: "read" }, { name: "run", effect: "write" }]])
+      expect(() => parseManifest({ ...spec, node: { service } }, origin)).toThrow();
+    expect(() => parseManifest({ ...spec, node: { ...spec.node, tools: [] } }, origin)).toThrow("either tools or a service");
+    expect(() => parseManifest({ ...spec, tools: [{ ...spec.tools[0]!, timeoutMs: 1_920_001 }] }, origin)).toThrow();
+  }
+});

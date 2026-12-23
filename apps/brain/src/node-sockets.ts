@@ -5,7 +5,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { parseNodeStreamRoute } from "./node-routes.ts";
 import { nodeStreams } from "./streams.ts";
 import { validHostDeclarations, validRtcSignal, validStreamId, browserToolName, connectPath, isExistingBrowser, isPlaywrightBackend, isTranscriptItem, maxToolAttachments, nodeAuthenticatedHeader, nodeBearer, protocolMismatch,
-  validBrowserToolName, protocolVersion, protocolVersionNumber, validNodePluginTool, validNodePluginId, validNodeAttachmentId, validNodeId, validSettingsResult, validSettingsState,
+  validBrowserToolName, protocolVersion, protocolVersionNumber, validNodePluginTool, validNodePluginId, validNodeService, validToolChunk, validNodeAttachmentId, validNodeId, validSettingsResult, validSettingsState,
   type HubMessage, type NodeMessage, type NodePluginReport } from "@alter/node-protocol";
 import { PairingError, validHarness, type AlterApp } from "@alter/core";
 
@@ -24,7 +24,8 @@ function validSources(value: unknown) {
 const only = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).every(key => keys.includes(key));
 function validPlugins(value: unknown): value is NodePluginReport[] {
   return Array.isArray(value) && value.every(plugin => record(plugin) &&
-    only(plugin, ["id", "name", "enabled", "state", "detail", "tools", "streams", "hostCapabilities"]) &&
+    only(plugin, ["id", "name", "enabled", "state", "detail", "tools", "streams", "hostCapabilities", "service"]) &&
+    (plugin.service === undefined || validNodeService(plugin.service) && Array.isArray(plugin.tools) && !plugin.tools.length) &&
     (plugin.hostCapabilities === undefined || validHostDeclarations(plugin.hostCapabilities)) &&
     (plugin.streams === undefined || Array.isArray(plugin.streams) && plugin.streams.length <= 16 &&
       plugin.streams.every(s => record(s) && only(s, ["id", "kind", "direction"]) &&
@@ -89,7 +90,8 @@ function valid(m: unknown): m is NodeMessage {
     Array.isArray(m.items) && m.items.every(isTranscriptItem);
   if (m.type === "sessions.read.chunk") return id(m.requestId) && validHarness.check(m.harness) && string(m.data);
   if (m.type === "plugins.state") return validPlugins(m.plugins);
-  if (m.type === "tool.result") return id(m.callId) && typeof m.ok === "boolean" && (m.content === undefined || string(m.content)) &&
+  if (m.type === "tool.chunk") return id(m.callId) && validToolChunk(m);
+  if (m.type === "tool.result") return id(m.callId) && (m.size === undefined || integer(m.size) && m.content === undefined) && typeof m.ok === "boolean" && (m.content === undefined || string(m.content)) &&
     (m.isError === undefined || typeof m.isError === "boolean") && (m.error === undefined || string(m.error)) &&
     (m.attachmentIds === undefined || m.ok && Array.isArray(m.attachmentIds) &&
       m.attachmentIds.length <= maxToolAttachments && m.attachmentIds.every(validNodeAttachmentId));

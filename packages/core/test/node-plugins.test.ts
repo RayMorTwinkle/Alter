@@ -42,3 +42,41 @@ it("binds plugin replies to the authenticated peer, cancels timed-out calls and 
   expect(frames.at(-1)).toEqual({ type: "tool.cancel", callId: call.callId });
   plugins.receive(peer, { type: "tool.result", callId: call.callId, ok: true, content: "late" });
 });
+
+it("assembles chunks for the authenticated peer only and refuses oversized or incomplete results", async () => {
+  const replaced: string[] = [];
+  const plugins = new NodePlugins(async id => { replaced.push(id); }, { offline: async () => "离线", attachments: async () => [] });
+  const frames: HubMessage[] = [];
+  const peer = { open: () => true, send(m: HubMessage) { frames.push(m); }, close() {} };
+  const operation = { name: "read", effect: "read" as const };
+  await plugins.update("pair-1", "Laptop", peer, [{ id: "reader", name: "Reader", enabled: true, state: "ok", tools: [],
+    service: { revision: "1", operations: [operation], capabilities: null } }]);
+  expect(replaced).toEqual([]);
+  function start() {
+    const result = plugins.callService("pair-1", "reader", { operation, revision: "1", args: null, signal: new AbortController().signal });
+    const call = frames.at(-1);
+    if (call?.type !== "tool.call") throw new Error("Missing service call");
+    return { result, callId: call.callId };
+  }
+  const chunk = (callId: string, bytes: Buffer | string, from = peer) =>
+    plugins.receiveChunk(from, { type: "tool.chunk", callId, data: Buffer.from(bytes).toString("base64") });
+  const end = (callId: string, size: number) => plugins.receive(peer, { type: "tool.result", callId, ok: true, size });
+
+  const first = start(), second = start();
+  chunk(first.callId, "foreign", { ...peer });
+  chunk(first.callId, "a"); chunk(second.callId, "b"); chunk(first.callId, "c");
+  end(second.callId, 1); end(first.callId, 2);
+  expect((await first.result).content).toBe("ac");
+  expect((await second.result).content).toBe("b");
+
+  const short = start();
+  chunk(short.callId, "abc");
+  end(short.callId, 4);
+  await expect(short.result).rejects.toThrow("不完整");
+
+  const large = start();
+  const rejected = expect(large.result).rejects.toThrow("过大");
+  for (let i = 0; i < 11; i++) chunk(large.callId, Buffer.alloc(1024 * 1024));
+  await rejected;
+  expect(frames.at(-1)).toEqual({ type: "tool.cancel", callId: large.callId });
+});

@@ -121,6 +121,23 @@ macOS 节点在启动时读取并缓存登录 shell 的 PATH，供代理探测�
 
 调用只关联当前认证连接。Brain 等待最多 120 秒，连接断开、被替换或撤销时结束等待。
 
+### 绑定服务（ADR-0055）
+
+桌面节点插件可在摘要中用 `service {revision, operations, capabilities}` 代替 `tools`，两者互斥。服务只供同一运行时身份的 Brain 插件经 `ctx.nodes` 调用，不注册为模型工具，通用直调接口和网页节点清单也不包含它。`operations` 每项含 `name`、`effect`、可选的 `management: true`，须与 Brain 插件清单 `node.service` 一致。`capabilities` 为任意 JSON，上限 256 KiB。后端、操作或能力变化时更换 `revision`。
+
+| 方向 | 消息 | 语义 |
+|---|---|---|
+| Brain → 节点 | `tool.call {…, service: {revision?, timeoutMs}}` | 调用服务操作。业务操作必须携带 `revision`，Brain 与节点各复核一次，不符则不执行。`management` 操作不带，后端关闭时仍可用。 |
+| Brain → 节点 | `artifact.read {callId, adapterId, name}` | 读取该插件输出目录中的文件，`name` 为用 `/` 分隔的相对路径。 |
+| 节点 → Brain | `tool.chunk {callId, data}` | 结果的一段，Base64 编码，解码后最多 192 KiB。 |
+| 节点 → Brain | `tool.result {callId, ok, size, …}` | 结束分块结果。`size` 为总字节数，与已收字节不符时 Brain 拒绝结果。 |
+
+- 文本结果上限 10 MiB，不超过 192 KiB 时直接放在 `content`。文件上限 25 MiB，始终分块。
+- 节点拒绝绝对路径、`..`、反斜杠、隐藏文件、指向目录外的符号链接和非普通文件。
+- 单次操作时限由清单 `timeoutMs` 声明，默认 2 分钟，最长 30 分钟。Brain 另留 90 秒传输时间。取消用同一条 `tool.cancel`。执行中 `revision` 变化时，节点中止带旧修订的调用。
+- 服务调用失败时节点返回 `ok: false` 和原因。写操作已发出却没有得到结果时，提示「结果未确认，请先核实」，宿主不重发。
+- 这些帧是增量能力，不支持的旧节点不会上报 `service`，Brain 也就不会向它发送。桌面插件能力版本在浏览器切换时一并提高。
+
 ## 插件实时流（ADR-0046、ADR-0047）
 
 节点在 `hello.plugins` 与 `plugins.state` 中声明可选的 `streams`。每个插件最多声明 16 路，同一插件内的流名不能重复。每项包含 `id`、`kind: "audio"` 和 `direction`。方向以节点为准，`send` 只发，`receive` 只收，`duplex` 双向。

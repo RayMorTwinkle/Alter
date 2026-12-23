@@ -91,7 +91,7 @@ it("aggregates builtins, sources, Brain adapters and node plugins, and community
     $defs: { key: { type: "string", minLength: 1, examples: ["north"] } }, required: ["key"], additionalProperties: false };
   const longName = "lookup_" + "x".repeat(54);
   await web.app.nodes.hello(node.id, peer, { type: "hello", protocol: 1, nodeId: "catalog-laptop", name: "Reported name",
-    platform: "linux", nodeVersion: "24", roots: [], harnesses: [], tasks: [], capabilities: ["browser"], plugins: [
+    platform: "linux", nodeVersion: "24", roots: [], harnesses: [], tasks: [], capabilities: ["browser"], desktopPluginVersion: 1, plugins: [
       { id: "echo", name: "Remote", enabled: true, state: "ok",
         tools: [{ name: longName, effect: "read", defaultEffect: "read", description: "Lookup", inputSchema: nodeSchema }] },
       { id: "http", name: "Offline API", enabled: true, state: "error",
