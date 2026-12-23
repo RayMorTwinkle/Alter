@@ -51,7 +51,8 @@ export function declarations(m: Manifest) {
   };
 }
 
-export function deadline(kind: Invoke["kind"], fallback: number) {
+export function deadline({ kind, name }: Invoke, { tools, resources }: Pick<Manifest, "tools" | "resources">) {
+  const fallback = kind === "tools" ? tools.find(t => t.name === name)?.timeoutMs ?? resources.timeoutMs : resources.timeoutMs;
   return kind === "tasks" ? 900_000 : kind === "web" || kind === "nodeRoutes" ? 120_000 : fallback;
 }
 
@@ -67,7 +68,7 @@ export function inProcess({ manifest, entry }: Builtin) {
   let loading: Promise<Plugin> | undefined;
   async function invoke(call: Invoke, host: HostCall, signal: AbortSignal, scope: Scope) {
     const stop = new AbortController();
-    const timer = AbortSignal.timeout(deadline(call.kind, manifest.resources.timeoutMs));
+    const timer = AbortSignal.timeout(deadline(call, manifest));
     const active = AbortSignal.any([signal, stop.signal, lifetime.signal, timer]);
     const write = call.kind === "fileDelivery" || (call.kind === "tools" &&
       manifest.tools.some(tool => tool.name === call.name && tool.effect !== "read"));

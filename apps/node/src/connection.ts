@@ -94,7 +94,8 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
     const socketSignal = AbortSignal.any([shutdown.signal, disconnected.signal]);
     let pluginsReady = false;
     const plugins = new NodePluginRegistry(cloud ? [] : options.plugins?.() ?? [], message => {
-      if (pluginsReady && !socketSignal.aborted && socket === ws) send(message);
+      if (!pluginsReady || socketSignal.aborted || socket !== ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve();
+      return new Promise(resolve => ws.send(JSON.stringify(message), () => resolve()));
     });
     const ws = new WebSocket(url, { headers, handshakeTimeout: 15000 });
     socket = ws;
@@ -206,8 +207,9 @@ export function runNode(dir: string, detected: Detected[] | undefined, options: 
       if (!online) { ws.close(1002); return; }
       switch (m.type) {
         case "tool.call":
+        case "artifact.read":
           if (!validNodeId(m.callId)) { ws.close(1002); return; }
-          if (pluginsReady) void plugins.execute(m).catch(() => ws.close(1011));
+          if (pluginsReady) void (m.type === "tool.call" ? plugins.execute(m) : plugins.readArtifact(m)).catch(() => ws.close(1011));
           else send({ type: "tool.result", callId: m.callId, ok: false, error: "桌面插件不可用" });
           break;
         case "tool.cancel":

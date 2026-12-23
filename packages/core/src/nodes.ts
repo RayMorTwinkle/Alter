@@ -234,6 +234,16 @@ export class NodeHub {
     }
   }
 
+  /** Nodes that run the node half of this plugin, including offline ones with their last report. */
+  async pluginNodes(pluginId: string) {
+    return (await this.all()).flatMap(({ id, name, platform, online }) => {
+      const plugin = this.plugins.inventory(id).find(p => p.id === pluginId);
+      if (!plugin?.service) return [];
+      const { enabled, state, detail, service: { revision, capabilities } } = plugin;
+      return [{ id, name, platform, online, enabled, state, ...(detail !== undefined && { detail }), revision, capabilities }];
+    });
+  }
+
   browserState(id: string) { return this.browserHub.state(id); }
   subscribeBrowser(fn: () => void | Promise<void>) { return this.browserHub.subscribe(fn); }
   async selectBrowser(tx: Tx, target?: string, tool?: string, egoOffersTool = true) {
@@ -293,7 +303,8 @@ export class NodeHub {
         ...this.settingsHub.get(node.id),
         ...(capabilities?.length && { capabilities: [...capabilities] }),
         ...(online && this.browserHub.has(node.id) && { browser: this.browserHub.state(node.id)! }),
-        ...(inventory.length && { plugins: inventory }),
+        // Service details belong to the plugin's Brain half.
+        ...(inventory.length && { plugins: inventory.map(({ service: _, ...plugin }) => plugin) }),
         ...(sources !== undefined && { sources: nodeSources(record, online, day, this.services.localTime) }),
       };
     });
@@ -645,6 +656,7 @@ export class NodeHub {
         }
         return this.plugins.update(id, this.labels.get(id)!, peer, msg.plugins);
       }
+      if (msg.type === "tool.chunk") return this.plugins.receiveChunk(peer, msg);
       if (msg.type === "tool.result") return this.plugins.receive(peer, msg);
       if (msg.type === "browser.state") return this.browserHub.onState(id, msg.browser, this.advertised);
       if (msg.type === "browser.result") return this.browserHub.receive(peer, msg);

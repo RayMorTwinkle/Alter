@@ -1,4 +1,4 @@
-import { deadline, interrupted } from "./runner.ts";
+import { interrupted } from "./runner.ts";
 import { once } from "node:events";
 import type { Scope } from "@alter/plugin-sdk";
 import { HostError } from "@alter/core";
@@ -114,7 +114,7 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
           withholdCredentials(text, secrets);
           text = text.slice(-Math.max(...secrets.map(s => s.length)));
         } else withholdCredentials(event, secrets);
-        if (!child.stdin.write(frame({ callId: m.callId, id: m.id, event })) && (m.method === "attachments.read" || m.method === "speech.tts" ||
+        if (!child.stdin.write(frame({ callId: m.callId, id: m.id, event })) && (["attachments.read", "speech.tts", "nodes.call", "nodes.artifact"].includes(String(m.method)) ||
             m.method === "records.invoke" && record(m.params) && m.params.method === "speech.tts"))
           return once(child.stdin, "drain", { signal: controller.signal }).then(() => {});
       })) ?? null;
@@ -125,7 +125,8 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
       response = frame({ callId: m.callId, id: m.id, result });
     } catch (error) {
       const fault = error instanceof HostError ? error : new HostError("Host request refused", "invalid");
-      if (error instanceof HostError && error.code === "invalid" && !containsCredential(error.message,secrets))
+      // Node diagnostics are fixed by the host. They tell the user whether a write may have happened.
+      if (error instanceof HostError && (error.code === "invalid" || m.method.startsWith("nodes.")) && !containsCredential(error.message,secrets))
         call.publicError = error;
       response = frame({ callId: m.callId, id: m.id, error: { code: fault.code, message: fault.message, retryable: fault.retryable } });
     } finally { call.active.delete(m.id as number); }
@@ -156,7 +157,8 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
   }));
   child.on("error", () => kill(new Error("Unable to start plugin process")));
   child.stdin.on("error", () => child.kill("SIGKILL"));
-  function invoke(call: Invoke, host: HostCall, signal: AbortSignal, scope: Scope = { pluginId: "test", nodeId: null }, expected?: Record<string, string[]>, write = false) {
+  function invoke(call: Invoke, host: HostCall, signal: AbortSignal, scope: Scope = { pluginId: "test", nodeId: null }, expected?: Record<string, string[]>,
+    { write = false, timeoutMs = resources.timeoutMs } = {}) {
     signal.throwIfAborted();
     check(available, "Worker closed");
     withholdCredentials(call, secrets);
@@ -178,7 +180,7 @@ export function createWorkerHost(directory: string, resources: Manifest["resourc
       const timer = setTimeout(() => {
         finish(callId, interrupted(write,true));
         kill(new WorkerReset("Plugin worker reset after invocation timeout",true));
-      }, deadline(call.kind, resources.timeoutMs));
+      }, timeoutMs);
       calls.set(callId, { method: call.kind + "." + call.name, active: new Map(), host, requests: 0, methods: 0, timer, cancelled: false, finish(error, result) {
         signal.removeEventListener("abort", abort);
         if (write && error instanceof WorkerReset) reject(interrupted(true,error.timeout));

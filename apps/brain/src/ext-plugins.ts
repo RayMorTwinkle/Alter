@@ -72,6 +72,8 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     statusChanged(owner) { statusListeners.get(owner)?.(); },
     settings, now: app.now, publish: snapshots.publish, privateState: secrets,
     check: app.pluginAI.check, records: app.records, authorize: app.nodes.authorizeStorage.bind(app.nodes),
+    nodes: { list: owner => app.nodes.pluginNodes(owner),
+      call: app.nodes.plugins.callService.bind(app.nodes.plugins), artifact: app.nodes.plugins.readArtifact.bind(app.nodes.plugins) },
     enabled: pluginEnabled,
     secrets(id, names) {
       return Object.fromEntries(names.flatMap(name => {

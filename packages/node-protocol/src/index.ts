@@ -13,6 +13,7 @@ export * from "./notifications.ts";
 export * from "./streams.ts";
 import type { StreamDeclaration, StreamCommand, StreamEvent } from "./streams.ts";
 import type { NotificationsSync } from "./notifications.ts";
+import type { ArtifactRead, NodeService, ToolChunk } from "./node-service.ts";
 
 export const protocolVersion = 1;
 // Additive desktop capabilities. Brain advertises its minimum, independently of the socket protocol.
@@ -123,13 +124,17 @@ export function validNodePluginTool(value: unknown): value is NodePluginToolRepo
   return Object.values(fields).every(Boolean) && Object.keys(tool).every(key => Object.hasOwn(fields, key));
 }
 export * from "./host-capabilities.ts";
+export * from "./node-service.ts";
 export type NodePluginReport = {
+  /** Excludes `tools`: a plugin either offers tools to the model or serves its Brain half. */
+  service?: NodeService;
   hostCapabilities?: import("./host-capabilities.ts").HostDeclaration[];
   streams?: StreamDeclaration[];
   id: string; name: string; enabled: boolean;
   state: "off" | "connecting" | "ok" | "error"; detail?: string; tools: NodePluginToolReport[];
 };
-export type ToolResult = { type: "tool.result"; callId: string; ok: boolean; content?: string; isError?: boolean; error?: string; attachmentIds?: string[] };
+/** `size` is the byte count of the preceding `tool.chunk` frames, which then replace `content`. */
+export type ToolResult = { type: "tool.result"; callId: string; ok: boolean; content?: string; size?: number; isError?: boolean; error?: string; attachmentIds?: string[] };
 export type NodeAttachment = { id: string; name: string; type: string; size: number; sha256: string; source: string };
 
 export type NodeSource = { id: string; name: string; adapterId: string; defaultEnabled?: false };
@@ -203,7 +208,7 @@ export type SessionsResult = { type: "sessions.result"; requestId: string; harne
 export type SessionsReadResult = { type: "sessions.read.result"; requestId: string; harness: HarnessId; items: TranscriptItem[];
   cwd?: string; inRoots?: boolean; error?: string };
 export type SessionsReadChunk = { type: "sessions.read.chunk"; requestId: string; harness: HarnessId; data: string };
-export type NodeMessage = StreamEvent | { type: "browser.state"; browser: BrowserState } | { type: "plugins.state"; plugins: NodePluginReport[] } | ToolResult | BrowserResult | Hello | SourceEvent | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk | SettingsState | SettingsResult;
+export type NodeMessage = StreamEvent | { type: "browser.state"; browser: BrowserState } | { type: "plugins.state"; plugins: NodePluginReport[] } | ToolResult | ToolChunk | BrowserResult | Hello | SourceEvent | TaskEvent | ApprovalRequest | TaskEnd | Pong | SessionsResult | SessionsReadResult | SessionsReadChunk | SettingsState | SettingsResult;
 
 // ---- hub → node ----------------------------------------------------------
 
@@ -233,8 +238,10 @@ export type Rejected = { type: "rejected"; reason: string } & Partial<ProtocolMi
 export type SessionsList = { type: "sessions.list"; requestId: string; harness: HarnessId; cwd?: string; limit?: number };
 /** Oldest first. since is an exclusive Unix-millisecond cursor; limit selects the newest matches. */
 export type SessionsRead = { type: "sessions.read"; requestId: string; harness: HarnessId; sessionId: string; since?: number; limit?: number };
-export type ToolCall = { type: "tool.call"; callId: string; adapterId: string; toolName: string; args: unknown; expectedEffect?: Effect };
-export type HubMessage = StreamCommand | NotificationsSync | ToolCall | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | SourceAck | SourceSequenceError | Ping | Rejected | SessionsList | SessionsRead | SettingsApply;
+export type ToolCall = { type: "tool.call"; callId: string; adapterId: string; toolName: string; args: unknown; expectedEffect?: Effect;
+  /** Present for a service operation. A revision pins the capabilities the caller chose the operation from. */
+  service?: { revision?: string; timeoutMs: number } };
+export type HubMessage = StreamCommand | NotificationsSync | ToolCall | ArtifactRead | { type: "tool.cancel"; callId: string } | BrowserCall | { type: "browser.cancel"; callId: string } | Welcome | TaskStart | TaskMessage | TaskStop | ApprovalAnswer | Ack | SourceAck | SourceSequenceError | Ping | Rejected | SessionsList | SessionsRead | SettingsApply;
 
 /** Node tokens are `<userId>.<secret>`; the gateway routes by userId, the instance verifies the secret. */
 export function parseNodeToken(token: string): { userId: string; secret: string } | undefined {

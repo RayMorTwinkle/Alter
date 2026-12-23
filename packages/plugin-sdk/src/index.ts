@@ -39,7 +39,7 @@ export type Manifest = {
   tasks?: { name: string; everyMs?: number }[];
   records?: RecordKind[];
   apiVersion: 1; id: string; version: string; name: string; description: string;
-  tools: { name: string; description: string; effect: Effect; replay?: "safe"; selector?: { keys: string[]; discriminator: string }; requireAny?: { keys: string[]; message: string }; inputSchema: Schema; outputSchema?: Schema }[];
+  tools: { name: string; description: string; effect: Effect; replay?: "safe"; timeoutMs?: number; selector?: { keys: string[]; discriminator: string }; requireAny?: { keys: string[]; message: string }; inputSchema: Schema; outputSchema?: Schema }[];
   sources: { name: string; minIntervalSeconds: number }[];
   hostCapabilities?: HostDeclaration[];
   requires?: string[];
@@ -54,7 +54,13 @@ export type RecordKind = { kind: string; name: string;
   statuses: { name: string; label: string; failed?: boolean }[]; fields: { name: string; label: string }[] };
 export type Route = { publicCallback?: true; setup?: true; name: string; method: "GET" | "POST" | "PATCH" | "DELETE"; path: string; maxBodyBytes?: number };
 export type NodePolicy = { name: string; caller: "adapter" | "user"; effect: Effect; allowErroredPlugin?: boolean; errorSuffix?: string; validator?: string };
+/** An operation of this plugin's node half, callable through `ctx.nodes`. Declare the same name, effect and
+ * `management` on both sides. A management operation also works while the node's backend is off. */
+export type NodeOperation = { name: string; effect: Effect; management?: true; timeoutMs?: number };
+export type PluginNode = { id: string; name: string; platform: string | null; online: boolean;
+  enabled: boolean; state: "off" | "connecting" | "ok" | "error"; detail?: string; revision: string; capabilities: Json };
 export type NodeDeclaration = {
+  service?: NodeOperation[];
   sources?: { name: string; sourceId: string; bypassDisabled?: boolean }[];
   tools?: NodePolicy[];
   routes?: Route[];
@@ -121,6 +127,16 @@ export type Context = {
   };
   forRecord(id: string): Promise<NodeContext>;
   schedule(name: string, key: string, at: number): Promise<void>;
+  nodes: {
+    /** Nodes running this plugin's node half. An offline node keeps its last report. */
+    list(): Promise<PluginNode[]>;
+    /** Pass the `revision` the operation was chosen from. The node refuses it once its capabilities have changed.
+     * A failed write whose message says 结果未确认 may have taken effect, so verify before trying again. */
+    call(input: { node: string; operation: string; revision?: string; args?: Json }, signal?: AbortSignal):
+      Promise<{ content: string; isError: boolean }>;
+    /** Reads a file from the node half's output directory, by the relative name the node half returned. */
+    artifact(input: { node: string; name: string }, signal?: AbortSignal): Promise<LocalAttachment>;
+  };
   readonly pluginId: string;
   readonly nodeId: string | null;
   readonly signal: AbortSignal;
@@ -310,6 +326,11 @@ export function createContext(scope: Scope, signal: AbortSignal, transport: Tran
     }
   }
   const { nodeId, pluginId } = scope;
+  async function readFile(method: string, input: unknown, cancel?: AbortSignal): Promise<LocalAttachment> {
+    const chunks: Buffer[] = [];
+    const meta = await rpc<{ name: string; type: string }>(method, input, cancel, data => chunks.push(Buffer.from(String(data), "base64")));
+    return { ...meta, content: Buffer.concat(chunks) };
+  }
   const ctx: Context = {
     pluginId, nodeId, signal, setupOnly: !!scope.setupOnly, callId: scope.callId ?? crypto.randomUUID(),
     dataDir: scope.dataDir ?? "", timeZone: scope.timeZone ?? "UTC", now: scope.now ?? Date.now,
@@ -326,12 +347,7 @@ export function createContext(scope: Scope, signal: AbortSignal, transport: Tran
     watching: event => rpc("watching", event),
     receivedAttachments: (source,ref,files,rejected,summary) => rpc("receivedAttachments",{source,ref,files,rejected,summary}),
     attachments: {
-      async read(path) {
-        const chunks: Buffer[] = [];
-        const meta = await rpc<{ name: string; type: string }>("attachments.read", { path }, undefined,
-          data => chunks.push(Buffer.from(String(data),"base64")));
-        return { ...meta, content: Buffer.concat(chunks) };
-      },
+      read: path => readFile("attachments.read", { path }),
       async receive({ bytes, ...meta }) {
         const id = await rpc<string>("attachments.open", meta);
         try {
@@ -370,6 +386,15 @@ export function createContext(scope: Scope, signal: AbortSignal, transport: Tran
         rpc("records.invoke", { id, method, data }, cancel, emit)) as NodeContext;
     },
     schedule: (name, key, at) => rpc("schedule", { name, key, at }),
+    nodes: {
+      list: () => rpc("nodes.list", {}),
+      async call(input, cancel) {
+        const parts: string[] = [];
+        const { isError } = await rpc<{ isError: boolean }>("nodes.call", input, cancel, part => parts.push(String(part)));
+        return { content: parts.join(""), isError };
+      },
+      artifact: (input, cancel) => readFile("nodes.artifact", input, cancel),
+    },
     check: capabilities => rpc("check", { capabilities }),
     granted: capability => rpc("granted", { capability }),
     model: ((input: ModelInput, cancel?: AbortSignal, chunk?: (text: string) => void) =>
