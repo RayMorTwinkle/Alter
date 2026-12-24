@@ -565,6 +565,7 @@ export const hant = {
     token: "擴展令牌", tokenHint: "可選。從擴展頁複製令牌貼在這裡，以後連接不用每次確認。", tokenSet: "已保存，連接時自動授權。重新貼一次可以替換。",
     save: "保存", recheck: "重新檢查",
     off: "不使用瀏覽器", offHint: "Alter 在這台電腦上不提供瀏覽器工具。想從頭測試設置流程時，先切到這裡。", offNow: "未啟用",
+    preparingPlaywright: "正在準備 Playwright 元件，首次使用可能需要幾十秒。將使用已安裝的瀏覽器。",
     switchHint: "換一種方式等於重新綁定：工具會換成新方式的那一套，現有瀏覽器還要裝擴展並確認連接。",
     guided: "讓 Alter 帶你設置", guidedHint: "在對話裡發一句話給 Alter，它會按設置技能一步步問你、幫你切換並驗證。", guidedGo: "在對話裡設置",
     on: (name: string) => `${name} 的瀏覽器`, offline: (names: string) => `${names} 不在線，上線後在這裡設置。`,

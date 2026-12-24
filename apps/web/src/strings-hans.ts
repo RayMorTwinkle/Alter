@@ -561,6 +561,7 @@ export const hans: Strings = {
     token: "扩展令牌", tokenHint: "可选。从扩展页复制令牌贴在这里，以后连接不用每次确认。", tokenSet: "已保存，连接时自动授权。重新贴一次可以替换。",
     save: "保存", recheck: "重新检查",
     off: "不使用浏览器", offHint: "Alter 在这台电脑上不提供浏览器工具。想从头测试设置流程时，先切到这里。", offNow: "未启用",
+    preparingPlaywright: "正在准备 Playwright 组件，首次使用可能需要几十秒。将使用已安装的浏览器。",
     switchHint: "换一种方式等于重新绑定：工具会换成新方式的那一套，现有浏览器还要装扩展并确认连接。",
     guided: "让 Alter 带你设置", guidedHint: "在对话里发一句话给 Alter，它会按设置技能一步步问你、帮你切换并验证。", guidedGo: "在对话里设置",
     on: (name: string) => `${name} 的浏览器`, offline: (names: string) => `${names} 不在线，上线后在这里设置。`,

@@ -164,6 +164,8 @@ it("uses the desktop's bundled npm CLI with an isolated prefix and browser downl
       assert.equal(process.env.ELECTRON_RUN_AS_NODE, "1");
       assert.equal(process.env.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD, "1");
       assert.equal(process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN, undefined);
+      assert.ok(args.includes("--prefer-offline"));
+      assert.ok(args.includes("--no-update-notifier"));
       assert.ok(args.includes("--ignore-scripts"));
       assert.ok(args.includes("@playwright/mcp@${playwrightVersion}"));
       const folder = join(prefix, "node_modules", "@playwright", "mcp");

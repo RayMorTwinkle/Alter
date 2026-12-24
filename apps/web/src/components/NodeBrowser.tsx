@@ -71,7 +71,7 @@ export function NodeBrowser({ node, title }: { node: Node; title?: string }) {
             <ItemIcon icon={Browser} state={mode === row ? "on" : "off"} />
             <span className="list-main">
               <span className="list-title"><b>{title}</b>{recommended === row && <small className="tag">{t.recommended}</small>}</span>
-              <span className="list-meta">{hint}</span>
+              <span className="list-meta" role="status">{busy === row && !info.playwrightInstalled ? t.preparingPlaywright : hint}</span>
             </span>
             {supported.length > 0 && offer(row) && (
               <span className="list-trail">

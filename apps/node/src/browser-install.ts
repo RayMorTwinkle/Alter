@@ -18,7 +18,7 @@ export async function installPlaywright(dir: string, signal: AbortSignal) {
   const bundledNpm = process.env.ALTER_NODE_NPM_CLI;
   if (bundledNpm && !existsSync(bundledNpm)) throw new Error("找不到安装用的内置 npm，请重新安装 Alter。");
   mkdirSync(prefix, { recursive: true, mode: 0o700 });
-  const args = ["install", "--prefix", prefix, "--no-audit", "--no-fund", "--ignore-scripts", "--save-exact", "@playwright/mcp@" + playwrightVersion];
+  const args = ["install", "--prefix", prefix, "--prefer-offline", "--no-update-notifier", "--no-audit", "--no-fund", "--ignore-scripts", "--save-exact", "@playwright/mcp@" + playwrightVersion];
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: [path.dirname(process.execPath), process.env.PATH ?? process.env.Path].filter(Boolean).join(path.delimiter),
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1", ...(bundledNpm && { ELECTRON_RUN_AS_NODE: "1" }) };
   delete env.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
