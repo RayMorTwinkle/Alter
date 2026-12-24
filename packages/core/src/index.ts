@@ -70,4 +70,5 @@ export { recordBrainRevision, type BrainBuild } from "./brain-update.ts";
 export { PublicOrigin, alterOriginFromRedirect } from "./public-origin.ts";
 export { openRecords } from "./records.ts";
 export { contractTools, agendaIndex, calendarWeb } from "./plugin-contract.ts";
+export { brainLocation, offeredTools, type OfferedExecute } from "./offered-tools.ts";
 export { openChannel } from "./channel.ts";

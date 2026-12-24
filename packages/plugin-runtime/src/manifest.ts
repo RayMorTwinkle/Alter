@@ -1,9 +1,9 @@
-import { serviceTimeoutMaxMs, validHostDeclarations, type HostDeclaration } from "@alter/core";
+import { permitsBorrow, serviceTimeoutMaxMs, validHostDeclarations, type HostDeclaration } from "@alter/core";
 import { isIP } from "node:net";
 import { toolArgumentError } from "@alter/core/tool-validation";
 
 import { selectorIssue } from "@alter/plugin-sdk";
-import type { Manifest as Declaration, Schema, Effect } from "@alter/plugin-sdk";
+import type { Manifest as Declaration, Schema, Effect, ToolSet } from "@alter/plugin-sdk";
 export type { Schema, Effect };
 export type Manifest = Declaration & { defaultGrants?: NonNullable<Declaration["hostCapabilities"]>[number]["capability"][] } & Required<Pick<Declaration, "resources">>;
 // A tool may wait for one full-length node operation and still report its outcome.
@@ -92,7 +92,7 @@ export function matches(s: Schema, value: unknown): boolean {
 }
 
 export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker"): Manifest {
-  fields(v, "apiVersion id version name description tools sources network requires secrets borrows resources hostCapabilities brain node web tasks records order settings skills command summary describe agenda dynamicSources eventSources watchSource ownMessages fileDelivery attachments channel guide statusHint" + (origin === "builtin" ? " defaultGrants" : ""));
+  fields(v, "apiVersion id version name description tools sources network requires secrets borrows resources hostCapabilities brain node web tasks records order settings skills command summary describe agenda dynamicSources eventSources watchSource ownMessages fileDelivery attachments channel guide statusHint dynamicTools taskEnd" + (origin === "builtin" ? " defaultGrants" : ""));
   if ("hostCapabilities" in v) check(validHostDeclarations(v.hostCapabilities), "Invalid hostCapabilities");
   check(v.apiVersion === 1, "Unsupported apiVersion");
   check(typeof v.id === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(v.id) && !Object.hasOwn(Object.prototype, v.id), "Invalid plugin id");
@@ -104,7 +104,12 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
   check(record(v), "Invalid manifest");
   validateExtensions(v);
   {
-    for (const name of ["channel","guide","describe","agenda","dynamicSources","watchSource","ownMessages","fileDelivery","attachments"]) if (name in v) check(v[name] === true, "Invalid declaration");
+    for (const name of ["channel","guide","describe","agenda","dynamicSources","watchSource","ownMessages","fileDelivery","attachments","taskEnd"]) if (name in v) check(v[name] === true, "Invalid declaration");
+    if ("dynamicTools" in v) {
+      fields(v.dynamicTools, "effect");
+      check(effects.includes(v.dynamicTools.effect as Effect), "Unsupported effect");
+      check(Array.isArray(v.tools) && !v.tools.length, "A plugin declares either tools or dynamicTools");
+    }
     if ("order" in v) bounded(v.order, 0, 128);
     if ("summary" in v) label(v.summary);
     if ("eventSources" in v) {
@@ -181,9 +186,39 @@ export function parseManifest(v: unknown, origin: "builtin" | "worker" = "worker
   bounded(v.resources.memoryMB, 32, 1024); bounded(v.resources.timeoutMs, 1, 300_000); bounded(v.resources.storageKB, 0, 16384);
   const m = v as Manifest;
   if (m.guide) check(m.web?.some(r => r.setup && r.path === "/guide" && r.method === "GET"),"Missing guide route");
-  check(m.channel || m.eventSources?.length || m.fileDelivery || m.ownMessages || m.dynamicSources || m.agenda || m.settings?.length || m.skills?.length || m.tasks?.length || m.sources.length || m.tools.length || m.node?.routes?.length || m.node?.sources?.length ||
+  check(m.channel || m.eventSources?.length || m.fileDelivery || m.ownMessages || m.dynamicSources || m.agenda || m.settings?.length || m.skills?.length || m.tasks?.length || m.sources.length || m.tools.length || m.dynamicTools || m.node?.routes?.length || m.node?.sources?.length ||
     m.node?.streams?.length || m.node?.tools?.length || m.node?.service?.length || m.web?.length, "Empty plugin declaration");
   return m;
+}
+
+const jsonSize = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
+/** Check what `listTools` returned. Nodes are those running this plugin's node half. */
+export function parseToolSets(value: unknown, m: Manifest, nodes: readonly { id: string }[]): ToolSet[] {
+  const management = new Map<string, boolean>();
+  array(value, set => {
+    fields(set, "node revision tools");
+    check(set.node === null || nodes.some(n => n.id === set.node), "Tools offered for an unknown node");
+    check(set.node === null ? set.revision === undefined : typeof set.revision === "string", "Tools of a node need its revision");
+    array(set.tools, t => {
+      fields(t, "name description effect inputSchema replay timeoutMs readWhen management");
+      identifier(t.name); label(t.description);
+      check(effects.includes(t.effect as Effect) && permitsBorrow(m.dynamicTools!.effect, t.effect as Effect), "Tool exceeds the approved effect");
+      if ("replay" in t) check(t.replay === "safe", "Invalid replay");
+      if ("timeoutMs" in t) bounded(t.timeoutMs, 1, toolTimeoutMaxMs);
+      if ("management" in t) check(t.management === true && set.node !== null, "Invalid management tool");
+      check((management.get(t.name) ?? !!t.management) === !!t.management, "Management differs between nodes");
+      management.set(t.name, !!t.management);
+      if ("readWhen" in t) check(record(t.readWhen) && Object.keys(t.readWhen).length && Object.values(t.readWhen).every(v =>
+        Array.isArray(v) && v.length && v.every(x => ["string", "number", "boolean"].includes(typeof x))), "Invalid readWhen");
+      const s = t.inputSchema;
+      check(record(s) && s.type === "object" && jsonSize(s) <= 65_536 &&
+        (s.properties === undefined || record(s.properties) && !Object.hasOwn(s.properties, "node")), "Invalid tool input schema");
+      try { toolArgumentError(s, {}); }
+      catch { throw new PluginError("Invalid tool input schema"); }
+    }, nameOf);
+  }, set => (set as { node: unknown }).node);
+  check(jsonSize(value) <= 2 * 1024 * 1024, "Tool list exceeds 2 MiB");
+  return value as ToolSet[];
 }
 
 const effectLabels = { read: "读取数据", write: "写入数据", irreversible: "执行不可逆操作" };
@@ -193,6 +228,8 @@ function toolPermission(t: Manifest["tools"][number]) {
 export function permissions(m: Manifest) {
   return [
     ...m.tools.map(toolPermission),
+    ...(m.dynamicTools ? ["运行时决定提供哪些工具，最多可" + effectLabels[m.dynamicTools.effect] + " (" + m.dynamicTools.effect + ")"] : []),
+    ...(m.taskEnd ? ["任务结束时清理"] : []),
     ...(m.settings ?? []).map(f => "设置 " + f.key + " " + f.type),
     ...(m.skills ?? []).map(name => "技能 " + name),
     ...(m.command ? ["命令 " + m.command.name] : []),

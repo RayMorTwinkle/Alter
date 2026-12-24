@@ -7,11 +7,13 @@ import { readFileSync, realpathSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { containsCredential, withholdCredentials } from "./credentials.ts";
 import { pluginEnvironment } from "./environment.ts";
-import { check, record, type Manifest } from "./manifest.ts";
+import { check, record, type Effect, type Manifest } from "./manifest.ts";
 
 const worker = readFileSync(new URL("./worker.mjs", import.meta.url), "utf8");
 let sdk: string | undefined;
-export type Invoke = { kind: "channel" | "watchSource" | "ownMessages" | "fileDelivery" | "check" | "describe" | "tasks" | "init" | "sources" | "tools" | "nodeRoutes" | "nodeSources" | "validators" | "web"; name: string; args: unknown; nodeId?: string };
+export type Invoke = { kind: "channel" | "watchSource" | "ownMessages" | "fileDelivery" | "listTools" | "callTool" | "taskEnd" | "check" | "describe" | "tasks" | "init" | "sources" | "tools" | "nodeRoutes" | "nodeSources" | "validators" | "web"; name: string; args: unknown; nodeId?: string;
+  /** What the host settled and approved for a `callTool`. */
+  offered?: { effect: Effect; timeoutMs?: number; node: string | null; revision?: string } };
 export type HostCall = (method: string, params: unknown, cancel?: AbortSignal, emit?: (value: unknown) => void | Promise<void>) => Promise<unknown>;
 const limit = 4 * 1024 * 1024;
 function frame(msg: Record<string, unknown>) {

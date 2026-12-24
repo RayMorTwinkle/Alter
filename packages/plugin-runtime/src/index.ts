@@ -3,8 +3,9 @@ import { AttachmentError, type Scope, type LocalAttachment } from "@alter/plugin
 import { monoPcm16Header } from "@alter/core/audio";
 import { mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
-import { deadline, declarations, inProcess, type Builtin } from "./runner.ts";
+import { deadline, declarations, inProcess, toolOf, type Builtin } from "./runner.ts";
 export { discover, type Builtin } from "./runner.ts";
+export { parseToolSets } from "./manifest.ts";
 import { type AlterApp, HostError, permitsBorrow, isPrivatePluginField, validSyncInput, validModelInput, externalEventTitle, type PluginAI, type ExternalEvent, type PluginNotifications } from "@alter/core";
 import { runPollBatch, type PollerState } from "@alter/plugin-sdk/poller";
 import { createHash, randomUUID } from "node:crypto";
@@ -56,11 +57,11 @@ type Host = {
   changed(): void;
 };
 export type { Invoke };
-export type Caller = { file?: LocalAttachment; setupOnly?: boolean; callId?: string; signal?: AbortSignal; write?(chunk: unknown): Promise<void>; borrow?(name: string, args: Record<string, unknown>, effect: Effect, signal: AbortSignal): Promise<unknown> };
+export type Caller = { file?: LocalAttachment; setupOnly?: boolean; callId?: string; conversationId?: string; signal?: AbortSignal; write?(chunk: unknown): Promise<void>; borrow?(name: string, args: Record<string, unknown>, effect: Effect, signal: AbortSignal): Promise<unknown> };
 
-// Settings pages and scheduled work act for the owner. Everything else that is not a tool only observes.
+// Settings pages, scheduled work and cleanup act for the owner. Everything else that is not a tool only observes.
 function nodeEffect(kind: Invoke["kind"], effect: Effect): Effect {
-  return ["web", "tasks", "nodeRoutes"].includes(kind) ? "irreversible" : effect;
+  return ["web", "tasks", "nodeRoutes", "taskEnd"].includes(kind) ? "irreversible" : effect;
 }
 
 class InvalidItems extends Error {}
@@ -89,7 +90,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
     const dataDir = join(store.root, "state", pluginId);
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     return { pluginId, setupOnly: caller?.setupOnly, nodeId: call.nodeId ?? null, streams: m.node?.streams, dataDir, timeZone,
-      settings: host.settings?.(pluginId, m), callId: caller?.callId ?? randomUUID() };
+      settings: host.settings?.(pluginId, m), callId: caller?.callId ?? randomUUID(), conversationId: caller?.conversationId };
   }
   function protectedValues(owner: string, m: Manifest, secrets: Record<string,string>) {
     const settings = host.settings?.(owner,m);
@@ -264,6 +265,8 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         checkInput(host.nodes && m.node?.service?.length, "Node service undeclared");
         if (method === "nodes.list") { fields(p, ""); return host.nodes.list(owner); }
         checkInput(record(p) && typeof p.node === "string", "Invalid node request");
+        // The user approved this call for one node. It cannot act on another.
+        checkInput(!call.offered || p.node === call.offered.node, "This call is bound to another location");
         if (method === "nodes.artifact") {
           checkInput(typeof p.name === "string", "Invalid artifact name");
           const file = await host.nodes.artifact(p.node, owner, p.name, rpcSignal);
@@ -277,7 +280,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
         checkInput(method === "nodes.call" && operation && (p.revision === undefined || typeof p.revision === "string"), "Undeclared node operation");
         // A read tool runs without approval, so it cannot reach a write through its node half.
         checkInput(permitsBorrow(nodeEffect(call.kind, effect), operation.effect), "Node operation exceeds calling effect");
-        const { content, isError } = await host.nodes.call(p.node, owner, { operation, revision: p.revision, args: p.args ?? null,
+        const { content, isError } = await host.nodes.call(p.node, owner, { operation, revision: call.offered?.revision ?? p.revision, args: p.args ?? null,
           timeoutMs: operation.timeoutMs, signal: rpcSignal });
         for (let at = 0; at < content.length; at += 262144) {
           rpcSignal.throwIfAborted();
@@ -405,8 +408,9 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
     async function invoke(call: Invoke, signal: AbortSignal, caller?: Caller) {
       const id = manifest.id, tool = manifest.tools.find(t => t.name === call.name);
       if (call.kind === "tools") { check(tool, "Unknown tool"); validateToolInput(tool, call.args); }
+      const effect = toolOf(call, manifest)?.effect ?? "read";
       const secrets = host.secrets(id, manifest.secrets.map(s => s.name));
-      const dispatch = hostRequests({ manifest, sha: "" }, call, tool?.effect ?? "read", signal, secrets, caller, true);
+      const dispatch = hostRequests({ manifest, sha: "" }, call, effect, signal, secrets, caller, true);
       const result = await runner.invoke(call, dispatch, signal, { ...scope(id, manifest, call, caller), now: host.now })
         .catch(error => { failure(id, call.kind + "." + call.name, error, protectedValues(id,manifest,secrets)); throw error; });
       withholdCredentials(result, protectedValues(id,manifest,secrets));
@@ -445,7 +449,7 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       let dir: string;
       try { dir = store.directory(sha); }
       catch { await trip("quarantined", "代码包哈希校验失败"); throw new Error("Package integrity failure"); }
-      const effect = call.kind === "tools" ? tool!.effect : "read";
+      const effect = toolOf(call, m)?.effect ?? "read";
       const dispatch = hostRequests(version, call, effect, signal, secrets, caller);
       async function invokeWorker() {
         withholdCredentials(call, values);
@@ -503,14 +507,14 @@ export function openRuntime(data: string, host: Host, adapters: { run?: typeof r
       const result = await invokeWorker();
       signal.throwIfAborted();
       check(call.kind !== "tools" || !tool?.outputSchema || matches(tool.outputSchema, result), "Invalid tool output");
-      if (call.kind === "tools" && store.active(id)!.failures) store.update(id, sha, v => { v.failures = 0; });
+      if (toolOf(call, m) && store.active(id)!.failures) store.update(id, sha, v => { v.failures = 0; });
       return result;
     } catch (cause) {
       const reason = safeReason(cause);
       if (!signal.aborted && !(cause instanceof WorkerReset)) {
         audit({ plugin: id, decision: "failure", reason });
         // An offline device or missing service says nothing about the plugin's own health.
-        if (call.kind === "tools" && !(cause instanceof HostError && cause.code === "unavailable")) {
+        if (["tools", "callTool"].includes(call.kind) && !(cause instanceof HostError && cause.code === "unavailable")) {
           store.update(id, sha, v => { v.failures++; });
           if (store.active(id)!.failures >= 5) await trip("paused", "工具连续失败 5 次，插件已暂停");
         }

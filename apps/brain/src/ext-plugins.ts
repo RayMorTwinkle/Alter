@@ -5,8 +5,8 @@ import { statusOf } from "./managed-plugins.ts";
 import { fileURLToPath } from "node:url";
 import { mountContract } from "./contract-routes.ts";
 import { pluginSpeech } from "./speech.ts";
-import { TaskIdentity, HostError, context, withAbortSignal, actionEffect, permitsBorrow, contractTools, calendarWeb, isPrivatePluginField, pluginFieldValue, reply, type AlterApp, type AlterPlugin, type PluginView } from "@alter/core";
-import { discover, openRuntime, type Builtin, type Manifest, type Caller, type Invoke, PluginError, check, fields, record, type Version } from "@alter/plugin-runtime";
+import { TaskIdentity, HostError, context, withAbortSignal, actionEffect, permitsBorrow, brainLocation, contractTools, offeredTools, calendarWeb, isPrivatePluginField, pluginFieldValue, reply, type AlterApp, type AlterPlugin, type PluginView } from "@alter/core";
+import { discover, openRuntime, parseToolSets, type Builtin, type Manifest, type Caller, type Invoke, PluginError, check, fields, record, type Version } from "@alter/plugin-runtime";
 import type { openSecrets } from "@alter/adapters";
 
 const capability = (id: string) => "ext-" + id;
@@ -102,12 +102,14 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
   type Run = (call: Invoke, caller?: Caller) => Promise<unknown>;
   const mounts = new Map<string, ReturnType<typeof mountContract>>();
   const locals = new Map<string, ReturnType<typeof runtime.builtin>>();
-  function plugin(id: string, manifest: Manifest, run: Run): AlterPlugin {
-    const bindings = contractTools(id, manifest, name => async (args, api, ctx) => {
+  /** `current` asks for the tools of a plugin that chooses them at runtime. Without a change it returns the same object. */
+  function plugin(id: string, manifest: Manifest, run: Run): { base: AlterPlugin; current(): Promise<AlterPlugin> } {
+    type Execute = AlterPlugin["tools"][number]["execute"];
+    async function execute(call: Invoke, api: Parameters<Execute>[1], ctx: Parameters<Execute>[2]) {
       let seq = 0;
       try {
-        const result = await run({ kind: "tools", name, args }, {
-          callId: JSON.stringify([id,String(api.conversationId),String(api.taskId)]),
+        const result = await run(call, {
+          callId: JSON.stringify([id,String(api.conversationId),String(api.taskId)]), conversationId: String(api.conversationId),
           signal: ctx.abortSignal,
           borrow: async (name, params, effect, signal) => {
             const descriptor = app.capabilities.toolActions.get(name);
@@ -127,13 +129,13 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
         if (!id.startsWith("ext-")) throw e;
         return reply(e instanceof Error ? e.message : "Plugin failed", true);
       }
-    });
+    }
     const index = manifest.agenda && snapshots.agenda(id);
-    return { ...bindings, hostCapabilities: manifest.hostCapabilities,
+    const base: AlterPlugin = { ...contractTools(id, manifest, name => (args, api, ctx) => execute({ kind: "tools", name, args }, api, ctx)), hostCapabilities: manifest.hostCapabilities,
       ...(manifest.fileDelivery && { async fileDelivery(file,recipient,api,ctx) {
         const taskId = !manifest.channel || api.conversationId === app.main.id ? undefined : (await api.snapshot(TaskIdentity,api.conversationId,ctx))?.taskId;
         await run({kind:"fileDelivery", name:"deliver", args:{recipient,taskId}}, {
-          file, signal:ctx.abortSignal, callId:JSON.stringify([id,String(api.conversationId),String(api.taskId)]) });
+          file, signal:ctx.abortSignal, conversationId: String(api.conversationId), callId:JSON.stringify([id,String(api.conversationId),String(api.taskId)]) });
       } }),
       ...(manifest.ownMessages && { async ownMessages(since,until) {
         const rows = await run({kind:"ownMessages", name:"list", args:{since,until}});
@@ -151,14 +153,54 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
         },
       } }),
       ...(index && { agenda: index.agenda, scheduleEvents: index.scheduleEvents }),
-      ...(manifest.describe && { async describe(args) {
-        const result = await run({ kind: "describe", name: "describe", args });
+      ...(manifest.taskEnd && { async onTaskEnd(conversation) {
+        const conversationId = String(conversation.id);
+        // The runtime reports the failure. Cleanup must not keep the task from finishing.
+        await run({ kind: "taskEnd", name: "taskEnd", args: { conversationId } }, { conversationId }).catch(() => {});
+      } }),
+      ...(manifest.describe && { async describe(args, { conversationId, location }) {
+        const node = location === brainLocation ? null : location;
+        const revision = node ? (await app.nodes.pluginNodes(id)).find(n => n.id === node)?.revision : undefined;
+        const result = await run({ kind: "describe", name: "describe", args: { ...args, ...(node !== undefined && { node }), ...(revision !== undefined && { revision }) } },
+          { conversationId: String(conversationId) });
         if (result == null) return;
         check(record(result) && Object.values(result).every(v => typeof v === "string"), "Invalid approval metadata");
         return result as Record<string,string>;
       } }),
     };
+    let offered: string | undefined, current = base;
+    return { base, async current() {
+      if (!manifest.dynamicTools) return base;
+      const nodes = await app.nodes.pluginNodes(id);
+      let sets;
+      try { sets = parseToolSets(await run({ kind: "listTools", name: "listTools", args: { nodes } }), manifest, nodes); }
+      catch (error) {
+        if (offered === undefined) throw error;
+        // Keep the last list. The node still refuses a call whose revision is out of date.
+        runtime.failure(id, "listTools", error);
+        return current;
+      }
+      const next = JSON.stringify(sets);
+      if (next !== offered) {
+        current = { ...base, ...offeredTools(id, manifest, sets, app.nodes, ({ name, args, ...settled }, api, ctx) => {
+          const { node, revision } = settled;
+          return execute({ kind: "callTool", name, offered: settled, args: { name, args, node, ...(revision !== undefined && { revision }) } }, api, ctx);
+        }) };
+        offered = next;
+      }
+      return current;
+    } };
   }
+  // Tools chosen at runtime follow the plugin's nodes.
+  const nodeViews = new Map<string, string>();
+  const stopNodes = app.nodes.plugins.subscribe(() => {
+    for (const owner of nodeViews.keys()) void app.nodes.pluginNodes(owner).then(nodes => {
+      const view = JSON.stringify(nodes);
+      if (closed || !nodeViews.has(owner) || nodeViews.get(owner) === view) return;
+      nodeViews.set(owner, view);
+      statusListeners.get(owner)?.();
+    }).catch(() => {});
+  });
   const calendarListeners = new Set<() => void>();
   const watch = new Map<string,() => void>();
   function showAgenda(id: string, enabled: boolean) {
@@ -200,6 +242,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
   function open(spec: Builtin, values: NodeJS.ProcessEnv, changed: () => void) {
     const m = spec.manifest, id = m.id;
     statusListeners.set(id,changed);
+    if (m.dynamicTools) nodeViews.set(id,"");
     configured.set(id,values);
     const instance = runtime.builtin(spec);
     const run: Run = (call,caller) => instance.invoke(call,caller?.signal ?? new AbortController().signal,caller);
@@ -210,10 +253,12 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       mount.close();
       await instance.close();
       statusListeners.delete(id);
+      nodeViews.delete(id);
       configured.delete(id);
     }
-    return { externalDelivery: !!m.channel, routes: mount.routes, status: (active = true) => probe(run,m,active),
-      plugin: { ...plugin(id,m,run), async start() {
+    const { base, current } = plugin(id,m,run);
+    return { ...(m.dynamicTools && { refreshTools: current }), externalDelivery: !!m.channel, routes: mount.routes, status: (active = true) => probe(run,m,active),
+      plugin: { ...base, async start() {
         try { await initialize(id,m,run); return close; }
         catch (error) { await close(); throw error; }
       } },
@@ -247,6 +292,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       showAgenda(capability(id),false);
       statuses.delete(id);
       statusListeners.delete(capability(id));
+      nodeViews.delete(capability(id));
       await app.skills.setPluginSkills(capability(id));
       mounts.get(capability(id))?.close();
       mounts.delete(capability(id));
@@ -258,19 +304,28 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       try {
         await initialize(owner,version.manifest,run);
         statuses.set(id,await probe(run,version.manifest));
+        const tools = plugin(owner, version.manifest, run);
+        let listed = tools.base;
         statusListeners.set(owner, () => {
           void ordered(async () => {
             if (registered.get(id) !== version.sha || closed) return;
             statuses.set(id,await probe(run,version.manifest,false));
+            const next = await tools.current();
+            if (next !== listed) await app.replacePlugin(owner, listed = next, true);
             for (const notify of listeners) notify();
           });
         });
+        // Follow the nodes first, so that a change during the first listing is not missed.
+        if (version.manifest.dynamicTools) nodeViews.set(owner,"");
+        listed = await tools.current();
         await app.skills.setPluginSkills(owner,version.manifest.skills?.map(name => join(store.directory(version.sha),"skills",name)));
-        await app.replacePlugin(owner, plugin(owner, version.manifest, run));
+        await app.replacePlugin(owner, listed);
       }
       catch {
         stopChannel(owner);
         showAgenda(owner,false);
+        statusListeners.delete(owner);
+        nodeViews.delete(owner);
         await app.skills.setPluginSkills(owner);
         await runtime.stop(id);
         store.update(id, version.sha, v => { v.status = "paused"; });
@@ -292,7 +347,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
     const enabled = !!version && pluginEnabled(version);
     const values = settings(capability(id),m);
     return { id: capability(id), name: m.name, enabled,
-      ...(m.guide && {guide:m.guide}), provides: { channels: m.channel ? [capability(id)] : [], capabilities: m.tools.map(t => capability(id) + "_" + t.name), sources: [...m.eventSources ?? [], ...m.sources.map(s => s.name), ...snapshots.sources(capability(id)).map(s => s.name)], skills: m.skills ?? [] },
+      ...(m.guide && {guide:m.guide}), provides: { channels: m.channel ? [capability(id)] : [], capabilities: (m.dynamicTools ? app.capabilities.manifests.find(c => c.id === capability(id))?.actions ?? [] : m.tools).map(t => capability(id) + "_" + t.name), sources: [...m.eventSources ?? [], ...m.sources.map(s => s.name), ...snapshots.sources(capability(id)).map(s => s.name)], skills: m.skills ?? [] },
       settings: [...m.settings ?? [], ...m.secrets.map(s => ({ key: s.name, label: s.name, type: "secret" as const, required: true, help: s.purpose }))],
       values: { ...Object.fromEntries((m.settings ?? []).map(f => [f.key,isPrivatePluginField(f) ? { set: !!values[f.key] } : values[f.key] ?? null])),
         ...Object.fromEntries(m.secrets.map(s => [s.name, { set: !!secrets.get(secretKey(id, s.name)) }])) },
@@ -361,9 +416,21 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       initializers.set(id, async () => {
         const local = runtime.builtin(spec);
         locals.set(id, local);
-        await initialize(id, manifest, (call, caller) => local.invoke(call, caller?.signal ?? new AbortController().signal, caller));
-        if (manifest.tools.length || manifest.agenda || !manifest.node) await app.replacePlugin(id, plugin(id, manifest, run));
-        invoke = (call, caller) => local.invoke(call, caller?.signal ?? new AbortController().signal, caller);
+        const direct: Run = (call, caller) => local.invoke(call, caller?.signal ?? new AbortController().signal, caller);
+        await initialize(id, manifest, direct);
+        invoke = direct;
+        if (!manifest.tools.length && !manifest.dynamicTools && !manifest.agenda && manifest.node) return;
+        const tools = plugin(id, manifest, run);
+        let listed = tools.base;
+        if (manifest.dynamicTools) {
+          statusListeners.set(id, () => { void ordered(async () => {
+            const next = closed ? listed : await tools.current();
+            if (next !== listed) await app.replacePlugin(id, listed = next, true);
+          }).catch(error => runtime.failure(id, "listTools", error)); });
+          nodeViews.set(id, "");
+        }
+        listed = await tools.current();
+        await app.replacePlugin(id, listed);
       });
     } catch (error) { failed(id, error); }
   }
@@ -396,6 +463,7 @@ export function externalPlugins(app: AlterApp, dir: string, secrets: ReturnType<
       if (closed) return;
       closed = true;
       stopSettings();
+      stopNodes();
       await queue;
       for (const owner of channels.keys()) stopChannel(owner);
       for (const mount of mounts.values()) mount.close();

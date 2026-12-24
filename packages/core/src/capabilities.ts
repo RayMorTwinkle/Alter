@@ -63,6 +63,8 @@ export type AlterPlugin = {
   tools: ToolRegistration[];
   command?: CommandDeclaration;
   serverAvailable?(): boolean | Promise<boolean>;
+  // Where the current tools run, when the plugin decides that itself.
+  offeredAt?(): { server: boolean; nodes: string[] };
   // Pin an automatically routed tool to one host before the Broker reviews it.
   selectLocation?(tx: Tx, args: unknown, tool: string): Promise<string>;
   locationPolicy?(location: string, tool: string, args: unknown): { effect: Effect; revision?: string };
@@ -126,6 +128,8 @@ export function createCapabilityRegistry(plugins: readonly AlterPlugin[] = [], d
     finally { clearTimeout(timer); }
   }
   async function locations(capability: Capability, nodes: CapabilityNode[]) {
+    const offered = providers.get(capability.id)?.offeredAt?.();
+    if (offered) return { server: offered.server, nodes: nodes.filter(node => node.online && offered.nodes.includes(node.id)).map(node => node.id) };
     const server = capability.runsOn !== "node" && (await providers.get(capability.id)?.serverAvailable?.() ?? true);
     const eligible = capability.runsOn === "node" || capability.runsOn === "both"
       ? nodes.filter(node => node.online && (!node.cloud || capability.cloud !== false) && (node.capabilities?.includes(capability.id) ||

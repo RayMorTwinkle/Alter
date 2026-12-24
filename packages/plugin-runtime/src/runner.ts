@@ -1,5 +1,5 @@
-import { HostError } from "@alter/core";
-import { createContext, dispatchMessage, validateHandlers, sendRoute, type Plugin, type Scope } from "@alter/plugin-sdk";
+import { HostError, permitsBorrow } from "@alter/core";
+import { createContext, dispatchMessage, messageKinds, validateHandlers, sendRoute, type Plugin, type Scope } from "@alter/plugin-sdk";
 import { readFileSync, readdirSync, realpathSync, existsSync } from "node:fs";
 import { join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -42,7 +42,8 @@ export function declarations(m: Manifest) {
   return {
     channel: m.channel ? ["notifications","approvals"] : [],
     watchSource: m.watchSource ? ["authorize","poll"] : [],
-    handlers: [...(m.ownMessages ? ["ownMessages"] : []), ...(m.fileDelivery ? ["fileDelivery"] : [])],
+    handlers: [...(m.ownMessages ? ["ownMessages"] : []), ...(m.fileDelivery ? ["fileDelivery"] : []),
+      ...(m.dynamicTools ? ["listTools", "callTool"] : []), ...(m.taskEnd ? ["taskEnd"] : [])],
     tasks: m.tasks?.map(t => t.name) ?? [],
     tools: m.tools.map(t => t.name), sources: m.sources.map(s => s.name),
     nodeSources: m.node?.sources?.map(s => s.name) ?? [],
@@ -51,8 +52,17 @@ export function declarations(m: Manifest) {
   };
 }
 
-export function deadline({ kind, name }: Invoke, { tools, resources }: Pick<Manifest, "tools" | "resources">) {
-  const fallback = kind === "tools" ? tools.find(t => t.name === name)?.timeoutMs ?? resources.timeoutMs : resources.timeoutMs;
+// The manifest bounds what a tool chosen at runtime may do.
+export function toolOf({ kind, name, offered }: Invoke, m: Pick<Manifest, "tools" | "dynamicTools">) {
+  if (kind === "tools") return m.tools.find(t => t.name === name);
+  if (kind !== "callTool") return;
+  check(offered && m.dynamicTools && permitsBorrow(m.dynamicTools.effect, offered.effect), "Tool exceeds the approved effect");
+  return offered;
+}
+
+export function deadline(call: Invoke, m: Pick<Manifest, "tools" | "dynamicTools" | "resources">) {
+  const { kind } = call;
+  const fallback = toolOf(call, m)?.timeoutMs ?? m.resources.timeoutMs;
   return kind === "tasks" ? 900_000 : kind === "web" || kind === "nodeRoutes" ? 120_000 : fallback;
 }
 
@@ -70,8 +80,7 @@ export function inProcess({ manifest, entry }: Builtin) {
     const stop = new AbortController();
     const timer = AbortSignal.timeout(deadline(call, manifest));
     const active = AbortSignal.any([signal, stop.signal, lifetime.signal, timer]);
-    const write = call.kind === "fileDelivery" || (call.kind === "tools" &&
-      manifest.tools.some(tool => tool.name === call.name && tool.effect !== "read"));
+    const write = call.kind === "fileDelivery" || (toolOf(call, manifest)?.effect ?? "read") !== "read";
     active.throwIfAborted();
     const ctx = createContext(scope, call.kind === "init" ? lifetime.signal : active, async (...args) => {
       try { return await host(...args); }
@@ -87,8 +96,7 @@ export function inProcess({ manifest, entry }: Builtin) {
       const plugin = await loading;
       active.throwIfAborted();
       if (call.kind === "init") return;
-      if (call.kind === "watchSource" || call.kind === "ownMessages" || call.kind === "fileDelivery")
-        return dispatchMessage(plugin, call.kind, call.name, call.args, ctx);
+      if (messageKinds.includes(call.kind)) return dispatchMessage(plugin, call.kind, call.name, call.args, ctx);
       if (call.kind === "check") return plugin.check?.(ctx, call.args !== false) ?? { state: "ok" };
       if (call.kind === "describe") return plugin.describe?.(call.args as Parameters<NonNullable<Plugin["describe"]>>[0], ctx);
       const group = plugin[call.kind];
