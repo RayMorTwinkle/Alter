@@ -11,6 +11,9 @@ import { Arch, build, Platform } from "electron-builder";
 import { prepareWindowsTools } from "./windows-tools.mjs";
 import { harnessPackages } from "./src/harnesses.ts";
 
+// Windows PowerShell needs its own certificate provider, not the module path inherited from pwsh.
+if (process.platform === "win32") delete process.env.PSModulePath;
+
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, "dist");
 const windows = process.platform === "win32";

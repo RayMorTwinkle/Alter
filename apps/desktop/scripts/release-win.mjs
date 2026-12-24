@@ -7,6 +7,9 @@ import { parseArgs } from "node:util";
 import { officialHub } from "../src/hub.ts";
 import { compareVersions, selectRelease, windowsFeed } from "../src/updater.ts";
 
+// Windows PowerShell needs its own certificate provider, not the module path inherited from pwsh.
+if (process.platform === "win32") delete process.env.PSModulePath;
+
 const desktop = resolve(import.meta.dirname, "..");
 const ssh = ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15",
   "-o", "ServerAliveInterval=15", "SM"];

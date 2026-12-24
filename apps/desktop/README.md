@@ -119,6 +119,14 @@ Get-ChildItem Cert:\CurrentUser\My,Cert:\LocalMachine\My -CodeSigningCert |
 
 只生成本地发布目录可用 `pnpm -C apps/desktop release --windows`，它要求已有对应版本的签名包。Brain 运行包单独部署，先构建 Web，再运行 `node scripts/build-brain-runtime.mjs`，将生成的 `win32-x64` 子目录放入网关配置的 Brain 运行包目录。
 
+### Windows GitHub Actions
+
+推送到 `feat/windows-desktop` 会在临时 Windows runner 上构建并签名，产物保留 14 天。在 Actions 的 Windows desktop 运行记录中下载 `Alter-Windows-x64-<次数>`。压缩包包含安装程序、更新清单和公钥证书。构建沿用桌面包版本，产物用于验证，正式发布仍使用 `pnpm release:win`。工作流没有网关 SSH 密钥。
+
+签名凭据使用 GitHub Environment `windows-signing`，仅允许该分支。请限制该分支写权限。环境 Secrets 为 `WIN_PFX_BASE64` 和 `WIN_PFX_PASSWORD`。分支变更须同步修改环境策略和工作流。私钥留在生成证书的 Windows 用户证书库中，请妥善离线备份。不要提交 PFX 或从构建日志输出凭据。
+
+自签名证书不会自动受到其他 Windows 用户信任。在其他测试机上先通过可信渠道核对公钥文件 SHA-256，再决定是否信任。当前 `Alter-Windows.cer` 的 SHA-256 为 `C63A9BB6B207923E49EEF8C8D9684E584BF5ABA63C7F50A8A7B0830139F136C9`。仅测试机需要时将这张代码签名证书导入当前用户的受信任根证书库。不要在用户安装程序里自动添加根信任。
+
 ### macOS 打包
 
 ```sh

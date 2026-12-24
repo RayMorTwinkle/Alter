@@ -12,3 +12,7 @@ secrets/
 /data/
 .pnpm-store/
 apps/desktop/release/
+
+# Local signing identities
+*.pfx
+*.p12
