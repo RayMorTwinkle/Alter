@@ -46,7 +46,9 @@ export function createNoticePopup(origin: () => string, preferences: WebPreferen
 
   function show() {
     if (!current || !ringing || dismissed.has(ringing)) return;
-    const area = screen.getPrimaryDisplay().workArea;
+    const display = process.platform === "win32"
+      ? screen.getDisplayNearestPoint(screen.getCursorScreenPoint()) : screen.getPrimaryDisplay();
+    const area = display.workArea;
     current.win.setPosition(area.x + area.width - width - inset, area.y + inset);
     current.win.showInactive();
     log("show", { ready: current.ready, visible: current.win.isVisible() });
@@ -105,8 +107,10 @@ export function createNoticePopup(origin: () => string, preferences: WebPreferen
       current = undefined;
     });
     win.setAlwaysOnTop(true, "floating");
-    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-    win.excludedFromShownWindowsMenu = true;
+    if (process.platform === "darwin") {
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+      win.excludedFromShownWindowsMenu = true;
+    }
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", event => {
       log("blocked-navigation", { url: event.url });

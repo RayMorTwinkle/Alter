@@ -184,13 +184,15 @@ function startBrain(dir: string, brain: Brain, runAsElectron = false) {
   const cwd = runtimeDir(dir, brain.runtimeVersion);
   const { entry } = manifest(readJson(path.join(cwd, ".brain-runtime.json")));
   const env: NodeJS.ProcessEnv = {};
-  for (const key of ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP", "USERPROFILE", "SystemRoot", "ComSpec", "APPDATA", "LOCALAPPDATA", "ALTER_BASH_PATH", "ELECTRON_RUN_AS_NODE"]) {
+  for (const key of ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP", "USERPROFILE", "SystemRoot", "ComSpec", "APPDATA", "LOCALAPPDATA", "ELECTRON_RUN_AS_NODE"]) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
-  env.ALTER_PYTHON_PATH = brainPythonPath(dir, env);
   if (runAsElectron) env.ELECTRON_RUN_AS_NODE = "1";
   Object.assign(env, brain.env, { ALTER_DATA_DIR: dataDir(dir), ALTER_WEB_HOST: "127.0.0.1",
     ALTER_WEB_PORT: String(brain.port), ALTER_GATEWAY_SECRET: brain.trustSecret, ALTER_LLM_API_KEY: brain.token });
+  // Executable paths belong to the local installation, never to remote Brain settings.
+  env.ALTER_BASH_PATH = process.env.ALTER_BASH_PATH;
+  env.ALTER_PYTHON_PATH = brainPythonPath(dir, env);
   const child = spawn(process.execPath, [entry], { cwd, env, stdio: ["ignore", "inherit", "inherit", "ipc"], windowsHide: true });
   const ended = new AbortController();
   const ready = Promise.withResolvers<void>();

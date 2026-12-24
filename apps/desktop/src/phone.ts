@@ -5,7 +5,7 @@ import type { NativeNotification } from "@alter/node-protocol";
 // Last submission result, not a permission query or a guarantee of banner visibility.
 export type NotificationStatus = "unknown" | "available" | "unavailable";
 
-// The macOS tray survives closing the window. Use the signed-in Electron session even without a renderer.
+// The desktop tray survives closing the window. Use the signed-in Electron session even without a renderer.
 export function listenNativeNotifications(origin: () => string, show: () => void, change: (status: NotificationStatus) => void,
   popup: { sync(items: NativeNotification[]): void; reset(): void }) {
   const supported = Notification.isSupported();

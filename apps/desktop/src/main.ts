@@ -199,6 +199,10 @@ async function signInForLocalTest(password: string) {
   rmSync(devUserFile, { force: true });
   await gateway("/api/login", { password });
   await gateway("/api/service");
+  await connectTestNode();
+}
+
+async function connectTestNode() {
   const config = paired();
   if (config) {
     if (config.server !== server()) saveConfig(dir, { ...config, server: server() });
@@ -353,6 +357,7 @@ function bridge(updates: ReturnType<typeof createUpdater>, popup: ReturnType<typ
   });
   handle("desktop:node-set-roots", (_event, roots: unknown) => setRoots(dir, roots, () => startNode(helper(), loadOptions(dir), true)));
   handle("desktop:node-options", async (_event, input: Partial<Options>) => {
+    if (foreground && (input.autostart !== undefined || input.keepAlive !== undefined)) throw new Error("开发版关闭窗口后会停止节点");
     const options = updateOptions(dir, input);
     if (paired()) await startNode(helper(), options);
     return options;
@@ -365,6 +370,7 @@ function bridge(updates: ReturnType<typeof createUpdater>, popup: ReturnType<typ
     const roots = paired()?.roots;
     if (roots?.length) savePendingRoots(dir, roots);
     unpair(dir);
+    if (localTestPassword) return connectTestNode();
     await ensureNode();
   });
   handle("desktop:node-stop", () => stopNode(label));
@@ -464,6 +470,8 @@ function open(devUser?: string) {
     webPreferences: webPreferences(),
   });
   if (foreground) {
+    // The preloaded call window can outlive the main window, so window-all-closed is insufficient.
+    win.once("closed", () => { if (!quitting) app.quit(); });
     win.on("page-title-updated", event => event.preventDefault());
     win.webContents.on("before-input-event", (event, input) => {
       if (input.type === "keyDown" && input.control && input.shift && input.key.toLowerCase() === "i") {
@@ -512,13 +520,20 @@ function showWindow(view?: "chat" | "local" | "nodes") {
 function startTray() {
   const tray = new Tray(desktopIcon(windows ? "icon.ico" : "trayTemplate.png"));
   tray.setToolTip(appTitle);
+  let previous = "";
   async function refresh() {
-    const state = await nodeState(label, dir), isPaired = !!paired();
-    const summary = trayStatus(isPaired, state);
+    const isPaired = !!paired();
+    const state = await nodeState(label, dir).catch(error => {
+      console.error("读取节点状态失败", error);
+      return undefined;
+    });
+    const summary = state ? trayStatus(isPaired, state) : "节点状态暂不可用";
     let brain: ReturnType<typeof brainStatus> | undefined;
     try { brain = brainStatus(dir); } catch { /* Keep the rest of the tray available. */ }
-    const status = { summary, isPaired, running: !!state.pid, brain };
-    if (!tray.isDestroyed()) {
+    const status = { summary, isPaired: isPaired && !!state, running: !!state?.pid, brain };
+    const next = JSON.stringify(status);
+    if (!tray.isDestroyed() && next !== previous) {
+      previous = next;
       tray.setToolTip(`${appTitle} · ${summary}`);
       if (windows) tray.setContextMenu(trayMenu(status));
     }
@@ -535,7 +550,7 @@ function startTray() {
     ];
     if (isPaired) items.push({ label: running ? "停止节点" : "启动节点", click: () => {
       const work = running ? stopNode(label) : startNode(helper(), loadOptions(dir));
-      void work.catch(error => console.error("切换节点状态失败", error)).then(refresh);
+      void work.catch(error => dialog.showErrorBox("切换节点状态失败", String(error))).then(refresh);
     } });
     items.push({ type: "separator" }, { label: "退出 Alter", role: "quit" });
     return Menu.buildFromTemplate(items);

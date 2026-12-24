@@ -134,7 +134,6 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
     if (page?.view === view && page.section === section) return;
     history.pushState({ view, section }, "");
   }, [view, section]);
-  useEffect(() => desktop?.onNavigate?.(next => setView(next === "local" || next === "nodes" ? "computers" : next)), []);
   useEffect(() => { try { localStorage.setItem("alter.side", sideOpen ? "open" : "closed"); } catch { /* storage unavailable */ } }, [sideOpen]);
   const nodeInfo = {
     total: state.nodes?.length ?? 0,
@@ -206,6 +205,10 @@ function Workspace({ user, onSignedOut, onToggleLocale, pairingError }: {
   // The Android app's native bar switches pages without reloading, so live notices and calls in this page survive.
   const goRef = useRef(go);
   goRef.current = go;
+  useEffect(() => desktop?.onNavigate?.(next => {
+    if (next === "local") goRef.current("settings", "nodes");
+    else goRef.current(next === "nodes" ? "computers" : next);
+  }), []);
   useEffect(() => {
     const open = (event: Event) => {
       const { view: next, section: part } = (event as CustomEvent<{ view?: View; section?: SettingsSection }>).detail ?? {};

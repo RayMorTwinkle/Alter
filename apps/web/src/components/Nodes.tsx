@@ -139,7 +139,7 @@ function ComputerRow({ node, local, brain, running, onOpen }: { node: Node; loca
       <button className="list-main" onClick={onOpen}>
         <span className="list-title">
           <b>{node.name}</b>
-          {local && <small>{s.thisMac}</small>}{brain && <small>{s.localBrain}</small>}
+          {local && <small>{s.thisComputer}</small>}{brain && <small>{s.localBrain}</small>}
           {node.platform && <small>{platformName(node.platform)}</small>}
         </span>
         <span className="list-meta">{meta.join(" · ")}</span>
@@ -160,21 +160,22 @@ function AddComputer({ gateway, onCreated }: { gateway?: boolean; onCreated: () 
     try { setCreated(await api.createNode(name.trim())); setName(""); onCreated(); }
     catch (err) { setError((err as Error).message); }
   }
+  const windows = desktop?.platform === "win32" || (!desktop && typeof navigator !== "undefined" && /Windows/.test(navigator.userAgent));
   // The gateway pairs desktop apps by account or code. Standalone Brain pairs with a node token.
   if (gateway) return <>
     <p className="settings-hint">{all.shell.addComputerHint}</p>
     <p className="download-links">
-      <a className="btn primary" href="/gateway/desktop/download/dmg">{t.downloadDmg}</a>
+      <a className={windows ? "btn" : "btn primary"} href="/gateway/desktop/download/dmg">{t.downloadDmg}</a>
       <a href="/gateway/desktop/download/pkg">{t.downloadPkg}</a>
-      <a className="btn" href="/gateway/desktop/download/exe">{t.downloadExe}</a>
+      <a className={windows ? "btn primary" : "btn"} href="/gateway/desktop/download/exe">{t.downloadExe}</a>
       <small>{t.downloadNote}</small>
     </p>
-    <details className="first-open">
+    {!windows && <details className="first-open">
       <summary>{t.firstOpen}</summary>
       <p>{t.firstOpenSteps}</p>
       <p>{t.firstOpenFallback}</p>
       <Command text="xattr -dr com.apple.quarantine /Applications/Alter.app" />
-    </details>
+    </details>}
     <PairingCode />
   </>;
   return <>
@@ -199,7 +200,7 @@ export function ComputersPage({ liveNodes, onNodesChanged, onOpenTasks, onOpenLo
   const [open, setOpen] = useState<string | null>(openNode ?? null);
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState("");
-  // Inside the Mac app the node named like this app's helper is this computer.
+  // Inside the desktop app the node named like this app's helper is this computer.
   const [localName, setLocalName] = useState<string | null>(null);
   const [localBrain, setLocalBrain] = useState(false);
   useEffect(() => {

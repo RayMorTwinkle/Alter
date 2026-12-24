@@ -22,7 +22,9 @@ class TestWindow extends EventEmitter {
 }
 vi.mock("electron", () => ({
   get BrowserWindow() { return TestWindow; },
-  screen: { getPrimaryDisplay: () => ({ workArea: { x: 10, y: 30, width: 1440, height: 900 } }) },
+  screen: { getCursorScreenPoint: () => ({ x: -200, y: 80 }),
+    getDisplayNearestPoint: () => ({ workArea: { x: -1440, y: 0, width: 1440, height: 900 } }),
+    getPrimaryDisplay: () => ({ workArea: { x: 10, y: 30, width: 1440, height: 900 } }) },
 }));
 
 function fixture() {
@@ -47,7 +49,8 @@ it("preloads once and reuses the hidden panel across calls and title changes", a
   expect(win.showInactive).not.toHaveBeenCalled();
   popup.close();
   popup.sync([call]);
-  expect(win.setPosition).toHaveBeenCalledWith(1054, 46);
+  if (process.platform === "win32") expect(win.setPosition).toHaveBeenCalledWith(-396, 16);
+  else expect(win.setPosition).toHaveBeenCalledWith(1054, 46);
   expect(win.showInactive).toHaveBeenCalledOnce();
   popup.sync([{ ...call, title: "已静音" }]);
   expect(win.showInactive).toHaveBeenCalledOnce();
@@ -109,7 +112,8 @@ it("keeps a single panel and ignores late loads when switching cold calls", asyn
   expect(first.options).toMatchObject({ width: 380, height: 168, frame: false,
     show: false, skipTaskbar: true, acceptFirstMouse: true, webPreferences: preferences });
   expect(first.setAlwaysOnTop).toHaveBeenCalledWith(true, "floating");
-  expect(first.setVisibleOnAllWorkspaces).toHaveBeenCalledWith(true, expect.objectContaining({ visibleOnFullScreen: true }));
+  if (process.platform === "darwin") expect(first.setVisibleOnAllWorkspaces).toHaveBeenCalledWith(true, expect.objectContaining({ visibleOnFullScreen: true }));
+  else expect(first.setVisibleOnAllWorkspaces).not.toHaveBeenCalled();
   expect(first.showInactive).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(0);
   expect(first.loadURL).toHaveBeenCalledWith("https://example.org/app?popup=call&id=a%2Fb%20%3F%26");

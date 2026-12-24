@@ -30,6 +30,10 @@ App 只安装内置 pi（固定版本，启动时缺失就自动装）。Claude 
 
 ### Windows 开发版
 
+首次启动会下载并校验 uv 和 PortableGit，缓存到本包的 dist 目录。正式包自带 npm、uv、PortableGit 和 pi。安装 Python 3.12 和 Playwright 仍需联网。Windows 节点从任务计划程序启动，开发版随窗口退出，因此隐藏后台运行和应用更新选项。
+
+打包并生成对应的 Windows Brain 运行包后，可执行 `pnpm -C apps/desktop test:windows` 验证内置工具、独立登录、关停、备份与恢复。可在命令末尾加已有目录（如 D:\）测试跨盘符。验证只创建临时数据，不注册计划任务。
+
 仓库依赖就绪后，在仓库根目录运行：
 
 ```powershell

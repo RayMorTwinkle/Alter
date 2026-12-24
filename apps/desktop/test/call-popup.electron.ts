@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { app, BrowserWindow, ipcMain, Notification, session } from "electron";
+import { app, BrowserWindow, ipcMain, Notification, session, systemPreferences } from "electron";
 import { createNoticePopup } from "../src/call-popup.ts";
 import { configureMicrophone } from "../src/microphone.ts";
 import { listenNativeNotifications } from "../src/phone.ts";
@@ -76,7 +76,8 @@ async function run() {
     await until(() => win.webContents.getURL().includes("&id=notice-cold") && !win.webContents.isLoading(), "page never loaded");
     assert(win.isFocusable());
     const evaluate = (js: string) => win.webContents.executeJavaScript(js);
-    assert.equal(await evaluate("navigator.permissions.query({name:'microphone'}).then(p => p.state)"), "granted");
+    const blocked = process.platform === "win32" && ["denied", "restricted"].includes(systemPreferences.getMediaAccessStatus("microphone"));
+    assert.equal(await evaluate("navigator.permissions.query({name:'microphone'}).then(p => p.state)"), blocked ? "denied" : "granted");
     assert.notEqual(await evaluate("navigator.permissions.query({name:'camera'}).then(p => p.state)"), "granted");
     await evaluate("window.alterDesktop.callPopup.hold(true)");
     await until(() => held, "hold IPC missing");

@@ -27,6 +27,7 @@ function fixture() {
 it("rejects non-audio, embedded and foreign requests before any OS prompt", async () => {
   const { check, request } = fixture();
   expect(check("audio")).toBe(true);
+  status.mockClear();
   expect(check("audio", "https://alter.example.evil")).toBe(false);
   expect(check("video")).toBe(false);
   expect(check("unknown")).toBe(false);
@@ -58,4 +59,18 @@ it("requests macOS microphone access on first use and checks the origin again af
   const pending = request(["audio"]);
   getURL.mockReturnValue("https://other.example");
   expect(await pending).toBe(false);
+});
+
+it("respects Windows privacy settings without asking for macOS permissions", async ({ onTestFinished }) => {
+  const original = process.platform;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  onTestFinished(() => { Object.defineProperty(process, "platform", { value: original }); });
+  const { check, request } = fixture();
+  for (const access of ["denied", "restricted", "granted", "not-determined"]) {
+    status.mockReturnValue(access);
+    const allowed = access === "granted" || access === "not-determined";
+    expect(check("audio")).toBe(allowed);
+    expect(await request(["audio"])).toBe(allowed);
+  }
+  expect(ask).not.toHaveBeenCalled();
 });

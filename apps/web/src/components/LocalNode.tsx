@@ -6,7 +6,7 @@ import { useT } from "../i18n.tsx";
 import type { Node } from "../types.ts";
 import { ItemIcon, Section, SettingRow, Switch } from "./Ui.tsx";
 
-// Everything here runs only inside the Mac app, where `desktop` is defined.
+// Everything here runs only inside the desktop app, where `desktop` is defined.
 const bridge = () => desktop!;
 const homePath = (path: string) => path.replace(/^\/Users\/[^/]+(?=\/|$)/, "~");
 
@@ -25,6 +25,7 @@ function useNodeStatus() {
 function nodeState(status: DesktopNodeStatus | null) {
   const running = !!status?.pid;
   if (!status?.paired) return "unpaired" as const;
+  if (status.failure?.code === "PAIRING_REJECTED") return "rejected" as const;
   if (status.upgrade) return "upgrade" as const;
   if (!running) return status.state === "配对被拒绝" ? "rejected" as const : "stopped" as const;
   return status.state === "在线" ? "online" as const : "connecting" as const;
@@ -64,7 +65,7 @@ function Agents({ states }: { states?: NodeHarness[] }) {
       {!items && !error && <p className="group-hint">{t.checking}</p>}
       {items && (
         <ul className="list">
-          {/* Built-in pi is always listed; other agents only when this Mac already has them. */}
+          {/* Built-in pi is always listed; other agents only when this computer already has them. */}
           {items.filter(h => h.installed || h.installable).map(h => {
             // Installed is not enough: the node also reports agents that still need a login or a model.
             const setup = states?.find(x => x.id === h.id && x.state === "needs_setup");
@@ -236,7 +237,7 @@ function LocalBrain({ setup }: { setup?: BrainSetup }) {
   );
 }
 
-// Whether this Mac's node process runs, with start / stop / repair.
+// Whether this computer's node process runs, with start / stop / repair.
 function NodeProcess() {
   const all = useT();
   const t = all.local;
@@ -252,8 +253,8 @@ function NodeProcess() {
   }
   if (!status?.paired) return null;
   const state = nodeState(status);
-  const line = {
-    online: t.connectedTo(new URL(status.server).host), connecting: t.startingNode, stopped: t.stopped, rejected: t.rejected,
+  const line = status.failure?.message ?? {
+    online: t.connectedTo(new URL(status.server).host), connecting: undefined, stopped: undefined, rejected: t.rejected,
     unpaired: t.unpaired, upgrade: status.state ?? t.needsUpgrade,
   }[state];
   return (
@@ -273,7 +274,7 @@ function NodeProcess() {
   );
 }
 
-// Settings → This device in the Mac app: the node process, folders, background behaviour, the local Brain and updates.
+// Settings → This device in the desktop app: the node process, folders, background behaviour, the local Brain and updates.
 export function LocalNodeSettings() {
   const t = useT().local;
   const { status, setStatus, error, setError, refresh } = useNodeStatus();
@@ -294,7 +295,7 @@ export function LocalNodeSettings() {
         <Folders roots={status.roots} onChange={roots => setStatus({ ...status, roots })} />
       </Section>
     )}
-    <Section title={t.background}>
+    {!status.foreground && <Section title={t.background}>
       <ul className="list">
         <SettingRow title={t.autostart} hint={t.autostartHelp}>
           <Switch checked={status.options.autostart} disabled={busy} label={t.autostart} onChange={value => void setOption("autostart", value)} />
@@ -303,13 +304,13 @@ export function LocalNodeSettings() {
           <Switch checked={status.options.keepAlive} disabled={busy} label={t.keepAlive} onChange={value => void setOption("keepAlive", value)} />
         </SettingRow>
       </ul>
-    </Section>
+    </Section>}
     {bridge().brain && <LocalBrain />}
-    <Updates />
+    {!status.foreground && <Updates />}
   </>;
 }
 
-// The Mac app's page while its Brain is being set up at sign-in: progress, retry and sign-out.
+// The desktop app's page while its Brain is being set up at sign-in: progress, retry and sign-out.
 export function LocalPage({ brainSetup, onLogout }: { brainSetup?: BrainSetup; onLogout?: () => void }) {
   const all = useT();
   const t = all.local;
@@ -326,7 +327,7 @@ export function LocalPage({ brainSetup, onLogout }: { brainSetup?: BrainSetup; o
   );
 }
 
-// First run in the Mac app, right after this computer pairs: pick folders, check agents, done.
+// First run in the desktop app, right after this computer pairs: pick folders, check agents, done.
 export function Onboarding() {
   const t = useT().local;
   const o = t.onboarding;

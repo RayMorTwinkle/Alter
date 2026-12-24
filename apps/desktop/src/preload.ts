@@ -17,6 +17,7 @@ ipcRenderer.on("desktop:navigate", (_event, view: View) => {
 
 // The web app feature-detects window.alterDesktop to show desktop-only pages and pairing options.
 contextBridge.exposeInMainWorld("alterDesktop", {
+  platform: process.platform,
   version: process.argv.find(arg => arg.startsWith(versionArg))?.slice(versionArg.length) ?? "",
   onNavigate: (cb: (view: View) => void) => {
     navigateListeners.add(cb);

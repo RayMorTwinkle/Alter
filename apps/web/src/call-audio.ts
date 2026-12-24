@@ -82,6 +82,11 @@ async function connect(s: Session, target: StreamTarget) {
   }
   const mic = await navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  }).catch(error => {
+    if (error?.name === "NotAllowedError" && /Windows/.test(navigator.userAgent)) {
+      throw new Error("windows-microphone-denied");
+    }
+    throw error;
   });
   if (session !== s) { mic.getTracks().forEach(t => t.stop()); return; }
   mark("mic");

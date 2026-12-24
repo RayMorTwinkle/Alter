@@ -77,8 +77,10 @@ function InStream({ call }: { call: CallState }) {
   useClock(call.phase === "live");
   const { busy, error, run } = useInvoke();
   const secs = call.startedAt ? Math.floor((Date.now() - call.startedAt) / 1000) : 0;
+  const failure = call.error === "unreachable" ? t.unreachable
+    : call.error === "windows-microphone-denied" ? t.windowsMicrophone : call.error;
   const status = call.phase === "connecting" ? t.connecting
-    : call.phase === "ended" ? (call.error === "busy" ? t.busy : call.error ? `${t.failed}：${call.error === "unreachable" ? t.unreachable : call.error}` : t.left)
+    : call.phase === "ended" ? (call.error === "busy" ? t.busy : call.error ? `${t.failed}：${failure}` : t.left)
     : call.weak ? t.weak : elapsed(secs);
   return <>
     <div className="call-actions">
