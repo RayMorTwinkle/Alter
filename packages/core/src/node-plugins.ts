@@ -124,6 +124,11 @@ export class NodePlugins {
     return result;
   }
 
+  ready(node: string, pluginId: string) {
+    const current = this.reported.get(node);
+    return current?.peer?.open() === true && current.plugins.some(p => p.id === pluginId && p.enabled && p.state === "ok");
+  }
+
   // The caller's identity selects the plugin, so one plugin can never address another plugin's node half.
   async callService(node: string, pluginId: string, { operation, revision, args, timeoutMs = defaultServiceTimeoutMs, signal }: {
     operation: ServiceOperation; revision?: string; args: unknown; timeoutMs?: number; signal: AbortSignal;

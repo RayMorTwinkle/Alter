@@ -16,7 +16,7 @@ import type { NodeBinding } from "./node-bindings.ts";
 import { type createHostAI } from "./host-ai.ts";
 import { checkGrant, checkStorage, forgetGrants, grantLedger, initializeGrants, listGrants, nodeApplicant, setGrant, type Applicant } from "./host-grants.ts";
 import { NodePlugins } from "./node-plugins.ts";
-import { buildNodesPrompt, buildNodesStatus, findNode, selectNodeRunner, unavailableRunnerMessage, usageWindow } from "./node-selection.ts";
+import { buildNodesPrompt, buildNodesStatus, findNode, mostUsedNode, selectNodeRunner, unavailableRunnerMessage, usageWindow } from "./node-selection.ts";
 import { NodeRpcError, NodeSessionsRpc, NodeSettingsHub } from "./node-sessions-hub.ts";
 import { prepareSource, acceptSourceEvent, nodeSources, offlineMessage, type NodeSourceState } from "./node-sources.ts";
 import { harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
@@ -243,6 +243,9 @@ export class NodeHub {
       return [{ id, name, platform, online, enabled, state, ...(detail !== undefined && { detail }), revision, capabilities }];
     });
   }
+
+  /** The computer used most in the last 30 days. */
+  async preferred<T extends { id: string; name: string }>(tx: Tx, nodes: T[]) { return mostUsedNode(nodes, await this.recentTasks(tx)); }
 
   browserState(id: string) { return this.browserHub.state(id); }
   subscribeBrowser(fn: () => void | Promise<void>) { return this.browserHub.subscribe(fn); }

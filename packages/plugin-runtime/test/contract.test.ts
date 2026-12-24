@@ -173,3 +173,27 @@ it("accepts bound node operations and shows each of them for approval", async ()
     expect(() => parseManifest({ ...spec, tools: [{ ...spec.tools[0]!, timeoutMs: 1_920_001 }] }, origin)).toThrow();
   }
 });
+
+it("bounds the tools a plugin chooses at runtime", async () => {
+  const { parseManifest, parseToolSets, permissions, expanded } = await import("../src/manifest.ts");
+  const spec = { ...manifest, sources: [], tools: [], dynamicTools: { effect: "write" as const } };
+  const m = parseManifest(spec), nodes = [{ id: "n1" }];
+  expect(permissions(m)).toContain("运行时决定提供哪些工具，最多可写入数据 (write)");
+  expect(expanded(m, parseManifest({ ...spec, dynamicTools: { effect: "irreversible" } }))).toHaveLength(1);
+  expect(() => parseManifest({ ...spec, tools: manifest.tools })).toThrow("either tools or dynamicTools");
+  expect(() => parseManifest({ ...spec, dynamicTools: { effect: "admin" } })).toThrow();
+
+  // Schemas come from other programs, so they can use more of JSON Schema than a manifest can.
+  const tool = { name: "open", description: "Open", effect: "write", inputSchema: { type: "object", $defs: { url: { type: "string", format: "uri" } },
+    properties: { url: { $ref: "#/$defs/url" } }, patternProperties: { "^x-": {} } } };
+  const at = (change: object, set: object = {}) => [{ node: "n1", revision: "r1", tools: [{ ...tool, ...change }], ...set }];
+  expect(parseToolSets(at({ readWhen: { url: ["about:blank"] }, timeoutMs: 1_920_000 }), m, nodes)).toHaveLength(1);
+  for (const change of [{ effect: "irreversible" }, { name: "Open-It" }, { readWhen: {} }, { readWhen: { url: [] } }, { readWhen: { url: [null] } },
+    { timeoutMs: 1_920_001 }, { inputSchema: { type: "string" } }, { inputSchema: { type: "object", properties: { node: {} } } },
+    { inputSchema: { type: "object", properties: { url: { type: "string", pattern: "(" } } } }, { inputSchema: { type: "object", description: "x".repeat(65_536) } }])
+    expect(() => parseToolSets(at(change), m, nodes), JSON.stringify(change).slice(0, 80)).toThrow();
+  for (const set of [{ node: "n2" }, { revision: undefined }, { node: null }, { tools: [tool, tool] }]) expect(() => parseToolSets(at({}, set), m, nodes)).toThrow();
+  expect(() => parseToolSets([{ node: null, tools: [{ ...tool, management: true }] }], m, nodes)).toThrow();
+  expect(() => parseToolSets([...at({ management: true }), { node: "n2", revision: "r1", tools: [tool] }], m, [...nodes, { id: "n2" }])).toThrow("differs");
+  expect(() => parseToolSets([...at({}), ...at({})], m, nodes)).toThrow("Duplicate");
+});

@@ -6,7 +6,7 @@ import { declaredTools } from "./tools.ts";
 
 export function describeManaged({ manifest: m, skills }: Builtin): NativePluginDescription {
   return { id: m.id, name: m.name, ...(m.guide && {guide:m.guide}), settings: m.settings ?? [], skills,
-    provides: { channels: m.channel ? [m.id] : [], capabilities: m.tools.length ? [m.id] : [], sources: m.eventSources ?? [] } };
+    provides: { channels: m.channel ? [m.id] : [], capabilities: m.tools.length || m.dynamicTools ? [m.id] : [], sources: m.eventSources ?? [] } };
 }
 
 export function statusOf(value: unknown,m:Builtin["manifest"]): PluginStatus {

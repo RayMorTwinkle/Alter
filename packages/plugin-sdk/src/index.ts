@@ -34,7 +34,9 @@ export type Manifest = {
   channel?: true; statusHint?: string; guide?: true;
   order?: number; settings?: PluginField[]; skills?: string[]; summary?: string;
   eventSources?: string[]; watchSource?: true; ownMessages?: true; fileDelivery?: true; attachments?: true;
-  describe?: boolean; dynamicSources?: boolean; agenda?: boolean;
+  describe?: boolean; dynamicSources?: boolean; agenda?: boolean; taskEnd?: true;
+  /** The plugin decides its tools at runtime through `listTools`. `effect` is the most any of them may do. */
+  dynamicTools?: { effect: Effect };
   command?: { name: string; description: string; examples?: Record<string, Record<string, Json>> };
   tasks?: { name: string; everyMs?: number }[];
   records?: RecordKind[];
@@ -59,6 +61,18 @@ export type NodePolicy = { name: string; caller: "adapter" | "user"; effect: Eff
 export type NodeOperation = { name: string; effect: Effect; management?: true; timeoutMs?: number };
 export type PluginNode = { id: string; name: string; platform: string | null; online: boolean;
   enabled: boolean; state: "off" | "connecting" | "ok" | "error"; detail?: string; revision: string; capabilities: Json };
+/** One tool from `listTools`. `inputSchema` can be any JSON Schema object. The host adds a `node` property to it. */
+export type OfferedTool = {
+  name: string; description: string; effect: Effect; inputSchema: JsonObject; replay?: "safe"; timeoutMs?: number;
+  /** Argument values that make a call a read, such as `{ action: ["list"] }`. Every listed argument must match. */
+  readWhen?: Record<string, (string | number | boolean)[]>;
+  /** Sets up a computer. Only the main session can call it, it must name a node, and that node's backend may be off. */
+  management?: true;
+};
+/** The tools of one place. A null node is the Brain itself. Copy `revision` from the node the tools were read from. */
+export type ToolSet = { node: string | null; revision?: string; tools: OfferedTool[] };
+/** The host settles where a call runs before it is approved. `ctx.nodes` then reaches that node and revision only. */
+export type OfferedCall = { name: string; args: Record<string, Json>; node: string | null; revision?: string };
 export type NodeDeclaration = {
   service?: NodeOperation[];
   sources?: { name: string; sourceId: string; bypassDisabled?: boolean }[];
@@ -102,6 +116,8 @@ export type Context = {
   channel: Channel;
   readonly setupOnly: boolean;
   readonly callId: string;
+  /** The session a tool call belongs to, stable across its calls. */
+  readonly conversationId: string | null;
   readonly dataDir: string;
   readonly timeZone: string;
   readonly settings: Readonly<Record<string,string | boolean>>;
@@ -111,6 +127,7 @@ export type Context = {
   readonly attachments: AttachmentStore;
   watching(event: FeedEvent): Promise<boolean>;
   receivedAttachments(source: string, ref: string, files: Attachment[], rejected: number, summary: string): Promise<void>;
+  /** Ask the host to run `check` and `listTools` again. */
   statusChanged(): Promise<void>;
   emit(event: FeedEvent): Promise<void>;
   privateState: {
@@ -173,7 +190,7 @@ export type Plugin = {
   ownMessages?(input: { since: number; until: number }, ctx: Context): Promise<Message[]>;
   fileDelivery?(input: { file: LocalAttachment; recipient?: string; taskId?: string }, ctx: Context): Promise<void>;
   check?(ctx: Context, probe?: boolean): Status | Promise<Status>;
-  describe?(input: { tool: string; arguments: Record<string, Json> }, ctx: Context): Json | undefined | Promise<Json | undefined>;
+  describe?(input: { tool: string; arguments: Record<string, Json>; node?: string | null; revision?: string }, ctx: Context): Json | undefined | Promise<Json | undefined>;
   tasks?: Record<string, (input: { key: string }, ctx: Context) => Promise<void>>;
   nodeSources?: Record<string, (input: { event: SourceEvent; receivedAt: number }, ctx: NodeContext) => Promise<"consume" | "triage">>;
   nodeRoutes?: Record<string, (input: RouteRequest, ctx: NodeContext) => Promise<RouteReply>>;
@@ -182,6 +199,11 @@ export type Plugin = {
   init?(ctx: Context): void | Promise<void>;
   close?(): void | Promise<void>;
   tools?: Record<string,(args: Record<string,Json>, ctx: Context) => Json | Promise<Json>>;
+  /** Runs at startup, whenever a node half connects, disconnects or reports a change, and after `ctx.statusChanged()`. */
+  listTools?(input: { nodes: PluginNode[] }, ctx: Context): Promise<ToolSet[]>;
+  callTool?(call: OfferedCall, ctx: Context): Promise<Json>;
+  /** A task finished. Release whatever the plugin kept for its session. */
+  taskEnd?(input: { conversationId: string }, ctx: Context): Promise<void>;
   sources?: Record<string,(ctx: Context) => Item[] | Promise<Item[]>>;
 };
 export const definePlugin = (create: () => Plugin) => create;
@@ -306,7 +328,7 @@ export function githubItems(rows: unknown): (Item & { url: string })[] {
 export type Transport = (method: string, data: unknown, signal?: AbortSignal,
   emit?: (event: unknown) => void) => Promise<unknown>;
 
-export type Scope = { setupOnly?: boolean; callId?: string; dataDir?: string; timeZone?: string; now?: () => number;
+export type Scope = { setupOnly?: boolean; callId?: string; conversationId?: string; dataDir?: string; timeZone?: string; now?: () => number;
   settings?: Record<string,string | boolean>; pluginId: string; nodeId: string | null; streams?: string[] };
 
 export function createContext(scope: Scope, signal: AbortSignal, transport: Transport): Context {
@@ -332,7 +354,7 @@ export function createContext(scope: Scope, signal: AbortSignal, transport: Tran
     return { ...meta, content: Buffer.concat(chunks) };
   }
   const ctx: Context = {
-    pluginId, nodeId, signal, setupOnly: !!scope.setupOnly, callId: scope.callId ?? crypto.randomUUID(),
+    pluginId, nodeId, signal, setupOnly: !!scope.setupOnly, callId: scope.callId ?? crypto.randomUUID(), conversationId: scope.conversationId ?? null,
     dataDir: scope.dataDir ?? "", timeZone: scope.timeZone ?? "UTC", now: scope.now ?? Date.now,
     settings: Object.freeze({ ...scope.settings }),
     publishSources: items => rpc("publishSources", { items }),
@@ -491,12 +513,16 @@ export function textResult(text: string, source?: string) {
   return { type: "tool-text", text, ...(source && { source }) };
 }
 
+export const messageKinds = ["watchSource", "ownMessages", "fileDelivery", "listTools", "callTool", "taskEnd"];
 // Both runners dispatch these handlers identically. An empty path is reserved for the current delivery.
 export async function dispatchMessage(plugin: Plugin, kind: string, name: string, input: unknown, ctx: Context) {
   const args = input as { where: WatchWhere; since: number; until: number; taskId?: string; recipient?: string };
   if (kind === "watchSource") return name === "authorize"
     ? plugin.watchSource!.authorize(args.where,ctx) : plugin.watchSource!.poll(args,ctx);
   if (kind === "ownMessages") return plugin.ownMessages!(args,ctx);
+  if (kind === "listTools") return plugin.listTools!(input as { nodes: PluginNode[] },ctx);
+  if (kind === "callTool") return plugin.callTool!(input as OfferedCall,ctx);
+  if (kind === "taskEnd") return plugin.taskEnd!(input as { conversationId: string },ctx);
   return plugin.fileDelivery!({ file: await ctx.attachments.read(""), recipient: args.recipient, taskId: args.taskId },ctx);
 }
 

@@ -54,7 +54,7 @@ function rpc(method, params, signal, onEvent) {
   }
   return work;
 }
-const { createContext, dispatchMessage, validateHandlers, sendRoute } = await import(sdk["@alter/plugin-sdk"]);
+const { createContext, dispatchMessage, messageKinds, validateHandlers, sendRoute } = await import(sdk["@alter/plugin-sdk"]);
 function cancel(call) {
   call.cancelled = true;
   call.controller.abort();
@@ -99,7 +99,7 @@ lines.on("line", async line => {
         const plugin = await loading;
         if (closing || call.cancelled) throw new Error();
         const { kind, name, args } = msg.params;
-        const message = ["watchSource","ownMessages","fileDelivery"].includes(kind);
+        const message = messageKinds.includes(kind);
         if (!message && !["init","check","describe"].includes(kind) && !Object.hasOwn(plugin[kind], name)) throw new Error();
         let result = kind === "init" ? null : message ? await dispatchMessage(plugin,kind,name,args,ctx) : kind === "check" ? await plugin.check?.(ctx,args !== false) ?? { state: "ok" }
           : kind === "describe" ? await plugin.describe?.(args, ctx) : kind === "sources" ? await plugin.sources[name](ctx) : await plugin[kind][name](args, ctx);
