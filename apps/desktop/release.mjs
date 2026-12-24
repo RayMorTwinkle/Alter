@@ -1,12 +1,13 @@
+import { desktopVersion } from "./scripts/desktop-version.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, link, lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, link, lstat, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 const here = import.meta.dirname;
 const repo = resolve(here, "../..");
-const { version } = JSON.parse(await readFile(join(here, "package.json"), "utf8"));
+
 const { values } = parseArgs({ options: { dir: { type: "string" }, notes: { type: "string" }, windows: { type: "boolean" } } });
 const dir = values.dir !== undefined ? resolve(values.dir) : resolve(repo, process.env.ALTER_DESKTOP_RELEASES || "data/gateway/desktop");
 
@@ -16,8 +17,10 @@ async function checksum(file) {
   return hash.digest("hex");
 }
 
+const version = desktopVersion(values.windows);
 const arch = values.windows ? "x64" : "arm64";
 const artifacts = (values.windows ? ["exe"] : ["zip", "dmg", "pkg"]).map(ext => ({ ext, name: `Alter-${version}-${arch}.${ext}` }));
+let signer;
 for (const { name } of artifacts) {
   const file = await stat(join(here, "release", name)).catch(error => {
     if (error.code !== "ENOENT") throw error;
@@ -28,7 +31,7 @@ for (const { name } of artifacts) {
   if (values.windows) {
     if (process.platform !== "win32") throw new Error("请在 Windows 上验证签名并发布安装包");
     const { verifyWindowsInstaller } = await import("./src/windows-update.ts");
-    await verifyWindowsInstaller(join(here, "release", name), join(here, "release/win-unpacked/Alter.exe"), version);
+    signer = await verifyWindowsInstaller(join(here, "release", name), join(here, "release/win-unpacked/Alter.exe"), version);
   }
 }
 
@@ -53,7 +56,7 @@ for (const { ext, name } of artifacts) {
   } finally { await rm(temp, { force: true }); }
 }
 
-const manifest = { version, notes: values.notes, date: new Date().toISOString(), files: { [arch]: files } };
+const manifest = { version, signer, notes: values.notes, date: new Date().toISOString(), files: { [arch]: files } };
 const temp = join(dir, `.${randomUUID()}.tmp`);
 try {
   await writeFile(temp, JSON.stringify(manifest, null, 2) + "\n", { flag: "wx", flush: true });

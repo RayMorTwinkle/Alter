@@ -130,7 +130,7 @@ test("uses the Windows release feed and revalidates the installer before launchi
   const { options } = await fixture();
   const exe = { ...zip, url: "/gateway/desktop/files/Alter-0.1.1-x64.exe" };
   const windows = { verify: vi.fn(async () => {}), replace: vi.fn(async () => {}) };
-  options.fetch.mockImplementation(async url => url.endsWith("latest-win-x64.json")
+  options.fetch.mockImplementation(async url => url.startsWith(origin + "/gateway/desktop/files/latest-win-x64.json?check=")
     ? Response.json({ ...manifest, files: { x64: { exe } } }) : new Response(archive));
   const updater = createUpdater({ ...options, arch: "x64", windows });
   await updater.check();

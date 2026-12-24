@@ -90,7 +90,36 @@ macOS 隐私保护不允许 launchd 启动的程序读取 `~/Documents`。仓库
 
 在 Windows x64 上运行 `pnpm -C apps/desktop package` 构建按用户安装的 NSIS 安装包。正式构建需要 Electron Builder 可用的 Authenticode 签名凭据。仅本机调试可设置 `$env:ALTER_DESKTOP_ALLOW_UNSIGNED='1'` 构建未签名的安装包。Windows 安装包内含固定版本的 pi，已有 CLI 节点会沿用 `%APPDATA%\alter-node` 的配对和目录。
 
-在 Windows x64 上先构建 Web，再运行 `node scripts/build-brain-runtime.mjs`。将生成的 `win32-x64` 子目录与 Mac 运行包一起部署到网关配置的 Brain 运行包目录。发布正式 Windows 安装包运行 `pnpm -C apps/desktop release --windows`，它使用独立的 `latest-win-x64.json` 清单。Windows 更新会校验安装包的哈希和 Authenticode 签名，并要求签名证书与当前安装一致。
+### Windows 一键发布
+
+在仓库根目录的 Windows x64 终端执行，使用当前工作区源码，包含尚未提交的改动。
+
+```powershell
+pnpm release:win
+```
+
+也可以运行 `pnpm release:win --notes "修复浏览器切换问题"`。命令只发布 Windows 桌面安装包。它取线上 Windows 版本与 `apps/desktop/package.json` 版本中较高者，补丁号加一，不改源码版本、macOS 清单或 Git。首次从 0.1.6 发布会生成 0.1.7。
+
+**一次性配置**
+
+1. 使用项目的 Node 24 和 pnpm 安装依赖。确保 SSH 别名 `SM` 已配置密钥和可信主机记录，能以批处理方式登录。服务器需要 Python 3.11+，发布目录为 `~/app-configs/alter/data/gateway/desktop`。
+2. 准备在目标 Windows 电脑上受信任、带私钥的 Authenticode 代码签名证书。推荐使用系统证书库。下列命令列出候选证书，选择对应指纹保存后重新打开终端。
+
+```powershell
+Get-ChildItem Cert:\CurrentUser\My,Cert:\LocalMachine\My -CodeSigningCert |
+  Where-Object HasPrivateKey | Select-Object Subject,Thumbprint,NotAfter
+[Environment]::SetEnvironmentVariable("ALTER_WINDOWS_CERT_SHA1", "替换为证书的40位指纹", "User")
+```
+
+也支持通过凭据管理工具给发布进程注入 `WIN_CSC_LINK`（PFX 绝对路径）和 `WIN_CSC_KEY_PASSWORD`。私钥与密码请放在仓库外。使用同一张证书持续签名，换证须单独安排客户端迁移。
+
+3. 运行 `pnpm release:win --check` 预检 SSH、网关清单和签名配置。预检不构建、不上传。实际发布会强制签名，核验主程序和安装包的签名、产品名及安装包版本。已装未签名开发包的用户需要先手动安装一次命令输出的签名版，之后可以在应用内更新。
+
+发布时由 SSH 传输安装包，服务器核验大小及 SHA-256，拒绝版本回退、同名不同内容和签名指纹变化。安装包就绪后原子替换 `latest-win-x64.json`，最后核对公开清单和下载响应大小。若最后一步失败，清单可能已经生效，先用 `--check` 查看线上版本。客户端通过 `/gateway/desktop/files/latest-win-x64.json` 加随机查询参数取最新清单，启动 10 秒后与每 6 小时检查一次，下载验证后由用户点击重启更新。
+
+只生成本地发布目录可用 `pnpm -C apps/desktop release --windows`，它要求已有对应版本的签名包。Brain 运行包单独部署，先构建 Web，再运行 `node scripts/build-brain-runtime.mjs`，将生成的 `win32-x64` 子目录放入网关配置的 Brain 运行包目录。
+
+### macOS 打包
 
 ```sh
 apps/desktop/scripts/signing-identity.sh   # 一次性：创建自签名证书
@@ -103,7 +132,7 @@ pnpm -C apps/desktop package               # 产出 release/ 下的 dmg、pkg、
 - **打包内容**：electron-builder 只从仓库外的临时目录（打包好的 `main.cjs`、`preload.cjs`）打包。放在仓库里会被它往上找到工作区，把约 100 MB 已内联的依赖再装一遍，打包时会检查 `app.asar` 大小。`alter-node.mjs` 和两张菜单栏 PNG 作为 extraResources 放入 `Resources/`。npm 在 `afterPack` 里复制，因为 electron-builder 会丢掉 extraResources 里的 `node_modules`。复制完成后再签名。
 - **图标与背景**：源文件在 `build/art/`。在 `apps/desktop` 运行 `./node_modules/.bin/electron build/art/render.cjs`，用 Electron 渲染出 App 图标、DMG 背景和菜单栏模板图标（`build/trayTemplate.png`、`@2x`），生成结果提交到仓库。
 
-## 自动更新
+## macOS 自动更新
 
 App 启动 10 秒后向当前网关请求 `/gateway/desktop/latest.json`，每 6 小时再检查一次。页面也可通过 `window.alterDesktop.updates.check()` 手动检查，通过 `status()` 读取当前状态，通过 `onChange()` 订阅状态变化。发现更高的 SemVer 版本后，App 下载当前架构的 ZIP 到 `~/Library/Caches/Alter/updates/<版本>/`，校验文件大小和 SHA-256，并清理较旧的缓存。清单中的安装包 URL 可使用网关 origin 下的相对路径，也可使用 HTTP(S) 绝对 URL。
 

@@ -425,7 +425,7 @@ function startUpdater() {
     executable: process.execPath, cache, server, fetch: (input, init) => net.fetch(input, init), previousError,
     change: state => broadcast("desktop:update-state", state),
     windows: windows ? {
-      verify: (file, version) => verifyWindowsInstaller(file, process.execPath, version),
+      verify: async (file, version) => { await verifyWindowsInstaller(file, process.execPath, version); },
       replace: async file => {
         await stopNode(label);
         try { await startWindowsReplacement(file); }

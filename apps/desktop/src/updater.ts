@@ -6,6 +6,9 @@ import { basename, dirname, join, parse } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 
+// The shared files endpoint can cache immutable downloads for a year. Always request a fresh manifest.
+export const windowsFeed = () => "/gateway/desktop/files/latest-win-x64.json?check=" + randomUUID();
+
 export type UpdateState = {
   current: string;
   status: "idle" | "checking" | "available" | "downloading" | "ready" | "installing" | "error";
@@ -225,8 +228,8 @@ export function createUpdater(options: UpdaterOptions) {
     update({ status: "checking", version: null, notes: null, error: null });
     try {
       const origin = new URL(options.server()).origin;
-      const manifestName = options.windows ? "latest-win-x64.json" : "latest.json";
-      const response = await options.fetch(origin + "/gateway/desktop/" + manifestName, {
+      const feed = options.windows ? windowsFeed() : "/gateway/desktop/latest.json";
+      const response = await options.fetch(origin + feed, {
         cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(30_000),
       });
       if (!response.ok && response.status !== 404) throw new Error(`检查更新失败（HTTP ${response.status}）`);

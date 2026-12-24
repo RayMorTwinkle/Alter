@@ -1,5 +1,6 @@
 // Builds Alter.app, signs it with the fixed self-signed identity, and produces the DMG, pkg and update zip.
 // One-time setup: scripts/signing-identity.sh. Output: release/.
+import { desktopVersion } from "./scripts/desktop-version.mjs";
 import { execFileSync } from "node:child_process";
 import { realpathSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -44,7 +45,7 @@ if (windows) {
   execFileSync(uvBinary, ["--version"]);
   execFileSync("/usr/bin/lipo", [uvBinary, "-verify_arch", process.env.ALTER_DESKTOP_ARCH === "x64" ? "x86_64" : "arm64"]);
 }
-const { version } = JSON.parse(readFileSync(join(here, "package.json"), "utf8"));
+const version = desktopVersion(windows);
 // Package from a staging directory holding only the bundled scripts. It lives outside the repo because
 // electron-builder searches parent directories for a workspace and packs dependencies that are already inlined.
 const stage = realpathSync(mkdtempSync(join(tmpdir(), "alter-package-")));
@@ -87,7 +88,9 @@ await build({
     asar: true,
     npmRebuild: false,
     artifactName: "Alter-${version}-${arch}.${ext}",
-    win: { icon: join(here, "build/icon.ico"), forceCodeSigning: process.env.ALTER_DESKTOP_ALLOW_UNSIGNED !== "1" },
+    win: { icon: join(here, "build/icon.ico"),
+      ...(windows && process.env.ALTER_WINDOWS_CERT_SHA1 && { signtoolOptions: { certificateSha1: process.env.ALTER_WINDOWS_CERT_SHA1 } }),
+      forceCodeSigning: process.env.ALTER_DESKTOP_ALLOW_UNSIGNED !== "1" },
     nsis: { oneClick: true, perMachine: false, runAfterFinish: true, include: join(here, "build/installer.nsh") },
     mac: { icon: join(here, "build/icon.icns"), category: "public.app-category.productivity", identity: null,
       extendInfo: { NSMicrophoneUsageDescription: "Alter 在电脑上接听手机来电时需要使用麦克风" },

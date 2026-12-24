@@ -8,7 +8,7 @@ const encoded = (command: string) => ["-NoProfile", "-NonInteractive", "-WindowS
 const literal = (s: string) => "'" + s.replaceAll("'", "''") + "'";
 
 export async function verifyWindowsInstaller(installer: string, installed: string, version: string) {
-  await promisify(execFile)(shell(), encoded([
+  const { stdout } = await promisify(execFile)(shell(), encoded([
     "$ErrorActionPreference = 'Stop'",
     "Import-Module (Join-Path $PSHOME 'Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1')",
     `$current = Get-AuthenticodeSignature -LiteralPath ${literal(installed)}`,
@@ -16,9 +16,11 @@ export async function verifyWindowsInstaller(installer: string, installed: strin
     "if ($current.Status -ne 'Valid' -or $next.Status -ne 'Valid' -or !$current.SignerCertificate.Thumbprint -or $current.SignerCertificate.Thumbprint -ne $next.SignerCertificate.Thumbprint) { exit 1 }",
     `$info = (Get-Item -LiteralPath ${literal(installer)}).VersionInfo`,
     `if ($info.ProductName -ne 'Alter' -or $info.ProductVersion -cne ${literal(version)}) { exit 2 }`,
+    "$next.SignerCertificate.Thumbprint",
   ].join("\r\n")), { windowsHide: true, timeout: 30_000 }).catch(() => {
     throw new Error("Windows 更新包的签名、发布者或版本校验失败");
   });
+  return stdout.trim();
 }
 
 export async function startWindowsReplacement(installer: string) {
