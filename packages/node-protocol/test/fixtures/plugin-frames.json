@@ -1,0 +1,21 @@
+{
+  "inventory": {
+    "type": "plugins.state",
+    "plugins": [{
+      "id": "probe", "name": "探针", "enabled": true, "state": "ok",
+      "tools": [{ "name": "echo", "effect": "read", "defaultEffect": "read", "description": "Echo" }]
+    }]
+  },
+  "call": {
+    "type": "tool.call", "callId": "sample", "adapterId": "probe", "toolName": "echo",
+    "args": { "text": "你好" }, "expectedEffect": "read"
+  },
+  "result": {
+    "type": "tool.result", "callId": "sample", "ok": true, "content": "你好", "isError": false
+  },
+  "cancel": { "type": "tool.cancel", "callId": "pending" },
+  "cancelled": {
+    "type": "tool.result", "callId": "pending", "ok": true,
+    "content": "状态：请求已取消。如仍需结果，请重新调用。", "isError": true
+  }
+}

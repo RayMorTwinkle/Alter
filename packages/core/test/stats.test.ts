@@ -25,17 +25,6 @@ async function setup() {
   return { app, dir, query };
 }
 
-it("reads legacy lines without guessing cache splits, charges or wake IDs", async () => {
-  const { dir, query } = await setup();
-  const line = { ...base, conversation: "task", proactive: true, inputTokens: 20, outputTokens: 3, fallbackFrom: "primary" };
-  await writeFile(join(dir, "usage.jsonl"), JSON.stringify(line) + "\n");
-  expect(await readUsage(dir)).toMatchObject([{ role: "goal", fallback: true, costUsd: null }]);
-  expect(await query("day")).toMatchObject({ total: { calls: 1, tokens: 23, costUsd: null, cacheHitRate: null, fallbacks: 1 },
-    byRole: [{ role: "goal" }], wakes: { count: 0 } });
-  expect(await usageSummary(dir)).toEqual([{ model: "model", calls: 1, failureRate: "0.0%", aborted: 0, fallbacks: 1,
-    inputTokens: 20, outputTokens: 3, p50Ms: 10, p95Ms: 10 }]);
-});
-
 it("weights cache hits by token count and freezes known prices on each row", async () => {
   const { dir, query } = await setup();
   const line: UsageLine = { ...base, role: "judge", input: 5, cacheRead: 10, cacheWrite: 5, outputTokens: 4 };
@@ -93,22 +82,13 @@ it("ranks only priced tasks, keeps continued tasks separate and excludes running
   expect(result.topTasks.map(t => t.costUsd)).toEqual([11, 10, 9, 8, 7, 6, 5, 4, 3, 2]);
 });
 
-it("streams multi-megabyte JSONL across UTF-8 chunk boundaries and picks up later appends", async () => {
-  const { dir, query } = await setup();
-  const path = join(dir, "usage.jsonl");
-  const row = JSON.stringify({ ...base, model: "统计".repeat(400), role: "heartbeat", input: 1, cacheRead: 0, cacheWrite: 0 });
-  await writeFile(path, (row + "\n").repeat(1800) + '{"at":');
-  expect((await query("day")).total.calls).toBe(1800);
-  await appendFile(path, JSON.stringify({ ...base, role: "triage" }).slice('{"at":'.length) + "\n");
-  expect((await query("day")).total.calls).toBe(1801);
-});
-
 it("counts a real wake even when generation ends before contacting a model", async () => {
   const { app, query } = await setup();
-  await submitMessage(app.main, "hello", "feishu");
+  app.registerUserChannel({ id: "custom" });
+  await submitMessage(app.main, "hello", "custom");
   await app.main.waitForIdle(context);
   const result = await query("day");
-  expect(result.wakes).toMatchObject({ count: 1, bySource: { "user-feishu": 1 }, items: [{ usage: { calls: 0 } }] });
+  expect(result.wakes).toMatchObject({ count: 1, bySource: { "user-custom": 1 }, items: [{ usage: { calls: 0 } }] });
   expect(result.total.calls).toBe(0);
 });
 

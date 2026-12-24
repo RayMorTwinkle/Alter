@@ -1,6 +1,6 @@
 # ADR-0032 模型代理在网关
 
-- 状态：已接受
+- 状态：已接受，部分被 [ADR-0037](0037-open-source-shape.md) 取代（套餐代理与额度改按 hub 部署模式提供），模型配置经 [ADR-0038](0038-model-pool.md) 修订（Brain 使用多供应商模型池，单模型托管计划改为可选的 hub 托管）
 - 日期：2026-12-05
 - 关联：#205、#212、[ADR-0026](0026-gateway-and-nodes.md)、[ADR-0031](0031-nodes-as-capability-hosts.md)
 

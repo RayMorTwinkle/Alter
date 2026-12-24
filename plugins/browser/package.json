@@ -1,0 +1,20 @@
+{
+  "name": "@alter/plugin-browser",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "files": ["src", "skills"],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "live": "node scripts/live.ts"
+  },
+  "dependencies": {
+    "@alter/core": "workspace:*",
+    "@alter/node-protocol": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./ego": "./src/ego.ts"
+  }
+}

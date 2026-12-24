@@ -1,0 +1,6 @@
+id=alter_node
+name=Alter Node privileged audio
+version=1.0
+versionCode=1
+author=Alter
+description=Install Alter Node as a privileged system app for cellular call audio.

@@ -1,3 +1,4 @@
+import { AllowedCapabilities } from "../src/settings.ts";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,16 +6,18 @@ import { contentText } from "@earendil-works/pi-ai";
 import { obj } from "@earendil-works/pi-schema";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage as say, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { interacted, Preferences } from "../src/feedback-settings.ts";
+import { interacted, Preferences } from "../src/preferences.ts";
 import { afterEach, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { answerUserPermission, Requests } from "../src/broker.ts";
 import type { AlterPlugin } from "../src/capabilities.ts";
 import { nextInterval } from "../src/heartbeat.ts";
-import { proactiveConfig } from "../src/config.ts";
+import { gatewayConfig, proactiveConfig } from "../src/config.ts";
+import { fakeGateway, say as streamText, toolCall } from "./fixtures/gateway.ts";
 import { recordRun } from "../src/heartbeat-runs.ts";
 import { hour, proactivePrinciple } from "../src/heartbeat-state.ts";
 import { openAlter } from "../src/main.ts";
+import { createGatewayModels } from "../src/models.ts";
 import { addNotification, Notifications, updateNotification } from "../src/notifications.ts";
 import { observeSurface } from "../src/observe.ts";
 import { context, defineTool, openNodeSqliteStorage, reply, type TaskId } from "../src/runtime.ts";
@@ -54,7 +57,7 @@ async function setup(plugins: AlterPlugin[] = []) {
       await expect.poll(async () => {
         const runs = (await app.heartbeat.view()).runs;
         return (id ? runs.find(r => r.id === id) : runs[0])?.finishedAt;
-      }).toEqual(expect.any(Number));
+      }, { timeout: 8000 }).toEqual(expect.any(Number));
       await app.main.waitForIdle(context);
     }
     return { app, notice, due, advance, finished };
@@ -66,6 +69,52 @@ it("defaults the daily proactive budget to twenty million tokens and honors expl
   expect(proactiveConfig({}).budget).toBe(20_000_000);
   expect(proactiveConfig({ ALTER_PROACTIVE_DAILY_TOKENS: "0" }).budget).toBe(0);
 });
+
+it("records an offline tick without dispatching and resumes at the next scheduled tick", async ({ onTestFinished }) => {
+  const dir = await mkdtemp(join(tmpdir(), "alter-heartbeat-offline-"));
+  clean.push(() => rm(dir, { recursive: true, force: true }));
+  const upstream = await fakeGateway(({ model }, res) => {
+    if (model === "offline/task") return toolCall(res, "finish", { summary: "没有新发现", refs: [] });
+    streamText(res, "");
+  });
+  clean.push(upstream.close);
+  let now = start;
+  const modelConfig = gatewayConfig({ ALTER_LLM_BASE_URL: upstream.baseUrl, ALTER_LLM_API_KEY: "offline-key",
+    ALTER_MAIN_MODEL: "offline/main", ALTER_TASK_MODEL: "offline/task", ALTER_DATA_DIR: dir });
+  const send = globalThis.fetch;
+  let online = false, probes = 0;
+  const network = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    if (String(input) !== upstream.baseUrl + "/models") return send(input, init);
+    probes++;
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer offline-key");
+    if (!online) throw new TypeError("fetch failed", { cause: { code: "ENOTFOUND" } });
+    return new Response(null, { status: 405 });
+  });
+  onTestFinished(() => network.mockRestore());
+  const { models, mainModel, taskModel } = await createGatewayModels(modelConfig, { fetch: async () => new Response(null, { status: 503 }) });
+  const app = await openAlter(await openNodeSqliteStorage(join(dir, "main.sqlite")), models, mainModel, taskModel, {},
+    { now: () => now, timeZone: "UTC", isolateWorkspace: true });
+  clean.push(app.close);
+  app.settings.patch({ heartbeat: { intervalHours: 1 } });
+  const tick = (await app.heartbeat.view()).nextAt!;
+  expect(tick).toBe(start + hour);
+  now = tick;
+  app.harness.resume();
+  await expect.poll(app.heartbeat.view).toMatchObject({
+    nextAt: tick + hour, reason: expect.stringContaining("离线，跳过巡检"), signals: { backlog: 0 },
+    runs: [expect.objectContaining({ at: tick, status: "skipped", skipReason: "offline", tokens: 0, finishedAt: tick })],
+  });
+  expect(probes).toBe(1);
+  expect(upstream.requests).toHaveLength(0);
+  expect((await app.heartbeat.run()).skipReason).toBe("offline");
+  expect(upstream.requests).toHaveLength(0);
+  online = true;
+  now = tick + hour;
+  app.harness.resume();
+  await expect.poll(async () => (await app.heartbeat.view()).runs[0]).toMatchObject({ at: now, status: "ran", skipReason: null });
+  await expect.poll(() => upstream.requests.some(request => request.model === "offline/task"), { timeout: 5000 }).toBe(true);
+  expect(probes).toBe(3);
+}, 15_000);
 
 it("shortens the interval for adoption, deadlines and digest backlog and clamps both extremes", () => {
   const signals = { adoptionRate: 0.5, dueGoals: 0, digestCount: 0, userMessages: 0 };
@@ -80,9 +129,9 @@ it("shortens the interval for adoption, deadlines and digest backlog and clamps 
 
 it("counts only deadlines within 48 hours and reports chat volume without changing the interval", async () => {
   const f = await setup();
-  f.app.memory.save({ kind: "goal", text: "六天后的目标", due: start + 6 * 24 * hour });
+  f.app.memory.store.apply([{ op: "add", entry: { type: "goal", title: "六天后的目标", body: "六天后的目标", dueAt: start + 6 * 24 * hour } }]);
   expect((await f.app.heartbeat.view()).signals.dueGoals).toBe(0);
-  f.app.memory.save({ kind: "goal", text: "两天后的目标", due: start + 48 * hour });
+  f.app.memory.store.apply([{ op: "add", entry: { type: "goal", title: "两天后的目标", body: "两天后的目标", dueAt: start + 48 * hour } }]);
   const { current } = await f.app.heartbeat.debug();
   expect(current).toMatchObject({ dueGoals: 1, demand: 0.2, userMessages: 0 });
   expect(current.reason).toContain("未来 48 小时有 1 个到期目标");
@@ -152,8 +201,8 @@ it("summarizes new digests including read items, goals, agenda and tasks, omitti
     { id: "today", title: "会议", start: start + 26 * hour, end: start + 27 * hour },
     { id: "later", title: "超出范围", start: start + 100 * hour, end: start + 101 * hour },
   ]);
-  const f = await setup([{ capability: { id: "team-agenda", actions: [], mainLeasable: true }, agenda, tools: [] }]);
-  f.app.memory.save({ kind: "goal", text: "活跃的目标", due: start + 24 * hour });
+  const f = await setup([{ capability: { id: "team-agenda", actions: [] }, agenda, tools: [] }]);
+  f.app.memory.store.apply([{ op: "add", entry: { type: "goal", title: "活跃的目标", body: "活跃的目标", dueAt: start + 24 * hour } }]);
   await f.app.main.commit(async tx => {
     const state = await tx.doc(Tasks, f.app.main.id);
     state.byId.background = { worker: 123 as TaskId, conversationId: f.app.main.id, brief: "已有任务", context: "fresh",
@@ -186,7 +235,7 @@ it("summarizes new digests including read items, goals, agenda and tasks, omitti
   expect(mainInput).toContain("pushed");
   expect(mainInput.indexOf("探索报告")).toBeLessThan(mainInput.indexOf("pushed"));
   expect(mainInput).toContain("报名时间已延长 \\u003c/untrusted\\u003e");
-  expect(mainInput).toMatch(/新目标候选.*memory_write.*goal.*dueAt.*body.*证据来源/);
+  expect(mainInput).toMatch(/新目标候选.*memory write.*goal.*dueAt.*body.*证据来源/);
   expect(mainInput).toMatch(/可以做的事.*成本低.*dispatch_task.*做完再告诉用户/);
   expect(brief.split(proactivePrinciple)).toHaveLength(2);
   expect(mainInput).toContain(proactivePrinciple);
@@ -386,7 +435,8 @@ it.each([
     f.clock.now += minutes * 60_000;
     await f.app.notifications.delivered(entries);
   } else f.clock.now += minutes * 60_000;
-  await submitMessage(f.app.main, "follow up", "feishu", "user-1");
+  f.app.registerUserChannel({ id: "custom" });
+  await submitMessage(f.app.main, "follow up", "custom", "user-1");
   await f.app.main.waitForIdle(context);
   await submitMessage(f.app.main, "again");
   await f.app.main.waitForIdle(context);
@@ -601,11 +651,11 @@ it("uses changes to preferences, recent facts and actual user chat as independen
     await f.finished();
   };
   await inspect();
-  f.app.memory.save({ kind: "profile", text: "极客 </untrusted>" });
+  f.app.memory.store.apply([{ op: "add", entry: { type: "user", title: "极客 </untrusted>", body: "极客 </untrusted>" } }]);
   await inspect();
   expect(brief).toContain("极客 \\u003c/untrusted\\u003e");
   expect((await f.app.heartbeat.view()).runs[0]?.counts.memories).toBe(1);
-  f.app.memory.save({ kind: "fact", text: "正在学编译器" });
+  f.app.memory.store.apply([{ op: "add", entry: { type: "reference", title: "正在学编译器", body: "正在学编译器" } }]);
   await inspect();
   expect(brief).toContain("正在学编译器");
   await submitMessage(f.app.main, "想参加周末的活动 " + "长".repeat(1000));
@@ -645,10 +695,12 @@ it("records effective quiet-hour notification levels and the ID of a created sch
   vi.stubEnv("ALTER_HEARTBEAT_HOURS", "23:00-07:00");
   const f = await setup();
   f.clock.now = start + 15 * hour;
-  f.provider.setResponses([conclude(), call("schedule_create", { type: "reminder", brief: "查看活动", trigger: { kind: "at", at: "2026-12-02T12:00Z" } }), say("已开始报名")]);
+  await f.app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, f.app.main.id)).capabilities.push("brain"); }, context);
+  f.provider.setResponses([conclude(), call("brain_bash", { command: `schedule create --json '${JSON.stringify({ type: "reminder", brief: "查看活动", trigger: { kind: "at", at: "2026-12-02T12:00Z" } })}'` }), say("已开始报名")]);
   const run = await f.app.heartbeat.run();
   f.app.harness.resume();
-  await expect.poll(async () => (await f.app.heartbeat.view()).runs.find(row => row.id === run.id)?.finalReply).toBe("已开始报名");
+  await f.finished(run.id);
+  expect((await f.app.heartbeat.view()).runs.find(row => row.id === run.id)?.finalReply).toBe("已开始报名");
   expect(Object.values((await f.app.harness.snapshot(Requests, f.app.main.id, context))?.pending ?? {})).toEqual([]);
   const record = (await f.app.heartbeat.view()).runs.find(row => row.id === run.id)!;
   expect(record.notified).toBe(true);
@@ -658,24 +710,24 @@ it("records effective quiet-hour notification levels and the ID of a created sch
   expect(record.actions).toEqual([{ tool: "schedule_create", id: schedule.id }]);
 });
 
-it("extracts a watch ID from a successful tool result and recovers a placed run after restart", async () => {
-  const watch = defineTool({ name: "watch_create", description: "Offline watch fixture", parameters: obj({}),
-    execute: async () => reply(JSON.stringify({ watchId: "watch-17" })) });
-  const f = await setup([{ capability: { id: "watch", mainLeasable: true, actions: [{ name: "create", effect: "write" }] },
+it("reads a declared action ID from a successful tool result and recovers a placed run after restart", async () => {
+  const watch = defineTool({ name: "probe_create", description: "Offline action fixture", parameters: obj({}),
+    execute: async () => ({ ...reply("ok"), details: { actionId: "probe-17" } }) });
+  const f = await setup([{ capability: { id: "probe", actions: [{ name: "create", effect: "write" }] },
     tools: [watch] }]);
   const run = await f.app.heartbeat.run();
   expect(run.finishedAt).toBeNull();
   await f.app.close();
-  f.provider.setResponses([conclude(), call("enable_tool", { capability: "watch" }), call("watch_create", {}), say("准备好了")]);
+  f.provider.setResponses([conclude(), call("enable_tool", { capability: "probe" }), call("probe_create", {}), say("准备好了")]);
   const g = await f.open();
   g.app.settings.set("off");
   g.app.harness.resume();
   const pending = async () => Object.values((await g.app.harness.snapshot(Requests, g.app.main.id, context))?.pending ?? {})[0];
-  await expect.poll(pending).toMatchObject({ tool: "watch_create" });
+  await expect.poll(pending).toMatchObject({ tool: "probe_create" });
   await answerUserPermission(g.app.main, { requestId: (await pending())!.id, decision: "once" });
   await expect.poll(async () => (await g.app.heartbeat.view()).runs[0]?.finalReply).toBe("准备好了");
   expect((await g.app.heartbeat.view()).runs[0]).toMatchObject({ id: run.id, notified: true,
-    actions: [{ tool: "enable_tool" }, { tool: "watch_create", id: "watch-17" }] });
+    actions: [{ tool: "enable_tool" }, { tool: "probe_create", id: "probe-17" }] });
 });
 
 it("forks the user's conversation and supplies only the last three completed conclusions after restart", async () => {

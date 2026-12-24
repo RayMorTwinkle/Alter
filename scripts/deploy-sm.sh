@@ -1,10 +1,6 @@
 #!/bin/bash
 set -euo pipefail
 
-if [[ ${ALTER_ROLE:-} == user || ( -n ${ALTER_USER_ID:-} && ${ALTER_ROLE:-} != admin ) ]]; then
-  printf '%s\n' '只有管理员实例可部署。' >&2
-  exit 1
-fi
 ref=${1:-origin/main}
 if (($# > 1)) || [[ ! $ref =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ ]]; then
   printf '%s\n' '用法：scripts/deploy-sm.sh [提交 SHA 或已拉取的 Git 引用]' >&2
@@ -106,6 +102,17 @@ ensure_space() {
   if ((free < 3 * 1024 * 1024)); then log "磁盘剩余 $((free / 1024)) MB，不足 3 GB，放弃构建"; return 1; fi
 }
 
+build_image() {
+  local subjects=
+  if [[ $before != none && $before != "${sha:0:12}" ]]; then
+    subjects=$(git -C "$HOME/alter-src" log -20 --format=%s "$before..$sha" -- 2>/dev/null) || subjects=
+    subjects=${subjects:0:4000}
+  fi
+  docker build ${build_proxy:+--build-arg "HTTPS_PROXY=$build_proxy" --build-arg "HTTP_PROXY=$build_proxy"} \
+    --build-arg "ALTER_COMMIT=$sha" --build-arg "ALTER_BUILD_FROM=$before" --build-arg "ALTER_BUILD_SUBJECTS=$subjects" \
+    -t "alter:${sha:0:12}" "$HOME/alter-src" </dev/null
+}
+
 prune_images() {
   local tag kept=0
   local current=$1 tags
@@ -132,10 +139,9 @@ log "开始部署 ${ref}（部署前 ${before}）"
 if ! fetch_source ||
    ! sha=$(git -C "$HOME/alter-src" rev-parse --verify "$ref^{commit}") ||
    ! (umask 022 && git -C "$HOME/alter-src" checkout --detach "$sha" </dev/null) ||
-   ! chmod -R a+rX -- "$HOME/alter-src/packages" "$HOME/alter-src/scripts" "$HOME/alter-src/skills" ||
+   ! chmod -R a+rX -- "$HOME/alter-src/apps" "$HOME/alter-src/packages" "$HOME/alter-src/plugins" "$HOME/alter-src/scripts" ||
    ! ensure_space ||
-   ! docker build ${build_proxy:+--build-arg "HTTPS_PROXY=$build_proxy" --build-arg "HTTP_PROXY=$build_proxy"} \
-       --build-arg "ALTER_COMMIT=$sha" -t "alter:${sha:0:12}" "$HOME/alter-src" </dev/null; then
+   ! build_image; then
   log '构建前或构建时失败，检查现有服务'
   if [[ $before != none ]] && healthy "$before"; then publish_result rolled_back "$before"
   else publish_result rollback_failed "$before"

@@ -11,13 +11,13 @@ services:
       - "127.0.0.1:${ALTER_SM_PORT:-4300}:4300"
     environment:
       HOME: /data
+      ALTER_TURN_KEY_ID: ${ALTER_TURN_KEY_ID:-}
+      ALTER_TURN_API_TOKEN: ${ALTER_TURN_API_TOKEN:-}
       ALTER_ADMIN_INSTANCE: http://127.0.0.1:4317
       ALTER_ADMIN_USERNAME: ${ALTER_ADMIN_USERNAME:-admin}
       ALTER_WEB_PASSWORD: ${ALTER_WEB_PASSWORD:-}
-      ALTER_LLM_BASE_URL: ${ALTER_LLM_BASE_URL:?required}
-      ALTER_LLM_API_KEY: ${ALTER_LLM_API_KEY:?required}
-      ALTER_MAIN_MODEL: ${ALTER_MAIN_MODEL:?required}
-      ALTER_TASK_MODEL: ${ALTER_TASK_MODEL:?required}
+      ALTER_OFFICIAL_HUB: ${ALTER_OFFICIAL_HUB:-0}
+      ALTER_OFFICIAL_TRIAL: ${ALTER_OFFICIAL_TRIAL:-0}
       ALTER_FEISHU_APP_ID: ${ALTER_FEISHU_APP_ID:-}
       ALTER_FEISHU_APP_SECRET: ${ALTER_FEISHU_APP_SECRET:-}
       ALTER_FEISHU_REDIRECT_URI: ${ALTER_FEISHU_REDIRECT_URI:-}
@@ -39,7 +39,7 @@ services:
     profiles: [cloud]
     init: true
     restart: unless-stopped
-    command: ["node", "/app/packages/node/src/cli.ts", "run"]
+    command: ["node", "/app/apps/node/src/cli.ts", "run"]
     working_dir: /work
     environment:
       HOME: /node

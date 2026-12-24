@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { copyFile, lstat, mkdir, open, readdir, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { validSkillPath } from "./skills.ts";
 
 export const mainSkillFile = "SKILL.md";
@@ -124,7 +124,7 @@ export function nodeSkillExport(root: string) {
   let published: { key: string; id: string } | undefined;
   return async (key: string, copy: (version: string) => Promise<unknown>) => {
     const current = join(root, "current");
-    if (published?.key === key && await readlink(current).catch(() => "") === ".versions/" + published.id &&
+    if (published?.key === key && await readlink(current).then(link => resolve(root, link), () => "") === resolve(versions, published.id) &&
         (await fileStat(join(versions, published.id)))?.isDirectory()) return;
     await requireDirectory(root, true);
     await requireDirectory(versions, true);
@@ -134,8 +134,22 @@ export function nodeSkillExport(root: string) {
     await mkdir(version, { mode: 0o700 });
     try {
       await copy(version);
-      await symlink(".versions/" + id, next, "dir");
-      await rename(next, current);
+      if (process.platform === "win32") {
+        // Windows cannot rename over a directory junction. Keep the prior target for rollback.
+        await symlink(resolve(version), next, "junction");
+        const previous = await readlink(current).catch(error => {
+          if (error.code !== "ENOENT") throw error;
+        });
+        if (previous) await rm(current);
+        try { await rename(next, current); }
+        catch (error) {
+          if (previous) await symlink(resolve(root, previous), current, "junction");
+          throw error;
+        }
+      } else {
+        await symlink(".versions/" + id, next, "dir");
+        await rename(next, current);
+      }
     } catch (error) {
       await rm(next, { force: true });
       await rm(version, { recursive: true, force: true });

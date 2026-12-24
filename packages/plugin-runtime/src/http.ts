@@ -1,34 +1,21 @@
 import { lookup } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
-import { BlockList, isIP } from "node:net";
+import { isIP } from "node:net";
+import { publicAddress } from "@alter/core/net";
 import { containsCredential } from "./credentials.ts";
 import { check, record, type Effect, type Manifest } from "./manifest.ts";
 
-const blocked = new BlockList();
-for (const [ip, bits] of Object.entries({
-  "0.0.0.0": 8, "10.0.0.0": 8, "100.64.0.0": 10, "127.0.0.0": 8, "169.254.0.0": 16, "172.16.0.0": 12,
-  "192.0.0.0": 24, "192.0.2.0": 24, "192.31.196.0": 24, "192.52.193.0": 24, "192.88.99.0": 24,
-  "192.168.0.0": 16, "192.175.48.0": 24, "198.18.0.0": 15, "198.51.100.0": 24, "203.0.113.0": 24, "224.0.0.0": 3,
-  "168.63.129.16": 32,
-})) blocked.addSubnet(ip, bits, "ipv4");
-for (const [ip, bits] of Object.entries({ "2001::": 23, "2001:db8::": 32, "2002::": 16, "2620:4f:8000::": 48, "3fff::": 20 }))
-  blocked.addSubnet(ip, bits, "ipv6");
-const global6 = new BlockList();
-global6.addSubnet("2000::", 3, "ipv6");
-export function publicAddress(ip: string) {
-  return isIP(ip) === 4 ? !blocked.check(ip, "ipv4") :
-    isIP(ip) === 6 && global6.check(ip, "ipv6") && !blocked.check(ip, "ipv6");
-}
+export { publicAddress };
 export class NetworkViolation extends Error {}
 function permit(ok: unknown, message: string): asserts ok { if (!ok) throw new NetworkViolation(message); }
 export type HttpAudit = { plugin: string; method: string; host?: string; decision: "allow" | "deny" | "error"; reason?: string };
 type Options = { resolve?: (host: string) => Promise<{ address: string; family: number }[]>;
-  testLoopback?: boolean; timeoutMs?: number };
+  send?: typeof send; timeoutMs?: number };
 type Context = { effect: Effect; secrets: Record<string, string>; signal: AbortSignal };
 type Response = { status: number; body: string; location?: string };
 const maxResponse = 2 * 1024 * 1024;
-function send(url: URL, method: string, address: string, headers: Record<string, string>, body: string | undefined, signal: AbortSignal) {
+export function send(url: URL, method: string, address: string, headers: Record<string, string>, body: string | undefined, signal: AbortSignal) {
   return new Promise<Response>((resolve, reject) => {
     const transport = url.protocol === "https:" ? https : http;
     const req = transport.request(url, { method, headers, agent: false, signal, family: isIP(address),
@@ -96,8 +83,7 @@ export function createProxy(audit: (e: HttpAudit) => void, options: Options = {}
       for (let hop = 0;;hop++) {
         signal.throwIfAborted();
         host = url.hostname;
-        const local = options.testLoopback && hop === 0 && host === "127.0.0.1" && url.protocol === "http:";
-        permit(!url.username && !url.password && !url.hash && (local || url.protocol === "https:" && !url.port), "Forbidden URL");
+        permit(!url.username && !url.password && !url.hash && url.protocol === "https:" && !url.port, "Forbidden URL");
         permit(!/%(?:2[ef]|5c|25|00|3f|23)/i.test(url.pathname) && !url.pathname.includes("//"), "Ambiguous path");
         permit(!containsCredential(url.href, values) && !containsCredential(decodeURIComponent(url.pathname), values), "Credential in URL");
         if (url.search) {
@@ -110,10 +96,10 @@ export function createProxy(audit: (e: HttpAudit) => void, options: Options = {}
         recent.push(now); rates.set(m.id, recent);
         const literal = host.replace(/^\[|\]$/g, "");
         const addresses = isIP(literal) ? [{ address: literal, family: isIP(literal) }] : await Promise.race([resolve(host), timeout]);
-        permit(addresses.length && addresses.every(a => isIP(a.address) === a.family && (local || publicAddress(a.address))), "Forbidden address");
+        permit(addresses.length && addresses.every(a => isIP(a.address) === a.family && publicAddress(a.address)), "Forbidden address");
         signal.throwIfAborted();
         log("allow");
-        const res = await Promise.race([send(url, method, addresses[0]!.address, outgoing, body, signal), timeout]);
+        const res = await Promise.race([(options.send ?? send)(url, method, addresses[0]!.address, outgoing, body, signal), timeout]);
         if (![301, 302, 303, 307, 308].includes(res.status) || !res.location) {
           check(!Object.values(ctx.secrets).some(s => s && res.body.includes(s)), "Response contained a credential");
           return { status: res.status, body: res.body };

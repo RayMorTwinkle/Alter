@@ -1,206 +1,35 @@
-import { matches, resolveTaskSession, taskSessionStatus, TaskMessageError, type NativeSessionTarget } from "./task-messages.ts";
-import { finishReminder, headlineFromSummary, reportContent, settleTask } from "./task-lifecycle.ts";
 import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
+import { contentText } from "@earendil-works/pi-ai";
 import { defineDocFamily } from "@earendil-works/pi-durable";
-import { attachmentPrompt, type Attachment } from "./attachments.ts";
-import { interacted } from "./feedback-settings.ts";
+import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { createWorkspace, existingWorkspace, workspacePath } from "@alter/task-workspace";
-import { maxTaskReportLength, saveTaskReport, unescapeNewlines } from "@alter/task-workspace/report";
-import type { TaskEnd } from "@alter/node-protocol";
+import { attachmentPrompt, type Attachment } from "./attachments.ts";
+import { Requests, withdrawNodeRequests } from "./broker.ts";
+import type { inputClock } from "./clock.ts";
+import { interacted } from "./preferences.ts";
+import { proactivePrinciple } from "./heartbeat-state.ts";
+import { findTask } from "./history.ts";
+import { LeaseHistory, Leases } from "./leases.ts";
 import { harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
 import type { NodeHub } from "./nodes.ts";
-import { hasArgument, missingArguments, withStrictToolArguments } from "./tool-validation.ts";
-import { arr, bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { contentText } from "@earendil-works/pi-ai";
-import { proactivePrinciple, recordAdoption } from "./heartbeat-state.ts";
-import { Runs } from "./heartbeat-runs.ts";
-import { activeHeartbeat, recentUserText, submitWake } from "./timeline.ts";
-import { LeaseHistory, Leases } from "./leases.ts";
-import { Audit, Requests, withdrawNodeRequests } from "./broker.ts";
-import type { inputClock } from "./clock.ts";
 import {
-  configure, context, defineExtension, defineSignal, defineTask, defineTool, GenerationTask, hook, hookTask, InboxDoc, LiveDoc, ProviderDoc, reply,
-  ROOT_CONVERSATION_ID, SubmissionSettled, type Conversation, type ConversationHandle, type ConversationId, type Cursor, type Harness, type Extension, type ModelRef, type ModelThinkingLevel, type TaskId, type Tx, type ToolExecutionApi, type Context, type YieldDecision,
+  configure, context, defineTask, defineTool, LiveDoc, reply,
+  ROOT_CONVERSATION_ID, type Conversation, type ConversationHandle, type ConversationId, type Cursor, type Extension, type Harness, type ModelRef, type ModelThinkingLevel, type TaskId, type Tx,
 } from "./runtime.ts";
-import { activeWake, Wakes } from "./wake.ts";
-import { budgetExhausted } from "./usage.ts";
-import { Ledger, ScopeDoc, TaskIdentity, Tasks, taskSource, type TaskRecord } from "./state.ts";
+import { nativeSessionManagement, SessionManagement } from "./session-management.ts";
+import { Ledger, ScopeDoc, TaskIdentity, Tasks, type TaskRecord } from "./state.ts";
+import { settleTask } from "./task-lifecycle.ts";
+import { matches, nativeSessionForTask, nativeSessionKey, resolveTaskSession, taskReplyPrefix, taskSessionStatus, TaskMessageError, type NativeSessionTarget } from "./task-messages.ts";
+import { BackgroundTask, clearRequests, endNodeTask, ExplorationEnded, finishTask, reminder, TaskTools, workerInstructions } from "./task-worker.ts";
 import { startWorkspace, taskResult } from "./task-workspace.ts";
+import { activeHeartbeat, recentUserText } from "./timeline.ts";
+import { hasArgument, missingArguments, withStrictToolArguments } from "./tool-validation.ts";
+import { activeWake, Wakes } from "./wake.ts";
+
+export { BackgroundTask, clearRequests, endNodeTask, ExplorationEnded, finishTask, TaskTools, workerInstructions };
 
 const nonempty = str({ minLength: 1 });
-const reminder = finishReminder;
-const maxReminders = 3;
-export const workerInstructions = "Carry out the assigned brief using the enabled plugin tools. " +
-  "Call the tool directly; the system handles approval. If approval is pending, work on something else or finish and report. " +
-  "Do not retry a declined operation using another tool or task. " + reminder;
-
-const ReviewAnswer = defineTask<null, { phase: "review" }, YieldDecision>({
-  name: "alter.review-answer", version: 1, initial: () => ({ phase: "review" }),
-  phases: {
-    review: (_, runtime, ctx) => runtime.commit(async tx => {
-      const identity = await tx.doc(TaskIdentity, runtime.conversationId);
-      const retry = identity.reminders < maxReminders;
-      if (retry) identity.reminders++;
-      return { status: "terminal", outcome: { status: "completed", result: retry ? { continue: reminder } : {} } };
-    }, ctx),
-  },
-  abort: (_, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
-});
-
-export const ExplorationEnded = defineSignal({ name: "alter.exploration-ended", version: 1, schema: bool() });
-
-async function report(tx: Tx, main: ConversationHandle, task: TaskRecord, taskId: string, at: number, summary: string, fullReportPath?: string) {
-  if (task.heartbeatReview !== undefined) {
-    await tx.signal(task.heartbeatReview, ExplorationEnded, taskId, true);
-    return;
-  }
-  const failed = task.status === "failed" || task.status === "interrupted";
-  if (!failed && task.heartbeatAt !== undefined) {
-    const refused = (await tx.doc(Audit, main.id)).refused ?? {};
-    if (!Object.keys(refused).some(key => key.startsWith(taskId + " "))) await recordAdoption(tx, task.heartbeatId ?? task.heartbeatAt);
-  }
-  if (summary.length > maxTaskReportLength) {
-    const path = fullReportPath ?? await saveTaskReport(summary);
-    const location = path ? `完整报告已保存到 ${path}` : "完整报告未能写入文件。";
-    summary = summary.slice(0, maxTaskReportLength).replace(/[\uD800-\uDBFF]$/u, "") + "\n\n" + location;
-  }
-  const text = `task ${taskId} ${failed ? task.status : "finished"}: ${summary}`;
-  const source = taskSource(task);
-  const run = task.heartbeatId ? (await tx.doc(Runs, task.heartbeatId, null)).run : undefined;
-  const heartbeatAt = run?.at ?? task.heartbeatAt;
-  const details = [
-    "任务简报：" + Array.from(task.brief.trim()).slice(0, 800).join(""),
-    "任务来源：" + { heartbeat: "巡检", scheduled: "定时", user: "用户委托" }[source],
-    heartbeatAt === undefined ? "" : "巡检时间：" + new Date(heartbeatAt).toISOString(),
-    run?.conclusion ? "巡检结论摘录：" + Array.from(run.conclusion.trim()).slice(0, 1000).join("") : "",
-  ].filter(Boolean).join("\n");
-  await submitWake(tx, main, { id: `${failed ? "failure" : "report"}-${taskId}`, kind: "alter.task-report",
-    at, content: reportContent(details + "\n\n" + text),
-    data: { taskId, at, text, source, ...(task.heartbeatId && { heartbeatId: task.heartbeatId }), ...(heartbeatAt !== undefined && { heartbeatAt }),
-      ...(task.runner && { runner: task.runner }), ...(task.originSilent && { originSilent: true }), ...(task.wakeId && { wakeId: task.wakeId }), ...(task.watch && { wakeSource: "watch" }) } });
-}
-
-export async function endNodeTask(tx: Tx, main: ConversationHandle, taskId: string, task: TaskRecord, at: number,
-  status: TaskEnd["status"], result: TaskEnd["report"], source: TaskEnd["reportSource"]) {
-  const summary = task.runner?.harness === "pi" && source === "failure" ? result.summary : unescapeNewlines(result.summary);
-  if (!settleTask(task, status, at, status === "completed" ? undefined : summary)) return;
-  const headline = task.headline ?? headlineFromSummary(summary);
-  if (headline) task.headline = headline;
-  task.reportSource = source;
-  await withdrawNodeRequests(tx, main.id, taskId);
-  const run = (await tx.doc(NodeRuns, task.conversationId)).byId[taskId];
-  const artifacts = run?.artifacts ? [...new Set([...run.artifacts, ...(result.artifacts ?? [])])] : result.artifacts;
-  if (status === "interrupted" && run?.stopping) task.stopped = true;
-  if (run) delete run.artifacts;
-  const filed = await taskResult(tx, taskId, task, { ...result, summary, artifacts });
-  (await tx.doc(Ledger, main.id)).entries.push({ taskId, at, ...filed });
-  await report(tx, main, task, taskId, at, filed.summary, result.fullReportPath);
-}
-
-const finish = defineTool({
-  name: "finish", description: "Complete the task, record references, and report to main. Provide a headline in Chinese of at most 30 characters stating the result in one sentence. Call this tool alone.",
-  parameters: obj({ summary: nonempty, refs: arr(obj({ kind: nonempty, ref: nonempty })), headline: opt(str({ minLength: 1, maxLength: 30, pattern: "^[^\\r\\n\\u2028\\u2029]+$" })) }),
-  replay: "safe",
-  execute: (args, api, ctx) => finishTask(args.summary, args.refs, api, ctx, args.headline),
-});
-
-export async function finishTask(raw: string, refs: { kind: string; ref: string }[], api: ToolExecutionApi, ctx: Context, headline?: string) {
-  const summary = unescapeNewlines(raw);
-  if ((await api.snapshot(LiveDoc, api.conversationId, ctx))?.tools?.length !== 1) return reply("Call finish alone.", true);
-  const main = (await api.conversation(ROOT_CONVERSATION_ID, ctx))!;
-  return api.commit(async tx => {
-    const { taskId } = await tx.doc(TaskIdentity, api.conversationId);
-    const task = (await tx.doc(Tasks, main.id)).byId[taskId]!;
-    if (task.status !== "running") return { ...reply(task.status), control: { terminate: true } };
-    if ((await tx.doc(InboxDoc, api.conversationId)).items.some(item => item.mode === "steer")) {
-      return reply("Read the incoming task message before calling finish.", true);
-    }
-    const ledger = await tx.doc(Ledger, main.id);
-    const at = api.now();
-    settleTask(task, "completed", at);
-    const title = headline?.trim() || headlineFromSummary(summary);
-    if (title) task.headline = title;
-    if (task.watch) task.watch.finished = true;
-    const filed = await taskResult(tx, taskId, task, { summary, refs });
-    await report(tx, main, task, taskId, at, filed.summary);
-    ledger.entries.push({ taskId, at, ...filed });
-
-    return { ...reply(summary), control: { terminate: true } };
-  }, ctx);
-}
-
-export const TaskTools = defineExtension({
-  name: "alter.task-tools", tasks: [ReviewAnswer],
-  hooks: [hook(GenerationTask, { onYield: () => ({ tasks: [hookTask(ReviewAnswer, null)] }) })],
-  tools: [finish],
-});
-
-export async function clearRequests(tx: Tx, mainId: ConversationId, taskId: string, keepDeferred = false) {
-  const { pending } = await tx.doc(Requests, mainId);
-  for (const request of Object.values(pending)) {
-    if (request.taskId === taskId && !(keepDeferred && request.deferred)) delete pending[request.id];
-  }
-}
-
-async function failTask(tx: Tx, main: ConversationHandle, taskId: string, failure: string, at: number, aborted = false) {
-  const task = (await tx.doc(Tasks, main.id)).byId[taskId]!;
-  if (!settleTask(task, "failed", at, failure)) return;
-  await clearRequests(tx, main.id, taskId, !aborted);
-  const filed = await taskResult(tx, taskId, task, { summary: failure, refs: [] });
-  if (filed.summary !== failure) (await tx.doc(Ledger, main.id)).entries.push({ taskId, at, ...filed });
-  if (!aborted || task.heartbeatReview !== undefined) await report(tx, main, task, taskId, at, filed.summary);
-}
-
-// The background task owns the conversation and sleeps until its brief settles. Main stays available.
-export const BackgroundTask = defineTask<{ taskId: string; timePrefix?: string }, { phase: "start" | "settled" }, null, {
-  onTaskEnd(taskId: string): Promise<void>;
-}>({
-  name: "alter.background-task", version: 1, initial: () => ({ phase: "start" }),
-  phases: {
-    async start({ input }, runtime, ctx) {
-      const task = (await runtime.snapshot(Tasks, runtime.conversationId, ctx))!.byId[input.taskId]!;
-      const child = (await runtime.conversation(task.conversationId, ctx))!;
-      await runtime.commit(async tx => {
-        if ((await tx.doc(Tasks, runtime.conversationId)).byId[input.taskId]!.status !== "running") {
-          return { status: "terminal", outcome: { status: "aborted" } };
-        }
-        await child.submit(tx, {
-          type: "input", content: input.timePrefix ? input.timePrefix + "\n" + task.brief : task.brief,
-          entry: { kind: "alter.task-brief", data: { text: task.brief } }, requestId: `brief-${input.taskId}`,
-          notify: { taskId: runtime.taskId, key: "settled" },
-        });
-        return { status: "sleeping", checkpoint: { phase: "settled" }, signals: [SubmissionSettled.key("settled")] };
-      }, ctx);
-    },
-    async settled({ input }, runtime, ctx) {
-      const receipt = await runtime.readSignal(SubmissionSettled, "settled", ctx);
-      const main = (await runtime.conversation(runtime.conversationId, ctx))!;
-      const task = (await runtime.snapshot(Tasks, main.id, ctx))!.byId[input.taskId]!;
-      const child = (await runtime.conversation(task.conversationId, ctx))!;
-      // A steering input at a final-answer boundary can start a successor run.
-      await child.waitForIdle(ctx);
-      await runtime.hooks.each("onTaskEnd", end => end(input.taskId));
-      await runtime.commit(async tx => {
-        const unanswered = receipt && "value" in receipt && receipt.value.status === "unanswered" ? receipt.value : undefined;
-        const failure = unanswered?.detail === budgetExhausted ? budgetExhausted : unanswered?.reason ?? "No finish after the reminder limit";
-        await failTask(tx, main, input.taskId, failure, runtime.now());
-        return { status: "terminal", outcome: { status: "completed", result: null } };
-      }, ctx);
-    },
-  },
-  async abort({ input }, runtime, ctx) {
-    const task = (await runtime.snapshot(Tasks, runtime.conversationId, ctx))!.byId[input.taskId]!;
-    // Ownership of a reused conversation still points to its original worker.
-    if (task.continuedFrom) await (await runtime.conversation(task.conversationId, ctx))!.abort(ctx);
-    await runtime.hooks.each("onTaskEnd", end => end(input.taskId));
-    const main = (await runtime.conversation(runtime.conversationId, ctx))!;
-    return runtime.commit(async tx => {
-      await failTask(tx, main, input.taskId, "aborted", runtime.now(), true);
-      return { status: "terminal", outcome: { status: "aborted" } };
-    }, ctx);
-  },
-});
 
 type DispatchArgs = Pick<TaskRecord, "runner" | "cwd" | "brief" | "context" | "permission" | "continuedFrom" | "triggerSource" | "heartbeatId" | "heartbeatAt"> & {
   thinking?: ModelThinkingLevel; userReply?: true; exactUserMessage?: true;
@@ -211,7 +40,7 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
   return async (tx: Tx, mainId: ConversationId, taskId: string, args: DispatchArgs,
     watch?: { createWorker: () => Promise<TaskId>; settings: NonNullable<TaskRecord["watch"]>; tools: Extension; instructions: string }) => {
     const tasks = await tx.doc(Tasks, mainId);
-    if (tasks.byId[taskId]) return;
+    if (await findTask(tx, mainId, taskId)) return;
     const stamp = clock();
     const inputs = args.exactUserMessage ? [] : await recentUserText(tx, mainId, stamp.at);
     const wake = !args.triggerSource && !args.userReply ? await activeWake(tx, mainId, stamp.at) : undefined;
@@ -219,9 +48,12 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     const inspection = args.heartbeatId ? { heartbeatId: args.heartbeatId, heartbeatAt: args.heartbeatAt ?? stamp.at } :
       args.triggerSource || args.userReply ? undefined : await activeHeartbeat(tx, mainId);
     const brief = inspection && !args.heartbeatId ? args.brief + "\n" + proactivePrinciple : args.brief;
-    const previous = args.continuedFrom ? tasks.byId[args.continuedFrom] : undefined;
+    const previous = args.continuedFrom ? await findTask(tx, mainId, args.continuedFrom) : undefined;
+    if (previous?.pluginId) throw new TaskMessageError(409, "插件任务结束后不能续接");
     const goal = previous?.goal; // Preserve read-only scope when resuming historical research.
-    const runner = previous?.runner ? { node: previous.runner.node, harness: previous.runner.harness, reason: "沿用原任务的电脑和代理" } : args.runner;
+    const runner: NodeRunner | undefined = previous?.runner
+      ? { node: previous.runner.node, harness: previous.runner.harness, reason: "沿用原任务的电脑和代理", picked: "explicit" }
+      : args.runner;
     let cwd = args.userReply && args.cwd ? args.cwd : previous?.cwd ?? args.cwd;
     if (!runner) {
       try {
@@ -235,10 +67,10 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
     const at = !runner && !previous && args.context === "fork" ? await tx.latestEntryId(mainId) : undefined;
     if (previous) {
       const identity = await tx.doc(TaskIdentity, previous.conversationId);
-      const latest = tasks.byId[identity.taskId]!;
+      const latest = tasks.byId[identity.taskId] ?? await findTask(tx, mainId, identity.taskId) ?? previous;
       if (latest.status === "running" || latest.status === "queued") throw new Error(`Conversation is running as ${identity.taskId}; use task_message`);
       const end = await tx.latestEntryId(previous.conversationId);
-      if (end !== undefined) latest.lastEntry = end;
+      if (end !== undefined && tasks.byId[identity.taskId]) tasks.byId[identity.taskId]!.lastEntry = end;
     }
     const worker = runner ? await tx.createTask(nodes.worker, runner.node, { ownership: { kind: "conversation" }, background: true })
       : watch ? await watch.createWorker() : await tx.createTask(BackgroundTask, { taskId, ...(!args.exactUserMessage && { timePrefix: stamp.prefix }) }, {
@@ -255,12 +87,9 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
       instructions: (watch?.instructions ?? (goal ? "完成只读调研后汇报结果。 " + reminder : workerInstructions)) +
         "\n任务工作目录为 " + JSON.stringify(cwd) + "。默认在这里读写任务文件。需要路径的工具请传绝对路径。",
     });
-    if (inspection || previous?.heartbeatAt !== undefined) {
-      const provider = await tx.doc(ProviderDoc, childId);
-      const session = provider.sessionId.replace(/^heartbeat-/, "");
-      provider.sessionId = inspection ? "heartbeat-" + session : session;
-    }
     const identity = await tx.doc(TaskIdentity, childId);
+    if (!runner && args.thinking === undefined) identity.usesDefaultThinking = true;
+    else delete identity.usesDefaultThinking;
     const scope = await tx.doc(ScopeDoc, childId);
     scope.items = inputs ? [...inputs.map(purpose => ({ tool: "", target: "", purpose })),
       { tool: "", target: "任务 brief", purpose: brief }] : [];
@@ -270,6 +99,8 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
       delete scope.shown;
     }
     const scheduled = args.triggerSource === "scheduled" || wake?.wakeSource === "schedule";
+    if (inspection) identity.heartbeat = true;
+    else delete identity.heartbeat;
     if (scheduled) identity.scheduled = true;
     else delete identity.scheduled;
     delete identity.watchWakeId;
@@ -300,15 +131,12 @@ export function createDispatcher(extensions: Extension[], model: ModelRef, clock
   };
 }
 
-function lookup<T>(byId: Record<string, T>, id: string) {
-  return Object.hasOwn(byId, id) ? byId[id] : undefined;
-}
-
 const autoReport = "。结束后报告会自动送回并唤醒你，本轮直接回复用户即可，不要轮询 task_status。";
+const copyTask = (task?: TaskRecord): TaskRecord | undefined => task && JSON.parse(JSON.stringify(task));
 
 export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, nodes: NodeHub) {
   return withStrictToolArguments(defineTool({
-    name: "dispatch_task", description: "写代码、改文件或使用电脑上的编程代理时，传 runner: {} 自动选择电脑和代理，也可用 runner.node 指定电脑。省略 runner.harness 时优先沿用已知使用偏好，否则默认内置 pi。用户明确指定或有明确偏好时才填写 runner.harness。使用日历、邮件等 Alter 能力时省略 runner，并提供 context 和 permission。节点任务默认 fresh 和 restricted。内置 pi 在 restricted 下可读取和修改文件，无需逐次审批，禁用 bash。新任务会创建工作目录，也可传绝对路径 cwd 使用现有目录。续接 node_sessions 查到的会话时指定 runner.node、runner.harness 和 runner.session。续接已结束的 Alter 任务时用 continue_from，并省略 context、permission、runner 和 cwd。",
+    name: "dispatch_task", description: "写代码、改文件或使用电脑上的编程代理时，传 runner: {}，也可用 runner.node 指定电脑。省略 runner.harness 时自动选择，优先用用户在这台电脑上习惯的执行器。仅在用户明确要求或任务确实需要时指定 runner.harness。不确定哪些可用时先查 node_status。使用 Alter 自身能力时省略 runner，并提供 context 和 permission。节点任务默认 fresh 和 restricted。新任务会创建工作目录，也可传绝对路径 cwd 使用现有目录。续接 node_sessions 查到的会话时指定 runner.node、runner.harness 和 runner.session。续接已结束的 Alter 任务时用 continue_from，并省略 context、permission、runner 和 cwd。",
     parameters: obj({
       brief: nonempty, context: opt(oneOf(["fork", "fresh"])), permission: opt(oneOf(["restricted", "auto", "full"])),
       runner: opt(obj({ node: opt(nonempty), harness: opt(harnessSchema), session: opt(nonempty) })), cwd: opt(nonempty),
@@ -317,23 +145,32 @@ export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, node
     replay: "safe",
     async execute({ brief, context, permission, continue_from, thinking, runner, cwd }, api, ctx) {
       const taskId = `task-${api.taskId}`;
-      const tasks = (await api.snapshot(Tasks, api.conversationId, ctx))!.byId;
       const receipt = async (task: TaskRecord) => {
-        if (!task.runner) return reply(taskId);
+        if (!task.runner) return { ...reply(taskId), details: { actionId: taskId } };
         const { node, harness, reason } = task.runner;
         const label = (await nodes.all()).find(n => n.id === node)?.name ?? node;
-        return reply(taskId + (task.status === "queued" ? " 已排队，电脑上线后开始。" : " 已开始。") +
-          `${label} / ${harness}${reason ? "，" + reason : ""}` + autoReport);
+        const native = nativeSessionForTask(task);
+        const management = native && await api.snapshot(SessionManagement, api.conversationId, ctx);
+        const report = native && management && management.overrides[nativeSessionKey(native)] === false
+          ? "。这个会话已取消接管，结束后不会自动汇报。" : autoReport;
+        return { ...reply(taskId + (task.status === "queued" ? " 已排队，电脑上线后开始。" : " 已开始。") +
+          `${label} / ${harness}${reason ? "，" + reason : ""}` + report), details: { actionId: taskId, queued: task.status === "queued" } };
       };
-      if (tasks[taskId]) return receipt(tasks[taskId]);
+      const existing = await api.commit(async tx => copyTask(await findTask(tx, api.conversationId, taskId)), ctx);
+      if (existing) return receipt(existing);
       let target: NodeRunner | undefined;
       if (continue_from) {
-        const previous = lookup(tasks, continue_from);
-        if (!previous) return reply("Unknown task", true);
+        const chain = await api.commit(async tx => {
+          const previous = await findTask(tx, api.conversationId, continue_from);
+          if (!previous) return;
+          const identity = await tx.doc(TaskIdentity, previous.conversationId);
+          return { previous: copyTask(previous)!, latest: copyTask(await findTask(tx, api.conversationId, identity.taskId) ?? previous)!, id: identity.taskId };
+        }, ctx);
+        if (!chain) return reply("Unknown task", true);
+        const { previous, latest, id } = chain;
+        if (previous.pluginId) return reply("插件任务结束后不能续接", true);
         target = previous.runner;
-        const identity = (await api.snapshot(TaskIdentity, previous.conversationId, ctx))!;
-        const latest = tasks[identity.taskId]!;
-        if (latest.status === "running" || latest.status === "queued") return reply(`Task ${identity.taskId} is running; use task_message`, true);
+        if (latest.status === "running" || latest.status === "queued") return reply(`Task ${id} is running; use task_message`, true);
         if (target && !previous.nativeSessionId) return reply("Node task has no native session to resume", true);
         await api.waitForTask(latest.worker, ctx);
         context = previous.context;
@@ -366,7 +203,7 @@ export function dispatchTool(dispatch: ReturnType<typeof createDispatcher>, node
         await nodes.flush(target.node);
         return receipt((await api.snapshot(Tasks, api.conversationId, ctx))!.byId[taskId]!);
       }
-      return reply(taskId);
+      return { ...reply(taskId), details: { actionId: taskId } };
     },
   }), args => {
     if (args.continue_from !== undefined) {
@@ -420,8 +257,15 @@ export const taskStatus = defineTool({
         nativeSessionId: task.nativeSessionId, reportSource: task.reportSource }), brief: clip(task.brief, 200), thinking: task.thinking,
       ...(task.continuedFrom && { continuedFrom: task.continuedFrom }),
     });
-    if (!taskId) return reply(JSON.stringify(Object.entries(tasks).map(([id, task]) => summary(id, task))));
-    const task = lookup(tasks, taskId);
+    if (!taskId) {
+      const { overrides } = await tx.doc(SessionManagement, api.conversationId);
+      const managed = nativeSessionManagement(overrides, tasks);
+      return reply(JSON.stringify(Object.entries(tasks).flatMap(([id, task]) => {
+        const native = nativeSessionForTask(task);
+        return !native || managed(native) ? [summary(id, task)] : [];
+      })));
+    }
+    const task = await findTask(tx, api.conversationId, taskId);
     if (!task) return reply("Unknown task", true);
     const { pending } = await tx.doc(Requests, api.conversationId);
     const requests = Object.values(pending).filter(req => req.taskId === taskId && !req.checking).map(req => ({
@@ -431,7 +275,11 @@ export const taskStatus = defineTool({
     // Models tend to poll a task they just started; the report wakes main anyway.
     if ((task.status === "running" || task.status === "queued") && !requests.length && task.wakeId !== undefined &&
       (await activeWake(tx, api.conversationId, api.now()))?.wakeId === task.wakeId) {
-      return reply(`${taskId} 是本轮刚派出的任务，仍在${task.status === "queued" ? "排队" : "运行"}${autoReport}`, true);
+      const native = nativeSessionForTask(task);
+      const { overrides } = await tx.doc(SessionManagement, api.conversationId);
+      if (!native || nativeSessionManagement(overrides, tasks)(native)) {
+        return reply(`${taskId} 是本轮刚派出的任务，仍在${task.status === "queued" ? "排队" : "运行"}${autoReport}`, true);
+      }
     }
     const activity = await taskActivity(tx, taskId, task);
     const failure = task.failure && clip(task.failure, 200);
@@ -466,12 +314,15 @@ export const taskMessage = (nodes: NodeHub) => defineTool({
   name: "task_message", description: "Send a steering message for the running task's next model turn.",
   parameters: obj({ taskId: nonempty, message: nonempty }), replay: "safe",
   async execute({ taskId, message }, api, ctx) {
-    const task = lookup((await api.snapshot(Tasks, api.conversationId, ctx))!.byId, taskId);
+    const task = await api.commit(async tx => copyTask(await findTask(tx, api.conversationId, taskId)), ctx);
     if (!task) return reply("Unknown task", true);
+    if (task.status !== "running" && task.status !== "queued") {
+      return reply(task.runner ? "Task has ended" : "Task has ended; use dispatch_task with continue_from", true);
+    }
     const child = (await api.conversation(task.conversationId, ctx))!;
     const requestId = `message-${api.taskId}`;
     const result = await api.commit(async tx => {
-      const record = (await tx.doc(Tasks, api.conversationId)).byId[taskId]!;
+      const record = await findTask(tx, api.conversationId, taskId) ?? task;
       const status = await steerTask(tx, taskId, record, child, requestId, message, api.now());
       if (status === "queued") return reply("Message queued");
       if (status === "starting") return { sleep: { until: api.now() + 10 } };
@@ -528,6 +379,7 @@ export function createTaskReplies(main: Conversation, harness: Harness, nodes: N
           if (status === "stopping") return { error: "任务正在停止。", status: 409 };
           if (status === "ended") return { wait: task.worker };
         } else {
+          if (task?.pluginId) return { error: "插件任务结束后不能续接", status: 409 };
           if (task && settled !== task.worker) return { wait: task.worker };
           if (typeof target === "string" && task?.runner && !native) return { error: "原任务没有可续接的代理会话。", status: 409 };
           if (task?.runner && !(await nodes.list(tx)).some(n => n.id === task.runner!.node)) return { error: "找不到原任务的电脑。", status: 404 };
@@ -541,7 +393,7 @@ export function createTaskReplies(main: Conversation, harness: Harness, nodes: N
             node = native.node;
           }
           const previousId = taskId;
-          taskId = `task-reply-${randomUUID()}`;
+          taskId = taskReplyPrefix + randomUUID();
           try {
             await dispatch(tx, main.id, taskId, { brief: message,
               context: options?.fresh ? "fresh" : task?.context ?? "fresh",
@@ -588,7 +440,7 @@ export function createTaskCancellation(host: () => Harness, nodes: NodeHub) {
     abort: (_, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
   });
   async function cancel(tx: Tx, taskId: string, at: number, watchOnly = false) {
-    const task = lookup((await tx.doc(Tasks, ROOT_CONVERSATION_ID)).byId, taskId);
+    const task = await findTask(tx, ROOT_CONVERSATION_ID, taskId);
     if (!task || (watchOnly && !task.watch)) return reply("Unknown task", true);
     if (task.status === "running") {
       if (task.heartbeatReview !== undefined) await tx.signal(task.heartbeatReview, ExplorationEnded, taskId, true);
@@ -603,20 +455,20 @@ export function createTaskCancellation(host: () => Harness, nodes: NodeHub) {
     name: "task_stop", description: "Interrupt a running task and withdraw pending approvals. Resume its conversation later with continue_from.",
     parameters: obj({ taskId: nonempty }), replay: "safe",
     async execute({ taskId }, api, ctx) {
-      const task = lookup((await api.snapshot(Tasks, api.conversationId, ctx))!.byId, taskId);
+      const task = await api.commit(async tx => copyTask(await findTask(tx, api.conversationId, taskId)), ctx);
       if (task?.runner) {
         const main = (await api.conversation(ROOT_CONVERSATION_ID, ctx))!;
         const result = await api.commit(async tx => {
-          const current = (await tx.doc(Tasks, main.id)).byId[taskId]!;
+          const current = await findTask(tx, main.id, taskId) ?? task;
           if (current.status === "queued") {
             current.stopped = true;
             await endNodeTask(tx, main, taskId, current, api.now(), "interrupted", { summary: "已取消排队任务", refs: [] }, "failure");
-            return reply("已取消排队任务");
+            return { ...reply("已取消排队任务"), details: { actionId: taskId } };
           }
           if (current.status !== "running") return reply("Task already " + current.status, true);
           (await tx.doc(NodeRuns, current.conversationId)).byId[taskId]!.stopping = true;
           await withdrawNodeRequests(tx, main.id, taskId);
-          return reply("已请求节点停止任务");
+          return { ...reply("已请求节点停止任务"), details: { actionId: taskId } };
         }, ctx);
         await nodes.flush(task.runner.node);
         return result;
@@ -624,7 +476,7 @@ export function createTaskCancellation(host: () => Harness, nodes: NodeHub) {
       const result = await api.commit(tx => cancel(tx, taskId, api.now()), ctx);
       if (typeof result !== "number") return result;
       await api.waitForTask(result, ctx);
-      return reply(`Task ${taskId}: stopped. Resume with dispatch_task using continue_from.`);
+      return { ...reply(`Task ${taskId}: stopped. Resume with dispatch_task using continue_from.`), details: { actionId: taskId } };
     },
   });
   return { tool, stop, cancel };

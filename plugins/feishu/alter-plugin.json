@@ -1,0 +1,402 @@
+{
+  "apiVersion": 1,
+  "id": "feishu",
+  "version": "1.0.0",
+  "name": "飞书",
+  "description": "飞书消息、会话与联系人",
+  "order": 1,
+  "resources": {
+    "memoryMB": 128,
+    "timeoutMs": 300000,
+    "storageKB": 1024
+  },
+  "brain": {
+    "entry": "./src/index.ts"
+  },
+  "settings": [
+    {
+      "key": "ALTER_FEISHU_APP_ID",
+      "label": "App ID",
+      "type": "text",
+      "required": true,
+      "help": "开放平台「凭证与基础信息」中的应用 ID。"
+    },
+    {
+      "key": "ALTER_FEISHU_APP_SECRET",
+      "label": "App Secret",
+      "type": "secret",
+      "required": true,
+      "help": "同一应用的 App Secret。"
+    },
+    {
+      "key": "ALTER_FEISHU_DOMAIN",
+      "label": "服务区域",
+      "type": "select",
+      "required": false,
+      "help": "国内版选 feishu，国际版选 lark。",
+      "options": [
+        "feishu",
+        "lark"
+      ],
+      "default": "feishu"
+    },
+    {
+      "key": "ALTER_FEISHU_REDIRECT_URI",
+      "label": "OAuth 回调地址",
+      "type": "text",
+      "required": false,
+      "help": "留空使用当前 Web 访问地址。"
+    }
+  ],
+  "statusHint": "一个飞书应用只能配一个 Brain，否则消息会随机落到其中一个。",
+  "skills": [
+    "feishu-setup"
+  ],
+  "eventSources": [
+    "feishu"
+  ],
+  "describe": true,
+  "channel": true,
+  "guide": true,
+  "watchSource": true,
+  "fileDelivery": true,
+  "attachments": true,
+  "web": [
+    {
+      "name": "guide",
+      "method": "GET",
+      "path": "/guide",
+      "setup": true
+    },
+    {
+      "name": "start",
+      "method": "GET",
+      "path": "/oauth/start"
+    },
+    {
+      "name": "callback",
+      "method": "GET",
+      "path": "/oauth/callback",
+      "publicCallback": true
+    },
+    {
+      "name": "disconnect",
+      "method": "POST",
+      "path": "/account/disconnect"
+    }
+  ],
+  "command": {
+    "name": "feishu",
+    "description": "飞书消息、会话与联系人",
+    "examples": {
+      "send": {
+        "chat_id": "oc_example",
+        "text": "周会改到十点"
+      },
+      "chats": {
+        "query": "产品"
+      },
+      "search": {
+        "query": "周报"
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "chats",
+      "effect": "read",
+      "description": "List one page of Feishu chats. Filter chat names by query. Follow page_token even on empty filtered pages.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1
+          },
+          "page_token": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "replay": "safe"
+    },
+    {
+      "name": "messages",
+      "effect": "read",
+      "description": "Read a page of chat messages with senders, text, resource keys and thread IDs. Order desc (newest first) or asc. Times are ISO or Unix milliseconds, start inclusive and end exclusive.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chat_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "start_time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "integer",
+                "minimum": 0
+              }
+            ]
+          },
+          "end_time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "integer",
+                "minimum": 0
+              }
+            ]
+          },
+          "page_token": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "order": {
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          }
+        },
+        "required": [
+          "chat_id"
+        ],
+        "additionalProperties": false
+      },
+      "replay": "safe"
+    },
+    {
+      "name": "search",
+      "effect": "read",
+      "description": "Search the user's visible Feishu messages by keyword. Filter by chat, sender open_id (from), or ISO/millisecond time range. If unavailable, scan the specified chat page by page, or up to 50 messages per chat in the 10 most recently active chats.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1
+          },
+          "chat_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "from": {
+            "type": "string",
+            "minLength": 1
+          },
+          "start_time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "integer",
+                "minimum": 0
+              }
+            ]
+          },
+          "end_time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "integer",
+                "minimum": 0
+              }
+            ]
+          },
+          "page_token": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "replay": "safe"
+    },
+    {
+      "name": "message",
+      "effect": "read",
+      "description": "Read a complete message by message_id, including merged forwards and accessible thread replies.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "message_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "message_id"
+        ],
+        "additionalProperties": false
+      },
+      "replay": "safe"
+    },
+    {
+      "name": "download",
+      "effect": "read",
+      "description": "Download an image or file using the message_id, file_key and type from a message. Returns its local absolute path, type and byte size.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "message_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "file_key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "enum": [
+              "image",
+              "file"
+            ]
+          }
+        },
+        "required": [
+          "message_id",
+          "file_key",
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "replay": "safe"
+    },
+    {
+      "name": "contacts",
+      "effect": "read",
+      "description": "Find visible contacts by name, email or phone, or list people you have chatted with. Falls back to direct-chat peers. Returns open IDs and available profile fields.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50
+          },
+          "page_token": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "replay": "safe"
+    },
+    {
+      "name": "chat_members",
+      "effect": "read",
+      "description": "List a page of members of a Feishu chat with names and open IDs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chat_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "page_token": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "chat_id"
+        ],
+        "additionalProperties": false
+      },
+      "replay": "safe"
+    },
+    {
+      "name": "reply",
+      "effect": "write",
+      "description": "Reply to a specific message as the connected Feishu user. Set in_thread to reply in its topic.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "message_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "in_thread": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "message_id",
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "send",
+      "effect": "write",
+      "description": "Send text as the connected user. Provide exactly one chat_id or open_id. Optional receive_id_type must match the supplied ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chat_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "open_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "receive_id_type": {
+            "enum": [
+              "chat_id",
+              "open_id"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "replay": "safe",
+      "selector": {
+        "keys": [
+          "chat_id",
+          "open_id"
+        ],
+        "discriminator": "receive_id_type"
+      }
+    }
+  ],
+  "sources": [],
+  "borrows": [],
+  "secrets": []
+}

@@ -50,9 +50,9 @@ it("ties approval and every startup to package bytes and never runs an unapprove
   const f = await setup(worker);
   await expect(f.tool()).rejects.toThrow(); expect(worker).not.toHaveBeenCalled();
   await expect(f.r.store.approve("sample", "wrong")).rejects.toThrow();
-  writeFileSync(join(f.pkg, "index.mjs"), "export default {tools:{}}");
+  writeFileSync(join(f.pkg, "index.mjs"), "export default () => ({tools:{}})");
   await expect(f.approve()).rejects.toThrow("mismatch");
-  writeFileSync(join(f.pkg, "index.mjs"), "export default {}"); await f.approve();
+  writeFileSync(join(f.pkg, "index.mjs"), "export default () => ({})"); await f.approve();
   const path = join(f.r.store.directory(f.p.sha), "index.mjs");
   chmodSync(path, 0o600); writeFileSync(path, "changed");
   await expect(f.tool()).rejects.toThrow("integrity");
@@ -73,10 +73,11 @@ it("compares upgrades and restores the previous code, KV and feed cursor after r
   f.write(next);
   const p = await f.r.store.propose(f.pkg);
   expect(p.expanded.join(" ")).toMatch(/write.*\/new.*new.example.*extra.*calendar_list/);
-  await f.r.store.approve("sample", p.sha); f.r.store.update("sample", p.sha, v => { v.kv.x = "after"; v.sources = {}; });
+  await f.r.store.approve("sample", p.sha); f.r.store.update("sample", p.sha, v => { f.r.store.kv.scope("sample", p.sha).set("x", "after", 2048); v.sources = {}; });
   const store = openStore(f.data);
   store.rollback("sample");
-  expect(store.active("sample")).toMatchObject({ sha: f.p.sha, kv: { x: "before" }, manifest: { version: "1" } });
+  expect(store.kv.scope("sample", f.p.sha).get("x")).toBe("before");
+  expect(store.active("sample")).toMatchObject({ sha: f.p.sha, manifest: { version: "1" } });
   expect(store.active("sample")!.sources.feed?.seen).toHaveLength(1);
 });
 it("keeps the plugin enabled when it handles an HTTP proxy refusal", async () => {
@@ -125,28 +126,7 @@ it("only forwards a declared borrow, validates output and enforces the KV quota"
   expect(borrow).toHaveBeenCalledExactlyOnceWith("notes_read",{id:"welcome"},"read",expect.any(AbortSignal));
 });
 
-it.each(["write-local", "external-send"])("migrates an installed %s package without changing its approved bytes", async effect => {
-  const f = fixture();
-  const legacy = { ...manifest, tools: [{ ...manifest.tools[0], effect }] };
-  const bytes = JSON.stringify(legacy);
-  writeFileSync(join(f.pkg, "alter-plugin.json"), bytes);
-  const store = openStore(f.data);
-  await expect(store.propose(f.pkg)).rejects.toThrow("Unsupported effect");
-
-  const p = await preparePackage(store.root, f.pkg, true);
-  writeFileSync(join(store.root, "registry.json"), JSON.stringify({ sample: {
-    pending: { ...p, manifest: legacy }, versions: [],
-  } }));
-  const reopened = openStore(f.data);
-  expect(reopened.view("sample").pending?.manifest.tools[0]?.effect).toBe("write");
-  await reopened.approve("sample", p.sha);
-  reopened.update("sample", p.sha, v => Object.assign(v, { manifest: legacy }));
-  const installed = openStore(f.data);
-  expect(installed.view("sample")).toMatchObject({ active: p.sha, status: "enabled", manifest: { tools: [{ effect: "write" }] } });
-  expect(readFileSync(join(installed.directory(p.sha), "alter-plugin.json"), "utf8")).toBe(bytes);
-});
-
-it.each(["unknown", "", null, undefined])("rejects an invalid effect at installation (%s)", effect => {
+it.each(["write-local", "external-send", "unknown", "", null, undefined])("rejects an invalid effect at installation (%s)", effect => {
   expect(() => parseManifest({ ...manifest, tools: [{ ...manifest.tools[0], effect }] })).toThrow("Unsupported effect");
 });
 
@@ -170,12 +150,12 @@ it("audits declared and denied reads and blocks credential-bearing host requests
   await expect(invoke(false)).rejects.toThrow("Credential withheld");
   await expect(invoke(true)).rejects.toThrow("Plugin invocation failed");
   expect(borrow).not.toHaveBeenCalled();
-  expect(f.r.store.active("sample")!.kv).toEqual({});
+  expect(f.r.store.kv.scope("sample", f.r.store.active("sample")!.sha).list()).toEqual([]);
   const audit = readFileSync(join(f.r.store.root, "audit.jsonl"), "utf8");
   expect(audit).not.toContain("test-secret");
   const reads = audit.trim().split("\n").map(line => JSON.parse(line)).filter(row => row.secret);
   expect(reads).toEqual(["token", "undeclared", "token", "undeclared"]
-    .map(secret => ({ plugin: "sample", secret, caller: "read" })));
+    .map(secret => ({ at: expect.any(Number), plugin: "sample", secret, caller: "read" })));
 });
 
 it("keeps overflow history, delivery checkpoints, backoff and tool failures independent across restart", async () => {
@@ -214,27 +194,6 @@ it("keeps overflow history, delivery checkpoints, backoff and tool failures inde
   await runtime.close();
 });
 
-it("migrates legacy next and seen, including an empty baseline, without replaying old data", async () => {
-  const f = await setup(async () => [{ id: "old", title: "old" }]);
-  await f.approve(); await f.poll(); await f.r.close();
-  const path = join(f.r.store.root, "registry.json"), registry = JSON.parse(readFileSync(path, "utf8"));
-  const version = registry.sample.versions[0];
-  version.manifest.sources.push({ name: "empty", minIntervalSeconds: 60 });
-  version.sources = {
-    feed: { seen: version.sources.feed.seen, invalid: 1, paused: false, next: 1234 },
-    empty: { seen: [], invalid: 0, paused: false, next: 42 },
-  };
-  writeFileSync(path, JSON.stringify(registry));
-  const runtime = openRuntime(f.data, { emit: f.emit, notify: f.notify, changed() {}, secrets: () => ({}) },
-    { run: async () => [{ id: "old", title: "old" }], timeZone: "Asia/Taipei" });
-  expect(runtime.store.view("sample").sources[0]).toMatchObject({ invalid: 1, next: 1234, nextPollAt: 1234, lastPollAt: 0, todayCount: 0, error: null });
-  for (const name of ["feed", "empty"]) await runtime.invoke("sample", f.p.sha, { kind: "sources", name, args: null });
-  expect(f.emit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ source: "feed:empty" }));
-  runtime.store.update("sample", f.p.sha, v => { v.sources.empty!.day = "2000-01-01"; });
-  expect(runtime.store.view("sample").sources[1]?.todayCount).toBe(0);
-  await runtime.close();
-});
-
 it("persists each acknowledged delivery before the next and retains the burst summary", async () => {
   let batch: { id: string; title: string }[] = [];
   const f = await setup(async () => batch);
@@ -249,4 +208,13 @@ it("persists each acknowledged delivery before the next and retains the burst su
   expect(f.emit).toHaveBeenLastCalledWith(expect.objectContaining({ summary: "另外 5 条更新" }));
   expect(f.r.store.view("sample").sources[0]?.todayCount).toBe(25);
   await f.r.close();
+});
+
+it("validates v1 entry points and keeps trust outside the manifest", () => {
+  const { resources, ...builtin } = manifest;
+  expect(parseManifest(builtin, "builtin").name).toBe("Sample");
+  expect(() => parseManifest(builtin)).toThrow();
+  for (const patch of [{ apiVersion: 2 }, { schemaVersion: 1 }, { defaultGrants: ["model"] },
+    { brain: { entry: "../other.mjs" } }, { node: { routes: [{ name: "call", method: "POST", path: "/../escape" }] } }])
+    expect(() => parseManifest({ ...manifest, ...patch })).toThrow();
 });

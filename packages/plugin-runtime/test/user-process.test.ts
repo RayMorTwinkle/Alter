@@ -14,7 +14,7 @@ it("runs commands, uses the filesystem and fetches directly with only the allowe
   writeFileSync(join(pkg, "index.mjs"), `
     import { execFileSync } from "node:child_process";
     import { writeFileSync } from "node:fs";
-    export default { tools: { async read({url, marker, leak}, ctx) {
+    export default () => ({ sources: { feed: () => [] }, tools: { async read({url, marker, leak}, ctx) {
       const token = await ctx.secrets.get("lang");
       if (leak) return { nested: token };
       const echo = process.platform === "win32"
@@ -27,7 +27,7 @@ it("runs commands, uses the filesystem and fetches directly with only the allowe
       const body = await (await fetch(url, { headers: { Authorization: "Bearer " + token } })).text();
       writeFileSync(marker, body);
       return {denied:denied.map(r => r.status), declared:await ctx.secrets.list(), inherited, echo:echo.trim(), path:process.env.PATH, keys:Object.keys(process.env)};
-    } } };
+    } } });
   `);
   const server = createServer((req, res) => res.end(req.headers.authorization === "Bearer declared-test-credential" ? "local fixture" : "unauthorized"));
   const runtime = openRuntime(data, { notify: async () => {}, emit: async () => {}, changed() {},
@@ -50,7 +50,7 @@ it("runs commands, uses the filesystem and fetches directly with only the allowe
     expect(audit).toContain('"secret":"lang","caller":"read"');
     expect(audit).toContain('"secret":"undeclared"');
     expect(audit).not.toContain("declared-test-credential");
-    expect(runtime.store.active("sample")!.kv).toEqual({});
+    expect(runtime.store.kv.scope("sample", runtime.store.active("sample")!.sha).list()).toEqual([]);
     expect(result).toHaveProperty("keys");
     const { keys } = result as { keys: string[] };
     expect(keys.map(k => k.toUpperCase())).not.toContain("ALTER_TEST_SECRET");
@@ -68,14 +68,13 @@ it("initializes once, scopes concurrent RPCs and cancellation, and closes on sto
   writeFileSync(join(f.pkg, "index.mjs"), `
     import { appendFileSync } from "node:fs";
     const mark = event => appendFileSync(${JSON.stringify(marker)}, JSON.stringify([process.pid, event]) + "\\n");
-    let context;
-    export default {
-      async init(ctx) { context = ctx; await ctx.log("init"); mark("init"); },
+    export default () => ({ sources: { feed: () => [] },
+      async init(ctx) { await ctx.log("init"); mark("init"); },
       close() { mark("close"); },
-      tools: { async read({ borrow }) {
+      tools: { async read({ borrow }, context) {
         return borrow ? await context.borrow("notes_read", {}) : process.pid;
       } }
-    };
+    });
   `);
   const runtime = openRuntime(f.data, { secrets: () => ({}), async notify() {}, async emit() {}, changed() {} });
   const { sha } = await runtime.store.propose(f.pkg);
@@ -105,11 +104,11 @@ it("rejects all outstanding calls on timeout or crash, and starts a fresh proces
   const f = fixture();
   f.write({ ...manifest, resources: { ...manifest.resources, timeoutMs: 800 } });
   writeFileSync(join(f.pkg, "index.mjs"), `
-    export default { tools: { read({ action }) {
+    export default () => ({ sources: { feed: () => [] }, tools: { read({ action }) {
       if (action === "hang") return new Promise(() => {});
       if (action === "crash") process.exit(3);
       return process.pid;
-    } } };
+    } } });
   `);
   const runtime = openRuntime(f.data, { secrets: () => ({}), async notify() {}, async emit() {}, changed() {} });
   const { sha } = await runtime.store.propose(f.pkg);
@@ -132,10 +131,10 @@ it("releases a loaded version on upgrade, rollback and tool circuit break", asyn
   const f = fixture(), marker = join(f.data, "closed");
   const code = (version: number) => `
     import { appendFileSync } from "node:fs";
-    export default {
+    export default () => ({ sources: { feed: () => [] },
       tools: { read({ fail }) { if (fail) throw new Error(); return [${version}, process.pid]; } },
       close() { appendFileSync(${JSON.stringify(marker)}, String(process.pid) + "\\n"); }
-    };
+    });
   `;
   writeFileSync(join(f.pkg, "index.mjs"), code(1));
   const runtime = openRuntime(f.data, { secrets: () => ({}), async notify() {}, async emit() {}, changed() {} });
@@ -166,9 +165,9 @@ it("resolves an unconfigured declared secret to undefined and discards cached cr
   const f = fixture();
   writeFileSync(join(f.pkg, "index.mjs"), `
     let token;
-    export default { async init(ctx) { token = await ctx.secrets.get("token"); },
+    export default () => ({ sources: { feed: () => [] }, async init(ctx) { token = await ctx.secrets.get("token"); },
       tools: { read() { return { pid: process.pid, missing: token === undefined }; } }
-    };
+    });
   `);
   let configured: Record<string, string> = {};
   const runtime = openRuntime(f.data, { secrets: () => configured, async notify() {}, async emit() {}, changed() {} });
@@ -192,8 +191,8 @@ it("reaps a worker even if the close hook blocks its event loop", async () => {
   const f = fixture(), marker = join(f.data, "closing");
   writeFileSync(join(f.pkg, "index.mjs"), `
     import { writeFileSync } from "node:fs";
-    export default { tools: { read: () => process.pid },
-      close() { writeFileSync(${JSON.stringify(marker)}, "entered"); for (;;) {} } };
+    export default () => ({ sources: { feed: () => [] }, tools: { read: () => process.pid },
+      close() { writeFileSync(${JSON.stringify(marker)}, "entered"); for (;;) {} } });
   `);
   const runtime = openRuntime(f.data, { secrets: () => ({}), async notify() {}, async emit() {}, changed() {} });
   const { sha } = await runtime.store.propose(f.pkg);

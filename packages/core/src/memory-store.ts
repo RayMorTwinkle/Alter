@@ -1,6 +1,7 @@
-import { DatabaseSync, type StatementSync, type SQLInputValue } from "node:sqlite";
+import { DatabaseSync, type StatementSync, type SQLInputValue, type SQLOutputValue } from "node:sqlite";
 import { compile, int, nullable, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
-import { calendarTime } from "./calendar-time.ts";
+import { calendarTime } from "@alter/plugin-sdk/calendar-time";
+import { historyDays } from "./usage.ts";
 
 export const entryType = oneOf(["user", "preference", "goal", "reference"]);
 export const status = oneOf(["active", "done", "pending"]);
@@ -27,7 +28,6 @@ export type MemoryChange = { id: string; at: number; kind: "write" | "consolidat
   operations: { op: Operation["op"] | "restore"; ids: string[] }[]; snapshots: Snapshot[]; undoneBy?: string };
 export class MemoryInputError extends Error {}
 export class MemoryConflict extends MemoryInputError {}
-export const migratedType = { profile: "user", goal: "goal", fact: "reference" } as const;
 const labels = { user: "用户", preference: "偏好", goal: "目标", reference: "参考" };
 export function sentence(value: string, limit: number) {
   const first = value.trim().split(/(?<=[。！？!?])|(?<=\.)\s|[\r\n]/u, 1)[0] || value;
@@ -52,6 +52,7 @@ export function openMemoryStore(path: string, now: () => number, timeZone: strin
     catch (error) { db.exec("ROLLBACK"); throw error; }
   }
   let insertEntry: StatementSync;
+  const entryColumns = "id,title,type,body,source,dueAt,status,createdAt,updatedAt,supersededBy";
   function restore(e: MemoryEntry) {
     insertEntry.run(e.id, e.title, e.type, e.body, e.source, e.dueAt ?? null, e.status, e.createdAt, e.updatedAt, e.supersededBy ?? null);
   }
@@ -71,35 +72,30 @@ export function openMemoryStore(path: string, now: () => number, timeZone: strin
           INSERT INTO entries_fts(rowid,title,body) VALUES(new.id,new.title,new.body); END;
         CREATE TABLE IF NOT EXISTS changes (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL,
           operations TEXT NOT NULL, snapshots TEXT NOT NULL, undoneBy INTEGER, batch TEXT UNIQUE);`);
-      // Old schemas require a placeholder on insert. Existing rows keep their original value.
-      const legacy = db.prepare("SELECT 1 FROM pragma_table_info('entries') WHERE name='guess'").get();
-      insertEntry = db.prepare(`INSERT INTO entries(id,title,type,body,source,dueAt,status,createdAt,updatedAt,supersededBy${legacy ? ",guess" : ""})
-        VALUES(?,?,?,?,?,?,?,?,?,?${legacy ? ",0" : ""})`);
+      insertEntry = db.prepare(`INSERT INTO entries(${entryColumns}) VALUES(?,?,?,?,?,?,?,?,?,?)`);
       if (initial) {
         for (const entry of initial.entries) restore(entry);
         db.prepare("DELETE FROM sqlite_sequence WHERE name='entries'").run();
         db.prepare("INSERT INTO sqlite_sequence(name,seq) VALUES('entries',?)").run(initial.sequence);
       }
-      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory'").get()) {
-        for (const row of db.prepare("SELECT * FROM memory ORDER BY id").iterate()) {
-          insertEntry.run(row.id!, sentence(String(row.text), 30), migratedType[row.kind as keyof typeof migratedType], row.text!,
-            dated(Number(row.createdAt)), row.due!, row.status!, row.createdAt!, row.updatedAt!, null);
-        }
-        db.exec(`DELETE FROM sqlite_sequence WHERE name='entries';
-          INSERT INTO sqlite_sequence(name,seq) SELECT 'entries',seq FROM sqlite_sequence WHERE name='memory';
-          DROP TABLE memory; DROP TABLE IF EXISTS memory_fts;`);
-      }
+      db.exec(`CREATE TABLE IF NOT EXISTS entries_archive AS SELECT ${entryColumns} FROM entries WHERE 0;
+        CREATE UNIQUE INDEX IF NOT EXISTS memory_entry_archive_id ON entries_archive(id);
+        CREATE TABLE IF NOT EXISTS changes_archive AS SELECT * FROM changes WHERE 0;
+        CREATE UNIQUE INDEX IF NOT EXISTS memory_change_archive_id ON changes_archive(id);
+        CREATE INDEX IF NOT EXISTS memory_change_archive_batch ON changes_archive(batch);
+        CREATE VIEW IF NOT EXISTS all_memory_changes AS SELECT * FROM changes UNION ALL SELECT * FROM changes_archive;`);
     });
   } catch (error) { db.close(); throw error; }
 
-  function entries(where = "supersededBy IS NULL", ...args: SQLInputValue[]): MemoryEntry[] {
-    return db.prepare("SELECT id,title,type,body,source,dueAt,status,createdAt,updatedAt,supersededBy FROM entries WHERE " + where + " ORDER BY updatedAt DESC,id DESC").all(...args).map(row => {
-      const { id, dueAt, supersededBy, ...fields } = row;
-      return { ...fields, id: String(id), ...(dueAt != null && { dueAt }), ...(supersededBy != null && { supersededBy: String(supersededBy) }) } as MemoryEntry;
-    });
+  function memoryEntry(row: Record<string, SQLOutputValue>) {
+    const { id, dueAt, supersededBy, ...fields } = row;
+    return { ...fields, id: String(id), ...(dueAt != null && { dueAt }), ...(supersededBy != null && { supersededBy: String(supersededBy) }) } as MemoryEntry;
   }
-  const read = (id: string) => entries("id=?", id)[0];
-  const revision = () => Number(db.prepare("SELECT coalesce(max(id),0) AS rev FROM changes").get()!.rev);
+  function entries(where = "supersededBy IS NULL", ...args: SQLInputValue[]): MemoryEntry[] {
+    return db.prepare(`SELECT ${entryColumns} FROM entries WHERE ${where} ORDER BY updatedAt DESC,id DESC`).all(...args).map(memoryEntry);
+  }
+  const read = (id: string) => entries("id=?", id)[0] ?? db.prepare(`SELECT ${entryColumns} FROM entries_archive WHERE id=?`).all(id).map(memoryEntry)[0];
+  const revision = () => Number(db.prepare("SELECT seq FROM sqlite_sequence WHERE name='changes'").get()?.seq ?? 0);
   const listeners = new Set<() => void>();
   const notify = () => { for (const listener of listeners) listener(); };
   function log(kind: MemoryChange["kind"], operations: MemoryChange["operations"], before: Map<string, MemoryEntry | null>, batch?: string) {
@@ -123,9 +119,9 @@ export function openMemoryStore(path: string, now: () => number, timeZone: strin
     db.prepare("UPDATE entries SET title=?,type=?,body=?,source=?,dueAt=?,status=?,updatedAt=? WHERE id=?")
       .run(e.title.trim(), e.type, e.body.trim(), e.source, e.dueAt ?? null, patch.status ?? (revived ? "active" : old.status), at, old.id);
   }
-  const processed = (batch: string) => !!db.prepare("SELECT 1 FROM changes WHERE batch=?").get(batch);
+  const processed = (batch: string) => !!db.prepare("SELECT 1 FROM all_memory_changes WHERE batch=?").get(batch);
   function lastBatch() {
-    return db.prepare("SELECT batch FROM changes WHERE kind='consolidate' AND batch IS NOT NULL ORDER BY id DESC LIMIT 1").get()?.batch as string | undefined;
+    return db.prepare("SELECT batch FROM all_memory_changes WHERE kind='consolidate' AND batch IS NOT NULL ORDER BY id DESC LIMIT 1").get()?.batch as string | undefined;
   }
   function apply(actions: Operation[], kind: MemoryChange["kind"] = "write", batch?: string, expected?: number) {
     const operations = transaction(() => {
@@ -175,9 +171,9 @@ export function openMemoryStore(path: string, now: () => number, timeZone: strin
     if (expired.length) apply(expired.map(e => ({ op: "modify", id: e.id, patch: { status: "pending" } })), "expire");
   }
   function changes(where = "1", ...args: SQLInputValue[]): MemoryChange[] {
-    return db.prepare("SELECT * FROM changes WHERE " + where + " ORDER BY id DESC").all(...args).map(row => ({
+    return db.prepare("SELECT * FROM all_memory_changes WHERE " + where + " ORDER BY id DESC").all(...args).map(row => ({
       id: String(row.id), at: Number(row.at), kind: row.kind as MemoryChange["kind"], operations: JSON.parse(String(row.operations)),
-      snapshots: JSON.parse(String(row.snapshots), (key, value) => key === "guess" ? undefined : value), ...(row.undoneBy != null && { undoneBy: String(row.undoneBy) }),
+      snapshots: JSON.parse(String(row.snapshots)), ...(row.undoneBy != null && { undoneBy: String(row.undoneBy) }),
     }));
   }
   function undo(id: string) {
@@ -191,11 +187,13 @@ export function openMemoryStore(path: string, now: () => number, timeZone: strin
         if (JSON.stringify(current) !== JSON.stringify(s.after)) throw new MemoryConflict("Entry has newer changes");
         before.set(s.id, current);
         db.prepare("DELETE FROM entries WHERE id=?").run(s.id);
+        db.prepare("DELETE FROM entries_archive WHERE id=?").run(s.id);
         const e = s.before;
         if (e) restore(e);
       }
       const undoId = log("undo", [{ op: "restore", ids: [...before.keys()] }], before);
       db.prepare("UPDATE changes SET undoneBy=? WHERE id=?").run(undoId,id);
+      db.prepare("UPDATE changes_archive SET undoneBy=? WHERE id=?").run(undoId,id);
       return true;
     });
     if (result) notify();
@@ -234,5 +232,20 @@ export function openMemoryStore(path: string, now: () => number, timeZone: strin
     }
     return lines.length ? "记忆更新：" + lines.join(" / ") : "";
   }
-  return { entries, seed, read, apply, refresh, view, delta, changes, revision, lastBatch, processed, undo, search, listeners, close: () => db.close() };
+  function archive() {
+    const cutoff = now() - historyDays * 86_400_000;
+    transaction(() => {
+      const old = "supersededBy IS NOT NULL AND updatedAt < ?";
+      db.prepare(`INSERT INTO entries_archive SELECT ${entryColumns} FROM entries WHERE ${old}`).run(cutoff);
+      db.prepare("DELETE FROM entries WHERE " + old).run(cutoff);
+      db.prepare("INSERT INTO changes_archive SELECT * FROM changes WHERE at < ?").run(cutoff);
+      db.prepare("DELETE FROM changes WHERE at < ?").run(cutoff);
+    });
+  }
+  try { archive(); } catch (error) { db.close(); throw error; }
+  const timer = setInterval(() => {
+    try { archive(); } catch { console.warn("Alter memory maintenance will retry"); }
+  }, 86_400_000).unref();
+  return { entries, seed, read, apply, refresh, view, delta, changes, revision, lastBatch, processed, undo, search, listeners,
+    close() { clearInterval(timer); db.close(); } };
 }

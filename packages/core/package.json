@@ -12,16 +12,34 @@
     "usage": "node src/usage.ts"
   },
   "dependencies": {
+    "@alter/adapters": "workspace:*",
     "@alter/node-protocol": "workspace:*",
+    "@alter/plugin-sdk": "workspace:*",
     "@alter/task-workspace": "workspace:*",
     "@earendil-works/chord": "1.6.0",
     "@earendil-works/pi-ai": "1.6.0",
     "@earendil-works/pi-durable": "1.6.0",
     "@earendil-works/pi-schema": "1.6.0",
+    "ajv": "8.20.0",
+    "diff": "8.0.4",
     "yaml": "^2.9.1"
   },
   "exports": {
     ".": "./src/index.ts",
-    "./tool-validation": "./src/tool-validation.ts"
+    "./audio": "./src/audio.ts",
+    "./clock": "./src/clock.ts",
+    "./config": "./src/config.ts",
+    "./model-capabilities": "./src/model-capabilities.ts",
+    "./model-upstream": "./src/model-upstream.ts",
+    "./net": "./src/net.ts",
+    "./tool-validation": "./src/tool-validation.ts",
+    "./http": "./src/http.ts",
+    "./static": "./src/static.ts",
+    "./gateway-trust": "./src/gateway-trust.ts",
+    "./test/fixtures/gateway": "./test/fixtures/gateway.ts",
+    "./notifications": "./src/notifications.ts",
+    "./heartbeat-runs": "./src/heartbeat-runs.ts",
+    "./heartbeat-state": "./src/heartbeat-state.ts",
+    "./attachments": "./src/attachments.ts"
   }
 }

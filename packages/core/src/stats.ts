@@ -1,23 +1,25 @@
-import { Audit, Requests, Reviews, approvalCounts, type Review } from "./broker.ts";
-import { calendarTime } from "./calendar-time.ts";
-import { LeaseHistory, leaseStats } from "./leases.ts";
+import { Requests, approvalCounts, type Review } from "./broker.ts";
+import { calendarTime } from "@alter/plugin-sdk/calendar-time";
+import { leaseStats } from "./leases.ts";
 import { funnel } from "./funnel.ts";
 import { Notifications } from "./notifications.ts";
 import type { AlterApp } from "./observe.ts";
 import { context, type Cursor } from "./runtime.ts";
-import { Ledger, Tasks, type TaskRecord } from "./state.ts";
+import type { TaskRecord } from "./state.ts";
+import { readActivityHistory, readApprovalHistory, readLedger, readTaskHistory } from "./history.ts";
 import { splitUsage, totalInput, usageLines, usageRole, type UsageLine } from "./usage.ts";
-import { Wakes, type Wake } from "./wake.ts";
+import type { Wake } from "./wake.ts";
 
 export type StatsRange = "day" | "7d" | "30d" | "all";
 
 function emptyUsage() {
   return { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tokens: 0,
-    costUsd: null as number | null, cacheHitRate: null as number | null, errors: 0, aborted: 0, fallbacks: 0, retries: 0 };
+    costUsd: null as number | null, cacheHitRate: null as number | null, errors: 0, aborted: 0, interrupted: 0, fallbacks: 0, retries: 0, skipped: 0 };
 }
 
 type Counts = Omit<UsageLine, "at" | "model" | "attempt" | "latencyMs">;
 function addUsage(group: ReturnType<typeof emptyUsage>, line: Counts) {
+  if (line.outcome === "skipped") { group.skipped++; return; }
   const input = totalInput(line);
   const previousInput = group.input + group.cacheRead + group.cacheWrite;
   const unknownCache = (previousInput > 0 && group.cacheHitRate === null) || (input > 0 && line.input === undefined);
@@ -31,6 +33,7 @@ function addUsage(group: ReturnType<typeof emptyUsage>, line: Counts) {
   group.tokens += input + (line.outputTokens ?? 0);
   group.cacheHitRate = unknownCache || !(previousInput + input) ? null : group.cacheRead / (previousInput + input);
   if (line.errorKind === "aborted") group.aborted++;
+  else if (line.errorKind === "interrupted") group.interrupted++;
   else if (line.outcome === "error") group.errors++;
   if (line.fallback ?? line.fallbackFrom !== undefined) group.fallbacks++;
   group.retries += line.retry ?? 0;
@@ -84,7 +87,7 @@ async function* recordedResponses(app: AlterApp, taskId: string, task: TaskRecor
 
 function reviewStats(reviews: Record<string, Review>, askedUser: number, start: number, end: number) {
   const within = (at?: number) => at === undefined ? start === -Infinity : at >= start && at <= end;
-  const userDecisions = { once: 0, capability: 0, always: 0, deny: 0 };
+  const userDecisions = { once: 0, capability: 0, always: 0, deny: 0, window: 0 };
   const judgments = { inScope: 0, outOfScope: 0 };
   const counts = { user: 0, judge: 0, timeout: 0 };
   let expired = 0;
@@ -102,19 +105,24 @@ function reviewStats(reviews: Record<string, Review>, askedUser: number, start: 
     byApprover: (["user", "judge", "timeout"] as const).map(approver => ({ approver, count: counts[approver] })) };
 }
 
-export async function stats(range: StatsRange, timeZone: string, { app, dir, feishu = false, hasExternalChannel = feishu }: {
-  app: AlterApp; dir: string; feishu?: boolean; hasExternalChannel?: boolean;
+export async function stats(range: StatsRange, timeZone: string, { app, dir, hasExternalChannel = false }: {
+  app: AlterApp; dir: string; hasExternalChannel?: boolean;
 }) {
   const at = app.now();
   const days = range === "day" ? 1 : range === "7d" ? 7 : range === "30d" ? 30 : undefined;
   const start = days ? calendarTime(timeZone).midnight(at, 1 - days) : -Infinity;
   const includes = (ms: number) => ms >= start && ms <= at;
-  const [tasks, ledger, audit, requests, wakes, notifications, reviews, leaseHistory] = await Promise.all([
-    app.harness.snapshot(Tasks, app.main.id, context), app.harness.snapshot(Ledger, app.main.id, context),
-    app.harness.snapshot(Audit, app.main.id, context), app.harness.snapshot(Requests, app.main.id, context),
-    app.harness.snapshot(Wakes, app.main.id, context), app.harness.snapshot(Notifications, app.main.id, context),
-    app.harness.snapshot(Reviews, app.main.id, context), app.harness.snapshot(LeaseHistory, app.main.id, context),
+  const [[byId, ledger, audit, activity], requests, notifications] = await Promise.all([
+    app.main.commit(async tx => [
+      await readTaskHistory(tx, app.main.id), await readLedger(tx, app.main.id), await readApprovalHistory(tx, app.main.id),
+      await readActivityHistory(tx, app.main.id),
+    ] as const, context), app.harness.snapshot(Requests, app.main.id, context),
+    app.harness.snapshot(Notifications, app.main.id, context),
   ]);
+  const tasks = { byId };
+  const reviews = { byId: audit.reviews };
+  const wakes = { byId: activity.wakes, silent: activity.silent };
+  const leaseHistory = { byId: activity.leases };
   const dates = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
   let earliest = at;
   const daily = new Map<string, ReturnType<typeof emptyDay>>();
@@ -126,6 +134,10 @@ export async function stats(range: StatsRange, timeZone: string, { app, dir, fei
 
   const results = new Map(ledger?.entries.map(entry => [entry.taskId, entry]));
   const entries = audit?.entries ?? [];
+  const mainSession = { brainBash: 0, commandCalls: 0, dispatchTask: 0 };
+  for (const { at, kind } of Object.values(audit?.mainUsage ?? {})) {
+    if (includes(at)) mainSession[kind]++;
+  }
   type AuditEntry = (typeof entries)[number];
   function taskStats(taskId: string, task: TaskRecord) {
     const result = task.status === "completed" || task.status === "cancelled" ? results.get(taskId) : undefined;
@@ -167,7 +179,7 @@ export async function stats(range: StatsRange, timeZone: string, { app, dir, fei
   const total = emptyUsage();
   const roles = new Map<string, typeof total>(), models = new Map<string, typeof total>();
   const latency = percentiles(), firstToken = percentiles();
-  for await (const line of usageLines(dir)) {
+  for await (const line of usageLines(dir, start, at + 1)) {
     const ms = Date.parse(line.at);
     if (!Number.isFinite(ms) || ms > at) continue;
     const role = usageRole(line);
@@ -177,14 +189,16 @@ export async function stats(range: StatsRange, timeZone: string, { app, dir, fei
       addUsage(bucket(roles, role, emptyUsage), line);
       addUsage(bucket(models, line.model, emptyUsage), line);
       addUsage(day(ms).usage, line);
-      latency.add(line.latencyMs);
-      firstToken.add(line.firstTokenMs);
+      if (line.outcome !== "skipped") {
+        if (line.errorKind !== "interrupted") latency.add(line.latencyMs);
+        firstToken.add(line.firstTokenMs);
+      }
     }
     const task = line.taskId && taskDetails.get(line.taskId);
     if (task) {
       task.usageSource = "ledger";
       addUsage(task.usage, line);
-      task.models.add(line.model);
+      if (line.outcome !== "skipped") task.models.add(line.model);
       if (role === "task" || role === "watch" || role === "goal" || (proactiveWake && line.conversation === "task")) {
         if (line.attempt === 1) task.rounds++;
         for (const tool of line.tools ?? []) task.tools.set(tool, (task.tools.get(tool) ?? 0) + 1);
@@ -197,7 +211,7 @@ export async function stats(range: StatsRange, timeZone: string, { app, dir, fei
   }
 
   for (const task of taskDetails.values()) {
-    if (task.usage.calls) continue;
+    if (task.usage.calls || task.usage.skipped) continue;
     for await (const msg of recordedResponses(app, task.taskId, tasks!.byId[task.taskId]!)) {
       task.usageSource = "transcript";
       task.rounds++;
@@ -248,7 +262,7 @@ export async function stats(range: StatsRange, timeZone: string, { app, dir, fei
   const calendarDays = days ?? 1 + (Date.parse(dates.format(at)) - Date.parse(dates.format(earliest))) / 86_400_000;
   const proactive = funnel(notices, timeZone, calendarDays, { at, hasExternalChannel });
   const silent = Object.keys(wakes?.silent ?? {}).filter(id => wakeDetails.has(id)).length;
-  return { range, timeZone, at, total, leases, silent, byRole: [...roles].map(([role, usage]) => ({ role, ...usage })),
+  return { range, timeZone, at, total, leases, silent, mainSession, byRole: [...roles].map(([role, usage]) => ({ role, ...usage })),
     byModel: [...models].map(([model, usage]) => ({ model, ...usage })),
     tasks: { count: taskRows.length, completed, terminal, successRate: terminal ? completed / terminal : null,
       items: taskRows.sort((a, b) => b.createdAt - a.createdAt) },

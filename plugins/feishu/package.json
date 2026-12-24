@@ -1,0 +1,26 @@
+{
+  "name": "@alter/plugin-feishu",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "files": [
+    "src",
+    "skills",
+    "alter-plugin.json"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "1.76.0",
+    "@alter/plugin-sdk": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./test/fixture": "./test/fixture.ts"
+  },
+  "devDependencies": {
+    "@alter/core": "workspace:*"
+  }
+}

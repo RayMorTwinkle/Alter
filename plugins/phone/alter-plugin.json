@@ -1,0 +1,210 @@
+{
+  "apiVersion": 1,
+  "id": "phone",
+  "name": "电话",
+  "version": "1.0.0",
+  "description": "来电、短信、通话录音与 AI 代接",
+  "brain": {
+    "entry": "./src/index.ts"
+  },
+  "hostCapabilities": [
+    {
+      "capability": "notify",
+      "purpose": "推送短信、验证码和未接来电"
+    },
+    {
+      "capability": "notify.live",
+      "purpose": "显示来电和接听、静音、挂断操作"
+    },
+    {
+      "capability": "stream",
+      "purpose": "远程接听时双向传输通话音频"
+    },
+    {
+      "capability": "speech.asr",
+      "purpose": "在线转写录音及 AI 代接来电语音"
+    },
+    {
+      "capability": "model",
+      "purpose": "生成代接回答和通话总结，提取待办"
+    },
+    {
+      "capability": "speech.tts",
+      "purpose": "合成 AI 代接开场白及逐轮回答"
+    },
+    {
+      "capability": "sync",
+      "purpose": "同步最近一条录音的记录 ID 和处理状态，不含号码、音频、转写或总结"
+    },
+    {
+      "capability": "records",
+      "purpose": "保存通话录音、转写和代接产出"
+    },
+    {
+      "capability": "schedule",
+      "purpose": "后台整理通话并清理中断上传"
+    }
+  ],
+  "defaultGrants": [
+    "notify",
+    "notify.live",
+    "stream",
+    "speech.asr",
+    "model",
+    "speech.tts",
+    "records",
+    "schedule"
+  ],
+  "node": {
+    "sources": [
+      {
+        "name": "messages",
+        "sourceId": "phone-messages",
+        "bypassDisabled": true
+      }
+    ],
+    "streams": [
+      "audio"
+    ],
+    "tools": [
+      {
+        "name": "phone_sms",
+        "caller": "adapter",
+        "effect": "read",
+        "allowErroredPlugin": true,
+        "validator": "sms"
+      },
+      {
+        "name": "phone_calls",
+        "caller": "adapter",
+        "effect": "read",
+        "allowErroredPlugin": true,
+        "validator": "calls"
+      },
+      {
+        "name": "phone_contacts",
+        "caller": "adapter",
+        "effect": "read",
+        "allowErroredPlugin": true,
+        "validator": "contacts"
+      },
+      {
+        "name": "phone_send_sms",
+        "caller": "adapter",
+        "effect": "irreversible",
+        "allowErroredPlugin": true,
+        "validator": "receipt",
+        "errorSuffix": " 请先核对手机短信，勿自动重发。"
+      },
+      {
+        "name": "phone_dial",
+        "caller": "adapter",
+        "effect": "irreversible",
+        "allowErroredPlugin": true,
+        "validator": "receipt"
+      },
+      {
+        "name": "phone_answer",
+        "caller": "user",
+        "effect": "irreversible",
+        "allowErroredPlugin": true,
+        "validator": "receipt"
+      },
+      {
+        "name": "phone_hangup",
+        "caller": "user",
+        "effect": "irreversible",
+        "allowErroredPlugin": true,
+        "validator": "receipt"
+      },
+      {
+        "name": "phone_silence",
+        "caller": "user",
+        "effect": "irreversible",
+        "allowErroredPlugin": true,
+        "validator": "receipt"
+      },
+      {
+        "name": "phone_ai_answer",
+        "caller": "user",
+        "effect": "irreversible",
+        "allowErroredPlugin": true,
+        "validator": "receipt"
+      },
+      {
+        "name": "phone_takeover",
+        "caller": "user",
+        "effect": "irreversible",
+        "allowErroredPlugin": true,
+        "validator": "receipt"
+      }
+    ],
+    "routes": [
+      {
+        "name": "upload",
+        "method": "POST",
+        "path": "/upload",
+        "maxBodyBytes": 1000000
+      },
+      {
+        "name": "answer",
+        "method": "POST",
+        "path": "/answer",
+        "maxBodyBytes": 1048576
+      }
+    ]
+  },
+  "records": [
+    {
+      "kind": "recording",
+      "name": "通话录音",
+      "statuses": [
+        { "name": "uploading", "label": "上传中" },
+        { "name": "processing", "label": "整理中" },
+        { "name": "asr_failed", "label": "转写失败", "failed": true },
+        { "name": "summary_failed", "label": "总结失败", "failed": true },
+        { "name": "ready", "label": "已总结" }
+      ],
+      "fields": [
+        { "name": "summary", "label": "总结" },
+        { "name": "transcript", "label": "转写全文" }
+      ]
+    },
+    {
+      "kind": "answer",
+      "name": "AI 代接",
+      "statuses": [
+        { "name": "starting", "label": "接通中" },
+        { "name": "answering", "label": "通话中" },
+        { "name": "cancelled", "label": "未接通" },
+        { "name": "processing", "label": "整理中" },
+        { "name": "asr_failed", "label": "转写失败", "failed": true },
+        { "name": "summary_failed", "label": "总结失败", "failed": true },
+        { "name": "ready", "label": "已总结" }
+      ],
+      "fields": [
+        { "name": "summary", "label": "总结" },
+        { "name": "transcript", "label": "转写全文" }
+      ]
+    }
+  ],
+  "tasks": [
+    {
+      "name": "process"
+    },
+    {
+      "name": "cleanup",
+      "everyMs": 3600000
+    },
+    {
+      "name": "expire"
+    }
+  ],
+  "web": [
+    {
+      "name": "retry",
+      "method": "POST",
+      "path": "/records/:id/retry"
+    }
+  ]
+}

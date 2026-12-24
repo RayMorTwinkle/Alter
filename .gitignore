@@ -11,5 +11,4 @@ secrets/
 
 /data/
 .pnpm-store/
-packages/desktop/stage/
-packages/desktop/release/
+apps/desktop/release/

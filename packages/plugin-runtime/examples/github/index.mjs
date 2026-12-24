@@ -1,6 +1,6 @@
 import { definePlugin, githubItems } from "@alter/plugin-sdk";
 
-export default definePlugin({
+export default definePlugin(() => ({
   sources: {
     async github(ctx) {
       const response = await ctx.http.request({
@@ -12,4 +12,4 @@ export default definePlugin({
       return githubItems(JSON.parse(response.body));
     }
   }
-});
+}));

@@ -1,28 +1,118 @@
+import { checkGrant, type Applicant } from "./host-grants.ts";
+import { copyJson } from "@earendil-works/chord/json";
+import { createHash } from "node:crypto";
+import type { NativeNotification, NativeNotificationAction } from "@alter/node-protocol";
+import { mainContext } from "./main-context.ts";
 import { isUserChannel } from "./user-channels.ts";
-import { FeedbackOutcomes, interacted, triageScope } from "./feedback-settings.ts";
+import { interacted } from "./preferences.ts";
 import { defineDocFamily } from "@earendil-works/pi-durable";
 import { arr, obj, opt, str } from "@earendil-works/pi-schema";
 import { contentText } from "@earendil-works/pi-ai";
 import { Tasks, taskSource, type TaskRecord } from "./state.ts";
+import { findTask } from "./history.ts";
 import { rateRun, recordHeartbeatReply, Runs } from "./heartbeat-runs.ts";
-import { activeWake, Wakes } from "./wake.ts";
+import { activeWake, brainUpdateKind, Wakes } from "./wake.ts";
 import { acknowledgeReport } from "./report-state.ts";
-import { recordAdoption, recordInspectionDelivery } from "./heartbeat-state.ts";
+import { Heartbeat, recordAdoption, recordInspectionDelivery } from "./heartbeat-state.ts";
 import { context, InboxDoc, type Cursor, type EntryId, defineTool, reply, conversationDoc, ROOT_CONVERSATION_ID, type Conversation, type Tx } from "./runtime.ts";
 
 export type Notification = {
   id: string; at: number; kind: "reminder" | "event" | "digest" | "goal" | "notify" | "message"; channel?: string; level: "now" | "digest" | "silent";
-  title: string; body?: string; source: string; category?: string; ref?: string; filtered?: "duplicate" | "mute" | "marketing";
+  title: string; body?: string; source: string; category?: string; ref?: string; deliveryKey?: string; filtered?: "duplicate" | "mute" | "marketing";
   status: "unread" | "read"; feedback?: "useful" | "useless"; feedbackAt?: number; actedAt?: number;
+  ongoing?: boolean; dismissed?: boolean; expiresAt?: number; nativePush?: true; expiredTitle?: string;
+  state?: NativeNotification["state"]; nodeId?: string; actions?: NativeNotificationAction[];
+  delivery?: { channel: string; status: "unconfirmed" };
   pushedAt?: number; taskId?: string; heartbeatAt?: number; heartbeatId?: string; askFeedback?: true;
 };
 export const Notifications = conversationDoc<{ entries: Notification[] }>("notifications", () => ({ entries: [] }));
+
+export type PluginNotice = Pick<Notification, "id" | "title" | "body" | "ongoing" | "expiresAt" | "expiredTitle" | "state" | "actions"> &
+  { level?: Notification["level"] };
+
+export type PluginNotifications = {
+  get(id: string): Promise<Readonly<Notification> | undefined>;
+  publish(item: PluginNotice): Promise<void>;
+  end(id: string): Promise<void>;
+};
+
+// Use the source event's transaction on nodes and a fresh commit for Brain plugins.
+export function pluginNotifications(pluginId: string, now: () => number,
+  commit: <T>(work: (tx: Tx) => Promise<T>) => Promise<T>, applicant: (tx: Tx) => Applicant | undefined | Promise<Applicant | undefined>,
+  nodeId?: string, onDenied?: (reason: string) => void): PluginNotifications {
+  const source = nodeId ? `node-${pluginId}-${nodeId}` : `plugin-${pluginId}`;
+  const key = (id: string) => "notice-" + createHash("sha256").update(JSON.stringify([pluginId, nodeId, id])).digest("base64url");
+  return {
+    get: id => commit(async tx => {
+      const target = key(id);
+      const item = (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries.find(n => n.id === target);
+      if (item) return copyJson(item) as Notification;
+    }),
+    async publish(item) {
+      const denied = await commit(async tx => {
+        for (const action of item.actions ?? []) {
+          const target = action.type === "invoke" ? action.invoke : action.stream;
+          if (target.pluginId !== pluginId || (nodeId && target.nodeId !== nodeId)) throw Error("通知动作必须指向本插件");
+        }
+        const id = key(item.id);
+        const prior = (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries.find(n => n.id === id);
+        const live = item.ongoing || item.actions?.length || prior?.ongoing;
+        const reason = await checkGrant(tx, pluginId, live ? "notify.live" : "notify", nodeId ?? null, now(), await applicant(tx));
+        if (reason) return reason;
+        if (prior) {
+          if (prior.ongoing && !prior.dismissed) {
+            const { title, body, state, actions, expiresAt, expiredTitle } = item;
+            Object.assign(prior, { title, body, state, actions, expiresAt, expiredTitle });
+          }
+          return;
+        }
+        await addNotification(tx, { ...item, id, source, ...(nodeId && { nodeId }), channel: "alter", kind: "notify", at: now(),
+          level: item.level ?? "now", nativePush: true, status: "unread" });
+      });
+      // Throw outside the commit so a denial cannot roll back its own audit entry.
+      if (denied && onDenied) return onDenied(denied);
+      if (denied) throw new Error(denied);
+    },
+    end(id) {
+      const target = key(id);
+      return commit(tx => finishOngoingNotifications(tx, n => n.id === target));
+    },
+  };
+}
+
+export function selectNativeNotifications(items: readonly Notification[], now: number): NativeNotification[] {
+  return items.filter(n => n.channel === "alter" && (n.nativePush || n.ongoing) &&
+    n.level === "now" && n.status === "unread" && !n.dismissed &&
+    (n.expiresAt === undefined || n.expiresAt > now) && (n.ongoing || n.at >= now - 120_000))
+    .filter((n, index) => n.ongoing || index < 50).map(({ id, title, body, at, ongoing, expiresAt, source, nodeId, actions, state }) => ({
+      id, title, body, at, ongoing, expiresAt, source,
+      ...(state && { state }),
+      ...(nodeId && { nodeId }),
+      ...(actions?.length && { actions }),
+    }));
+}
+
+export function expireOngoingNotifications(tx: Tx, now: number) {
+  return finishOngoingNotifications(tx, notice => notice.expiresAt !== undefined && notice.expiresAt <= now);
+}
+
+export async function finishOngoingNotifications(tx: Tx, matches: (notice: Notification) => boolean) {
+  for (const notice of (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries) {
+    if (notice.ongoing && matches(notice)) {
+      if (notice.expiredTitle) notice.title = notice.expiredTitle;
+      notice.ongoing = false;
+      notice.dismissed = true;
+      notice.status = "read";
+      notice.actions = undefined;
+    }
+  }
+}
 
 export async function notificationContext(main: Conversation, item: Pick<Notification, "taskId" | "heartbeatId" | "heartbeatAt">) {
   if (!item.taskId && !item.heartbeatId) return;
   return main.commit(async tx => {
     const { byId } = await tx.doc(Tasks, main.id);
-    const task = item.taskId && Object.hasOwn(byId, item.taskId) ? byId[item.taskId] : undefined;
+    const task = item.taskId ? await findTask(tx, main.id, item.taskId) : undefined;
     const heartbeatId = item.heartbeatId ?? task?.heartbeatId;
     const run = heartbeatId ? (await tx.doc(Runs, heartbeatId, null)).run : undefined;
     const heartbeatAt = run?.at ?? item.heartbeatAt ?? task?.heartbeatAt;
@@ -34,7 +124,7 @@ export async function notificationContext(main: Conversation, item: Pick<Notific
     });
     const followups = !item.taskId && heartbeatId ? Object.entries(byId)
       .filter(([id, record]) => id !== explorationTaskId && record.heartbeatId === heartbeatId) : [];
-    const exploration = explorationTaskId ? byId[explorationTaskId] : undefined;
+    const exploration = explorationTaskId ? await findTask(tx, main.id, explorationTaskId) : undefined;
     return {
       taskId: item.taskId ?? explorationTaskId,
       task: item.taskId && task ? taskDetails(item.taskId, task) : undefined,
@@ -51,14 +141,13 @@ export async function notificationContext(main: Conversation, item: Pick<Notific
 
 export type NotificationContext = NonNullable<Awaited<ReturnType<typeof notificationContext>>>;
 
-const DigestDay = conversationDoc<{ day?: number; sent?: true; overflow: Notification[] }>("digest-day", () => ({ overflow: [] }));
 
 const Claims = defineDocFamily<{ claimed: boolean }, null>({ kind: "alter.notification-claim", version: 1,
   family: true, scope: "session", initial: () => ({ claimed: false }), checkpointWhen: () => false });
 export async function claim(tx: Tx, ref: string) {
   (await tx.doc(Claims, ref, null)).claimed = true;
   for (const item of (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries) {
-    if (item.kind === "event" && item.ref === ref && item.level === "now" && item.pushedAt === undefined &&
+    if (item.kind === "event" && (item.deliveryKey ?? item.ref) === ref && item.level === "now" && item.pushedAt === undefined &&
       !(await tx.doc(Delivered, item.id, null)).seen) {
       item.level = "silent";
       item.filtered = "duplicate";
@@ -82,6 +171,7 @@ function append(buffer: Buffer, line: string, limit: number, maxItems = Infinity
 export const WakeNotifications = conversationDoc<{ pushed: Buffer; digest: Buffer; cursor: number; initialized?: true }>(
   "wake-notifications", () => ({ pushed: { count: 0, lines: [] }, digest: { count: 0, lines: [] }, cursor: 0 }));
 function pushed(buffer: Buffer, item: Notification) {
+  if (item.channel === "alter" && item.nativePush) return;
   append(buffer, dataLine([item.id, item.source.slice(0, 48), item.title.slice(0, 140)]), 1420, 20);
 }
 function digest(buffer: Buffer, item: Notification) {
@@ -91,8 +181,7 @@ export async function wakeNotifications(tx: Tx, since = -Infinity) {
   const state = await tx.doc(WakeNotifications, ROOT_CONVERSATION_ID);
   if (!state.initialized) {
     const entries = (await tx.doc(Notifications, ROOT_CONVERSATION_ID)).entries;
-    const overflow = (await tx.doc(DigestDay, ROOT_CONVERSATION_ID)).overflow;
-    for (const item of [...overflow, ...entries.toReversed()]) if (item.level === "digest") digest(state.digest, item);
+    for (const item of entries.toReversed()) if (item.level === "digest") digest(state.digest, item);
     for (const item of entries.filter(n => n.pushedAt !== undefined && n.pushedAt >= since).sort((a, b) => a.pushedAt! - b.pushedAt!)) pushed(state.pushed, item);
     state.initialized = true;
   }
@@ -173,6 +262,8 @@ export async function deliverReply(tx: Tx, first: EntryId, answer: EntryId, at: 
   const wakes = await tx.doc(Wakes, root);
   const trigger = wakes.current?.entry ?? first;
   const input = await tx.entry(trigger);
+  // The update notice must not count as recent activity and suppress an overdue inspection.
+  if (input?.kind !== brainUpdateKind) (await tx.doc(Heartbeat, root)).lastActivity = at;
   const data = input?.data;
   const origin = data && typeof data === "object" && !Array.isArray(data) ? data : undefined;
   const final = (await tx.entry(answer))?.model?.findLast(msg => msg.role === "assistant");
@@ -182,7 +273,7 @@ export async function deliverReply(tx: Tx, first: EntryId, answer: EntryId, at: 
   const report = await acknowledgeReport(tx, trigger);
   const channel = input?.kind === "alter.user-input" ? origin?.source : undefined;
   const reportTask = input?.kind === "alter.task-report" && typeof origin?.taskId === "string"
-    ? (await tx.doc(Tasks, root)).byId[origin.taskId] : undefined;
+    ? await findTask(tx, root, origin.taskId) : undefined;
   const reportHeartbeatId = input?.kind === "alter.task-report" && typeof origin?.heartbeatId === "string"
     ? origin.heartbeatId : reportTask?.heartbeatId;
   const heartbeat = input?.kind === "alter.heartbeat" && typeof origin?.id === "string" && typeof origin.at === "number"
@@ -190,7 +281,7 @@ export async function deliverReply(tx: Tx, first: EntryId, answer: EntryId, at: 
     : reportHeartbeatId ? { heartbeatId: reportHeartbeatId,
       heartbeatAt: typeof origin?.heartbeatAt === "number" ? origin.heartbeatAt : reportTask?.heartbeatAt } : undefined;
   const title = Array.from(text.split(/\r?\n/, 1)[0]!).slice(0, 60).join("");
-  const taskId = channel !== undefined && channel !== "feishu" ? undefined : await replyTask(tx, first, answer);
+  const taskId = channel !== undefined && !isUserChannel(origin) ? undefined : await replyTask(tx, first, answer);
   await addNotification(tx, { id: `message-answer-${answer}`, at, kind: "message", level: "now", title, body: text,
     status: "unread", source: report ? "report" : "alter", ...((typeof channel === "string" && isUserChannel(origin)) && { channel }),
     ...(taskId && { taskId }), ...heartbeat });
@@ -205,8 +296,7 @@ async function reportDigestCount(tx: Tx) {
   const state = await tx.doc(ReportDigests, ROOT_CONVERSATION_ID);
   if (!state.initialized) {
     const { entries } = await tx.doc(Notifications, ROOT_CONVERSATION_ID);
-    const { overflow } = await tx.doc(DigestDay, ROOT_CONVERSATION_ID);
-    state.count = entries.filter(reportDigest).length + overflow.filter(reportDigest).length;
+    state.count = entries.filter(reportDigest).length;
     state.initialized = true;
   }
   return state;
@@ -231,15 +321,14 @@ export const digestSource = defineTool({
   },
 });
 
-export async function addNotification(tx: Tx, item: Omit<Notification, "askFeedback">, _legacyDay?: number) {
+export async function addNotification(tx: Tx, item: Omit<Notification, "askFeedback">) {
   const { entries } = await tx.doc(Notifications, ROOT_CONVERSATION_ID);
   let askFeedback: true | undefined;
   if (item.heartbeatId) {
     const first = await tx.doc(FirstInspectionNotice, item.heartbeatId, null);
     if (first.id === undefined) {
       // Older notices predate the receipt. Keep it beyond the notification history limit.
-      const prior = entries.findLast(n => n.heartbeatId === item.heartbeatId)
-        ?? (await tx.doc(DigestDay, ROOT_CONVERSATION_ID)).overflow.find(n => n.heartbeatId === item.heartbeatId);
+      const prior = entries.findLast(n => n.heartbeatId === item.heartbeatId);
       if (prior) first.id = prior.id;
       else if ((await tx.doc(Runs, item.heartbeatId, null)).run?.notified) first.id = null;
       else {
@@ -253,16 +342,28 @@ export async function addNotification(tx: Tx, item: Omit<Notification, "askFeedb
     if (item.source !== "report") (await reportDigestCount(tx)).count++;
   }
   entries.unshift(askFeedback ? { ...item, askFeedback } : item);
-  if (entries.length > 500) entries.pop();
+  if (entries.length > 500) {
+    const oldest = entries.findLastIndex(n => !n.ongoing);
+    if (oldest >= 0) entries.splice(oldest, 1);
+  }
 }
 
-export const notificationClocks = new WeakMap<Conversation, () => number>();
-export function updateNotification(main: Conversation, id: string, patch: {
-  status?: "read"; feedback?: Notification["feedback"]; pushedAt?: number; acted?: true; reply?: { heartbeatId?: string };
-}, at = (notificationClocks.get(main) ?? Date.now)()) {
+async function findNotification(tx: Tx, conversationId: Conversation["id"], id: string) {
+  return (await tx.doc(Notifications, conversationId)).entries.find(item => item.id === id);
+}
+
+export function readNotification(main: Conversation, id: string) {
   return main.commit(async tx => {
-    const item = (await tx.doc(Notifications, main.id)).entries.find(item => item.id === id)
-      ?? (await tx.doc(DigestDay, main.id)).overflow.find(item => item.id === id);
+    const item = await findNotification(tx, main.id, id);
+    if (item) return { id: item.id, title: item.title, body: item.body, heartbeatId: item.heartbeatId };
+  }, context);
+}
+
+export function updateNotification(main: Conversation, id: string, patch: {
+  delivery?: Notification["delivery"]; status?: "read"; feedback?: Notification["feedback"]; pushedAt?: number; acted?: true; reply?: { heartbeatId?: string };
+}, at = (mainContext(main)?.now ?? Date.now)()) {
+  return main.commit(async tx => {
+    const item = await findNotification(tx, main.id, id);
     if (patch.reply) {
       const heartbeatId = item?.heartbeatId ?? patch.reply.heartbeatId;
       if (heartbeatId) await recordAdoption(tx, heartbeatId);
@@ -270,8 +371,10 @@ export function updateNotification(main: Conversation, id: string, patch: {
     if (!item) return false;
     if (patch.feedback || patch.status || patch.acted || patch.reply) await interacted(tx, at);
     if (patch.status) item.status = patch.status;
+    if (patch.delivery && item.pushedAt === undefined) item.delivery = patch.delivery;
     if (patch.pushedAt !== undefined && item.pushedAt === undefined) {
       await recordDeliveries(tx, [item], patch.pushedAt);
+      delete item.delivery;
       item.pushedAt = patch.pushedAt;
     }
     if (patch.feedback) {
@@ -289,9 +392,6 @@ export function updateNotification(main: Conversation, id: string, patch: {
       // Untimed votes from older versions already count as feedback before the deadline.
       if (!item.feedback || item.feedbackAt !== undefined) item.feedbackAt = Math.min(item.feedbackAt ?? at, at);
       item.feedback = patch.feedback;
-      if (item.kind === "event") (await tx.doc(FeedbackOutcomes, main.id)).notifications[id] = {
-        at: item.at, source: triageScope(item.source, item.category), value: Number(patch.feedback === "useful"),
-      };
     }
     if (patch.acted || patch.reply) item.actedAt = Math.min(item.actedAt ?? at, at);
     return true;

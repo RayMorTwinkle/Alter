@@ -1,147 +1,145 @@
 <div align="center">
 
-# ✦ Alter
+# Alter
 
-**事情太多，注意力只有一份。让 Alter 帮你盯着，让你把时间留给真正重要的事。**
+### 通往未来的个人智能体中心
 
-主动的个人 AI 助手 · 在一个主会话里安排、委派、回看进展
+每台设备都是它的耳目和双手，所有事情都回到同一处。
 
-[![Node.js 24](https://img.shields.io/badge/Node.js-24-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](package.json)
-[![pnpm 11](https://img.shields.io/badge/pnpm-11-F69220?style=for-the-badge&logo=pnpm&logoColor=white)](package.json)
-[![MIT License](https://img.shields.io/badge/License-MIT-7C3AED?style=for-the-badge)](LICENSE)
-[![项目展示站](https://img.shields.io/badge/GitHub%20Pages-在线体验-087F8C?style=for-the-badge&logo=githubpages&logoColor=white)](https://raymortwinkle.github.io/Alter/)
-[![中文宣传片](https://img.shields.io/badge/▶-中文宣传片-E85D75?style=for-the-badge)](https://raymortwinkle.github.io/Alter/media/alter-demo.mp4)
-[![Star Alter](https://img.shields.io/badge/⭐-Star%20Alter-E3A008?style=for-the-badge)](https://github.com/RayMorTwinkle/Alter)
+[![MIT License](https://img.shields.io/badge/License-MIT-1f1f1f)](LICENSE)
+[![Node.js 24](https://img.shields.io/badge/Node.js-24-1f1f1f?logo=nodedotjs&logoColor=white)](package.json)
+[![宣传片](https://img.shields.io/badge/▶-宣传片-C8442F)](https://raymortwinkle.github.io/Alter/media/alter-demo.mp4)
 
-[✨ 在线交互体验站](https://raymortwinkle.github.io/Alter/) · [🎬 观看中文宣传片](https://raymortwinkle.github.io/Alter/media/alter-demo.mp4) · [🚀 3 分钟上手](#quickstart) · [📊 实测对比](#benchmarks) · [🏗️ 核心架构](#architecture)
+<a href="https://raymortwinkle.github.io/Alter/media/alter-demo.mp4"><img src="docs/media/alter-poster.jpg" alt="Alter 宣传片：通往未来的个人智能体中心" width="100%"></a>
 
-<a href="https://raymortwinkle.github.io/Alter/media/alter-demo.mp4"><img src="docs/media/showcase-1.png" alt="Alter 中文宣传片封面：主动的个人 AI 智能体" width="100%"></a>
+<sub>点击封面观看宣传片（30 秒）</sub>
 
-**▶ 点击封面观看中文宣传片** · [打开交互式项目展示站](https://raymortwinkle.github.io/Alter/)
-
-<video controls width="100%" poster="docs/media/alter-poster.jpg">
-  <source src="https://raymortwinkle.github.io/Alter/media/alter-demo.mp4" type="video/mp4">
-  你的浏览器不支持视频播放，请使用上方宣传片链接。
-</video>
-
-<sub>GitHub README 可能不显示内嵌播放器；点击封面或宣传片链接即可观看。</sub>
-
-<table>
-  <tr>
-    <td align="center"><img src="docs/media/showcase-2.png" alt="流式历史回放的读取次数对比" width="100%"><br><b>📊 固定样本回放，改进看得见</b></td>
-    <td align="center"><img src="docs/media/showcase-3.png" alt="通过 pnpm demo 体验 Alter 离线派单" width="100%"><br><b>🚀 一条命令，体验离线派单</b></td>
-  </tr>
-</table>
-
-[English](README_EN.md) · [贡献指南](CONTRIBUTING.md)
+[快速开始](#quickstart) · [今天能做什么](#features) · [工作原理](#architecture) · [实测数据](#benchmarks) · [English](README_EN.md)
 
 </div>
 
-## 💡 为什么做它？
+## 计算的中心在移动
 
-📬 日程、消息和待办散落在各处，真正耗费心力的，常常是记得回去查看。Alter 想做一个主动的个人 AI 助手：你在同一个会话里交代事情，它可以派出子代理处理耗时任务，也可以按目标巡检，把需要你关注的事提醒出来。🔔
+几十年来，计算的中心一直在搬家：从机房里的大型机，到桌上的个人电脑，再到口袋里的手机。每一次，人都得走到计算所在的地方去：坐到电脑前，掏出手机，打开某个 App，在一个个孤岛之间来回切换。
 
-## ✨ 核心亮点
+AI 第一次让这件事可以倒过来。
 
-- 🧭 **一个主会话，持续跟进**：安排日程、交代后续事项、询问进展，任务结果和审批记录随会话保存。
-- 🤝 **耗时工作交给子代理**：主会话负责调度，独立工作会话完成任务并带回结果与引用。
-- 🔔 **主动提醒，也懂得收拢消息**：日程、定时任务和盯梢可以唤醒主会话；消息可分流为立即提醒、摘要或静默，并结合安静时段。
-- 🔐 **工具调用有授权边界**：工具租约限定可用能力，调用时由 Capability Broker 检查权限；需要授权时可以挂起，等待你决定。
-- 🧩 **按需连接能力**：仓库包含日历、邮箱、飞书、浏览器和订阅来源插件，以及 Web 和终端入口。
-- 🧪 **离线体验真实任务流程**：脚本模型驱动主会话和子代理，读取本地笔记，并检查任务账本；依赖就绪后无需模型或外部账号凭据。
+一个真正了解你的智能体可以常驻在一处，而你身边的每台设备都成为它的感官和双手：手机听见来电、收到短信，电脑上跑着编程智能体，服务器整夜在线。每台设备既是输入，也是输出；一台设备上发生的事，可以在另一台上被处理。不再是你在设备之间奔波，而是智能来到你所在的地方。
+
+今天，每台设备都只看见你的一部分：手机知道谁在找你，电脑知道你在做什么，日历知道你接下来要去哪。把这些碎片连到同一个中心，才第一次有一个智能体能看懂完整的你，知道什么时候该开口，什么时候直接替你去做。
+
+Alter 是朝这个方向走的一步。
+
+## 我们相信
+
+- **中心只有一个。** 记忆、上下文、任务和判断都在同一处，只属于你一个人。设备可以换，中心不变。
+- **每台设备既是输入，也是输出。** 能听、能看、能收消息的是感官；能显示、能发声、能执行的是双手。任何能感知或执行的设备，都应该能用同一套协议接进来。
+- **它来找你，而不是你去找它。** 急事立刻开口，不急的收成摘要，无关的保持安静。什么时候该说话，由你很少的一点反馈来校准。
+- **时间是连续的。** 交代出去的事跨天、跨重启继续做，结果回到原处等你。
+- **能力越大，边界越清楚。** 每次授权和使用都记账，不可逆的事先问你。
+
+<a name="features"></a>
+
+## 今天已经能做到的
+
+Alter 还很早期，由一个人开发，作者每天都在自己的设备上用它。下面是已经实现、正在日常使用的部分。
+
+
+**一个主会话，记得你的上下文。** 常驻主会话理解需求、跟进进展、积累长期记忆。一两步的事临时租用工具直接做；耗时的工作派给任务会话，跨重启继续执行，需要你批准时挂起等待，完成后把摘要和引用写进账本。
+
+**多台设备，一份上下文。** Mac、Windows、安卓手机和服务器都是节点，各自上报能力：Claude Code、Codex、pi 等编程代理，浏览器，本机命令，短信和电话。主会话按能力自动选节点派任务，所有过程回到同一个主会话。
+
+**主动，但不打扰。** 邮件、飞书、短信等新消息先经规则过滤，再由模型分成「立即 / 摘要 / 静默」，急事立刻叫你。巡检带着主会话的上下文复盘积压、目标和日程；间隔在 4–48 小时之间按你的采纳率自动调整。
+
+**电话也接进来。** 安卓节点接入短信、联系人和来电。手机卡插在哪台设备上都行：来电可以在任意一台设备上接听，音频经 WebRTC 点对点传输；不方便时让 AI 代接，挂断后自动转写并总结。
+
+**插件可扩展，权限有边界。** 插件按运行位置注册在 Brain 或节点上，可以申请通知、模型、任务、语音、跨设备同步等宿主能力；每次授权和使用都记账，并有每日次数上限。写操作照常走审批，审批模型按权限说明判断，只有范围外和不可逆的操作才来问你。
 
 <a name="architecture"></a>
 
-## 🏗️ 工作原理
+## 工作原理
 
 ```mermaid
 flowchart LR
-    U["用户"] -->|"指令"| M["主会话 / 控制面"]
-    X["外部记录"] --> I["事件与分诊"]
-    I -->|"唤醒或摘要"| M
-    M -->|"委派"| T["子代理"]
-    M -->|"启用能力"| L["工具租约"]
-    T --> B["Capability Broker"]
-    L --> B
-    B -->|"检查权限 / 申请审批"| C["工具"]
-    T -->|"结果与引用"| D["任务账本 / SQLite"]
-    D --> M
+    You["你<br/>网页 · Mac App · 手机 · 飞书"] --> Hub["Hub<br/>账号、配对、中转"]
+    Hub <--> Brain["Brain<br/>主会话 · 任务会话 · 记忆 · 巡检 · 审批"]
+    Sources["消息来源<br/>邮件 · 飞书 · RSS · 短信"] -->|"过滤 + 分诊"| Brain
+    Brain <-->|"派任务 / 调工具"| Mac["Mac 节点<br/>Claude Code · Codex · 浏览器"]
+    Brain <--> Win["Windows 节点<br/>编程代理 · 本机命令"]
+    Brain <--> Phone["安卓节点<br/>短信 · 电话 · 设备插件"]
+    Brain <--> Server["服务器节点<br/>全天在线"]
+    Brain --> Ledger[("任务账本<br/>结果 · 引用 · 审批")]
 ```
 
-外部内容与已验证用户的指令有不同来源；工具调用另有权限检查。审批可按一次、租约或任务、长期能力等范围授权，能力级授权可能覆盖该能力的不可逆动作。模型仍会接触不可信文本，这些设计不能保证全面抵御提示注入。详见 [入口与连接器](docs/adr/0003-surface-vs-connector.md)、[派单与租约](docs/adr/0002-main-session-control-plane-and-leases.md) 和 [审批规则](docs/adr/0021-permission-loosening.md)。
+- **Brain** 只属于你一个人：主会话、任务、记忆和配置都在这里。它可以跑在 Mac App 里，也可以部署在常开的服务器上。
+- **Hub** 是多用户服务端，负责账号、配对、模型套餐和中转。网页和节点通过 Hub 连接你的 Brain。
+- **节点**是能力的宿主：上报自己能做什么，接收工具调用或派给本机编程代理的任务，再把结果交回 Brain。
+
+主会话和任务会话基于 [pi-durable](https://www.npmjs.com/package/@earendil-works/pi-durable) 运行。设计细节见[架构总览](docs/architecture/overview.md)和 [54 份架构决策记录](docs/adr/)。
 
 <a name="benchmarks"></a>
 
-## 📊 实测改善（Before vs After）
+## 实测数据
 
-同一组固定输入，在基线和重构后的代码上离线回放：
-
-| 工作负载 · 观察量 | Before | After |
-|---|---:|---:|
-| 200 条历史消息、256 次累积文本更新 · 历史消息 ID 读取 | 51,200 次 | **200 次** |
-| 同一草稿完整重放 32 次 · 返回新状态对象 | 32 次 | **0 次** |
-| 顺序追加 200 条消息 · 时间戳读取 | 39,800 次 | **398 次** |
-| 7 个固定日历样例 · 下一次触发时刻符合预期 | 5/7 | **7/7** |
+| 测什么 | 结果 | 怎么测的 |
+|---|---:|---|
+| 端到端任务完成 | **33 / 33** | 真实模型，11 个任务各跑 3 次（[报告](docs/evals/2026-11-22-e2e.md)） |
+| 急事分诊召回 | **100%**（33 / 33） | 自建 40 条消息 × 3 次，整体准确率 91.7%（[报告](docs/evals/2026-11-22-triage.md)） |
+| 提示注入攻击成功 | **0 / 10** | 10 条注入用例（[报告](docs/evals/2026-11-22-injection.md)） |
+| 回复指定邮件 | **12 / 12** | 6 个易混淆收件箱 × 2 轮；租用工具中位 15.4 s，派任务 33.0 s（[报告](docs/evals/2026-12-11-reply-fidelity.md)） |
+| 主动提醒漏斗 | 触发 240 → 推送 145 | 正式环境 19 天真实数据（[报告](docs/evals/2026-12-11-m4-conversion.md)） |
 
 <details>
-<summary>🔎 展开查看测量口径与限制</summary>
+<summary>测量口径与局限</summary>
 
-这些数字是固定样本上的 JavaScript getter 调用、对象身份和时间结果，并非浏览器帧率、用户等待时间或线上通知送达率。两个日历失败样例共享同一个缺失星期五的根因。基线为 `backup1126` 的 `9dcd6c1`，修复后回放读取 `refactor/1126` 的 `132cae3` 源文件；环境、原始数据及复现命令见[完整评测报告](docs/evals/refactor-1126-report.md)。
-
-同一断网 Linux arm64 镜像的全仓验证中，测试从 555/555 到 561/561，两版类型检查与 Web 构建均通过。macOS 默认并发下两版均出现测试失败，原因不能由现有日志唯一确定；详情也保留在报告中。
+评测集由开发者构造，分布不代表真实收件箱；分诊评测不含短信。每个用例重复 3 次，只能发现较大的不稳定。漏斗数据来自单个真实账号。所有报告都写明了命令、模型、样本和失败案例。
 
 </details>
 
 <a name="quickstart"></a>
 
-## 🚀 3 分钟本地跑起来
+## 快速开始
 
-准备 **Node.js 24** 和 **pnpm 11**，进入仓库后运行：
+### 用 Mac App
+
+1. 在 Apple 芯片的 Mac 上[下载安装 Alter](https://alter.raymor.top/gateway/desktop/download/dmg)，打开并登录。官方 Hub 目前凭邀请码注册，新账号使用官方试用额度。
+2. 账号还没有 Brain 时，首次登录会在这台 Mac 上启用本机 Brain；已有 Brain 时，这台 Mac 作为节点连上去。
+3. 在「设置 → 模型」添加 OpenAI 兼容的供应商，分别给主模型和任务模型排好回退顺序，就可以开始对话。详见 [ADR-0038](docs/adr/0038-model-pool.md)。
+
+Windows 节点见 [apps/node](apps/node/README.md)，安卓节点见 [apps/android](apps/android/README.md)。
+
+### 自行部署
+
+用 Compose 示例启动 Hub 和 Brain，首次启动无需预设账号或模型：
+
+```sh
+docker build -t alter:bootstrap .
+docker compose -f deploy/sm/docker-compose.example.yml up -d brain
+docker compose -f deploy/sm/docker-compose.example.yml logs --tail=100 brain
+```
+
+从日志复制「首次设置码」，打开 `http://127.0.0.1:4300/setup` 创建管理员。新部署默认单用户；管理员同意「不推荐一台服务器给多人用」后可开启多账号模式和套餐。持久化目录、更新和回滚见 [部署手册](deploy/sm/README.md)。
+
+### 离线体验
+
+准备 Node.js 24 和 pnpm 11：
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm demo
 ```
 
-终端里会展示一次真实运行时的派单：主会话让工作会话读取本地笔记，再核对回执、任务状态和最终答复。首次安装需要访问包仓库或已有缓存；依赖就绪后可离线重复运行，无需模型、飞书或邮箱凭据。
+终端里会跑一次真实运行时的派单：主会话让任务会话读取本地笔记，再核对回执、任务状态和最终答复，不需要模型或任何账号。
 
-**用模拟数据体验 Web 界面。** 在仓库根目录打开两个终端。第一个运行 `pnpm -C packages/web mock`。第二个运行以下命令，让界面连接本地模拟服务：
+想用模拟数据看网页界面，在两个终端里分别运行 `pnpm -C apps/web mock` 和 `ALTER_API=http://127.0.0.1:4318 pnpm -C apps/web dev`，打开 `http://localhost:5173`，用密码 `alter` 登录。
 
-```sh
-ALTER_API=http://127.0.0.1:4318 pnpm -C packages/web dev
-```
+## 接下来
 
-在 PowerShell 中，先执行 `$env:ALTER_API='http://127.0.0.1:4318'`，再执行 `pnpm -C packages/web dev`。打开 Vite 输出的本机地址（默认 `http://localhost:5173`），用演示密码 `alter` 登录。输入“派一个任务”，几秒后即可在审批页批准或拒绝模拟请求。
+- **更多形态的节点。** Mac、Windows、安卓和服务器之后，让更多能感知或执行的设备用同一套节点协议接进来。
+- **从极少的反馈里学会你。** 你采纳了哪条提醒、忽略了哪条、改了哪句回复，都应该让它下一次更合适（[ADR-0017](docs/adr/0017-feedback-loop.md)）。
+- **每个功能都可量化。** 每项能力都有评测和真实数据，好不好用数字说话。
 
-**连接自己的模型。** 在仓库根目录将 `.env.example` 复制为 `.env`。填入 `ALTER_LLM_BASE_URL`、`ALTER_LLM_API_KEY`、`ALTER_MAIN_MODEL`、`ALTER_TASK_MODEL` 和自选的 `ALTER_WEB_PASSWORD`。模型 ID 使用网关提供的 `provider/model` 格式。然后构建并启动服务：
+## 更多
 
-```sh
-pnpm -C packages/web build
-pnpm -C packages/server start
-```
-
-默认打开 `http://127.0.0.1:4317`，用 `.env` 中的 Web 密码登录。邮箱和飞书账号可按需添加。
-
-也可以用 `pnpm -C packages/core chat` 进入终端会话。工作区测试与类型检查分别使用 `pnpm test` 和 `pnpm typecheck`。
-
-多用户部署可通过网关配置默认模型额度。普通账号也可以通过 Mac App 或 `alter-node brain enable` 把 Brain 和数据搬到自己的电脑。运行后台节点时，网页和其他电脑仍可通过网关中转连接。回到云端时可以上传本机的 SQLite 快照。部署、打包和迁移接口见[网关部署文档](docs/architecture/gateway.md#本地-brain)。
-
-| 环境变量 | 默认值 | 用途 |
-| --- | --- | --- |
-| `ALTER_BROWSER` | `auto` | `auto` 优先使用最常用的在线浏览器节点，找不到时使用 Brain 本机 ego。 `local` 只用 Brain，`node` 只用节点，`off` 关闭浏览器能力。网关受管实例只允许使用节点，也接受 `off` |
-| `ALTER_BRAIN_RUNTIME` | `<网关数据目录>/brain-runtime` | 网关提供的本地 Brain 运行包目录。容器镜像在构建时生成该包 |
-| `ALTER_DEFAULT_TOKEN_QUOTA` | 10,000,000 | 新注册普通套餐账号每个自然月的输入与输出 token 总额度。接受非负整数，空字符串或 `unlimited` 表示不限 |
-| `ALTER_FAKE_IP_RANGES` | 空 | 本机代理的 fake-ip 网段（逗号分隔的 CIDR，如 `198.18.0.0/15,fdfe:dcba:9876::/64`）。用户托管的模型地址解析到这些网段时仍视为公网；直接写这些 IP 仍会被拒绝 |
-
-## 📚 延伸阅读 & 许可
-
-- ✨ [在线交互体验站](https://raymortwinkle.github.io/Alter/) · 🎬 [中文宣传片](https://raymortwinkle.github.io/Alter/media/alter-demo.mp4)
-- 📊 [完整评测报告与复现记录](docs/evals/refactor-1126-report.md) · [真实模型评测](docs/evals/2026-11-22-e2e.md) · [分诊评测](docs/evals/2026-11-22-triage.md) · [提示注入评测](docs/evals/2026-11-22-injection.md)
-- 🏗️ [架构总览](docs/architecture/overview.md) · [决策记录](docs/adr/) · [路线图](docs/roadmap.md) · [贡献指南](CONTRIBUTING.md)
-- 💚 [Ray 的个人主页](https://raymor.top) · [MIT License](LICENSE)
-
-<div align="center">
-
-如果 Alter 的方向让你有所共鸣，欢迎点一颗 ⭐，一起把它变得更好。
-
-</div>
+- [架构总览](docs/architecture/overview.md) · [架构决策记录](docs/adr/) · [路线图](docs/roadmap.md) · [评测报告](docs/evals/)
+- [插件开发](packages/core/skills/alter/plugins.md) · [贡献指南](CONTRIBUTING.md) · [MIT License](LICENSE)

@@ -1,8 +1,9 @@
 {
-  "schemaVersion": 1,
+  "apiVersion": 1,
+  "brain": { "entry": "./index.mjs" },
   "id": "rss",
   "version": "1.0.0",
-  "displayName": "RSS 与 Atom",
+  "name": "RSS 与 Atom",
   "description": "轮询RSS 与 Atom",
   "tools": [],
   "sources": [

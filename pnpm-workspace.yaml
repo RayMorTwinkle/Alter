@@ -1,5 +1,8 @@
 packages:
+  - "apps/*"
   - "packages/*"
+  - "plugins/*"
+  - "evals"
 allowBuilds:
   "@google/genai": false
   protobufjs: false

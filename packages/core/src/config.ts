@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { dailyMinutes } from "./calendar-time.ts";
+import { dailyMinutes } from "@alter/plugin-sdk/calendar-time";
 import { defaultTimeZone } from "./clock.ts";
 
 export const defaultApprovalTimeoutMs = 24 * 60 * 60_000;
@@ -13,7 +13,7 @@ export function validateApprovalTimeout(ms: number, variable = "ALTER_APPROVAL_T
   return ms;
 }
 
-const thinkingLevels: readonly ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+export const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly ModelThinkingLevel[];
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
@@ -27,10 +27,6 @@ export function loadRepoEnv() {
 
 export function dataDirectory(env = process.env) {
   return resolve(repoRoot, env.ALTER_DATA_DIR?.trim() || "data");
-}
-
-export function isAdminInstance(env = process.env) {
-  return env.ALTER_ROLE !== "user" && (!env.ALTER_USER_ID?.trim() || env.ALTER_ROLE === "admin");
 }
 
 export function proactiveConfig(env = process.env) {
@@ -51,20 +47,29 @@ export function proactiveConfig(env = process.env) {
   return { budget, reportTime, mute, heartbeat };
 }
 
-export function gatewayConfig(env = process.env, { allowUnqualifiedModels = false } = {}) {
-  function required(key: string) {
-    const value = env[key]?.trim();
-    if (!value) throw new Error(`Missing ${key}`);
-    return value;
-  }
+function environmentModels(env: NodeJS.ProcessEnv, allowUnqualifiedModels: boolean) {
   function chain(key: string) {
-    const ids = required(key).split(",").map(id => id.trim());
-    const modelId = allowUnqualifiedModels ? /^[^\s/,]+(?:\/[^\s/,]+)*$/ : /^[^\s/,]+(?:\/[^\s/,]+)+$/;
-    if (ids.some(id => !modelId.test(id))) {
+    const value = env[key]?.trim();
+    if (!value) return [];
+    const ids = value.split(",").map(id => id.trim());
+    const pattern = allowUnqualifiedModels ? /^[^\s/,]+(?:\/[^\s/,]+)*$/ : /^[^\s/,]+(?:\/[^\s/,]+)+$/;
+    if (ids.some(id => !pattern.test(id))) {
       throw new Error(`${key} must contain comma-separated gateway model IDs (e.g. provider/model)`);
     }
     return ids;
   }
+  const address = env.ALTER_LLM_BASE_URL?.trim();
+  const endpoint = address ? URL.parse(address) : undefined;
+  if (address && (!endpoint || !["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.hash)) {
+    throw new Error("ALTER_LLM_BASE_URL must be an HTTP(S) API base URL");
+  }
+  if (endpoint?.pathname === "/") endpoint.pathname = "/v1";
+  return { baseUrl: endpoint?.href.replace(/\/+$/, "") ?? "", apiKey: env.ALTER_LLM_API_KEY?.trim() ?? "",
+    aliases: env.ALTER_LLM_ALIASES ? JSON.parse(env.ALTER_LLM_ALIASES) as Record<string, unknown> : undefined,
+    main: chain("ALTER_MAIN_MODEL"), task: chain("ALTER_TASK_MODEL") };
+}
+
+export function gatewayConfig(env = process.env, { allowUnqualifiedModels = false } = {}) {
   function thinking(key: string, fallback: ModelThinkingLevel) {
     const value = env[key]?.trim() || fallback;
     if (!thinkingLevels.includes(value as ModelThinkingLevel)) {
@@ -72,19 +77,12 @@ export function gatewayConfig(env = process.env, { allowUnqualifiedModels = fals
     }
     return value as ModelThinkingLevel;
   }
-  const endpoint = new URL(required("ALTER_LLM_BASE_URL"));
-  if (endpoint.protocol !== "http:" && endpoint.protocol !== "https:") {
-    throw new Error("ALTER_LLM_BASE_URL must be an HTTP(S) API base URL");
-  }
-  if (endpoint.pathname === "/") endpoint.pathname = "/v1";
   const firstTokenMs = Number(env.ALTER_FIRST_TOKEN_TIMEOUT_MS ?? 60_000);
   if (!Number.isSafeInteger(firstTokenMs) || firstTokenMs <= 0 || firstTokenMs > 2_147_483_647) {
     throw new Error("ALTER_FIRST_TOKEN_TIMEOUT_MS must be a positive 32-bit integer");
   }
   return {
-    baseUrl: endpoint.href.replace(/\/+$/, ""),
-    apiKey: required("ALTER_LLM_API_KEY"),
-    main: chain("ALTER_MAIN_MODEL"), task: chain("ALTER_TASK_MODEL"),
+    ...environmentModels(env, allowUnqualifiedModels), environmentModels: () => environmentModels(env, allowUnqualifiedModels),
     thinking: { main: thinking("ALTER_MAIN_THINKING", "medium"), task: thinking("ALTER_TASK_THINKING", "high") },
     approvalTimeoutMs: validateApprovalTimeout(env.ALTER_APPROVAL_TIMEOUT_MINUTES === undefined
       ? defaultApprovalTimeoutMs : Number(env.ALTER_APPROVAL_TIMEOUT_MINUTES) * 60_000),

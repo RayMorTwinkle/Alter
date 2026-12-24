@@ -1,3 +1,5 @@
+import { tagRequest } from "./models.ts";
+import { randomUUID } from "node:crypto";
 import { contentText } from "@earendil-works/pi-ai";
 import type { Models } from "@earendil-works/pi-ai/models";
 import { arr, compile, obj, str } from "@earendil-works/pi-schema";
@@ -19,7 +21,7 @@ export function digestSummary(models: () => Models, ref: ModelRef, now: () => nu
       const model = client.getModel(ref.provider, ref.modelId);
       if (!model) throw new Error("Unknown digest model");
       const answer = await client.completeSimple(model, { systemPrompt: instructions,
-        messages: [{ role: "user", timestamp: now(), content: JSON.stringify(input) }] },
+        ...tagRequest([{ role: "user", timestamp: now(), content: JSON.stringify(input) }], { conversation: "task", conversationId: randomUUID(), proactiveRole: "report-due" }) },
       { sessionId: "proactive-report-digest", reasoning: "low", maxRetries: 0, disableContinuation: true, signal: AbortSignal.timeout(15_000) });
       if (answer.stopReason !== "stop" || answer.content.some(part => part.type === "toolCall")) throw new Error("Incomplete digest");
       const output: unknown = JSON.parse(contentText(answer.content).trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"));

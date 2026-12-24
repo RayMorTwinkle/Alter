@@ -1,0 +1,38 @@
+{
+  "name": "@alter/node",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./pairing": "./src/pairing.ts",
+    "./desktop-control": "./src/desktop-control.ts",
+    "./config": "./src/config.ts",
+    "./brain": "./src/brain.ts",
+    "./spawn": "./src/spawn.ts",
+    "./executors": "./src/executors.ts"
+  },
+  "bin": {
+    "alter-node": "./src/cli.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --maxWorkers=2 --testTimeout=15000",
+    "bundle": "node build.mjs"
+  },
+  "dependencies": {
+    "@alter/adapters": "workspace:*",
+    "@alter/node-protocol": "workspace:*",
+    "@alter/plugin-browser": "workspace:*",
+    "@alter/task-workspace": "workspace:*",
+    "@anthropic-ai/claude-agent-sdk": "0.3.263",
+    "@anthropic-ai/sdk": "0.129.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "cross-spawn": "7.0.6",
+    "ws": "8.23.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.1",
+    "rolldown": "1.2.19"
+  }
+}

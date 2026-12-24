@@ -16,10 +16,10 @@ const monitor = new Worker(`
   }, 100);
 `, { eval: true, execArgv: [], workerData: Number(process.argv[2]) * 1024 * 1024 });
 monitor.unref();
-const sdk = process.argv[1];
+const sdk = JSON.parse(process.argv[1]);
 registerHooks({
   resolve(name, context, next) {
-    if (name === "@alter/plugin-sdk") return { url: sdk, shortCircuit: true };
+    if (Object.hasOwn(sdk, name)) return { url: sdk[name], shortCircuit: true };
     return next(name, context);
   }
 });
@@ -32,29 +32,33 @@ function write(value) {
   if (Buffer.byteLength(line) > 4194304) throw new Error("Frame too large");
   process.stdout.write(line + "\n");
 }
-function rpc(method, params) {
+function rpc(method, params, signal, onEvent) {
   const call = current.getStore();
   if (!call || call.cancelled || !calls.has(call.callId)) return Promise.reject(new Error("Invocation stopped"));
-  const work = call.queue.then(() => new Promise((resolve, reject) => {
-    if (call.cancelled) return reject(new Error("Invocation stopped"));
-    call.waiter = { resolve, reject };
-    write({ callId: call.callId, id: ++call.seq, method, params });
-  }));
-  call.queue = work.catch(() => {});
+  function start() {
+    return new Promise((resolve, reject) => {
+      if (call.cancelled || signal?.aborted) return reject(new Error("cancelled"));
+      const id = ++call.seq;
+      const abort = () => {
+        if (calls.has(call.callId)) write({ callId: call.callId, id, method: "host.cancel" });
+      };
+      call.waiters.set(id, { resolve, reject, abort, signal, onEvent, clear: () => signal?.removeEventListener("abort", abort) });
+      signal?.addEventListener("abort", abort, { once: true });
+      write({ callId: call.callId, id, method, params });
+    });
+  }
+  const work = start();
+  if (!(method === "sync" && params.op === "subscribe")) {
+    call.running.add(work);
+    work.then(() => call.running.delete(work), () => call.running.delete(work));
+  }
   return work;
 }
-const ctx = {
-  secrets: { get: async name => (await rpc("secrets.get", { name })) ?? undefined, list: () => rpc("secrets.list", {}) },
-  http: { request: request => rpc("http.request", request) },
-  kv: {
-    get: key => rpc("kv.get", { key }), set: (key, value) => rpc("kv.set", { key, value }),
-    delete: key => rpc("kv.delete", { key }), list: () => rpc("kv.list", {})
-  },
-  borrow: (tool, args) => rpc("borrow", { tool, args }), log: message => rpc("log", { message }),
-};
+const { createContext, dispatchMessage, messageKinds, validateHandlers, sendRoute } = await import(sdk["@alter/plugin-sdk"]);
 function cancel(call) {
   call.cancelled = true;
-  call.waiter?.reject(new Error("Invocation stopped"));
+  call.controller.abort();
+  for (const waiter of call.waiters.values()) waiter.reject(new Error("Invocation stopped"));
 }
 async function close() {
   if (closing) return;
@@ -65,40 +69,71 @@ async function close() {
   try { await (await loading)?.close?.(); }
   finally { process.exit(0); }
 }
+const snapshots = new Map();
 lines.once("close", close);
 lines.on("line", async line => {
   const msg = JSON.parse(line);
   if (closing) return;
   if (msg.method === "close") return close();
+  if (msg.method === "snapshot") {
+    if (!snapshots.has(msg.callId)) snapshots.set(msg.callId,[]);
+    snapshots.get(msg.callId).push(Buffer.from(msg.data,"base64"));
+    return;
+  }
   if (msg.method === "invoke") {
-    const call = { callId: msg.callId, seq: 0, queue: Promise.resolve(), cancelled: false };
+    if (snapshots.has(msg.callId)) {
+      msg.params.args = JSON.parse(Buffer.concat(snapshots.get(msg.callId)).toString("utf8"));
+      snapshots.delete(msg.callId);
+    }
+    const call = { callId: msg.callId, seq: 0, waiters: new Map(), running: new Set(), controller: new AbortController(), cancelled: false };
     calls.set(msg.callId, call);
     await current.run(call, async () => {
+      const ctx = createContext(msg.scope, call.controller.signal, (...args) => current.run(call, () => rpc(...args)));
       try {
-        loading ??= import(pathToFileURL(process.cwd() + "/index.mjs")).then(async ({ default: plugin }) => {
-          await plugin.init?.(ctx);
+        loading ??= import(pathToFileURL(process.cwd() + "/" + process.argv[3])).then(async ({ default: create }) => {
+          const plugin = create();
+          validateHandlers(plugin,msg.expected ?? {});
+          try { await plugin.init?.(ctx); } catch (error) { await plugin.close?.(); throw error; }
           return plugin;
-        }).catch(() => process.exit(1));
+        });
         const plugin = await loading;
         if (closing || call.cancelled) throw new Error();
         const { kind, name, args } = msg.params;
-        if (!Object.hasOwn(plugin[kind], name)) throw new Error();
-        const result = kind === "tools" ? await plugin.tools[name](args, ctx) : await plugin.sources[name](ctx);
-        await call.queue;
+        const message = messageKinds.includes(kind);
+        if (!message && !["init","check","describe"].includes(kind) && !Object.hasOwn(plugin[kind], name)) throw new Error();
+        let result = kind === "init" ? null : message ? await dispatchMessage(plugin,kind,name,args,ctx) : kind === "check" ? await plugin.check?.(ctx,args !== false) ?? { state: "ok" }
+          : kind === "describe" ? await plugin.describe?.(args, ctx) : kind === "sources" ? await plugin.sources[name](ctx) : await plugin[kind][name](args, ctx);
+        if (kind === "web" || kind === "nodeRoutes") result = await sendRoute(result, rpc, ctx.signal);
+        await Promise.allSettled(call.running);
+        call.keep = kind === "init";
         write({ callId: msg.callId, result: result ?? null });
-      } catch {
-        await call.queue;
-        write({ callId: msg.callId, error: { code: -32000, message: "Plugin invocation failed" } });
-      } finally { calls.delete(msg.callId); }
+      } catch (error) {
+        await Promise.allSettled(call.running);
+        write({ callId: msg.callId, error: { code: error?.code, retryable: error?.retryable, message: String(error?.message ?? "Plugin invocation failed").slice(0, 1024) } });
+      } finally {
+        if (call.keep) return;
+        for (const waiter of call.waiters.values()) waiter.clear();
+        calls.delete(msg.callId);
+        call.controller.abort();
+      }
     });
   } else {
     const call = calls.get(msg.callId);
     if (!call) return;
     if (msg.method === "cancel") cancel(call);
-    else if (msg.id === call.seq && call.waiter) {
-      if (msg.error) call.waiter.reject(new Error(msg.error.message));
-      else call.waiter.resolve(msg.result);
-      call.waiter = undefined;
+    else {
+      const waiter = call.waiters.get(msg.id);
+      if (!waiter) return;
+      if ("event" in msg) {
+        if (waiter.signal?.aborted) return;
+        try { current.run(call, () => waiter.onEvent(msg.event)); }
+        catch (error) { waiter.abort(); waiter.reject(error); }
+        return;
+      }
+      waiter.clear();
+      call.waiters.delete(msg.id);
+      if (msg.error) waiter.reject(Object.assign(new Error(msg.error.message), msg.error));
+      else waiter.resolve(msg.result);
     }
   }
 });

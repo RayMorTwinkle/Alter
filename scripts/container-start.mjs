@@ -9,7 +9,13 @@ export function supervise(entries) {
   }
   function launch(slot) {
     const started = Date.now();
-    const child = fork(slot.entry, [], { execArgv: [], stdio: ["ignore", "inherit", "inherit", "ipc"] });
+    const env = { ...process.env };
+    if (slot.name !== "gateway") {
+      for (const key of Object.keys(env)) if (/^ALTER_(ASR|TTS)_/.test(key)) delete env[key];
+      delete env.ALTER_TURN_KEY_ID;
+      delete env.ALTER_TURN_API_TOKEN;
+    }
+    const child = fork(slot.entry, [], { env, execArgv: [], stdio: ["ignore", "inherit", "inherit", "ipc"] });
     slot.child = child;
     child.on("error", error => console.error(slot.name, error.message));
     child.on("message", message => {
@@ -43,6 +49,6 @@ export function supervise(entries) {
 }
 
 if (import.meta.main) supervise({
-  gateway: "./packages/gateway/src/main.ts",
-  brain: "./packages/server/src/main.ts",
+  gateway: "./apps/hub/src/main.ts",
+  brain: "./apps/brain/src/main.ts",
 });

@@ -9,10 +9,10 @@ it("measures 20 cold versus 1 cold + 19 warm calls, and a tool during a blocked 
   const f = fixture();
   writeFileSync(join(f.pkg, "index.mjs"), `
     let calls = 0;
-    export default {
+    export default () => ({
       tools: { read() { return { pid: process.pid, calls: ++calls }; } },
       sources: { async feed(ctx) { await ctx.borrow("notes_read", {}); return []; } }
-    };
+    });
   `);
   const entered = gate(), release = gate();
   const host = { secrets: () => ({}), async emit() {}, async notify() {}, changed() {},

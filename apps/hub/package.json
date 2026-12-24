@@ -1,0 +1,22 @@
+{
+  "name": "@alter/hub",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "@alter/core": "workspace:*",
+    "@alter/node-protocol": "workspace:*",
+    "ws": "8.23.0"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.1"
+  },
+  "exports": {
+    "./speech": "./src/speech.ts"
+  }
+}

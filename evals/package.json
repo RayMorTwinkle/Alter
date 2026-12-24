@@ -1,0 +1,24 @@
+{
+  "name": "@alter/evals",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@alter/core": "workspace:*",
+    "@alter/plugin-browser": "workspace:*",
+    "@alter/plugin-calendar": "workspace:*",
+    "@alter/plugin-mail": "workspace:*",
+    "@earendil-works/chord": "1.6.0",
+    "@alter/plugin-sdk": "workspace:*",
+    "@alter/plugin-phone": "workspace:*",
+    "@alter/brain": "workspace:*",
+    "@alter/hub": "workspace:*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.6.0"
+  }
+}

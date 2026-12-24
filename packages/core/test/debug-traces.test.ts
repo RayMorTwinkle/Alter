@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { expect, it } from "vitest";
-import { openDebugTraces, traceInput } from "../src/debug-traces.ts";
+import { openDebugTraces } from "../src/debug-traces.ts";
 import { intervalDecision } from "../src/heartbeat.ts";
 
 it("shares prompts and messages across calls, retains result ownership and prunes orphan content on reopen", async () => {
@@ -15,7 +15,7 @@ it("shares prompts and messages across calls, retains result ownership and prune
   const owner = { conversation: "main" as const, conversationId: "1", trigger: "heartbeat" };
   const tool = { name: "read", description: "lookup", parameters: { type: "object" } };
   const context = { systemPrompt: "instructions", tools: [tool], messages: [{ role: "user" as const, content: "go", timestamp: 0 }] };
-  const input = traceInput(context, undefined);
+  const input = { messages: [{ role: "system", content: context.systemPrompt, toolsAdded: [tool] }, ...context.messages] };
   const output = fauxAssistantMessage(fauxToolCall("read", {}), { stopReason: "toolUse" });
   const record = () => {
     const call = store.request(owner, context);

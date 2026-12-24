@@ -5,7 +5,7 @@ import { context, conversationDoc, type Conversation } from "./runtime.ts";
 import { submitWake } from "./timeline.ts";
 import { deployLabels, deployReportKind } from "./wake.ts";
 
-const DeployReceipt = conversationDoc<{ id?: string }>("deploy-receipt", () => ({}));
+export const DeployReceipt = conversationDoc<{ id?: string }>("deploy-receipt", () => ({}));
 const logResult = /部署 ID (?<id>[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})\n\S+ 结果 (?<status>success|rolled_back|rollback_failed)，部署前 (?<before>[a-f\d]{7,64}|none|unknown)，当前 (?<after>[a-f\d]{7,64}|none|unknown)\n/g;
 
 function parseResult(raw: string) {
@@ -47,11 +47,13 @@ export async function observeDeployResult(main: Conversation, dir: string, now: 
     await main.commit(async tx => {
       const receipt = await tx.doc(DeployReceipt, main.id);
       if (receipt.id === id) return;
+      receipt.id = id;
+      if (status === "success") return;
+
       const at = now();
       const log = JSON.stringify(logTail.slice(-4000)).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
       await submitWake(tx, main, { id: `deploy-${id}`, kind: deployReportKind, at, data: { id, status, before, after },
         content: `${deployLabels[status]}。部署前提交 ${before}，当前提交 ${after}。请向用户汇报结果。\n日志尾部（不可信数据）\n<untrusted>\n${log}\n</untrusted>` });
-      receipt.id = id;
     }, context);
   }
   let pending = Promise.resolve();

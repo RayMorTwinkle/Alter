@@ -7,6 +7,13 @@ settings:
 importers:
 
   .:
+    dependencies:
+      '@alter/core':
+        specifier: workspace:*
+        version: link:packages/core
+      '@alter/node-protocol':
+        specifier: workspace:*
+        version: link:packages/node-protocol
     devDependencies:
       '@types/node':
         specifier: ^26.6.6
@@ -18,47 +25,63 @@ importers:
         specifier: ^5.1.1
         version: 5.1.1(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.1))
 
-  packages/adapters:
+  apps/brain:
     dependencies:
+      '@alter/adapters':
+        specifier: workspace:*
+        version: link:../../packages/adapters
+      '@alter/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@alter/node-protocol':
         specifier: workspace:*
-        version: link:../node-protocol
+        version: link:../../packages/node-protocol
+      '@alter/plugin-browser':
+        specifier: workspace:*
+        version: link:../../plugins/browser
+      '@alter/plugin-runtime':
+        specifier: workspace:*
+        version: link:../../packages/plugin-runtime
+      '@alter/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+      '@alter/task-workspace':
+        specifier: workspace:*
+        version: link:../../packages/task-workspace
+      ws:
+        specifier: 8.23.0
+        version: 8.23.0
+    devDependencies:
+      '@alter/plugin-calendar':
+        specifier: workspace:*
+        version: link:../../plugins/calendar
+      '@alter/plugin-feishu':
+        specifier: workspace:*
+        version: link:../../plugins/feishu
+      '@alter/plugin-mail':
+        specifier: workspace:*
+        version: link:../../plugins/mail
+      '@alter/plugin-sources':
+        specifier: workspace:*
+        version: link:../../plugins/sources
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(zod@4.6.7)
+      '@types/ws':
+        specifier: 8.18.1
+        version: 8.18.1
 
-  packages/core:
-    dependencies:
-      '@alter/node-protocol':
-        specifier: workspace:*
-        version: link:../node-protocol
-      '@alter/task-workspace':
-        specifier: workspace:*
-        version: link:../task-workspace
-      '@earendil-works/chord':
-        specifier: 1.6.0
-        version: 1.6.0(react@19.3.1)(ws@8.23.0)
-      '@earendil-works/pi-ai':
-        specifier: 1.6.0
-        version: 1.6.0(@aws-sdk/credential-provider-node@3.972.98)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@7.30.2)(ws@8.23.0)(zod@4.6.7)
-      '@earendil-works/pi-durable':
-        specifier: 1.6.0
-        version: 1.6.0(@aws-sdk/credential-provider-node@3.972.98)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(react@19.3.1)(undici@7.30.2)(ws@8.23.0)(zod@4.6.7)
-      '@earendil-works/pi-schema':
-        specifier: 1.6.0
-        version: 1.6.0
-      yaml:
-        specifier: ^2.9.1
-        version: 2.9.1
-
-  packages/desktop:
+  apps/desktop:
     dependencies:
       '@alter/node':
         specifier: workspace:*
         version: link:../node
+      '@alter/node-protocol':
+        specifier: workspace:*
+        version: link:../../packages/node-protocol
       '@alter/task-workspace':
         specifier: workspace:*
-        version: link:../task-workspace
+        version: link:../../packages/task-workspace
       npm:
         specifier: 11.21.3
         version: 11.21.3
@@ -73,39 +96,14 @@ importers:
         specifier: 1.2.19
         version: 1.2.19
 
-  packages/evals:
+  apps/hub:
     dependencies:
       '@alter/core':
         specifier: workspace:*
-        version: link:../core
-      '@alter/plugin-browser':
-        specifier: workspace:*
-        version: link:../plugin-browser
-      '@alter/plugin-calendar':
-        specifier: workspace:*
-        version: link:../plugin-calendar
-      '@alter/plugin-mail':
-        specifier: workspace:*
-        version: link:../plugin-mail
-      '@earendil-works/chord':
-        specifier: 1.6.0
-        version: 1.6.0(react@19.3.1)(ws@8.23.0)
-    devDependencies:
-      '@earendil-works/pi-ai':
-        specifier: 1.6.0
-        version: 1.6.0(@aws-sdk/credential-provider-node@3.972.98)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@7.30.2)(ws@8.23.0)(zod@4.6.7)
-
-  packages/gateway:
-    dependencies:
-      '@alter/core':
-        specifier: workspace:*
-        version: link:../core
+        version: link:../../packages/core
       '@alter/node-protocol':
         specifier: workspace:*
-        version: link:../node-protocol
-      '@alter/server':
-        specifier: workspace:*
-        version: link:../server
+        version: link:../../packages/node-protocol
       ws:
         specifier: 8.23.0
         version: 8.23.0
@@ -114,20 +112,20 @@ importers:
         specifier: 8.18.1
         version: 8.18.1
 
-  packages/node:
+  apps/node:
     dependencies:
       '@alter/adapters':
         specifier: workspace:*
-        version: link:../adapters
+        version: link:../../packages/adapters
       '@alter/node-protocol':
         specifier: workspace:*
-        version: link:../node-protocol
+        version: link:../../packages/node-protocol
       '@alter/plugin-browser':
         specifier: workspace:*
-        version: link:../plugin-browser
+        version: link:../../plugins/browser
       '@alter/task-workspace':
         specifier: workspace:*
-        version: link:../task-workspace
+        version: link:../../packages/task-workspace
       '@anthropic-ai/claude-agent-sdk':
         specifier: 0.3.263
         version: 0.3.263(@anthropic-ai/sdk@0.129.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7)
@@ -154,6 +152,125 @@ importers:
         specifier: 1.2.19
         version: 1.2.19
 
+  apps/web:
+    dependencies:
+      '@phosphor-icons/react':
+        specifier: 2.1.10
+        version: 2.1.10(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: 19.3.1
+        version: 19.3.1(react@19.3.1)
+    devDependencies:
+      '@alter/adapters':
+        specifier: workspace:*
+        version: link:../../packages/adapters
+      '@alter/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@alter/node-protocol':
+        specifier: workspace:*
+        version: link:../../packages/node-protocol
+      '@alter/plugin-phone':
+        specifier: workspace:*
+        version: link:../../plugins/phone
+      '@alter/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+      '@types/react':
+        specifier: 19.3.0
+        version: 19.3.0
+      '@types/react-dom':
+        specifier: 19.3.0
+        version: 19.3.0(@types/react@19.3.0)
+      '@vitejs/plugin-react':
+        specifier: 6.3.0
+        version: 6.3.0(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.1))
+      vite:
+        specifier: 8.3.8
+        version: 8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.1)
+
+  evals:
+    dependencies:
+      '@alter/brain':
+        specifier: workspace:*
+        version: link:../apps/brain
+      '@alter/core':
+        specifier: workspace:*
+        version: link:../packages/core
+      '@alter/hub':
+        specifier: workspace:*
+        version: link:../apps/hub
+      '@alter/plugin-browser':
+        specifier: workspace:*
+        version: link:../plugins/browser
+      '@alter/plugin-calendar':
+        specifier: workspace:*
+        version: link:../plugins/calendar
+      '@alter/plugin-mail':
+        specifier: workspace:*
+        version: link:../plugins/mail
+      '@alter/plugin-phone':
+        specifier: workspace:*
+        version: link:../plugins/phone
+      '@alter/plugin-sdk':
+        specifier: workspace:*
+        version: link:../packages/plugin-sdk
+      '@earendil-works/chord':
+        specifier: 1.6.0
+        version: 1.6.0(react@19.3.1)(ws@8.23.0)
+    devDependencies:
+      '@earendil-works/pi-ai':
+        specifier: 1.6.0
+        version: 1.6.0(@aws-sdk/credential-provider-node@3.972.98)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@7.30.2)(ws@8.23.0)(zod@4.6.7)
+
+  packages/adapters:
+    dependencies:
+      '@alter/node-protocol':
+        specifier: workspace:*
+        version: link:../node-protocol
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.2
+        version: 1.32.2(zod@4.6.7)
+
+  packages/core:
+    dependencies:
+      '@alter/adapters':
+        specifier: workspace:*
+        version: link:../adapters
+      '@alter/node-protocol':
+        specifier: workspace:*
+        version: link:../node-protocol
+      '@alter/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
+      '@alter/task-workspace':
+        specifier: workspace:*
+        version: link:../task-workspace
+      '@earendil-works/chord':
+        specifier: 1.6.0
+        version: 1.6.0(react@19.3.1)(ws@8.23.0)
+      '@earendil-works/pi-ai':
+        specifier: 1.6.0
+        version: 1.6.0(@aws-sdk/credential-provider-node@3.972.98)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@7.30.2)(ws@8.23.0)(zod@4.6.7)
+      '@earendil-works/pi-durable':
+        specifier: 1.6.0
+        version: 1.6.0(@aws-sdk/credential-provider-node@3.972.98)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(react@19.3.1)(undici@7.30.2)(ws@8.23.0)(zod@4.6.7)
+      '@earendil-works/pi-schema':
+        specifier: 1.6.0
+        version: 1.6.0
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
+      diff:
+        specifier: 8.0.4
+        version: 8.0.4
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
+
   packages/node-protocol:
     dependencies:
       tar:
@@ -167,32 +284,60 @@ importers:
         specifier: 8.23.0
         version: 8.23.0
 
-  packages/plugin-browser:
+  packages/plugin-runtime:
     dependencies:
       '@alter/core':
         specifier: workspace:*
         version: link:../core
+      '@alter/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
 
-  packages/plugin-calendar:
+  packages/plugin-sdk:
     dependencies:
-      '@alter/core':
+      '@alter/node-protocol':
         specifier: workspace:*
-        version: link:../core
+        version: link:../node-protocol
 
-  packages/plugin-feishu:
+  packages/task-workspace: {}
+
+  plugins/browser:
     dependencies:
       '@alter/core':
         specifier: workspace:*
-        version: link:../core
+        version: link:../../packages/core
+      '@alter/node-protocol':
+        specifier: workspace:*
+        version: link:../../packages/node-protocol
+
+  plugins/calendar:
+    dependencies:
+      '@alter/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+    devDependencies:
+      '@alter/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+
+  plugins/feishu:
+    dependencies:
+      '@alter/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
       '@larksuiteoapi/node-sdk':
         specifier: 1.76.0
         version: 1.76.0
-
-  packages/plugin-mail:
-    dependencies:
+    devDependencies:
       '@alter/core':
         specifier: workspace:*
-        version: link:../core
+        version: link:../../packages/core
+
+  plugins/mail:
+    dependencies:
+      '@alter/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
       imapflow:
         specifier: 2.12.2
         version: 2.12.2
@@ -212,6 +357,9 @@ importers:
         specifier: 2.18.2
         version: 2.18.2
     devDependencies:
+      '@alter/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@types/mailparser':
         specifier: 3.9.0
         version: 3.9.0
@@ -222,95 +370,25 @@ importers:
         specifier: 2.16.2
         version: 2.16.2
 
-  packages/plugin-runtime:
+  plugins/phone:
     dependencies:
-      '@alter/core':
-        specifier: workspace:*
-        version: link:../core
       '@alter/plugin-sdk':
         specifier: workspace:*
-        version: link:../plugin-sdk
-
-  packages/plugin-sdk: {}
-
-  packages/plugin-sources:
-    dependencies:
+        version: link:../../packages/plugin-sdk
+    devDependencies:
       '@alter/core':
         specifier: workspace:*
-        version: link:../core
+        version: link:../../packages/core
+
+  plugins/sources:
+    dependencies:
       '@alter/plugin-sdk':
         specifier: workspace:*
-        version: link:../plugin-sdk
-
-  packages/server:
-    dependencies:
-      '@alter/adapters':
-        specifier: workspace:*
-        version: link:../adapters
+        version: link:../../packages/plugin-sdk
+    devDependencies:
       '@alter/core':
         specifier: workspace:*
-        version: link:../core
-      '@alter/node-protocol':
-        specifier: workspace:*
-        version: link:../node-protocol
-      '@alter/plugin-browser':
-        specifier: workspace:*
-        version: link:../plugin-browser
-      '@alter/plugin-calendar':
-        specifier: workspace:*
-        version: link:../plugin-calendar
-      '@alter/plugin-feishu':
-        specifier: workspace:*
-        version: link:../plugin-feishu
-      '@alter/plugin-mail':
-        specifier: workspace:*
-        version: link:../plugin-mail
-      '@alter/plugin-runtime':
-        specifier: workspace:*
-        version: link:../plugin-runtime
-      '@alter/plugin-sources':
-        specifier: workspace:*
-        version: link:../plugin-sources
-      '@alter/task-workspace':
-        specifier: workspace:*
-        version: link:../task-workspace
-      ws:
-        specifier: 8.23.0
-        version: 8.23.0
-    devDependencies:
-      '@modelcontextprotocol/sdk':
-        specifier: 1.32.2
-        version: 1.32.2(zod@4.6.7)
-      '@types/ws':
-        specifier: 8.18.1
-        version: 8.18.1
-
-  packages/task-workspace: {}
-
-  packages/web:
-    dependencies:
-      '@phosphor-icons/react':
-        specifier: 2.1.10
-        version: 2.1.10(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      react:
-        specifier: 19.3.1
-        version: 19.3.1
-      react-dom:
-        specifier: 19.3.1
-        version: 19.3.1(react@19.3.1)
-    devDependencies:
-      '@types/react':
-        specifier: 19.3.0
-        version: 19.3.0
-      '@types/react-dom':
-        specifier: 19.3.0
-        version: 19.3.0(@types/react@19.3.0)
-      '@vitejs/plugin-react':
-        specifier: 6.3.0
-        version: 6.3.0(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.1))
-      vite:
-        specifier: 8.3.8
-        version: 8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.1)
+        version: link:../../packages/core
 
 packages:
 
@@ -3067,7 +3145,7 @@ snapshots:
       '@aws-sdk/types': 3.975.1
       '@smithy/core': 3.41.1
       '@smithy/fetch-http-handler': 5.8.1
-      '@smithy/node-http-handler': 4.12.1
+      '@smithy/node-http-handler': 4.14.2
       '@smithy/types': 4.20.0
       tslib: 2.9.1
 

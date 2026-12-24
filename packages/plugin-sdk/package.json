@@ -5,10 +5,15 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./poller": "./src/poller.ts"
+    "./testing": "./src/testing.ts",
+    "./poller": "./src/poller.ts",
+    "./calendar-time": "./src/calendar-time.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
+  },
+  "dependencies": {
+    "@alter/node-protocol": "workspace:*"
   }
 }

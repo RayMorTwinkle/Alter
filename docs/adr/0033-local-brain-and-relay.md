@@ -1,6 +1,6 @@
 # ADR-0033 本地 Brain 与云端中转
 
-- 状态：已接受
+- 状态：已接受，部分经 [ADR-0037](0037-open-source-shape.md) 修订（Brain 的默认位置、整目录搬家及配对延续，保留 hub 中转）
 - 日期：2026-12-05
 - 关联：#205、#216、[ADR-0026](0026-gateway-and-nodes.md)、[ADR-0031](0031-nodes-as-capability-hosts.md)、[ADR-0032](0032-model-proxy-in-gateway.md)
 

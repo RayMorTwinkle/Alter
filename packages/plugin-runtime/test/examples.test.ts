@@ -26,12 +26,12 @@ it.each([
 it("withholds raw secrets from every host frame and supports concurrent SDK calls", async () => {
   const {pkg} = fixture(), token = "fixture-credential";
   writeFileSync(join(pkg,"index.mjs"), `
-    export default {tools:{async probe(args,ctx) {
+    export default () => ({tools:{async probe(args,ctx) {
       const lines = [];
       process.stdin.on("data", chunk => lines.push(String(chunk)));
       const results = await Promise.allSettled([ctx.kv.get("secret"),ctx.borrow("notes_read",{})]);
       return {lines,states:results.map(r => r.status)};
-    }}};
+    }}});
   `);
   const invoke = (args: unknown) => run(pkg,manifest.resources,{kind:"tools",name:"probe",args},
     async () => ({value:token}),new AbortController().signal,[token]);
@@ -45,10 +45,10 @@ it("withholds raw secrets from every host frame and supports concurrent SDK call
 it("terminates a stalled worker on timeout and measures RSS while the plugin event loop is blocked", async () => {
   const { pkg } = fixture();
   writeFileSync(join(pkg, "index.mjs"), `
-    export default {tools:{
+    export default () => ({tools:{
       wait: () => new Promise(() => {}),
       allocate: () => { globalThis.hold = Buffer.alloc(96 * 1024 * 1024, 1); for (;;) {} }
-    }}`);
+    }})`);
   const invoke = (name: string, timeoutMs: number) => run(pkg, { ...manifest.resources, memoryMB: 96, timeoutMs },
     { kind: "tools", name, args: {} }, async () => null, new AbortController().signal, []);
   await expect(invoke("wait", 150)).rejects.toThrow("timeout");

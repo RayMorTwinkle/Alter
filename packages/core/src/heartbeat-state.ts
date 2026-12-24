@@ -1,5 +1,4 @@
 import { isUserChannel } from "./user-channels.ts";
-import { FeedbackOutcomes } from "./feedback-settings.ts";
 import { contentText } from "@earendil-works/pi-ai";
 import { defineDocFamily } from "@earendil-works/pi-durable";
 import { conversationDoc, ROOT_CONVERSATION_ID, type Cursor, type Tx } from "./runtime.ts";
@@ -41,8 +40,7 @@ export async function restoreActivity(tx: Tx, at: number) {
     for (const entry of page.items) {
       const data = entry.data;
       const meta = data && typeof data === "object" && !Array.isArray(data) ? data : undefined;
-      const userInput = (entry.kind === "alter.user-input" || entry.kind === "alter.cli-input") &&
-        ((meta?.userChannel === undefined && typeof meta?.source !== "string") || isUserChannel(meta));
+      const userInput = entry.kind === "alter.user-input" && isUserChannel(meta);
       for (const msg of entry.model ?? []) {
         if (needTimes && (msg.role === "assistant" || msg.role === "user")) state.lastActivity ??= Math.min(at, msg.timestamp);
         if (msg.role !== "user") continue;
@@ -64,7 +62,6 @@ export async function restoreActivity(tx: Tx, at: number) {
 }
 
 export async function beginInspection(tx: Tx, state: State, at: number, id: string) {
-  (await tx.doc(FeedbackOutcomes, ROOT_CONVERSATION_ID)).inspections[id] = { at, value: 0 };
   state.lastInspection = at;
   state.inspections++;
   state.adoptionRate *= 1 - alpha;
@@ -85,8 +82,6 @@ export async function recordAdoption(tx: Tx, inspection: string | number, vote?:
   const weight = alpha * (1 - alpha) ** (state.inspections - sample.index);
   const value = adopted(sample);
   state.adoptionRate += weight * (value - previous);
-  const outcome = (await tx.doc(FeedbackOutcomes, ROOT_CONVERSATION_ID)).inspections[String(inspection)];
-  if (outcome) outcome.value = value;
 }
 export async function recordInspectionDelivery(tx: Tx, heartbeatId: string, at: number) {
   const state = await tx.doc(Heartbeat, ROOT_CONVERSATION_ID);

@@ -1,3 +1,4 @@
+import { AllowedCapabilities } from "../src/settings.ts";
 import "../../task-workspace/test/fixtures/mock-home.ts";
 import { fork } from "node:child_process";
 import { once } from "node:events";
@@ -10,14 +11,18 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage as say, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, expect, it, vi } from "vitest";
 import { answerUserPermission, Audit, Requests } from "../src/broker.ts";
-import { createCalendarPlugin } from "../../plugin-calendar/src/index.ts";
+import { createCalendarPlugin } from "../../../plugins/calendar/test/fixture.ts";
 import { readTranscript, submitMessage, submitWake } from "../src/timeline.ts";
-import { createBrowserPlugin } from "../../plugin-browser/src/index.ts";
-import { fakeEgo } from "../../plugin-browser/test/fake.ts";
-import { createMailPlugin } from "../../plugin-mail/src/index.ts";
-import { config as mailConfig, fakeMail, messageId, outgoing } from "../../plugin-mail/test/fake.ts";
+import { createBrowserPlugin } from "../../../plugins/browser/src/index.ts";
+import { fakeEgo } from "../../../plugins/browser/test/fake.ts";
+import { createMailPlugin } from "../../../plugins/mail/test/fixture.ts";
+import { openMailState } from "../../../plugins/mail/test/fixture.ts";
+import { config as mailConfig, fakeMail, messageId, outgoing } from "../../../plugins/mail/test/fake.ts";
 import type { AlterPlugin } from "../src/capabilities.ts";
+import { compactMain } from "../src/compaction.ts";
+import { Notifications } from "../src/notifications.ts";
 import { Events, openAlter } from "../src/main.ts";
+import { collapseMainToolRuns } from "../src/main-tool-context.ts";
 import { context, defineTool, LiveDoc, MemoryStorage, reply, openNodeSqliteStorage, ToolResultEntry, type HarnessOptions, type Storage } from "../src/runtime.ts";
 import { stats } from "../src/stats.ts";
 import { Ledger, Tasks, type Permission } from "../src/state.ts";
@@ -67,6 +72,14 @@ async function open(route: Route, storage: Storage = new MemoryStorage(), plugin
   cleanup.push(app.close);
   return app;
 }
+async function commandStorage() {
+  const dir = await mkdtemp(join(tmpdir(), "alter-commands-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  return openNodeSqliteStorage(join(dir, "main.sqlite"));
+}
+function commandArgs(name: string, args: unknown) {
+  return { command: `${name.replace("_", " ")} --json '${JSON.stringify(args)}'` };
+}
 async function input(app: Alter, content: string) {
   const submission = await app.main.submit({ type: "input", content }, context);
   expect((await submission.wait(context)).status).toBe("done");
@@ -85,8 +98,8 @@ async function incoming(app: Alter) {
 }
 
 const memoryTools = ["memory_delete", "memory_read", "memory_search", "memory_write"];
-const controls = ["digest_source", "dispatch_task", "enable_tool", "feedback_answer", ...memoryTools, "node_sessions", "read_skill",
-  "schedule_create", "schedule_list", "schedule_set", "send_file", "stay_silent", "task_message", "task_status", "task_stop",
+const controls = ["digest_source", "dispatch_task", "enable_tool", "node_sessions", "node_status", "read_skill",
+  "send_file", "stay_silent", "task_message", "task_status", "task_stop",
   "view_image", "watch", "watch_cancel", "watch_list"];
 const taskTools = ["calendar_create", "calendar_list", "calendar_update", "finish", ...memoryTools, "notes_read", "outbox_send"];
 
@@ -148,7 +161,7 @@ it.each([false, true])("gives an in-flight main tool up to ten seconds and skips
     if (last.role === "toolResult" && last.toolName.startsWith("probe_")) return say("superseded answer");
     return say("OK");
   }, new MemoryStorage(), [{
-    capability: { id: "probe", mainLeasable: true, actions: [{ name: "slow", effect: "read" }, { name: "skip", effect: "read" }] },
+    capability: { id: "probe", actions: [{ name: "slow", effect: "read" }, { name: "skip", effect: "read" }] },
     tools: [
       defineTool({ name: "probe_slow", description: "Wait for the test", parameters: obj({}), async execute(_, __, ctx) {
         toolSignal = ctx.abortSignal;
@@ -173,7 +186,8 @@ it.each([false, true])("gives an in-flight main tool up to ten seconds and skips
   await userInput(app, "lease");
   await submitMessage(app.main, "run");
   await started.promise;
-  await submitMessage(app.main, "改一下", "feishu");
+  app.registerUserChannel({ id: "custom" });
+  await submitMessage(app.main, "改一下", "custom");
   await expect.poll(() => typeof fireDeadline).toBe("function");
   await submitMessage(app.main, "补充一条", "cli");
   expect(toolSignal?.aborted).toBe(false);
@@ -202,7 +216,7 @@ it("resumes an accepted interruption after reopening SQLite during the tool grac
   const release = gate();
   let at = Date.now();
   const plugin: AlterPlugin = {
-    capability: { id: "probe", mainLeasable: true, actions: [{ name: "slow", effect: "read" }] },
+    capability: { id: "probe", actions: [{ name: "slow", effect: "read" }] },
     tools: [defineTool({ name: "probe_slow", description: "Wait for the test", parameters: obj({}), async execute() {
       started.resolve();
       await release.promise;
@@ -242,11 +256,11 @@ it("offers only real plugins when demos are off, so no simulated send exists", a
     }
     if (text === "look") { taskSeen = tools; return finish("done"); }
     return say("ok");
-  }, new MemoryStorage(), [createCalendarPlugin({ dataDir: dir, timeZone: "Asia/Shanghai" })], undefined, {}, false);
-  expect(app.capabilities.manifests.map(cap => cap.id)).toEqual(["memory", "calendar", "schedule"]);
+  }, await commandStorage(), [createCalendarPlugin({ dataDir: dir, timeZone: "Asia/Shanghai" })], undefined, {}, false);
+  expect(app.capabilities.manifests.map(cap => cap.id)).toEqual(["memory", "calendar", "brain", "schedule"]);
   await input(app, "go");
   await expect.poll(async () => (await ledger(app)).length).toBe(1);
-  expect(system).toContain("calendar（日历");
+  expect(system).toContain("cal — 本地日历");
   expect(system).not.toMatch(/outbox|notes|示例/);
   expect(taskSeen).toEqual(["calendar_create", "calendar_delete", "calendar_list", "calendar_restore", "calendar_update", "finish", ...memoryTools]);
 });
@@ -362,7 +376,8 @@ it("tells main not to poll a task it started this turn, but answers status in a 
   await input(app, "delegate");
   expect(polled).toMatchObject({ error: true, text: expect.stringContaining("自动送回") });
   const [taskId] = Object.keys((await app.harness.snapshot(Tasks, app.main.id, context))!.byId);
-  await input(app, `check ${taskId}`);
+  await userInput(app, `check ${taskId}`);
+  expect((await app.harness.snapshot(Notifications, app.main.id, context))?.entries[0]).toMatchObject({ channel: "web", taskId });
   expect(JSON.parse(later)).toMatchObject({ taskId, status: "running" });
   release.resolve();
   await expect.poll(async () => (await ledger(app)).length).toBe(1);
@@ -551,7 +566,7 @@ it("recovers a parked call after SIGKILL with no graceful close", async () => {
   const dir = await mkdtemp(join(tmpdir(), "alter-crash-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const database = join(dir, "main.sqlite");
-  const worker = fork(new URL("./fixtures/crash-worker.ts", import.meta.url), [database], { execArgv: [] });
+  const worker = fork(new URL("./fixtures/crash-worker.ts", import.meta.url), [database], { execArgv: [], env: { ...process.env, HOME: dir } });
   const exited = once(worker, "exit");
   cleanup.push(async () => {
     if (worker.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
@@ -728,7 +743,7 @@ it("parks the installed mail connector's auto send before SMTP and resumes it on
     return say("OK");
   }, new MemoryStorage(), [plugin]);
   await input(app, "try lease");
-  expect(leaseResult).toBe("Enabled mail/read");
+  expect(leaseResult).toContain("not leasable");
   await input(app, "delegate");
   const request = await parked(app);
   expect(request).toMatchObject({ audience: "user", capability: "mail", tool: "mail_send" });
@@ -791,7 +806,7 @@ it.each(["evaluate", "fetch"] as const)("requires approval before browser_run ca
 
 it("aborts a parked task even when plugin cleanup fails", async () => {
   const plugin: AlterPlugin = {
-    capability: { id: "fixture", mainLeasable: false, actions: [{ name: "read", effect: "read" }] },
+    capability: { id: "fixture", actions: [{ name: "read", effect: "read" }] },
     tools: [defineTool({ name: "fixture_read", description: "Read", parameters: obj({}), execute: async () => reply("ok") })],
     onTaskEnd: async () => { throw new Error("browser gone"); },
   };
@@ -837,7 +852,7 @@ it("closes the browser space when a parked task is aborted", async () => {
 it("caps plugin events on main and lets an event source flush before harness close", async () => {
   let stopped = 0;
   const app = await open(() => say("OK"), new MemoryStorage(), [{
-    capability: { id: "fixture", mainLeasable: false, actions: [] }, tools: [],
+    capability: { id: "fixture", actions: [] }, tools: [],
     async start(host) {
       const emit = (i: number) => host.emit({ source: "fixture", kind: "received", summary: "external content",
         ref: String(i), at: i, untrusted: true });
@@ -854,11 +869,11 @@ it("caps plugin events on main and lets an event source flush before harness clo
   expect(stopped).toBe(1);
 });
 
-it("replays an interrupted mail_send from SQLite and finds the server copy before SMTP", async () => {
+it.each([true,false])("recovers after SMTP acceptance without resending (server copy: %s)", async hasCopy => {
   const dir = await mkdtemp(join(tmpdir(), "alter-mail-crash-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const database = join(dir, "main.sqlite");
-  const worker = fork(new URL("./fixtures/mail-crash-worker.ts", import.meta.url), [database], { execArgv: [] });
+  const worker = fork(new URL("./fixtures/mail-crash-worker.ts", import.meta.url), [database], { execArgv: [], env: { ...process.env, HOME: dir } });
   const exited = once(worker, "exit");
   cleanup.push(async () => {
     if (worker.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
@@ -874,11 +889,26 @@ it("replays an interrupted mail_send from SQLite and finds the server copy befor
   const raw = Buffer.from(encoded, "base64");
   const id = messageId(raw);
   const mail = fakeMail();
-  mail.sent.set(id, raw);
+  if (hasCopy) mail.sent.set(id, raw);
+  const sent = mail.boxes.get("custom/sent")!;
+  if (hasCopy) for (const [uid, messageId] of [[1, id], [2, id], [3, `other-${id}`]] as const) {
+    sent.set(uid, { uid, seq: uid, envelope: { messageId } });
+  }
+  const connect = mail.clients.imap.getMockImplementation()!;
+  mail.clients.imap.mockImplementation(() => {
+    const session = connect();
+    session.capabilities.set("UIDPLUS", true);
+    return session;
+  });
   const app = await open((text, last) => last.role === "toolResult" && last.toolName === "mail_send" ? finish(text) : say("OK"),
-    await openNodeSqliteStorage(database), [createMailPlugin(mailConfig, mail.clients)]);
+    await openNodeSqliteStorage(database), [createMailPlugin({...mailConfig,dataDir:database+".mail"}, mail.clients)]);
+  const state = openMailState(database+".mail");
+  expect(state.all("send")).toMatchObject([{ messageId:id, phase:hasCopy ? "filed" : "sending" }]);
+  state.close();
+  expect([...sent.keys()]).toEqual(hasCopy ? [1,3] : []);
   app.harness.resume();
-  await expect.poll(async () => (await ledger(app)).map(entry => entry.summary)).toEqual([id]);
+  await expect.poll(async () => (await ledger(app)).map(entry => entry.summary))
+    .toEqual([hasCopy ? id : expect.stringContaining("Delivery uncertain")]);
   expect(mail.sessions.find(session => session.selected === "custom/sent")?.search)
     .toHaveBeenCalledWith({ header: { "Message-ID": id } }, { uid: true, strict: true });
   expect(mail.clients.smtp).not.toHaveBeenCalled();
@@ -886,7 +916,7 @@ it("replays an interrupted mail_send from SQLite and finds the server copy befor
 });
 
 it("leases a declared plugin only in the harness where it is installed", async () => {
-  const capability = { id: "clock", mainLeasable: true, actions: [{ name: "read", effect: "read" as const }] };
+  const capability = { id: "clock", actions: [{ name: "read", effect: "read" as const }] };
   const plugin = { capability, tools: [defineTool({
     name: "clock_read", description: "Test clock", parameters: obj({}), execute: async () => reply("noon"),
   })] };
@@ -904,7 +934,8 @@ it("leases a declared plugin only in the harness where it is installed", async (
   await input(installed, "time");
   await input(plain, "clock please");
   await input(plain, "read clock");
-  expect(results).toEqual(["Enabled clock", "noon", "Capability is not leasable", expect.stringContaining("not available")]);
+  expect(results).toEqual(["Enabled clock", "noon", "Capability is not leasable. 可租用：calendar, notes, outbox",
+    expect.stringContaining("not available")]);
 });
 
 it("unescapes newlines only when a summary has none", () => {
@@ -918,7 +949,7 @@ function externalPlugin() {
     { name: "run", effect: "irreversible" }] as const;
   const execute = vi.fn(async () => reply("executed"));
   const plugin: AlterPlugin = {
-    capability: { id: "remote", mainLeasable: true, actions: [{ name: "read", effect: "read" }, ...actions] },
+    capability: { id: "remote", actions: [{ name: "read", effect: "read" }, ...actions] },
     tools: [
       defineTool({ name: "remote_read", description: "Read external text", parameters: obj({}),
         execute: async () => ({ ...reply("external text"), details: { untrusted: true } }) }),
@@ -927,6 +958,72 @@ function externalPlugin() {
   };
   return { plugin, execute };
 }
+
+it("suggests a different approach on repeated identical main tool failures within one wake", async () => {
+  const first = { node: "unknown", harness: "codex" };
+  const attempts: [string, Parameters<typeof fauxToolCall>[1]][] = [
+    ["node_sessions", first], ["node_sessions", { ...first, harness: "dsh" }], ["node_status", {}],
+    ["node_sessions", { harness: "codex", node: "unknown" }], ["node_sessions", first],
+  ];
+  const receipts: { text: string; failed: boolean }[] = [];
+  const app = await open((text, last) => {
+    if (last.role === "user") return text === "retry" ? call("node_sessions", first) : call(...attempts[0]!);
+    if (last.role !== "toolResult") return say("done");
+    receipts.push({ text, failed: !!last.isError });
+    const next = attempts[receipts.length];
+    return next ? call(...next) : say("done");
+  });
+
+  await input(app, "check repeatedly");
+  await input(app, "retry");
+  const error = { text: "Unknown node: unknown", failed: true };
+  const guided = { text: error.text + "\n相同工具和参数已多次失败，请根据错误改用其他方法。", failed: true };
+  expect(receipts).toEqual([error, error, { text: "[]", failed: false }, guided, guided, error]);
+});
+
+it.each([false, true])("condenses a nine-call node_sessions loop for the compaction summary (stored notice: %s)", storedNotice => {
+  const args = { harness: "claude-code", node: "iPA2691" };
+  const receipt = "iPA2691 没有 claude-code（这台没有编程代理）。它有插件：哈工大（hit_chats、hit_messages、hit_search、hit_files、hit_download），用 enable_tool 启用";
+  const history: Message[] = [{ role: "user", content: "查看群文件", timestamp: 1 }];
+  for (let i = 0; i < 9; i++) {
+    const tool = { ...fauxToolCall("node_sessions", i % 2 ? { node: args.node, harness: args.harness } : args), id: `node-call-${i}` };
+    const content = [{ type: "text" as const, text: receipt }];
+    if (i) content.push({ type: "text", text: "相同工具和参数已多次失败，请根据错误改用其他方法。" });
+    history.push(say(tool, { stopReason: "toolUse" }), { role: "toolResult", toolName: tool.name,
+      toolCallId: tool.id, content, isError: true, timestamp: 2 + i });
+  }
+  if (storedNotice) history.push(say("Agent 连续 9 次调用了同一个工具 node_sessions，这一轮没有发出"));
+  history.push({ role: "user", content: "继续查看群文件", timestamp: 12 });
+  const original = JSON.stringify(history);
+  const summaryInput = collapseMainToolRuns(history);
+
+  const calls = summaryInput.flatMap(msg => msg.role === "assistant" ? msg.content.filter(part => part.type === "toolCall") : []);
+  const results = summaryInput.filter(msg => msg.role === "toolResult");
+  expect(calls).toMatchObject([{ id: "node-call-0", name: "node_sessions", arguments: args }]);
+  expect(results).toMatchObject([{ toolCallId: "node-call-0", isError: true }]);
+  expect(contentText(results[0]!.content)).toContain(receipt);
+  const text = summaryInput.map(msg => contentText(msg.content)).join("\n");
+  expect(text).toContain("又重复了 8 次");
+  expect(text).toContain(storedNotice ? "已被循环保护停止" : "上一轮在此结束");
+  expect(text).toContain("请根据工具结果改用其他方法");
+  expect(text).toContain("只有相关条件变化后才重试");
+  expect(JSON.stringify(history)).toBe(original);
+});
+
+it("preserves distinct tool evidence for the compaction summary", () => {
+  const args = { harness: "claude-code", node: "iPA2691" };
+  const result = (tool: ReturnType<typeof fauxToolCall>, text: string): Message =>
+    ({ role: "toolResult", toolName: tool.name, toolCallId: tool.id, content: [{ type: "text", text }], isError: false, timestamp: 1 });
+  const one = fauxToolCall("node_sessions", args), two = fauxToolCall("node_sessions", args);
+  const changed = fauxToolCall("node_sessions", { ...args, harness: "codex" });
+  const status = fauxToolCall("node_status", {});
+  const messages: Message[] = [
+    say(one), result(one, "queued"), say(two), result(two, "ready"),
+    say(changed), result(changed, "ready"), say([one, status]), result(one, "ready"), result(status, "online"),
+    { role: "user", content: "继续", timestamp: 2 },
+  ];
+  expect(collapseMainToolRuns(messages)).toEqual(messages);
+});
 
 it("rejects invalid arguments for controls, memory and dynamically installed tools before execution or approval", async () => {
   const cases = [
@@ -939,7 +1036,6 @@ it("rejects invalid arguments for controls, memory and dynamically installed too
     ["schedule_set", { id: "example", changes: {} }, /unknown argument "changes".*"trigger".*"status"/],
     ["schedule_set", { id: "example", status: "deleted", brief: "ignored" }, /omit "trigger", "brief" and "thinking".*"deleted"/],
     ["schedule_create", { brief: "test", type: "reminder", trigger: { kind: "every", minutes: 5 }, continue_from: "task-1" }, /"continue_from".*"type".*"task"/],
-    ["feedback_answer", { issueId: "test", options: [], other: "  " }, /selection in "options" or non-empty text in "other"/],
     ["memory_read", {}, /exactly one of "id" or "ids"/],
     ["memory_read", { id: "x", ids: ["x"] }, /exactly one of "id" or "ids"/],
     ["memory_read", { ids: [] }, /"ids".*at least 1/],
@@ -959,8 +1055,10 @@ it("rejects invalid arguments for controls, memory and dynamically installed too
     const index = /^invalid (\d+)$/.exec(text);
     if (!index) return say("done");
     const [name, args] = cases[Number(index[1])]!;
+    if (/^(schedule|memory)_/.test(name)) return call("brain_bash", commandArgs(name, args));
     return call(name, structuredClone(args) as Parameters<typeof fauxToolCall>[1]);
-  }, new MemoryStorage(), [], 2_000);
+  }, await commandStorage(), [], 2_000);
+  await app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, app.main.id)).capabilities.push("brain"); }, context);
   // Simulate an adapter or external plugin publishing a raw JSON Schema at runtime.
   await app.replacePlugin("remote", {
     capability: { id: "remote", actions: [{ name: "write", effect: "write" }] }, describe,
@@ -970,12 +1068,14 @@ it("rejects invalid arguments for controls, memory and dynamically installed too
   await input(app, "lease remote");
   for (const index of cases.keys()) await input(app, "invalid " + index);
   const page = await app.main.entries({ order: "ascending" }, 200, undefined, context);
-  const errors = page.items.filter(ToolResultEntry.is).filter(entry => entry.data.diagnostics.some(diagnostic => diagnostic.code === "invalid_arguments"));
+  const errors = page.items.filter(ToolResultEntry.is).filter(entry => entry.data.diagnostics.some(diagnostic => diagnostic.code === "invalid_arguments") || entry.model?.[0]?.role === "toolResult" && entry.model[0].toolName === "brain_bash");
   expect(errors).toHaveLength(cases.length);
   for (const [index, entry] of errors.entries()) {
     const [name, , feedback] = cases[index]!;
-    const text = contentText(entry.model![0]!.content);
-    expect(text).toContain('Invalid arguments for tool "' + name + '"');
+    const raw = contentText(entry.model![0]!.content);
+    const text = /^(schedule|memory)_/.test(name) ? JSON.parse(raw).stdout : raw;
+    if (/^(schedule|memory)_/.test(name)) expect(text).toContain("状态：用法错误");
+    else expect(text).toContain('Invalid arguments for tool "' + name + '"');
     expect(text).toMatch(feedback);
     expect(text).not.toMatch(/\brequires?\b[^\n]*permission/i);
   }
@@ -1001,9 +1101,16 @@ it("dispatches to explicit pi, reuses recent pi history, and falls back to pi on
       name, harnesses, platform: "darwin", roots: ["/work"], tasks: [] });
     return { id: node.id, peer, frames };
   };
-  const pi = { id: "pi", available: true, sessions: true } as const;
-  const mixed = await attach("mixed", [pi, { id: "codex", available: true }]);
-  const only = await attach("pi-only", [pi, { id: "codex", available: false }]);
+  const pi = { id: "pi", state: "ready", available: true, sessions: true } as const;
+  const mixed = await attach("mixed", [pi, { id: "codex", state: "ready", available: true }]);
+  const only = await attach("pi-only", [pi, { id: "codex", state: "missing", available: false }]);
+  const blocked = await attach("pi-blocked", [
+    { id: "pi", available: false, state: "needs_setup", reason: "没有可用模型" },
+    { id: "claude-code", state: "missing", available: false }, { id: "codex", state: "ready", available: true },
+  ]);
+  const select = (node: string) => app.main.commit(tx => app.nodes.selectRunner(tx, { node }), context);
+  expect(await select(mixed.id)).toMatchObject({ runner: { harness: "pi" } });
+  expect(await select(blocked.id)).toMatchObject({ runner: { harness: "codex", picked: "auto" } });
   await input(app, "explicit");
   await input(app, "no harness");
   await input(app, "pi only");
@@ -1022,6 +1129,46 @@ it("dispatches to explicit pi, reuses recent pi history, and falls back to pi on
   await app.nodes.receive(mixed.id, mixed.peer, { type: "task.end", taskId, status: "failed", at: 1, seq: 1,
     report: { summary, refs: [] }, reportSource: "failure" });
   expect(await ledger(app)).toContainEqual(expect.objectContaining({ taskId, summary }));
+});
+
+it("ranks only explicit harness history and records an inherited harness as explicit", async () => {
+  let resumeId: string;
+  const app = await open((text, last) => {
+    if (last.role !== "user") return say("done");
+    if (text.startsWith("dsh ")) return call("dispatch_task", { brief: text, runner: { harness: "dsh" } });
+    if (text === "codex") return call("dispatch_task", { brief: text, runner: { harness: "codex" } });
+    if (text.startsWith("auto ")) return call("dispatch_task", { brief: text, runner: {} });
+    if (text === "resume") return call("dispatch_task", { brief: text, continue_from: resumeId });
+    return say("done");
+  });
+  const node = (await app.nodes.create("test computer"))!;
+  const frames: HubMessage[] = [];
+  const peer = { open: () => true, send: (frame: HubMessage) => { frames.push(frame); }, close() {} };
+  await app.nodes.hello(node.id, peer, { type: "hello", protocol: protocolVersion, nodeId: node.id, nodeVersion: "24",
+    name: "test computer", platform: "darwin", roots: ["/work"], tasks: [], harnesses: [
+      { id: "claude-code", state: "ready", available: true }, { id: "codex", state: "ready", available: true },
+      { id: "pi", state: "ready", available: true }, { id: "dsh", state: "ready", available: true },
+    ] });
+  const runs = async () => Object.values((await app.harness.snapshot(Tasks, app.main.id, context))!.byId);
+  for (const n of [1, 2, 3]) await input(app, "auto " + n);
+  expect((await runs()).filter(task => task.brief.startsWith("auto ")).map(task => task.runner)).toMatchObject(
+    Array.from({ length: 3 }, () => ({ harness: "claude-code", picked: "auto" })));
+  await input(app, "dsh 1");
+  await input(app, "dsh 2");
+  await input(app, "codex");
+  await input(app, "auto preferred");
+  expect((await runs()).find(task => task.brief === "auto preferred")?.runner).toMatchObject({ harness: "dsh", picked: "auto" });
+
+  const start = frames.find(frame => frame.type === "task.start" && frame.brief === "auto preferred");
+  expect(start).toMatchObject({ type: "task.start", harness: "dsh" });
+  if (start?.type !== "task.start") throw new Error("Expected node task to start");
+  resumeId = start.taskId;
+  await app.nodes.receive(node.id, peer, { type: "task.end", taskId: resumeId, at: app.now(), seq: 1,
+    status: "completed", report: { summary: "done", refs: [] }, reportSource: "finish", nativeSessionId: "native-session" });
+  await app.main.waitForIdle(context);
+  await input(app, "resume");
+  expect((await runs()).find(task => task.continuedFrom === resumeId)?.runner).toMatchObject({ harness: "dsh", picked: "explicit" });
+  expect(frames).toContainEqual(expect.objectContaining({ type: "task.start", harness: "dsh", resume: "native-session" }));
 });
 
 it.each(["send", "delete", "run"])("requires user approval for a restricted task's remote_%s", async action => {
@@ -1080,7 +1227,6 @@ it("gates individual leased writes with the model off and withdraws a stopped tu
 
 it("leases read and write actions directly and gates the concrete write", async () => {
   const { plugin, execute } = externalPlugin();
-  plugin.capability.mainLeasable = false; // Pre-#95 manifest.
   const dir = await mkdtemp(join(tmpdir(), "alter-lease-stats-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const app = await open((text, last) => {
@@ -1123,29 +1269,28 @@ it("leases read and write actions directly and gates the concrete write", async 
   ]));
 });
 
-it("leases only the installed calendar tools and creates a timed event in the same main turn", async () => {
+it("rejects leases for a command and keeps native tools out of the main session", async () => {
   const dir = await mkdtemp(join(tmpdir(), "alter-calendar-lease-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const plugin = createCalendarPlugin({ dataDir: dir, timeZone: "Asia/Shanghai" });
-  let created = "";
+  let result = "";
   let leased: string[] = [];
   const app = await open((text, last, _, offered) => {
     if (text === "schedule") return call("enable_tool", { capability: "calendar" });
     if (last.role === "toolResult" && last.toolName === "enable_tool") {
       leased = offered.filter(name => name.startsWith("calendar_"));
-      return call("calendar_create", { title: "站会", start: "2026-11-23T15:00", location: "A" });
+      result = text;
     }
-    if (last.role === "toolResult" && last.toolName === "calendar_create") created = text;
     return say("OK");
-  }, new MemoryStorage(), [plugin]);
+  }, await commandStorage(), [plugin]);
   await submitMessage(app.main, "schedule");
   await app.main.waitForIdle(context);
   expect(app.demo.tools.map(t => t.name)).toEqual(["notes_read", "outbox_send"]);
   expect(app.capabilities.manifests.filter(cap => cap.id === "calendar")).toEqual([plugin.capability]);
-  expect(leased).toEqual(plugin.tools.map(t => t.name).sort());
+  expect(leased).toEqual([]);
   const agent = await app.main.agent(context);
-  expect(agent.tools.map(t => t.name).sort()).toEqual([...controls, ...leased].sort());
-  expect(JSON.parse(created).event).toMatchObject({ title: "站会", start: "2026-11-23T15:00:00.000+08:00", location: "A" });
+  expect(agent.tools.map(t => t.name).sort()).toEqual(["brain_bash", ...controls].sort());
+  expect(result).toContain("not leasable");
   expect(app.demo.calendar.size).toBe(0);
 });
 
@@ -1153,7 +1298,8 @@ it("stamps each model input at submission or dispatch and preserves the original
   let at = Date.parse("2026-11-22T03:50Z");
   const raw = "[当前时间 用户原文]\n请派单";
   const seen: string[] = [];
-  const app = await open((_, last) => {
+  const release = gate();
+  const app = await open(async (_, last) => {
     if (last.role === "user") {
       const content = contentText(last.content);
       seen.push(content);
@@ -1161,13 +1307,20 @@ it("stamps each model input at submission or dispatch and preserves the original
         at += 60_000;
         return dispatch("查日历");
       }
-      if (content.endsWith("查日历")) return finish("已查");
+      if (content.endsWith("查日历")) {
+        await release.promise;
+        return finish("已查");
+      }
     }
     return say("OK");
   }, new MemoryStorage(), [], undefined, { timeZone: "Asia/Shanghai", now: () => at });
   const surface = await observeSurface(app, () => {});
   cleanup.push(async () => surface.detach());
+  cleanup.push(async () => release.resolve());
   const id = await submitMessage(app.main, raw);
+  // A report produced after the dispatching turn has finished wakes main on its own.
+  await app.main.waitForIdle(context);
+  release.resolve();
   await expect.poll(async () => (await ledger(app)).filter(row => row.taskId !== "main").length).toBe(1);
   await app.main.waitForIdle(context);
   await submitMessage(app.main, "下一条");
@@ -1190,16 +1343,16 @@ it("pins the index in the system prefix, keeps wake deltas in place and rebuilds
   const app = await open((_, __, messages) => { requests.push(messages); return say("OK"); });
   const systems = () => JSON.stringify(requests.at(-1)!.filter(m => m.role === "system"));
   const users = () => requests.at(-1)!.filter(m => m.role === "user").map(m => contentText(m.content));
-  app.memory.save({ kind: "profile", text: "老画像。正文细节" });
+  app.memory.store.apply([{ op: "add", entry: { type: "user", title: "老画像", body: "老画像。正文细节" } }]);
   await input(app, "第一轮");
   const baseline = systems();
   expect(baseline).toContain("老画像");
   expect(baseline).not.toContain("正文细节");
-  const id = app.memory.save({ kind: "fact", text: "常用资料" });
+  const id = app.memory.store.apply([{ op: "add", entry: { type: "reference", title: "常用资料", body: "常用资料" } }])[0]!.ids[0]!;
   await input(app, "第二轮");
   expect(systems()).toBe(baseline);
   expect(users().at(-1)).toMatch(/记忆更新：新增 .*常用资料.*\n第二轮/);
-  app.memory.update(id, { text: "新资料" });
+  app.memory.update(id, { title: "新资料", body: "新资料" });
   await input(app, "第三轮");
   expect(systems()).toBe(baseline);
   expect(users().at(-2)).toMatch(/新增 .*常用资料/);
@@ -1210,7 +1363,7 @@ it("pins the index in the system prefix, keeps wake deltas in place and rebuilds
   await app.main.configure({ compaction: { keepRecentTokens: 1 } }, context);
   await app.main.compact(undefined, context);
   await expect.poll(async () => (await app.main.context(context)).head?.kind).toBe("pi.compaction");
-  app.memory.save({ kind: "fact", text: "压缩后索引" });
+  app.memory.store.apply([{ op: "add", entry: { type: "reference", title: "压缩后索引", body: "压缩后索引" } }]);
   await input(app, "下一代");
   expect(systems()).toContain("压缩后索引");
   expect(systems()).not.toContain("常用资料");
@@ -1223,11 +1376,12 @@ it("records a reply preference and a dated goal from one message and delivers bo
   const app = await open((text, last, messages) => {
     requests.push(messages);
     if (last.role === "user" && text.endsWith(message)) return say([
-      fauxToolCall("memory_write", { op: "add", type: "preference", title: "回复顺序", body: "回复时先说结论。" }),
-      fauxToolCall("memory_write", { op: "add", type: "goal", title: "考研", body: "正在准备 12 月 20 日的研究生入学考试。", dueAt: "2026-12-20" }),
+      fauxToolCall("brain_bash", commandArgs("memory_write", { op: "add", type: "preference", title: "回复顺序", body: "回复时先说结论。" })),
+      fauxToolCall("brain_bash", commandArgs("memory_write", { op: "add", type: "goal", title: "考研", body: "正在准备 12 月 20 日的研究生入学考试。", dueAt: "2026-12-20" })),
     ], { stopReason: "toolUse" });
     return say("OK");
-  }, new MemoryStorage(), [], undefined, { now: () => 0, timeZone: "Asia/Taipei" });
+  }, await commandStorage(), [], undefined, { now: () => 0, timeZone: "Asia/Taipei" });
+  await app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, app.main.id)).capabilities.push("brain"); }, context);
   await submitMessage(app.main, message, "web", "user-message-id");
   await app.main.waitForIdle(context);
   const { entries, index } = app.memory.store.view();
@@ -1247,11 +1401,12 @@ it("records a reply preference and a dated goal from one message and delivers bo
 it("validates model-written titles and reserves pending status for automatic goal expiry", async () => {
   const errors: boolean[] = [];
   const app = await open((text, last) => {
-    if (last.role === "user") return call("memory_write", { op: "add", type: "goal", body: "正在备考。",
-      title: text === "long" ? "考".repeat(21) : "考研", status: text === "expired" ? "pending" : "done" });
+    if (last.role === "user") return call("brain_bash", commandArgs("memory_write", { op: "add", type: "goal", body: "正在备考。",
+      title: text === "long" ? "考".repeat(21) : "考研", status: text === "expired" ? "pending" : "done" }));
     if (last.role === "toolResult") errors.push(last.isError);
     return say("OK");
-  });
+  }, await commandStorage());
+  await app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, app.main.id)).capabilities.push("brain"); }, context);
   await userInput(app, "long");
   await userInput(app, "expired");
   await userInput(app, "completed");
@@ -1265,18 +1420,19 @@ it("lets a main search and write memory without asking, even after reading exter
     if (last.role !== "user") return say("OK");
     if (text === "lease") return call("enable_tool", { capability: "remote", action: "read" });
     if (text === "read") return call("remote_read", {});
-    if (text === "search") return call("memory_search", { query: "考试" });
-    if (text.endsWith("write")) return call("memory_write", { op: "add", type: "goal", title: "考试", body: "考试" });
-    if (text.endsWith("update")) return call("memory_write", { op: "modify", id, body: "参加考试" });
-    return call("memory_delete", { id });
-  }, new MemoryStorage(), [externalPlugin().plugin], undefined, {}, false);
+    if (text === "search") return call("brain_bash", commandArgs("memory_search", { query: "考试" }));
+    if (text.endsWith("write")) return call("brain_bash", commandArgs("memory_write", { op: "add", type: "goal", title: "考试", body: "考试" }));
+    if (text.endsWith("update")) return call("brain_bash", commandArgs("memory_write", { op: "modify", id, body: "参加考试" }));
+    return call("brain_bash", commandArgs("memory_delete", { id }));
+  }, await commandStorage(), [externalPlugin().plugin], undefined, {}, false);
+  await app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, app.main.id)).capabilities.push("brain"); }, context);
   await input(app, "lease");
   await input(app, "read");
   await input(app, "search");
   await input(app, "write");
   id = app.memory.list()[0]!.id;
   await input(app, "update");
-  expect(app.memory.list()).toMatchObject([{ id, text: "参加考试" }]);
+  expect(app.memory.list()).toMatchObject([{ id, body: "参加考试" }]);
   await input(app, "delete");
   expect(app.memory.list()).toEqual([]);
   expect((await app.harness.snapshot(Requests, app.main.id, context))?.pending ?? {}).toEqual({});
@@ -1289,10 +1445,11 @@ it("offers schedules without leases and lets the main session manage them withou
     if (last.role !== "user") return say("OK");
     if (text === "lease") return call("enable_tool", { capability: "remote", action: "read" });
     if (text === "read") return call("remote_read", {});
-    if (text === "list") return call("schedule_list", {});
-    if (text === "create") return call("schedule_create", { type: "reminder", brief: "回电话", trigger: { kind: "daily", time: "11:30" } });
-    return call("schedule_set", { id, status: "deleted" });
-  }, new MemoryStorage(), [externalPlugin().plugin], undefined, { now: () => at }, false);
+    if (text === "list") return call("brain_bash", commandArgs("schedule_list", {}));
+    if (text === "create") return call("brain_bash", commandArgs("schedule_create", { type: "reminder", brief: "回电话", trigger: { kind: "daily", time: "11:30" } }));
+    return call("brain_bash", commandArgs("schedule_set", { id, status: "deleted" }));
+  }, await commandStorage(), [externalPlugin().plugin], undefined, { now: () => at }, false);
+  await app.main.commit(async tx => { (await tx.doc(AllowedCapabilities, app.main.id)).capabilities.push("brain"); }, context);
   await input(app, "lease");
   await input(app, "read");
   await userInput(app, "list");
@@ -1503,7 +1660,7 @@ it.each(["exact limit", "over limit", "failed"])("keeps the review usable with p
     return { title: scenario === "exact limit" ? title : title + "!" };
   });
   const plugin: AlterPlugin = {
-    capability: { id: "fixture", mainLeasable: false, actions: [{ name: "send", effect: "write" }] },
+    capability: { id: "fixture", actions: [{ name: "send", effect: "write" }] },
     tools: [defineTool({ name: tool, description: "send", parameters: obj({ message: str() }), execute: executed })], describe,
   };
   const statement = [{ tool: "", target: "任务 brief", purpose: "send" }];
@@ -1578,16 +1735,39 @@ it("keeps the old context on compaction failure and does not repeat committed me
   await app.main.waitForIdle(context);
   await input(app, "下一轮");
   await app.main.configure({ compaction: { keepRecentTokens: 1 } }, context);
-  const compact = async () => {
-    const id = await app.main.compact(undefined, context);
-    await app.harness.waitForTask(id, context);
-    return (await app.main.context(context)).head;
-  };
-  expect(await compact()).toBeUndefined();
+  const head = async () => (await app.main.context(context)).head;
+  await expect(compactMain(app)).rejects.toMatchObject({ status: 422 });
+  expect(await head()).toBeUndefined();
   expect(app.memory.list()).toHaveLength(0);
-  expect(await compact()).toBeUndefined();
+  await expect(compactMain(app)).rejects.toMatchObject({ status: 422 });
+  expect(await head()).toBeUndefined();
   expect(app.memory.list()).toHaveLength(1);
-  expect((await compact())?.kind).toBe("pi.compaction");
+  expect(await compactMain(app)).toEqual({ before: expect.any(Number), after: expect.any(Number) });
+  expect((await head())?.kind).toBe("pi.compaction");
   expect(app.memory.list()).toHaveLength(1);
   expect([extracts, summaries]).toEqual([2, 2]);
+});
+
+it("keeps the input clock local when two hosts use the same root ID", async () => {
+  const first = await open(() => say("ok"), undefined, [], undefined, { now: () => Date.UTC(2026, 0, 1), timeZone: "UTC" });
+  const second = await open(() => say("ok"), undefined, [], undefined, { now: () => Date.UTC(2026, 0, 2), timeZone: "Asia/Taipei" });
+  expect(first.main.id).toBe(second.main.id);
+  await userInput(first, "first");
+  await userInput(second, "second");
+  expect((await incoming(first))[0]).toMatch(/2026-01-01 .*00:00 UTC/);
+  expect((await incoming(second))[0]).toMatch(/2026-01-02 .*08:00 Asia\/Taipei/);
+});
+
+it("routes files through a delivery registered after startup for user and external attachment wakes", async () => {
+  const app = await open((_, last) => last.role === "user" ? call("send_file", { path: "result.txt" }) : say("ok"));
+  app.registerUserChannel({ id: "team" });
+  const deliver = vi.fn(async () => {});
+  app.attachments.deliveries.set("team", deliver);
+  vi.spyOn(app.attachments, "read").mockResolvedValue({ name: "result.txt", type: "text/plain", content: Buffer.from("ok") });
+  await submitMessage(app.main, "send", "team");
+  await app.main.waitForIdle(context);
+  expect(deliver).toHaveBeenCalledTimes(1);
+  await app.events.receivedAttachments!("team", "ref", [], 0, "summary");
+  await app.main.waitForIdle(context);
+  expect(deliver).toHaveBeenCalledTimes(2);
 });

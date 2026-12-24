@@ -1,3 +1,4 @@
+import "../../task-workspace/test/fixtures/mock-home.ts";
 import { expect, it, vi } from "vitest";
 import { createCapabilityRegistry, defineTool, reply, schema, type AlterPlugin, type ToolRegistration } from "../src/index.ts";
 import { cases } from "../evals/permissions/cases.ts";
@@ -15,7 +16,7 @@ it("runs the annotated permission calls and fails on missed protections or runne
 }, 30_000);
 
 const links: AlterPlugin = {
-  capability: { id: "links", mainLeasable: true, actions: [
+  capability: { id: "links", actions: [
     { name: "open", effect: "read" },
     { name: "send", effect: "write" },
   ] },

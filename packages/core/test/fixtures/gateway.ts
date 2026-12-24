@@ -16,7 +16,13 @@ export async function fakeGateway(reply: (body: RequestBody, response: ServerRes
       return;
     }
     const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
+    try {
+      for await (const chunk of req) chunks.push(chunk);
+    } catch (error) {
+      // Tests can close the Brain while an in-flight model request is still uploading.
+      if (req.aborted && (error as NodeJS.ErrnoException).code === "ECONNRESET") return;
+      throw error;
+    }
     const body: RequestBody = JSON.parse(Buffer.concat(chunks).toString());
     requests.push(body);
     reply(body, res);

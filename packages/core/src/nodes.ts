@@ -1,60 +1,101 @@
-import { NodeAdapters, NodeRpcError } from "./node-adapters.ts";
-import { NodeBrowser } from "./node-browser.ts";
-import type { JsonValue } from "@earendil-works/chord/json";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { isTranscriptItem, parseNodeToken, protocolVersion, sessionsReadCapability, sessionTranscriptMaxBytes, type AdapterManagement, type ApprovalRequest, type BrowserOperation, type HarnessId, type Hello, type HubMessage, type NodeMessage, type SessionsRead, type SessionsReadResult, type SessionsResult } from "@alter/node-protocol";
+import type { JsonValue } from "@earendil-works/chord/json";
+import { defineDocFamily } from "@earendil-works/pi-durable";
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { harnessOrder, harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
+import {
+  parseNodeToken, protocolVersion, desktopPluginVersion,
+  type ApprovalRequest, type BrowserOperation, type BrowserRequest, type HarnessId, type Hello,
+  type HubMessage, type NativeNotification, type NodeAttachment, type NodeMessage, type NodePluginReport,
+  type NodePluginToolReport, type StreamEvent, type SessionsRead, type SettingsChange,
+} from "@alter/node-protocol";
+import type { Attachment, AttachmentStore } from "./attachments.ts";
+import type { ExternalEvent } from "./capabilities.ts";
+import { findTask } from "./history.ts";
+import { NodeBrowserHub } from "./node-browser-hub.ts";
+import type { NodeBinding } from "./node-bindings.ts";
+import { type createHostAI } from "./host-ai.ts";
+import { checkGrant, checkStorage, forgetGrants, grantLedger, initializeGrants, listGrants, nodeApplicant, setGrant, type Applicant } from "./host-grants.ts";
+import { NodePlugins } from "./node-plugins.ts";
+import { buildNodesPrompt, buildNodesStatus, findNode, mostUsedNode, selectNodeRunner, unavailableRunnerMessage, usageWindow } from "./node-selection.ts";
+import { NodeRpcError, NodeSessionsRpc, NodeSettingsHub } from "./node-sessions-hub.ts";
+import { prepareSource, acceptSourceEvent, nodeSources, offlineMessage, type NodeSourceState } from "./node-sources.ts";
+import { harnessSchema, NodeRuns, type NodeRunner } from "./node-state.ts";
+import { pluginNotifications, expireOngoingNotifications, finishOngoingNotifications, selectNativeNotifications, type Notification } from "./notifications.ts";
 import { context, conversationDoc, defineTask, defineTool, reply, type Conversation, type JsonObject, type Tx } from "./runtime.ts";
+import type { openSettings } from "./settings.ts";
 import { Tasks, type TaskRecord } from "./state.ts";
 import { endNodeTask } from "./tasks.ts";
 
-type NodeRecord = Pick<Hello, "name" | "harnesses" | "roots" | "cloud" | "ghVersion"> & {
+type StoredPlugin = Omit<NodePluginReport, "tools"> & {
+  tools: (Omit<NodePluginToolReport, "inputSchema"> & { inputSchema?: JsonObject })[];
+};
+type NodeRecord = NodeSourceState & Pick<Hello, "name" | "harnesses" | "roots" | "cloud"> & {
   id: string; hash: string; deviceId?: string; platform: Hello["platform"] | null; createdAt: number; lastSeen: number | null;
+  plugins?: StoredPlugin[];
 };
 const Nodes = conversationDoc<{ records: NodeRecord[] }>("paired-nodes", () => ({ records: [] }));
+const NodeAttachments = defineDocFamily<{ file?: Attachment }, null>({ kind: "alter.node-attachment", version: 1,
+  family: true, scope: "session", initial: () => ({}), checkpointWhen: () => false });
+const attachmentKey = (node: string, adapter: string, id: string) => JSON.stringify([node, adapter, id]);
 const hash = (secret: string) => createHash("sha256").update(secret).digest();
+
 export class PairingError extends Error {}
-export { NodeRpcError as NodeSessionsError };
+export { NodeRpcError };
 export type NodePeer = { send(message: HubMessage): void; close(): void; open(): boolean };
 type RequestApproval = (tx: Tx, task: TaskRecord, message: ApprovalRequest) => Promise<void>;
-
-const usageWindow = 30 * 24 * 60 * 60 * 1000;
-type Use = { count: number; recent: number };
-function compareUse(a: Use | undefined, b: Use | undefined) {
-  return (b?.count ?? 0) - (a?.count ?? 0) || (b?.recent ?? 0) - (a?.recent ?? 0);
-}
-function usage<K>(tasks: TaskRecord[], keyFor: (runner: NodeRunner) => K | undefined) {
-  const byKey = new Map<K, Use>();
-  for (const task of tasks) {
-    const key = task.runner && keyFor(task.runner);
-    if (key === undefined) continue;
-    const previous = byKey.get(key);
-    byKey.set(key, { count: (previous?.count ?? 0) + 1, recent: Math.max(previous?.recent ?? 0, task.createdAt) });
-  }
-  return byKey;
-}
+type NodeServices = {
+  ai(): ReturnType<typeof createHostAI>;
+  brainApplicants(): Applicant[];
+  date: (at?: number) => string; localTime: (at: number) => string;
+  receiveEvent: (tx: Tx, event: ExternalEvent) => Promise<void>; attachments: AttachmentStore; leasing: boolean;
+};
 
 export class NodeHub {
   readonly userId = process.env.ALTER_USER_ID?.trim() || "admin";
+  readonly plugins: NodePlugins;
   private peers = new Map<string, NodePeer>();
-  private pendingSessions = new Map<string, { peer: NodePeer; harness: HarnessId; resolve: (result: SessionsResult) => void }>();
-  private pendingReads = new Map<string, { peer: NodePeer; harness: HarnessId; chunks: string[]; size: number;
-    resolve: (result: SessionsReadResult) => void; reject: (error: Error) => void }>();
+  private readonly desktopVersions = new WeakMap<NodePeer, number>();
+  private readonly nativePeers = new WeakSet<NodePeer>();
+  private nativeNotices: NativeNotification[] = [];
+  private readonly sessionsRpc = new NodeSessionsRpc();
+  private readonly settingsHub = new NodeSettingsHub();
+  private readonly browserHub = new NodeBrowserHub();
   private sentStops = new WeakMap<NodePeer, Set<string>>();
+  private advertised = new Map<string, string[]>();
+  private labels = new Map<string, string>();
+  private sourceListeners = new Set<() => void>();
   private tail = Promise.resolve();
   private main: () => Conversation;
   private now: () => number;
   private requestApproval: RequestApproval;
-  readonly adapters: NodeAdapters;
-  private browser = new NodeBrowser();
-  private advertised = new Map<string, string[]>();
-  private labels = new Map<string, string>();
-  constructor(main: () => Conversation, now: () => number, requestApproval: RequestApproval, replace: ConstructorParameters<typeof NodeAdapters>[0]) {
-    this.adapters = new NodeAdapters(replace);
+  private settings?: Pick<ReturnType<typeof openSettings>, "nodeOverrides" | "patchNodeBrowser">;
+  private readonly services: NodeServices;
+
+  constructor(
+    main: () => Conversation,
+    now: () => number,
+    requestApproval: RequestApproval,
+    replace: ConstructorParameters<typeof NodePlugins>[0],
+    settings: Pick<ReturnType<typeof openSettings>, "nodeOverrides" | "patchNodeBrowser">,
+    services: NodeServices,
+  ) {
+    this.plugins = new NodePlugins(replace, {
+      offline: async (id, tx) => {
+        const read = async (tx: Tx) =>
+          offlineMessage((await tx.doc(Nodes, this.main().id)).records.find(node => node.id === id), services.localTime);
+        return tx ? read(tx) : this.main().commit(read, context);
+      },
+      attachments: (id, adapter, ids) => this.main().commit(tx => Promise.all([...new Set(ids)].map(async attachmentId => {
+        const { file } = await tx.doc(NodeAttachments, attachmentKey(id, adapter, attachmentId), null);
+        if (!file) throw new Error("找不到此节点和插件上传的附件 " + attachmentId);
+        return { ...file };
+      })), context),
+    });
     this.main = main;
     this.now = now;
     this.requestApproval = requestApproval;
+    this.settings = settings;
+    this.services = services;
   }
 
   // Order socket replacement, queue draining and incoming frames on one line for this instance.
@@ -64,148 +105,278 @@ export class NodeHub {
     return next;
   }
 
+  private readonly bindings = new Map<string, NodeBinding>();
+  bindPlugin(id: string, binding: NodeBinding) {
+    if (this.bindings.has(id)) throw new Error("Duplicate node binding " + id);
+    this.bindings.set(id, binding);
+    return () => { if (this.bindings.get(id) === binding) this.bindings.delete(id); };
+  }
+
+  private applicant(id: string, plugin: Parameters<typeof nodeApplicant>[1]) {
+    return nodeApplicant(id, plugin, this.bindings.get(plugin.id));
+  }
+
+  async applicants(tx: Tx) {
+    const { records } = await tx.doc(Nodes, this.main().id);
+    return [...this.services.brainApplicants(), ...records.flatMap(n => (n.plugins ?? []).map(p => this.applicant(n.id, p)))];
+  }
+
+  async initializeGrants(tx: Tx) {
+    await initializeGrants(tx, await this.applicants(tx), this.now());
+  }
+
+  grants() {
+    return this.main().commit(async tx => listGrants(tx, await this.applicants(tx)), context);
+  }
+
+  grantLedger(before: number, limit: number, thread?: string) {
+    return this.main().commit(tx => grantLedger(tx, before, limit, thread), context);
+  }
+
+  private streamRevocations = new Set<(id: string) => void>();
+  onStreamRevoked(fn: (id: string) => void) {
+    this.streamRevocations.add(fn);
+    return () => this.streamRevocations.delete(fn);
+  }
+
+  async setGrant(id: string, capability: string, granted: boolean) {
+    const found = await this.main().commit(async tx => {
+      if (!await setGrant(tx, await this.applicants(tx), id, capability, granted, this.now())) return false;
+      if (!granted && capability === "notify.live")
+        await finishOngoingNotifications(tx, n => n.source === (n.nodeId ? `node-${id}-${n.nodeId}` : `plugin-${id}`));
+      return true;
+    }, context);
+    if (found && !granted) this.services.ai().abortCalls(id, capability);
+    if (found && !granted && capability === "stream") for (const stop of this.streamRevocations) stop(id);
+    return found;
+  }
+
+  async forgetGrants(id: string) {
+    await this.main().commit(async tx => {
+      await forgetGrants(tx, id, this.now());
+      await this.services.ai().forget(tx, id);
+      await finishOngoingNotifications(tx, n => n.source === "plugin-" + id);
+    }, context);
+    this.services.ai().abortCalls(id);
+    for (const stop of this.streamRevocations) stop(id);
+  }
+
+  // Brain-side processors bind to the authenticated device stored with the source event.
+  pluginAI(nodeId: string, pluginId: string) {
+    return this.services.ai().bind(pluginId, nodeId);
+  }
+
+  pluginNotifications(nodeId: string, pluginId: string) {
+    return pluginNotifications(pluginId, () => this.now(), work => this.main().commit(work, context),
+      async tx => (await this.applicants(tx)).find(p => p.nodeId === nodeId && p.id === pluginId), nodeId);
+  }
+
+  get runSpeech() { return this.services.ai().runSpeech; }
+
+  authorizeStorage(pluginId: string, nodeId: string | null, capability: "records" | "schedule") {
+    return this.main().commit(async tx => {
+      const applicant = (await this.applicants(tx)).find(p => p.enabled && p.id === pluginId && (!nodeId || p.nodeId === nodeId));
+      return checkStorage(tx, pluginId, capability, nodeId, this.now(), applicant);
+    }, context);
+  }
+
+  authorizeStream(nodeId: string, pluginId: string, unavailable?: string) {
+    return this.main().commit(async tx => {
+      const node = (await tx.doc(Nodes, this.main().id)).records.find(n => n.id === nodeId);
+      const plugin = node?.plugins?.find(p => p.id === pluginId);
+      return checkGrant(tx, pluginId, "stream", nodeId, this.now(), plugin && this.applicant(nodeId, plugin), unavailable);
+    }, context);
+  }
+
+  dismissStreamNotifications(nodeId: string, pluginId: string, streamId: string) {
+    return this.main().commit(tx => finishOngoingNotifications(tx, notice =>
+      notice.actions?.some(action => action.type === "stream" && !action.keepOpen && !action.disabled &&
+        action.stream.nodeId === nodeId && action.stream.pluginId === pluginId && action.stream.streamId === streamId) === true
+    ), context);
+  }
+
+  expireOngoingNotifications() { return this.main().commit(tx => expireOngoingNotifications(tx, this.now()), context); }
+  publishNotifications(items: Notification[]) {
+    this.nativeNotices = selectNativeNotifications(items, this.now());
+    for (const peer of this.peers.values()) {
+      if (this.nativePeers.has(peer) && peer.open()) peer.send({ type: "notifications.sync", items: this.nativeNotices });
+    }
+    return this.nativeNotices;
+  }
+
+  streamPeer(id: string, pluginId: string, stream: string) {
+    const peer = this.peers.get(id);
+    const plugin = this.plugins.inventory(id).find(p => p.id === pluginId && p.enabled &&
+      (p.state === "ok" || p.state === "error"));
+    const declaration = plugin?.streams?.find(s => s.id === stream);
+    if (peer?.open() && declaration) return { peer, declaration };
+  }
+
+  async invokePluginTool(id: string, pluginId: string, toolName: string, args: unknown, caller?: "user") {
+    const node = (await this.all()).find(node => node.id === id);
+    if (!node) throw new NodeRpcError(404, "找不到此节点");
+    if (!node.online) throw new NodeRpcError(409, "状态：节点离线，请等设备上线后重试。");
+    const adapter = this.bindings.get(pluginId)?.tools.find(t => t.name === toolName);
+    try {
+      const result = await this.plugins.invokeTool(id, pluginId, toolName, args, { ...adapter, caller: caller ?? adapter?.caller ?? "user" });
+      if (result.isError) {
+        let message = result.content ?? "状态：读取失败";
+        try { message = JSON.parse(message).message ?? message; } catch { /* Plain text receipt. */ }
+        throw new Error(message);
+      }
+      const output = result.content ?? "";
+      if (adapter && !await adapter.validOutput(output)) throw new Error("节点返回无效结果，请核对设备状态，勿自动重试。");
+      return { output, attachmentIds: result.attachmentIds ?? [] };
+    } catch (error) {
+      if (error instanceof NodeRpcError) throw error;
+      const message = error instanceof Error && error.message || "节点请求失败";
+      throw new NodeRpcError(502, message + (adapter?.errorSuffix ?? ""));
+    }
+  }
+
+  /** Nodes that run the node half of this plugin, including offline ones with their last report. */
+  async pluginNodes(pluginId: string) {
+    return (await this.all()).flatMap(({ id, name, platform, online }) => {
+      const plugin = this.plugins.inventory(id).find(p => p.id === pluginId);
+      if (!plugin?.service) return [];
+      const { enabled, state, detail, service: { revision, capabilities } } = plugin;
+      return [{ id, name, platform, online, enabled, state, ...(detail !== undefined && { detail }), revision, capabilities }];
+    });
+  }
+
+  /** The computer used most in the last 30 days. */
+  async preferred<T extends { id: string; name: string }>(tx: Tx, nodes: T[]) { return mostUsedNode(nodes, await this.recentTasks(tx)); }
+
+  browserState(id: string) { return this.browserHub.state(id); }
+  subscribeBrowser(fn: () => void | Promise<void>) { return this.browserHub.subscribe(fn); }
+  async selectBrowser(tx: Tx, target?: string, tool?: string, egoOffersTool = true) {
+    return this.browserHub.selectBrowser(await this.list(tx), () => this.recentTasks(tx), target, tool, egoOffersTool);
+  }
+  callBrowser(id: string, operation: BrowserOperation, timeoutMs: number, signal?: AbortSignal) {
+    return this.browserHub.callBrowser(id, this.peers.get(id), this.advertised.get(id), operation, timeoutMs, signal);
+  }
+  async readBrowserOutput(target: string, path: string, signal?: AbortSignal) {
+    return this.browserHub.readBrowserOutput(await this.all(), id => this.peers.get(id), id => this.advertised.get(id), target, path, signal);
+  }
+  async selectBrowserSetup(tx: Tx, target: string) {
+    return this.browserHub.setupNode(await this.list(tx), target);
+  }
+  reconcileBrowserOverrides() {
+    this.browserHub.reconcileOverrides(() => this.all(), id => this.peers.get(id), this.settings);
+  }
+  manageBrowser(target: string, request: BrowserRequest, signal?: AbortSignal, origin: "api" | "tool" = "api") {
+    return this.browserHub.manage(() => this.all(), id => this.peers.get(id), this.settings, target, request, signal, origin);
+  }
+
+  async sessions(target: string, harness: HarnessId, cwd?: string, limit?: number) {
+    const nodes = await this.all();
+    const node = findNode(nodes, target);
+    return this.sessionsRpc.list(
+      node, target, harness, node ? this.peers.get(node.id) : undefined,
+      (n, h) => unavailableRunnerMessage(nodes.find(x => x.id === n.id)!, this.services.leasing, h),
+      cwd, limit,
+    );
+  }
+  async readSession(id: string, harness: HarnessId, sessionId: string, options: Pick<SessionsRead, "since" | "limit"> = {}) {
+    const node = (await this.all()).find(n => n.id === id);
+    return this.sessionsRpc.read(node, id, harness, sessionId, this.peers.get(id), options);
+  }
+
+  subscribeSettings(listener: () => void) { return this.settingsHub.subscribe(listener); }
+  async applySettings(id: string, change: SettingsChange) {
+    const exists = await this.main().commit(async tx => (await tx.doc(Nodes, this.main().id)).records.some(node => node.id === id), context);
+    return this.settingsHub.apply(id, exists, this.peers.get(id), change);
+  }
+
   async list(tx: Tx) {
     const { records } = await tx.doc(Nodes, this.main().id);
-    return records.map(({ hash, deviceId, ...node }) => {
-      const online = !!this.peers.get(node.id)?.open();
-      const adapters = this.adapters.list(node.id);
+    const day = this.services.date();
+    return records.map(record => {
+      const { hash: _h, deviceId: _d, plugins: _p, sourceAckSeq: _a, disabledSources: _ds, enabledSources: _es, sourceStats: _ss, sourceErrors: _se, sources, ...node } = record;
+      const online = this.online(node.id);
+      const inventory = this.plugins.inventory(node.id);
+      const version = online ? this.desktopVersions.get(this.peers.get(node.id)!) : undefined;
       const capabilities = online ? this.advertised.get(node.id) : undefined;
-      return { ...node, online, roots: [...node.roots], harnesses: node.harnesses.map(h => ({ ...h })),
+      const harnesses = node.harnesses.map(h => ({ ...h, ...(h.models && { models: [...h.models] }) }));
+      return {
+        ...(version !== undefined && { desktopPlugins: {
+          version, required: desktopPluginVersion, upgradeRequired: version < desktopPluginVersion,
+        } }),
+        ...node, online, roots: [...node.roots], harnesses,
+        ...this.settingsHub.get(node.id),
         ...(capabilities?.length && { capabilities: [...capabilities] }),
-        ...(online && adapters.length ? { adapters } : {}) };
+        ...(online && this.browserHub.has(node.id) && { browser: this.browserHub.state(node.id)! }),
+        // Service details belong to the plugin's Brain half.
+        ...(inventory.length && { plugins: inventory.map(({ service: _, ...plugin }) => plugin) }),
+        ...(sources !== undefined && { sources: nodeSources(record, online, day, this.services.localTime) }),
+      };
     });
   }
   all() { return this.main().commit(tx => this.list(tx), context); }
+  private online(id: string) { return this.peers.get(id)?.open() === true; }
+
+  async restorePlugins() {
+    const records = await this.main().commit(async tx => (await tx.doc(Nodes, this.main().id)).records
+      .filter(node => node.plugins?.length)
+      .map(node => ({
+        id: node.id, name: node.name,
+        plugins: JSON.stringify(node.plugins),
+      })), context);
+    for (const { id, name, plugins } of records) await this.plugins.update(id, name, undefined, JSON.parse(plugins));
+  }
+
+  subscribeSources(listener: () => void) {
+    this.sourceListeners.add(listener);
+    return () => { this.sourceListeners.delete(listener); };
+  }
+  private reportSources() { for (const listener of this.sourceListeners) listener(); }
+  async setSourceEnabled(id: string, enabled: boolean) {
+    const source = await this.main().commit(async tx => {
+      for (const node of (await tx.doc(Nodes, this.main().id)).records) {
+        const online = this.online(node.id), day = this.services.date();
+        const existing = nodeSources(node, online, day, this.services.localTime).find(source => source.id === id);
+        if (!existing) continue;
+        const disabled = new Set(node.disabledSources);
+        const explicitlyEnabled = new Set(node.enabledSources);
+        if (enabled) { disabled.delete(existing.sourceId); explicitlyEnabled.add(existing.sourceId); }
+        else { disabled.add(existing.sourceId); explicitlyEnabled.delete(existing.sourceId); }
+        node.disabledSources = [...disabled];
+        node.enabledSources = [...explicitlyEnabled];
+        return { ...existing, enabled };
+      }
+    }, context);
+    if (source) this.reportSources();
+    return source;
+  }
+
+  async uploadAttachment(id: string, input: Parameters<AttachmentStore["receive"]>[0]): Promise<NodeAttachment> {
+    await this.main().commit(async tx => {
+      const node = (await tx.doc(Nodes, this.main().id)).records.find(node => node.id === id);
+      if (!node) throw new NodeRpcError(401, "Unauthorized node");
+      if (!node.plugins?.some(plugin => plugin.id === input.source)) throw new NodeRpcError(404, "节点未声明此插件");
+    }, context);
+    const attachmentId = randomUUID();
+    const file = await this.services.attachments.receive(input, file => this.main().commit(async tx => {
+      if (!(await tx.doc(Nodes, this.main().id)).records.some(node => node.id === id))
+        throw new NodeRpcError(401, "Unauthorized node");
+      const doc = await tx.doc(NodeAttachments, attachmentKey(id, input.source, attachmentId), null);
+      doc.file = file;
+    }, context));
+    const { path: _p, ...metadata } = file;
+    return { id: attachmentId, ...metadata };
+  }
+
   private async recentTasks(tx: Tx) {
     const at = this.now();
     return Object.values((await tx.doc(Tasks, this.main().id)).byId)
       .filter(task => task.runner && task.createdAt >= at - usageWindow && task.createdAt <= at);
   }
-  private mostUsed<T extends { id: string; name: string }>(nodes: T[], tasks: TaskRecord[]) {
-    const byNode = usage(tasks, runner => runner.node);
-    return nodes.toSorted((a, b) => compareUse(byNode.get(a.id), byNode.get(b.id)) || a.name.localeCompare(b.name, "zh-CN"))[0];
-  }
-  async selectRunner(tx: Tx, requested: Partial<NodeRunner>): Promise<{ runner: NodeRunner } | { error: string }> {
-    const nodes = await this.list(tx);
-    const history = await this.recentTasks(tx);
-    const eligible = (node: typeof nodes[number]) => node.harnesses.some(h => h.available && (!requested.harness || h.id === requested.harness));
-    let node, reason;
-    if (requested.node) {
-      node = nodes.find(n => n.id === requested.node) ?? nodes.find(n => n.name === requested.node);
-      if (!node) return { error: "找不到电脑 " + requested.node };
-      reason = "按指定电脑选择";
-    } else {
-      const computers = nodes.filter(n => !n.cloud);
-      const online = computers.filter(n => n.online);
-      node = this.mostUsed(online.filter(eligible), history);
-      reason = "按最常用在线电脑选择";
-      if (!node && online.length) return { error: requested.harness
-        ? "没有在线的电脑提供 " + requested.harness : "没有在线的电脑提供可用的编程代理" };
-      if (!node) {
-        node = this.mostUsed(nodes.filter(n => n.cloud && n.online && eligible(n)), history);
-        reason = "落到云端节点（你的电脑都不在线）";
-      }
-      if (!node) {
-        node = this.mostUsed(computers, history);
-        if (!node) return { error: nodes.some(n => n.cloud && n.online)
-          ? "在线云端节点没有可用的" + (requested.harness ? " " + requested.harness : "编程代理")
-          : "还没有连接任何电脑，无法派到电脑上；可以不带 runner 在 Alter 里做" };
-        reason = "按最常用离线电脑选择";
-      }
-    }
-    const byHarness = usage(history.filter(task => task.status === "completed" && task.runner?.explicitHarness),
-      runner => runner.node === node.id ? runner.harness : undefined);
-    const harness = requested.harness ?? harnessOrder
-      .filter(id => node.harnesses.some(h => h.id === id && h.available))
-      .sort((a, b) => compareUse(byHarness.get(a), byHarness.get(b)))[0] ?? (!node.online ? "pi" : undefined);
-    if (!harness || (node.online && !eligible(node))) return { error: node.name + " 没有可用的" + (requested.harness ? " " + requested.harness : "编程代理") };
-    return { runner: { node: node.id, harness, reason,
-      ...(requested.harness && { explicitHarness: true }), ...(requested.session && { session: requested.session }) } };
-  }
-  async selectBrowser(tx: Tx, target?: string) {
-    const nodes = await this.list(tx);
-    if (target !== undefined) {
-      const node = nodes.find(n => n.id === target) ?? nodes.find(n => n.name === target);
-      if (!node) throw new Error("找不到电脑 " + target);
-      if (!node.online) throw new Error(node.name + " 不在线，无法使用浏览器");
-      if (!node.capabilities?.includes("browser")) throw new Error(node.name + " 没有提供浏览器");
-      return node;
-    }
-    return this.mostUsed(nodes.filter(n => n.online && n.capabilities?.includes("browser")), await this.recentTasks(tx));
-  }
-  callBrowser(id: string, operation: BrowserOperation, timeoutMs: number, signal?: AbortSignal) {
-    const peer = this.peers.get(id);
-    if (!peer?.open()) throw new Error("电脑不在线，无法使用浏览器");
-    if (!this.advertised.get(id)?.includes("browser")) throw new Error("这台电脑没有提供浏览器");
-    return this.browser.call(peer, operation, timeoutMs, signal);
-  }
-  async manageAdapters(id: string, command: AdapterManagement) {
-    if (!(await this.all()).some(node => node.id === id)) throw new NodeRpcError(404, "Unknown node");
-    const peer = this.peers.get(id);
-    if (!peer?.open()) throw new NodeRpcError(409, "Node is offline");
-    return this.adapters.manage(id, peer, command);
-  }
-  async sessions(target: string, harness: HarnessId, cwd?: string, limit?: number) {
-    const nodes = await this.all();
-    const node = nodes.find(n => n.id === target) ?? nodes.find(n => n.name === target);
-    if (!node) throw new NodeRpcError(404, "Unknown node: " + target);
-    const peer = this.peers.get(node.id);
-    if (!peer?.open()) throw new NodeRpcError(503, "电脑不在线");
-    if (!node.harnesses.some(h => h.id === harness && h.available && h.sessions))
-      throw new NodeRpcError(409, harness + " 不支持列出已有会话");
 
-    const requestId = randomUUID();
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      const result = await new Promise<SessionsResult>((resolve, reject) => {
-        timer = setTimeout(() => reject(new NodeRpcError(504, "查询已有会话超时")), 25_000);
-        this.pendingSessions.set(requestId, { peer, harness, resolve });
-        peer.send({ type: "sessions.list", requestId, harness, ...(cwd && { cwd }), ...(limit !== undefined && { limit }) });
-      });
-      if (result.error !== undefined) throw new NodeRpcError(502, result.error);
-      return result.sessions.map(session => ({ ...session, inRoots: session.inRoots ?? true }));
-    } finally {
-      clearTimeout(timer);
-      this.pendingSessions.delete(requestId);
-    }
+  async selectRunner(tx: Tx, requested: Partial<Pick<NodeRunner, "node" | "harness" | "session">>) {
+    return selectNodeRunner(await this.list(tx), await this.recentTasks(tx), this.services.leasing, requested);
   }
-  async readSession(id: string, harness: HarnessId, sessionId: string, options: Pick<SessionsRead, "since" | "limit"> = {}) {
-    const node = (await this.all()).find(n => n.id === id);
-    if (!node) throw new NodeRpcError(404, "Unknown node: " + id);
-    const peer = this.peers.get(id);
-    if (!peer?.open()) throw new NodeRpcError(503, "电脑不在线");
-    if (!node.capabilities?.includes(sessionsReadCapability)) throw new NodeRpcError(409, "节点版本不支持读取会话，请更新节点");
-    if (!node.harnesses.some(h => h.id === harness && h.available && h.sessions))
-      throw new NodeRpcError(409, harness + " 不支持读取已有会话");
-
-    const requestId = randomUUID();
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      const result = await new Promise<SessionsReadResult>((resolve, reject) => {
-        timer = setTimeout(() => reject(new NodeRpcError(504, "读取已有会话超时")), 25_000);
-        this.pendingReads.set(requestId, { peer, harness, chunks: [], size: 0, resolve, reject });
-        peer.send({ type: "sessions.read", requestId, harness, sessionId, ...options });
-      });
-      if (result.error !== undefined) throw new NodeRpcError(502, result.error);
-      return { items: result.items, cwd: result.cwd, inRoots: result.inRoots ?? true };
-    } finally {
-      clearTimeout(timer);
-      this.pendingReads.delete(requestId);
-    }
-  }
-
-  private disconnectReads(peer: NodePeer) {
-    for (const read of this.pendingReads.values()) {
-      if (read.peer === peer) read.reject(new NodeRpcError(503, "电脑已断线"));
-    }
-  }
-  async prompt(tx: Tx) {
-    const nodes = await this.list(tx);
-    if (!nodes.length) return "";
-    const inventory = nodes.map(n => ({ name: n.name, online: n.online, ...(n.cloud && { cloud: true }), harnesses: n.harnesses.filter(h => h.available).map(h => ({ id: h.id, sessions: !!h.sessions })), roots: n.roots }));
-    return "\n我的电脑（节点资料）" + JSON.stringify(inventory) + "。用户提到自己的电脑或要写代码、改文件时，可以用 dispatch_task 的 runner 派给节点上的代理。自动选择时只有电脑都离线才会用云端节点；回执里的位置和理由应告知用户。派给离线电脑的任务会排队；结束后报告自动送回，不用轮询 task_status。" +
-      "电脑任务默认优先使用内置 pi。只有用户指定代理、你知道用户明确偏好某个代理，或正在续接已有会话时，才填写 runner.harness。否则省略该字段，由系统选择。sessions 表示支持已有会话，dsh 是 DeepSeek Harness。用户要求接着在 opencode、dsh 等代理里的对话做时，先用 node_sessions 找到对应会话，再将 sessionId 填入 dispatch_task 的 runner.session；这时 brief 会原样发进那个会话，要写成用户本人在原界面里会说的话，不要写“继续这个对话、向它提问”之类的转述。新任务默认开启新会话。";
-  }
+  async prompt(tx: Tx) { return buildNodesPrompt(await this.list(tx), this.services.leasing); }
+  async status(tx: Tx) { return buildNodesStatus(await this.list(tx), this.services.leasing); }
 
   create(name: string, cloud = false) {
     return this.main().commit(async tx => {
@@ -213,11 +384,14 @@ export class NodeHub {
       if (records.some(n => n.name === name || n.id === name)) return;
       const secret = randomBytes(32).toString("base64url");
       const id = randomUUID();
-      records.push({ id, name, hash: hash(secret).toString("hex"), harnesses: [], roots: [], platform: null, createdAt: this.now(), lastSeen: null,
-        ...(cloud && { cloud: true }) });
+      records.push({
+        id, name, hash: hash(secret).toString("hex"), harnesses: [], roots: [], platform: null,
+        createdAt: this.now(), lastSeen: null, ...(cloud && { cloud: true }),
+      });
       return { id, token: this.userId + "." + secret };
     }, context);
   }
+
   async authenticate(token: string) {
     const parsed = parseNodeToken(token);
     if (parsed?.userId !== this.userId) return;
@@ -225,6 +399,7 @@ export class NodeHub {
     return this.main().commit(async tx => (await tx.doc(Nodes, this.main().id)).records
       .find(n => timingSafeEqual(Buffer.from(n.hash, "hex"), digest))?.id, context);
   }
+
   revoke(id: string) {
     return this.serial(async () => {
       const main = this.main();
@@ -233,37 +408,61 @@ export class NodeHub {
         const index = records.findIndex(n => n.id === id);
         if (index < 0) return false;
         records.splice(index, 1);
-        for (const [taskId, task] of Object.entries((await tx.doc(Tasks, main.id)).byId)) {
-          if (task.runner?.node === id && (task.status === "running" || task.status === "queued")) {
-            await endNodeTask(tx, main, taskId, task, this.now(), "failed", { summary: "节点已吊销", refs: [] }, "failure");
-          }
-        }
         return true;
       }, context);
+      // One commit per task: a report submits a wake, and a transaction cannot read the timeline after writing to it.
+      const open = (task: { runner?: { node?: string }; status: string }) =>
+        task.runner?.node === id && (task.status === "running" || task.status === "queued");
+      const stranded = removed ? await main.commit(async tx =>
+        Object.entries((await tx.doc(Tasks, main.id)).byId).filter(([, task]) => open(task)).map(([taskId]) => taskId), context) : [];
+      for (const taskId of stranded) {
+        await main.commit(async tx => {
+          const task = (await tx.doc(Tasks, main.id)).byId[taskId];
+          if (task && open(task)) await endNodeTask(tx, main, taskId, task, this.now(), "failed", { summary: "节点已吊销", refs: [] }, "failure");
+        }, context);
+      }
+      this.settingsHub.delete(id);
       const peer = this.peers.get(id);
-      if (peer) { peer.close(); await this.detach(id, peer); }
+      if (peer) { peer.close(); await this.detach(id, peer, true); }
+      else if (removed) {
+        await this.plugins.update(id, "");
+        this.reportSources();
+      }
       return removed;
     });
   }
-  private async detach(id: string, peer: NodePeer) {
-    this.adapters.disconnect(peer);
-    this.browser.disconnect(peer);
-    this.disconnectReads(peer);
+
+  private disconnectPeer(peer: NodePeer) {
+    this.plugins.disconnect(peer);
+    this.browserHub.disconnect(peer);
+    this.sessionsRpc.disconnect(peer);
+    this.settingsHub.disconnect(peer);
+  }
+
+  private async detach(id: string, peer: NodePeer, revoked = false) {
+    this.disconnectPeer(peer);
+    this.browserHub.detach(id, peer);
     this.advertised.delete(id);
     this.peers.delete(id);
+    const label = this.labels.get(id) ?? "";
     this.labels.delete(id);
-    await this.adapters.update(id, "", peer);
+    await this.plugins.update(id, label, undefined, revoked ? undefined : this.plugins.inventory(id));
+    this.reportSources();
+    await this.browserHub.report();
   }
+
   disconnect(id: string, peer: NodePeer) {
-    this.browser.disconnect(peer);
+    this.browserHub.disconnect(peer);
     return this.serial(async () => {
       if (this.peers.get(id) === peer) await this.detach(id, peer);
     });
   }
+
   private async touch(tx: Tx, id: string) {
     const node = (await tx.doc(Nodes, this.main().id)).records.find(n => n.id === id);
     if (node) node.lastSeen = this.now();
   }
+
   send(id: string, message: HubMessage) {
     const peer = this.peers.get(id);
     if (peer?.open()) peer.send(message);
@@ -274,28 +473,43 @@ export class NodeHub {
       const main = this.main();
       const remote = new Map(hello.tasks.map(t => [t.taskId, t]));
       const ended = new Set(hello.tasks.filter(t => t.state === "ended").map(t => t.taskId));
-      const { label, cloud, replies } = await main.commit(async tx => {
+      const { label, cloud, replies, version, plugins } = await main.commit(async tx => {
         const node = (await tx.doc(Nodes, main.id)).records.find(n => n.id === id);
         if (!node || (node.deviceId && node.deviceId !== hello.nodeId)) throw new PairingError("Invalid pairing");
+        if (node.deviceId && node.name !== hello.name) node.name = hello.name;
         Object.assign(node, { deviceId: hello.nodeId, platform: hello.platform, harnesses: hello.harnesses, roots: hello.roots, lastSeen: this.now() });
-        if (hello.ghVersion) node.ghVersion = hello.ghVersion;
-        else delete node.ghVersion;
+        const desktop = hello.platform !== "android" && !node.cloud && !hello.cloud;
+        const version = desktop ? hello.desktopPluginVersion ?? 0 : undefined;
+        const plugins = version !== undefined && version < desktopPluginVersion ? [] : hello.plugins;
+        node.plugins = (plugins ?? []) as StoredPlugin[];
+        await initializeGrants(tx, node.plugins.map(p => this.applicant(id, p)), this.now());
+        if (hello.sources) node.sources = hello.sources.map(({ id, name, adapterId, defaultEnabled }) =>
+          ({ id, name, adapterId, ...(defaultEnabled === false && { defaultEnabled }) }));
+        else delete node.sources;
         if (hello.cloud) node.cloud = true;
         const ackSeq: Record<string, number> = {};
         const answers: HubMessage[] = [];
-        for (const [taskId, task] of Object.entries((await tx.doc(Tasks, main.id)).byId)) {
+        const tasks = { ...(await tx.doc(Tasks, main.id)).byId };
+        for (const taskId of remote.keys()) {
+          if (Object.hasOwn(tasks, taskId)) continue;
+          const task = await findTask(tx, main.id, taskId);
+          if (task) tasks[taskId] = task;
+        }
+        for (const [taskId, task] of Object.entries(tasks)) {
           if (task.runner?.node !== id) continue;
+          if (hello.platform === "android") {
+            if (task.status === "running" || task.status === "queued")
+              await endNodeTask(tx, main, taskId, task, this.now(), "failed", { summary: "安卓节点没有编程代理，无法执行任务", refs: [] }, "failure");
+            continue;
+          }
           const run = (await tx.doc(NodeRuns, task.conversationId)).byId[taskId]!;
           const announced = remote.get(taskId);
           if (announced) {
             if (announced.lastSeq < run.ackSeq) throw new Error("Node sequence is behind the acknowledged cursor");
-            if (task.status === "queued") {
-              task.status = "running";
-              task.startedAt ??= this.now();
-            }
+            if (task.status === "queued") { task.status = "running"; task.startedAt ??= this.now(); }
             ackSeq[taskId] = run.ackSeq;
-            if (task.status === "running" && announced.state === "running") for (const { answer } of Object.values(run.approvals)) {
-              if (answer) answers.push({ ...answer });
+            if (task.status === "running" && announced.state === "running") {
+              for (const { answer } of Object.values(run.approvals)) if (answer) answers.push({ ...answer });
             }
           } else if (task.status === "running") {
             if (run.ackSeq === 0 && !run.stopping) {
@@ -305,19 +519,36 @@ export class NodeHub {
             } else await endNodeTask(tx, main, taskId, task, this.now(), "interrupted", { summary: "重连后节点已无此任务", refs: [] }, "failure");
           }
         }
-        return { label: node.name, cloud: node.cloud,
-          replies: [{ type: "welcome", ...(hello.adapters && { adapterRpc: true }), userId: this.userId, protocol: protocolVersion, ackSeq }, ...answers] satisfies HubMessage[] };
+        return {
+          label: node.name, cloud: node.cloud, version, plugins,
+          replies: [{
+            type: "welcome",
+            ...(desktop && { requiredDesktopPluginVersion: desktopPluginVersion }),
+            ...(!node.cloud && hello.browser && { browserRpc: true }),
+            userId: this.userId, nodeId: node.id, protocol: protocolVersion, ackSeq,
+            ...(hello.sources && { sourceAckSeq: node.sourceAckSeq ?? 0 }),
+          }, ...answers] satisfies HubMessage[],
+        };
       }, context);
       if (!peer.open()) return;
       const previous = this.peers.get(id);
-      if (previous) { this.adapters.disconnect(previous); this.browser.disconnect(previous); this.disconnectReads(previous); previous.close(); }
+      if (previous) { this.disconnectPeer(previous); previous.close(); }
+      if (version !== undefined) this.desktopVersions.set(peer, version);
       this.peers.set(id, peer);
       this.advertised.set(id, [...new Set(hello.capabilities)].filter(cap => !cloud || cap !== "browser"));
+      this.browserHub.onHello(id, peer, hello, cloud, this.advertised);
       this.labels.set(id, label);
       this.sentStops.set(peer, new Set());
       for (const msg of replies) peer.send(msg);
-      await this.adapters.update(id, label, peer, hello.adapters, hello.adapterCliEffects);
-      await this.drain(id, ended);
+      if (hello.platform === "android" && hello.capabilities?.includes("notifications.sync")) {
+        this.nativePeers.add(peer);
+        peer.send({ type: "notifications.sync", items: this.nativeNotices.filter(n => (n.expiresAt ?? n.at + 120_000) > this.now()) });
+      }
+      this.reconcileBrowserOverrides();
+      await this.plugins.update(id, label, peer, plugins);
+      this.reportSources();
+      await this.browserHub.report();
+      if (hello.platform !== "android") await this.drain(id, ended);
     });
   }
 
@@ -328,6 +559,7 @@ export class NodeHub {
     const main = this.main();
     const messages = await main.commit(async tx => {
       const out: { message: HubMessage; steeringId?: string }[] = [];
+      if ((await tx.doc(Nodes, main.id)).records.find(node => node.id === id)?.platform === "android") return out;
       const tasks = Object.entries((await tx.doc(Tasks, main.id)).byId).sort((a, b) => a[1].createdAt - b[1].createdAt);
       for (const [taskId, task] of tasks) {
         if (ended?.has(taskId) || task.runner?.node !== id || (task.status !== "queued" && task.status !== "running")) continue;
@@ -337,9 +569,7 @@ export class NodeHub {
           task.status = "running";
           task.startedAt ??= this.now();
         }
-        for (const m of run.messages) if (!m.sent) {
-          out.push({ message: { type: "task.message", taskId, text: m.text }, steeringId: m.id });
-        }
+        for (const m of run.messages) if (!m.sent) out.push({ message: { type: "task.message", taskId, text: m.text }, steeringId: m.id });
         if (run.stopping && !this.sentStops.get(peer)?.has(taskId)) out.push({ message: { type: "task.stop", taskId } });
       }
       return out;
@@ -361,38 +591,83 @@ export class NodeHub {
     }, context);
   }
 
-  receive(id: string, peer: NodePeer, msg: Exclude<NodeMessage, Hello>) {
+  private readonly sourceTails = new Map<string, Promise<void>>();
+  private async source(id: string, peer: NodePeer, msg: Extract<NodeMessage, { type: "source.event" }>) {
+    const main = this.main(), at = this.now();
+    const current = async (tx: Tx) => {
+      const node = (await tx.doc(Nodes, main.id)).records.find(n => n.id === id);
+      if (!node || this.peers.get(id) !== peer) throw new Error("Stale connection");
+      return node;
+    };
+    const decision = await main.commit(async tx => prepareSource(tx, await current(tx), msg, this.bindings), context);
+    if (decision.execute && decision.handler) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        delete decision.failure;
+        const signal = AbortSignal.timeout(10_000);
+        try {
+          const result = await Promise.race([
+            decision.handler.handle(id, structuredClone(msg), at, signal),
+            new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })),
+          ]);
+          if (result !== "triage" && result !== "consume") decision.failure = "invalid";
+          else decision.result = result;
+        } catch (error) {
+          const code = error instanceof Error && "code" in error ? String(error.code) : "";
+          decision.failure = signal.aborted ? "timeout" : ["invalid", "revoked", "quota", "timeout", "upstream"].includes(code) ? code : "unavailable";
+        }
+        if (!decision.failure || !["timeout", "unavailable", "upstream"].includes(decision.failure)) break;
+      }
+    }
+    const reply = await main.commit(async tx => {
+      const node = await current(tx);
+      node.lastSeen = this.now();
+      return acceptSourceEvent(tx, main, node, msg, at, this.services.date(at), decision, this.services.receiveEvent);
+    }, context);
+    if (peer.open()) peer.send(reply);
+    if (reply.type === "source.ack") this.reportSources();
+  }
+
+  receive(id: string, peer: NodePeer, msg: Exclude<NodeMessage, Hello | StreamEvent>) {
+    if (msg.type === "source.event") {
+      const work = (this.sourceTails.get(id) ?? Promise.resolve()).catch(() => {}).then(() => this.source(id, peer, msg));
+      this.sourceTails.set(id, work);
+      return work.finally(() => { if (this.sourceTails.get(id) === work) this.sourceTails.delete(id); });
+    }
     return this.serial(async () => {
       if (this.peers.get(id) !== peer) throw new Error("Stale connection");
-      if (msg.type === "adapters.state") return this.adapters.update(id, this.labels.get(id)!, peer, msg.adapters, msg.adapterCliEffects);
-      if (msg.type === "adapters.manage.result" || msg.type === "tool.result") return this.adapters.receive(peer, msg);
-      if (msg.type === "browser.result") return this.browser.receive(peer, msg);
-      if (msg.type === "sessions.result") {
-        const pending = this.pendingSessions.get(msg.requestId);
-        if (pending?.peer === peer && pending.harness === msg.harness) pending.resolve(msg);
-        return;
-      }
-      if (msg.type === "sessions.read.chunk" || msg.type === "sessions.read.result") {
-        const pending = this.pendingReads.get(msg.requestId);
-        if (pending?.peer !== peer || pending.harness !== msg.harness) return;
-        if (msg.type === "sessions.read.chunk") {
-          pending.size += Buffer.byteLength(msg.data);
-          if (pending.size <= sessionTranscriptMaxBytes) pending.chunks.push(msg.data);
-          else pending.reject(new NodeRpcError(502, "会话记录超过 64 MiB，请缩小查询范围"));
-        } else if (!pending.chunks.length || msg.error !== undefined) pending.resolve(msg);
-        else {
-          try {
-            const items = JSON.parse(pending.chunks.join(""));
-            if (!Array.isArray(items) || !items.every(isTranscriptItem)) throw new Error();
-            pending.resolve({ ...msg, items });
-          } catch { pending.reject(new NodeRpcError(502, "节点返回无效的会话记录")); }
-        }
-        return;
-      }
+      if (msg.type === "settings.state") return this.settingsHub.onState(id, msg.settings, this.now());
+      if (msg.type === "settings.result") return this.settingsHub.onResult(peer, msg);
       const main = this.main();
+      if (msg.type === "plugins.state") {
+        const version = this.desktopVersions.get(peer);
+        if (version !== undefined && version < desktopPluginVersion) return;
+        const previous = await main.commit(async tx => {
+          const node = (await tx.doc(Nodes, main.id)).records.find(node => node.id === id)!;
+          const previous = (node.plugins ?? []).map(plugin => ({
+            id: plugin.id, capabilities: this.applicant(id, plugin).declarations.map(d => d.capability),
+          }));
+          node.plugins = msg.plugins as StoredPlugin[];
+          await initializeGrants(tx, node.plugins.map(p => this.applicant(id, p)), this.now());
+          node.lastSeen = this.now();
+          return previous;
+        }, context);
+        for (const plugin of previous) {
+          const next = msg.plugins.find(p => p.id === plugin.id);
+          const allowed = next?.enabled ? this.applicant(id, next).declarations : [];
+          for (const capability of plugin.capabilities)
+            if (!allowed.some(d => d.capability === capability)) this.services.ai().abortCalls(plugin.id, capability, id);
+        }
+        return this.plugins.update(id, this.labels.get(id)!, peer, msg.plugins);
+      }
+      if (msg.type === "tool.chunk") return this.plugins.receiveChunk(peer, msg);
+      if (msg.type === "tool.result") return this.plugins.receive(peer, msg);
+      if (msg.type === "browser.state") return this.browserHub.onState(id, msg.browser, this.advertised);
+      if (msg.type === "browser.result") return this.browserHub.receive(peer, msg);
+      if (msg.type === "sessions.result") return this.sessionsRpc.receiveListResult(peer, msg);
+      if (msg.type === "sessions.read.chunk" || msg.type === "sessions.read.result") return this.sessionsRpc.receiveReadMessage(peer, msg);
       if (msg.type === "pong") return main.commit(tx => this.touch(tx, id), context);
       const replies = await main.commit(async tx => {
-        const task = (await tx.doc(Tasks, main.id)).byId[msg.taskId];
+        const task = await findTask(tx, main.id, msg.taskId);
         if (task?.runner?.node !== id) throw new Error("Unknown node task");
         const run = (await tx.doc(NodeRuns, task.conversationId)).byId[msg.taskId]!;
         const answers: HubMessage[] = [];
@@ -433,19 +708,22 @@ export class NodeHub {
       for (const m of replies) if (peer.open()) peer.send(m);
     });
   }
+
   // Also drains tasks created by a schedule or recovered after a hub restart.
   readonly worker = defineTask<string, { phase: "dispatch" }, null>({
     name: "alter.node-dispatch", version: 1, initial: () => ({ phase: "dispatch" }),
-    phases: { dispatch: async ({ input }, api, ctx) => {
-      await this.flush(input);
-      await api.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
-    } },
+    phases: {
+      dispatch: async ({ input }, api, ctx) => {
+        await this.flush(input);
+        await api.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
+      },
+    },
     abort: (_, api, ctx) => api.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
   });
 }
 
 export const nodeSessionsTool = (nodes: NodeHub) => defineTool({
-  name: "node_sessions", description: "List a node agent's existing sessions, newest first. updatedAt is Unix milliseconds.",
+  name: "node_sessions", description: "查询指定节点上编程代理的已有会话，需代理支持会话列表。按更新时间倒序，updatedAt 为 Unix 毫秒。",
   parameters: obj({ node: str({ minLength: 1 }), harness: harnessSchema, cwd: opt(str({ minLength: 1 })) }), replay: "safe",
   async execute({ node, harness, cwd }) {
     try { return reply(JSON.stringify(await nodes.sessions(node, harness, cwd))); }
@@ -453,5 +731,13 @@ export const nodeSessionsTool = (nodes: NodeHub) => defineTool({
       if (error instanceof NodeRpcError) return reply(error.message, true);
       throw error;
     }
+  },
+});
+
+export const nodeStatusTool = (nodes: NodeHub) => defineTool({
+  name: "node_status", description: "查看节点是否在线、是否为云端节点、插件工具，以及执行器的就绪状态、原因、版本、可选模型和固定模型。",
+  parameters: obj({}), replay: "safe",
+  async execute(_, api, ctx) {
+    return reply(JSON.stringify(await api.commit(tx => nodes.status(tx), ctx)));
   },
 });

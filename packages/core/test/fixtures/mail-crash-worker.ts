@@ -3,8 +3,8 @@
 import { contentText } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage as say, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { createMailPlugin } from "../../../plugin-mail/src/index.ts";
-import { config, fakeMail, outgoing } from "../../../plugin-mail/test/fake.ts";
+import { createMailPlugin } from "../../../../plugins/mail/test/fixture.ts";
+import { config, fakeMail, outgoing } from "../../../../plugins/mail/test/fake.ts";
 import { answerUserPermission, observeSurface, context, openAlter, openNodeSqliteStorage } from "../../src/index.ts";
 
 const faux = fauxProvider();
@@ -25,7 +25,7 @@ mail.clients.smtp.mockImplementation(async (_config, _to, raw) => {
 const models = createModels();
 models.setProvider(faux.provider);
 const app = await openAlter(await openNodeSqliteStorage(process.argv[2]!), models, { provider: "faux", modelId: "faux-1" },
-  undefined, {}, { plugins: [createMailPlugin(config, mail.clients)] });
+  undefined, {}, { plugins: [createMailPlugin({...config,dataDir:process.argv[2]!+".mail"}, mail.clients)] });
 await observeSurface(app, event => {
   if (event.event === "pending" && event.data[0]) {
     void answerUserPermission(app.main, { requestId: event.data[0].id, decision: "once" });

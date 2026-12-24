@@ -3,20 +3,11 @@
 set -eu
 set -o pipefail
 
-if [[ ${ALTER_ROLE:-} == user || ( -n ${ALTER_USER_ID:-} && ${ALTER_ROLE:-} != admin ) ]]; then
-  printf '%s\n' '只有管理员实例可部署。' >&2
-  exit 1
-fi
 if (($# != 2)); then
   printf '%s\n' '用法：scripts/ship.sh <PR编号> <获批提交SHA>' >&2
   exit 2
 fi
 pr=$1 sha=$2
-export ALTER_DEPLOY_TARGET=${ALTER_DEPLOY_TARGET:-sm}
-case $ALTER_DEPLOY_TARGET in
-  local|sm) ;;
-  *) printf '%s\n' 'ALTER_DEPLOY_TARGET 必须是 local 或 sm。' >&2; exit 2 ;;
-esac
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd -- "$repo"
@@ -39,8 +30,6 @@ git branch -D -- "$branch" 2>/dev/null || true
 git push -q origin --delete -- "$branch" 2>/dev/null || true
 
 # SM 部署从 origin/main 构建；本机 main 也跟上，部署脚本本身用的是这份代码。本机节点由 Mac App 管理，随 App 更新。
-if [[ $ALTER_DEPLOY_TARGET == sm ]]; then
-  git pull -q --ff-only origin main
-  pnpm install --frozen-lockfile --silent
-fi
+git pull -q --ff-only origin main
+pnpm install --frozen-lockfile --silent
 exec "$repo/scripts/deploy-detached.sh"

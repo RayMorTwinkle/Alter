@@ -1,6 +1,6 @@
 # ADR-0034 本机 Brain 优先，云端 Brain 暂不对外
 
-- 状态：已接受
+- 状态：已接受，部分被 [ADR-0037](0037-open-source-shape.md) 取代（邀请码默认策略与新账号 1000 万 token 额度），模型配置经 [ADR-0038](0038-model-pool.md) 修订（在 Brain 模型池选用供应商和模型）
 - 日期：2026-12-06
 - 关联：#239、[ADR-0032](0032-model-proxy-in-gateway.md)、[ADR-0033](0033-local-brain-and-relay.md)
 

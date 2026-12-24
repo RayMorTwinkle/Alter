@@ -1,0 +1,20 @@
+{
+  "name": "@alter/plugin-calendar",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "live": "node scripts/live.ts"
+  },
+  "dependencies": {
+    "@alter/plugin-sdk": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/index.ts", "./test": "./test/fixture.ts"
+  },
+  "devDependencies": {
+    "@alter/core": "workspace:*"
+  }
+}
