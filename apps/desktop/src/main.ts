@@ -87,7 +87,8 @@ function startNode(helper: Helper, options: Options, restart = false) {
 function helper(): Helper {
   const pathPrefix = toolsBin(tools);
   return { label, program: process.execPath, script: resource("alter-node.mjs"), nodeHome: windows ? dir : process.env.ALTER_NODE_HOME, piEntry: process.env.ALTER_DESKTOP_PI,
-    bundledUv: windows ? undefined : resource("uv"), uvPath: process.env.ALTER_UV_PATH,
+    bashPath: windows ? resource("portable-git", "usr", "bin", "bash.exe") : undefined,
+    bundledUv: resource(windows ? "uv.exe" : "uv"), uvPath: process.env.ALTER_UV_PATH,
     searchPath: prependSearchPath(pathPrefix), pathPrefix, npmCli: resource("npm", "bin", "npm-cli.js"), serviceDir: isolated ? dir : undefined,
     runtimeEnv: brainRuntimeEnv };
 }

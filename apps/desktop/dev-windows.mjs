@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { prepareWindowsTools } from "./windows-tools.mjs";
 import { lock } from "@alter/node/config";
 import { officialHub } from "./src/hub.ts";
 
@@ -29,6 +30,7 @@ try { writeFileSync(join(dir, "desktop-roots.json"), JSON.stringify([workspace])
 catch (error) { if (error.code !== "EEXIST") throw error; }
 
 execFileSync(process.execPath, [join(desktop, "build.mjs")], { cwd: desktop, stdio: "inherit" });
+await prepareWindowsTools(join(desktop, "dist"));
 const electron = createRequire(import.meta.url)("electron");
 const release = testAccount ? lock(dir, "desktop-test") : undefined;
 let test;

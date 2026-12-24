@@ -51,7 +51,7 @@ function hasCommandLineTools() {
 }
 
 function filteredWindowsPath(env: NodeJS.ProcessEnv) {
-  return env.PATH?.split(path.delimiter).filter(entry => !/[/\\]WindowsApps(?:[/\\]|$)/i.test(entry)).join(path.delimiter);
+  return (env.PATH ?? env.Path)?.split(path.delimiter).filter(entry => !/[/\\]WindowsApps(?:[/\\]|$)/i.test(entry)).join(path.delimiter);
 }
 
 export function shouldGuardSystemPython(platform: NodeJS.Platform, xcodeTools = false, windowsPython = false) {
@@ -59,14 +59,14 @@ export function shouldGuardSystemPython(platform: NodeJS.Platform, xcodeTools = 
 }
 
 function hasWindowsPython(env: NodeJS.ProcessEnv) {
-  return (filteredWindowsPath(env) ?? "").split(path.delimiter).some(entry => ["python.exe", "python3.exe"].some(name => existsSync(path.join(entry, name))));
+  return (filteredWindowsPath(env) ?? "").split(path.delimiter).filter(entry => path.isAbsolute(entry)).some(entry => ["python.exe", "python3.exe"].some(name => existsSync(path.join(entry, name))));
 }
 
 export function pythonEnv(dir: string, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const status = pythonStatus(dir);
   if (status.installed) {
     const bin = path.dirname(status.executable!);
-    return { ...env, ALTER_PYTHON_PATH: bin, PATH: [bin, env.PATH].filter(Boolean).join(path.delimiter) };
+    return { ...env, ALTER_PYTHON_PATH: bin, PATH: [bin, env.PATH ?? env.Path].filter(Boolean).join(path.delimiter) };
   }
   return systemPythonEnv(dir, env);
 }

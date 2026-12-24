@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { atomicWrite, directories, loadConfig, lock, readNodeStatus, saveConfig, type NodeConnectionStatus } from "@alter/node/config";
+import { helperEnvironment, type Helper } from "./helper-environment.ts";
 import { startWindowsNode, stopWindowsNode, windowsNodeState } from "./windows-helper.ts";
 
 const run = promisify(execFile);
@@ -13,8 +14,7 @@ const xml = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").re
 export const defaultLabel = "org.alter.node";
 
 export type Options = { autostart: boolean; keepAlive: boolean; onboarded: boolean };
-export type Helper = { bundledUv?: string; uvPath?: string; label: string; program: string; script: string; nodeHome?: string; searchPath: string; pathPrefix?: string; npmCli?: string; serviceDir?: string;
-  piEntry?: string; runtimeEnv?: { ALTER_RUNTIME?: string; ALTER_DEV_BRAIN_RUNTIME?: string } };
+export type { Helper } from "./helper-environment.ts";
 export type NodeState = Pick<NodeConnectionStatus, "upgrade" | "failure"> & { loaded: boolean; pid: number | null; state: string | null };
 
 export function loadOptions(dir: string): Options {
@@ -83,16 +83,7 @@ export function trayStatus(paired: boolean, { pid, state, upgrade, failure }: No
 const logFile = (helper: Helper) => path.join(helper.serviceDir ?? path.join(homedir(), "Library/Logs/Alter"), "node.log");
 
 export function launchAgent(helper: Helper, options: Options) {
-  const env: Record<string, string> = { ELECTRON_RUN_AS_NODE: "1", PATH: helper.searchPath };
-  if (helper.bundledUv) env.ALTER_UV_BUNDLED_PATH = helper.bundledUv;
-  if (helper.uvPath) env.ALTER_UV_PATH = helper.uvPath;
-  if (helper.nodeHome) env.ALTER_NODE_HOME = helper.nodeHome;
-  if (helper.pathPrefix) env.ALTER_NODE_PATH_PREFIX = helper.pathPrefix;
-  if (helper.npmCli) env.ALTER_NODE_NPM_CLI = helper.npmCli;
-  if (helper.runtimeEnv?.ALTER_RUNTIME === "development" && helper.runtimeEnv.ALTER_DEV_BRAIN_RUNTIME) {
-    env.ALTER_RUNTIME = "development";
-    env.ALTER_DEV_BRAIN_RUNTIME = helper.runtimeEnv.ALTER_DEV_BRAIN_RUNTIME;
-  }
+  const env = { ...helperEnvironment(helper), PATH: helper.searchPath };
   const log = logFile(helper);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>

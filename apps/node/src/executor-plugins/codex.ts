@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { codex as adapter } from "../adapters/codex.ts";
+import { codex as adapter, codexEnvironment } from "../adapters/codex.ts";
 import { stdioRpc } from "../adapters/rpc.ts";
 import { sessionQueryDirectory } from "../config.ts";
 import { apiVersion, modelSetting, pathSetting, type ExecutorPlugin, type ReadContext } from "../executor-plugin.ts";
@@ -107,7 +107,7 @@ export const codex: ExecutorPlugin = {
   sessions: {
     async list(context) {
       const { roots, cwd, executable, signal, onClose, add, results, limit } = context;
-      const rpc = stdioRpc(executable, ["app-server", "--listen", "stdio://"], sessionQueryDirectory(roots), false);
+      const rpc = stdioRpc(executable, ["app-server", "--listen", "stdio://"], sessionQueryDirectory(roots), false, undefined, codexEnvironment(executable));
       onClose(() => rpc.close());
       await rpc.request("initialize", { clientInfo: { name: "alter-node", version: "1" }, capabilities: { experimentalApi: true } });
       rpc.notify("initialized");

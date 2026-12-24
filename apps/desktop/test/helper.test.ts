@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { loadConfig, lock, pair } from "../../node/src/config.ts";
+import { windowsTaskXml } from "../src/windows-helper.ts";
 import { launchAgent, loadOptions, loadPendingRoots, nodeState, setRoots, startNode, trayStatus, updateOptions } from "../src/helper.ts";
 
 const launchctl = vi.hoisted(() => vi.fn());
@@ -137,4 +138,16 @@ it.skipIf(process.platform === "win32")("uses kickstart -k to refresh an already
   expect(launchctl.mock.calls.filter(([, args]) => args[0] === "kickstart")).toEqual([
     ["/bin/launchctl", ["kickstart", target]], ["/bin/launchctl", ["kickstart", "-k", target]],
   ]);
+});
+
+it("passes the bundled toolchain to Windows tasks without freezing the user PATH", () => {
+  const win = { ...helper, program: "C:/Program Files/Alter/Alter.exe", script: "C:/Alter/alter-node.mjs",
+    nodeHome: "D:/用户/O'Brien", pathPrefix: "D:/工具", npmCli: "C:/Alter/npm/bin/npm-cli.js", bundledUv: "C:/Alter/uv.exe", piEntry: "C:/Alter/pi.js" };
+  const xml = windowsTaskXml("S-1-5-21", "powershell.exe", win, defaults);
+  const command = Buffer.from(/-EncodedCommand ([^<]+)/.exec(xml)![1]!, "base64").toString("utf16le");
+  expect(command).toContain("D:/用户/O''Brien");
+  for (const [key, value] of Object.entries({ ALTER_UV_BUNDLED_PATH: win.bundledUv, ALTER_NODE_NPM_CLI: win.npmCli,
+    ALTER_NODE_PATH_PREFIX: win.pathPrefix, ALTER_DESKTOP_PI: win.piEntry })) expect(command).toContain("$env:" + key + " = '" + value + "'");
+  expect(command).not.toContain("$env:PATH =");
+  expect(xml).toContain("<RunLevel>LeastPrivilege</RunLevel>");
 });

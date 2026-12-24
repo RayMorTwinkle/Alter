@@ -14,6 +14,8 @@ type Skill = { folder: string; tree: SkillTree; pluginId?: string; content?: str
 type ReadonlyEntry = { source: "builtin" | "plugin"; pluginId?: string };
 type Snapshot = { skills: Map<string, Skill>; disabled: Set<string>; bundled: Map<string, Skill>; user: Map<string, Skill>; readonly: Map<string, ReadonlyEntry> };
 
+// Match tar’s Windows encoding so snapshots keep the same public ISO IDs across hosts.
+const historyName = (id: string) => process.platform === "win32" ? id.replaceAll(":", "\uf03a") : id;
 const historyId = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)-(user|alter)$/;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const missing = () => new SkillError(404, "Skill not found");
@@ -192,10 +194,11 @@ export function openSkills(builtinRoot: string, dir: string | undefined,
   async function entries(folder?: string) {
     const versions: HistoryEntry[] = [];
     if (folder) for (const file of await readdir(folder, { withFileTypes: true })) {
-      const match = file.isDirectory() && historyId.exec(file.name);
+      const id = process.platform === "win32" ? file.name.replaceAll("\uf03a", ":") : file.name;
+      const match = file.isDirectory() && historyId.exec(id);
       if (!match) continue;
       const at = Date.parse(match[1]!);
-      if (Number.isFinite(at)) versions.push({ id: file.name, at, by: match[2] as Author });
+      if (Number.isFinite(at)) versions.push({ id, at, by: match[2] as Author });
     }
     return versions.sort((a, b) => b.at - a.at || b.id.localeCompare(a.id));
   }
@@ -203,10 +206,10 @@ export function openSkills(builtinRoot: string, dir: string | undefined,
     const folder = (await historyFolder(name, true))!;
     const versions = await entries(folder);
     const at = Math.max(now(), (versions[0]?.at ?? -Infinity) + 1);
-    const saved = join(folder, new Date(at).toISOString() + "-" + by);
+    const saved = join(folder, historyName(new Date(at).toISOString() + "-" + by));
     await rename(staged, saved);
     return { saved, prune: async () => {
-      for (const { id } of versions.slice(19)) await rm(join(folder, id), { recursive: true, force: true });
+      for (const { id } of versions.slice(19)) await rm(join(folder, historyName(id)), { recursive: true, force: true });
     } };
   }
   async function recordAuthor(name: string, skill: Skill | undefined, by: Author) {
@@ -280,7 +283,7 @@ export function openSkills(builtinRoot: string, dir: string | undefined,
     const folder = await historyFolder(name);
     const entry = (await entries(folder)).find(entry => entry.id === id);
     if (!folder || !entry) throw new SkillError(404, "Skill version not found");
-    return { entry, path: join(folder, entry.id) };
+    return { entry, path: join(folder, historyName(entry.id)) };
   }
 
   function shell<T>(command: () => Promise<T>, target?: string) {

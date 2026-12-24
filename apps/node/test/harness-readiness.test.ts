@@ -18,6 +18,11 @@ function fixture(onTestFinished: (fn: () => void) => void) {
     mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(target, content);
   };
+  // The simulated Unix probes look for an extensionless node on a POSIX PATH.
+  if (process.platform === "win32") {
+    write("bin/node", "");
+    env.PATH = path.join(f.base, "bin").slice(2).replaceAll("\\", "/");
+  }
   return { env, paths, write };
 }
 

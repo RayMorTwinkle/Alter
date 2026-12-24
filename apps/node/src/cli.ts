@@ -178,6 +178,12 @@ async function main([cmd, ...args]: string[]) {
     const prefix = process.env.ALTER_NODE_PATH_PREFIX;
     process.env.PATH = prependSearchPath(path.join(dir, "tools", "bin"));
     if (prefix) process.env.PATH = prependSearchPath(prefix);
+    const bash = process.env.ALTER_BASH_PATH;
+    if (process.platform === "win32" && bash && path.isAbsolute(bash)) {
+      // Prefer user installations, with bundled Git and Unix tools on clean systems.
+      process.env.PATH = [process.env.PATH, path.resolve(path.dirname(bash), "../../cmd"), path.dirname(bash)].join(path.delimiter);
+      process.env.CLAUDE_CODE_GIT_BASH_PATH ??= bash;
+    }
     loadRunConfig(dir);
     const brain = loadBrain(dir);
     const ready = Promise.withResolvers<void>();

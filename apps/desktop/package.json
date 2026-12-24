@@ -20,6 +20,7 @@
     "npm": "11.21.3"
   },
   "devDependencies": {
+    "7zip-bin": "5.2.0",
     "electron": "45.4.1",
     "electron-builder": "26.18.1",
     "rolldown": "1.2.19"

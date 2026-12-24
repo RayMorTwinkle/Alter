@@ -54,7 +54,7 @@ export async function downloadUvBinary(dir: string) {
   if (!expected) throw new Error("此平台请手动安装 uv 并设置 ALTER_UV_PATH");
   const prefix = uvMirror(dir) ? "https://gh-proxy.com/" : "";
   const url = prefix + "https://github.com/astral-sh/uv/releases/download/" + version + "/" + archive;
-  const dest = cache(dir);
+  const dest = path.resolve(cache(dir));
   await mkdir(dest, { recursive: true, mode: 0o700 });
   const stage = await mkdtemp(path.join(dest, ".download-"));
   try {

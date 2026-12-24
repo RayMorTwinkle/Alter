@@ -10,13 +10,21 @@ type Result = { thread?: { id: string }; turn?: Turn };
 type Frame = { id?: number | string; method?: string; result?: Result; error?: { message: string };
   params?: { threadId?: string; turnId?: string; itemId?: string; delta?: string; item?: Item; turn?: Turn } };
 
+// An independent CLI cannot use the parent desktop app’s Windows package provisioning service.
+// Keep the configured sandbox, credentials and all task approval policies intact.
+export function codexEnvironment(executable: string, env = process.env, platform = process.platform) {
+  if (platform !== "win32" || /[\\/]WindowsApps[\\/]/i.test(executable)) return env;
+  const { CODEX_WINDOWS_REGISTERED_CORE, CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY, ...child } = env;
+  return child;
+}
+
 export const codex: HarnessAdapter = {
   start(task, sink) {
     const policy = { restricted: "untrusted", auto: "on-request", full: "never" }[task.permission];
     const sandbox = task.permission === "restricted" ? "read-only" : "workspace-write";
     const mcp = "mcp_servers.alter.";
     const child = spawnTree(task.executable, ["app-server", "--listen", "stdio://",
-      "-c", mcp + "command=" + JSON.stringify(task.finish.command), "-c", mcp + "args=" + JSON.stringify(task.finish.args)], task.cwd);
+      "-c", mcp + "command=" + JSON.stringify(task.finish.command), "-c", mcp + "args=" + JSON.stringify(task.finish.args)], task.cwd, codexEnvironment(task.executable));
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
     let serial = 0, thread = "", turn = "", stopped = false, stderr = "", generation = 0;
     let stopping = false;

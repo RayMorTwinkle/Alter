@@ -5,7 +5,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { atomicWrite, lock, readNodeStatus, windowsUserSid } from "@alter/node/config";
 import { desktopRun, requestDesktopStop } from "@alter/node/desktop-control";
-import type { Helper, NodeState, Options } from "./helper.ts";
+import type { NodeState, Options } from "./helper.ts";
+import { helperEnvironment, type Helper } from "./helper-environment.ts";
 
 const exec = promisify(execFile);
 const system = () => path.join(process.env.SystemRoot || "C:\\Windows", "System32");
@@ -33,8 +34,7 @@ catch [System.IO.FileNotFoundException] { 0 }`;
 }
 
 export function windowsTaskXml(user: string, shell: string, helper: Helper, options: Options) {
-  const env = { ALTER_NODE_HOME: helper.nodeHome!, ALTER_NODE_PATH_PREFIX: helper.pathPrefix ?? "",
-    ALTER_DESKTOP_HELPER: "1", ELECTRON_RUN_AS_NODE: "1", ALTER_DESKTOP_ELECTRON: helper.program,
+  const env = { ...helperEnvironment(helper), ALTER_DESKTOP_HELPER: "1", ALTER_DESKTOP_ELECTRON: helper.program,
     ALTER_DESKTOP_PI: helper.piEntry ?? "" };
   // Keep the user's live PATH on login, so newly installed agents can be found.
   const args = literal('"' + helper.script + '" run');

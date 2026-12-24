@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { contentText } from "@earendil-works/pi-ai";
@@ -62,6 +62,7 @@ it("offers brain_bash without leasing it and resolves other unambiguous lease ta
 it("requires one-time approval with the exact YAML diff and protects the live settings from indirect shell writes", async () => {
   const dir = await mkdtemp(join(await realpath(tmpdir()), "alter-brain-shell-"));
   const skillsDir = join(dir, "skills");
+  const pwd = process.platform === "win32" ? "/" + dir[0]!.toLowerCase() + dir.slice(2).replaceAll("\\", "/") : dir;
   vi.stubEnv("ALTER_ROLE", "admin");
   vi.stubEnv("ALTER_SKILLS_DIR", skillsDir);
   vi.stubEnv("ALTER_TEST_PRIVATE", "fixture-private-value");
@@ -70,7 +71,7 @@ it("requires one-time approval with the exact YAML diff and protects the live se
     { command: "pwd" },
     { command: "cat > config/user.yaml <<'YAML'\nheartbeat:\n  intervalHours: 12\nYAML" },
     { command: "printf '%s\\n' 'heartbeat: [' > config/user.yaml" },
-    { command: "printf '%s\\n' \"$PWD\" \"$HOME\" \"$ALTER_SKILLS_DIR\" \"${ALTER_TEST_PRIVATE-unset}\"; /usr/bin/yes X", timeoutSec: 0.25 },
+    { command: "printf '%s\\n' \"$PWD\" \"$HOME\" \"$ALTER_SKILLS_DIR\" \"${ALTER_TEST_PRIVATE-unset}\"; /usr/bin/yes X", timeoutSec: process.platform === "win32" ? 2 : 0.25 },
     { command: "destination=config/user; printf 'compactAtTokens: 123\\n' > \"$destination.yaml\"" },
     { command: "cat > config/user.yaml <<'YAML'\nheartbeat:\n  intervalHours: 24\nYAML" },
     { command: "restore placeholder" },
@@ -123,7 +124,7 @@ it("requires one-time approval with the exact YAML diff and protects the live se
       .find(r => !r.checking && r.tool === "brain_bash" && JSON.parse(r.argumentsJson).command === command);
     async function card(index: number) {
       const command = commands[index]!.command;
-      await expect.poll(() => pending(command), { timeout: 4000 }).toBeDefined();
+      await expect.poll(() => pending(command), { timeout: process.platform === "win32" ? 15000 : 4000 }).toBeDefined();
       return (await pending(command))!;
     }
     await submitMessage(app.main, "检查并修改配置");
@@ -133,7 +134,7 @@ it("requires one-time approval with the exact YAML diff and protects the live se
     expect(app.settings.heartbeat.intervalHours).toBeNull();
     await answerUserPermission(app.main, { requestId: edit.id, decision: "always" });
     const stale = await card(5);
-    expect(JSON.parse(outputs[0]!.text)).toMatchObject({ exitCode: 0, stdout: dir + "\n", timedOut: false });
+    expect(JSON.parse(outputs[0]!.text)).toMatchObject({ exitCode: 0, stdout: pwd + "\n", timedOut: false });
     expect(JSON.parse(outputs[1]!.text)).toMatchObject({ exitCode: 0, config: {
       status: "applied", path: "config/user.yaml", approvedBy: "user", historyId: app.settings.history()[0]!.id,
       changed: ["compactAtTokens", "heartbeat.intervalHours"],
@@ -146,13 +147,14 @@ it("requires one-time approval with the exact YAML diff and protects the live se
     expect(app.settings.history()[0]).toMatchObject({ source: "bash", diff: expect.stringContaining("+  intervalHours: 12") });
     const result = JSON.parse(outputs[3]!.text);
     expect(result).toMatchObject({ timedOut: true, truncated: true, exitCode: null });
-    expect(result.stdout.startsWith(`${dir}\n${dir}\n${skillsDir}\nunset\n`)).toBe(true);
+    expect(result.stdout.startsWith(`${pwd}\n${pwd}\n${skillsDir}\nunset\n`)).toBe(true);
     expect(result.stdout).not.toContain("fixture-private-value");
     expect(Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr)).toBeLessThanOrEqual(16_384);
     expect(JSON.parse(outputs[4]!.text)).toMatchObject({ config: { status: "reverted", nextStep: expect.any(String) } });
     expect(outputs[4]!.error).toBe(true);
     expect(app.settings.heartbeat.intervalHours).toBe(12);
-    await writeFile(join(dir, "config/user.yaml"), "compactAtTokens: 110000\n");
+    await writeFile(join(dir, "config/pending.yaml"), "compactAtTokens: 110000\n");
+    await rename(join(dir, "config/pending.yaml"), join(dir, "config/user.yaml"));
     await answerUserPermission(app.main, { requestId: stale.id, decision: "once" });
     const restore = await card(6);
     expect(JSON.parse(outputs[5]!.text)).toMatchObject({ config: {
@@ -162,7 +164,7 @@ it("requires one-time approval with the exact YAML diff and protects the live se
     expect(restore.preview?.diff).toContain("-compactAtTokens: 110000");
     await answerUserPermission(app.main, { requestId: restore.id, decision: "once" });
     const denied = await card(7);
-    await symlink(dir, join(dir, "config/.history/symlink"));
+    await symlink(dir, join(dir, "config/.history/symlink"), process.platform === "win32" ? "junction" : "dir");
     await answerUserPermission(app.main, { requestId: denied.id, decision: "deny", note: "维持现有巡检间隔" });
     await app.main.waitForIdle(context);
     expect(await readFile(join(dir, "config/user.yaml"), "utf8")).toBe(await readFile(join(dir, version.path), "utf8"));
@@ -178,7 +180,7 @@ it("requires one-time approval with the exact YAML diff and protects the live se
     expect(JSON.parse(outputs[9]!.text)).toMatchObject({ exitCode: 0, stdout: expect.stringContaining(app.settings.history()[0]!.id) });
     const chain = JSON.parse(outputs[10]!.text);
     expect(chain.exitCode).toBe(0);
-    expect(chain.stdout.trim().split("\n")).toEqual(["0", dir]);
+    expect(chain.stdout.trim().split("\n")).toEqual(["0", pwd]);
     expect(outputs.slice(11, -2)).toHaveLength(9);
     for (const output of outputs.slice(11, -2)) {
       expect(output).toMatchObject({ error: true, text: expect.stringContaining("读取可以用管道") });
@@ -191,7 +193,7 @@ it("requires one-time approval with the exact YAML diff and protects the live se
     await app.close();
     await rm(dir, { recursive: true, force: true });
   }
-});
+}, 45000);
 
 it("reviews skill edits, captures the pre-command versions, and reports validation errors", async () => {
   const dir = await mkdtemp(join(await realpath(tmpdir()), "alter-brain-skill-edits-"));
@@ -277,4 +279,4 @@ it("reviews skill edits, captures the pre-command versions, and reports validati
     await app.close();
     await rm(dir, { recursive: true, force: true });
   }
-}, 12_000);
+}, process.platform === "win32" ? 45000 : 12000);

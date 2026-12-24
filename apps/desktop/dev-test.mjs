@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { parseEnv } from "node:util";
+import { brainPythonPath } from "@alter/node/python";
 import { fakeGateway, say } from "@alter/core/test/fixtures/gateway";
 
 function readModelConfig(dir) {
@@ -32,7 +33,8 @@ export async function startDesktopTest(dir) {
     execArgv: [],
     env: { ...env, ALTER_RUNTIME: "development", ALTER_DATA_DIR: join(dir, "brain"),
       ALTER_WEB_HOST: "127.0.0.1", ALTER_WEB_PORT: "0", ALTER_WEB_PASSWORD: password,
-      ALTER_HEARTBEAT: "off", ALTER_BROWSER: "node",
+      ALTER_PYTHON_PATH: brainPythonPath(dir, env),
+      ALTER_BASH_PATH: resolve(import.meta.dirname, "dist/portable-git/usr/bin/bash.exe"), ALTER_HEARTBEAT: "off", ALTER_BROWSER: "node",
       ...(models ?? { ALTER_LLM_BASE_URL: mock.baseUrl, ALTER_LLM_API_KEY: "offline-key",
         ALTER_MAIN_MODEL: "test/local", ALTER_TASK_MODEL: "test/local" }) },
     stdio: ["ignore", "inherit", "inherit", "ipc"],

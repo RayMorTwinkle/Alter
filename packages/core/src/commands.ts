@@ -435,11 +435,11 @@ export async function withCommandEnvironment<T>(names: Iterable<string>, lookup:
   });
   try {
     const node = (process.versions.electron || process.env.ELECTRON_RUN_AS_NODE === "1" ? "ELECTRON_RUN_AS_NODE=1 " : "") +
-      "exec " + shellQuote(process.execPath);
+      "exec " + shellQuote(process.platform === "win32" ? process.execPath.replaceAll("\\", "/") : process.execPath);
     await writeFile(join(bin, "node"), "#!/bin/sh\n" + node + ' "$@"\n', { mode: 0o700 });
     for (const name of names) {
       if (!/^[a-z][a-z0-9-]*$/.test(name) || name === "node") throw new Error("Invalid command executable name: " + name);
-      await writeFile(join(bin, name), "#!/bin/sh\n" + node + " -e " + shellQuote(commandClient(name)) + ' -- "$@"\n', { mode: 0o700 });
+      await writeFile(join(bin, name), (process.platform === "win32" ? "#!/bin/sh\nexport MSYS2_ARG_CONV_EXCL='*'\n" : "#!/bin/sh\n") + node + " -e " + shellQuote(commandClient(name)) + ' -- "$@"\n', { mode: 0o700 });
     }
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);

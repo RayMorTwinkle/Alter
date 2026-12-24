@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { lstatSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import type { AlterPlugin } from "./capabilities.ts";
 import { defineTool, reply, type ConversationId } from "./runtime.ts";
@@ -144,10 +144,14 @@ function runShell(command: string, cwd: string, skillsDir: string, timeZone: str
   abort?.throwIfAborted();
   return new Promise<{ exitCode: number | null; stdout: string; stderr: string; truncated: boolean; timedOut: boolean; signal: string | null }>((resolve, reject) => {
     // Login-shell syntax without loading host or instance profile scripts.
-    const child = spawn("/bin/bash", ["--noprofile", "--norc", "-lc", command], {
-      cwd, env: { PATH: [bin, process.env.ALTER_PYTHON_PATH, "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/opt/homebrew/bin"].filter(Boolean).join(":"), HOME: cwd,
+    const windows = process.platform === "win32";
+    const shell = windows ? process.env.ALTER_BASH_PATH! : "/bin/bash";
+    const paths = windows ? [dirname(shell)] : ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/opt/homebrew/bin"];
+    const child = spawn(shell, ["--noprofile", "--norc", windows ? "-c" : "-lc", command], {
+      cwd, env: { PATH: [bin, process.env.ALTER_PYTHON_PATH, ...paths].filter(Boolean).join(delimiter), HOME: cwd,
+        ...(windows && { SystemRoot: process.env.SystemRoot, USERPROFILE: cwd }),
         LANG: process.env.LANG ?? "C.UTF-8", TZ: timeZone, ALTER_SKILLS_DIR: skillsDir, ...commandEnv },
-      detached: true, stdio: ["ignore", "pipe", "pipe"],
+      detached: !windows, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
     });
     const stdout: Buffer[] = [], stderr: Buffer[] = [];
     let kept = 0, truncated = false, timedOut = false;
@@ -160,9 +164,14 @@ function runShell(command: string, cwd: string, skillsDir: string, timeZone: str
     child.stdout.on("data", (chunk: Buffer) => collect(stdout, chunk));
     child.stderr.on("data", (chunk: Buffer) => collect(stderr, chunk));
     function stop() {
-      if (!child.pid) return;
-      try { process.kill(-child.pid, "SIGKILL"); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill("SIGKILL"); }
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+      if (windows) {
+        execFile(join(process.env.SystemRoot!, "System32/taskkill.exe"), ["/pid", String(child.pid), "/T", "/F"],
+          { windowsHide: true }, error => { if (error && child.exitCode === null) child.kill(); });
+      } else {
+        try { process.kill(-child.pid, "SIGKILL"); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill("SIGKILL"); }
+      }
       child.stdout.destroy();
       child.stderr.destroy();
     }
@@ -174,11 +183,11 @@ function runShell(command: string, cwd: string, skillsDir: string, timeZone: str
       clearTimeout(timer);
       abort?.removeEventListener("abort", stop);
       // Background children may have closed their output while keeping the shell environment.
-      if (child.pid) {
+      if (!windows && child.pid) {
         try { process.kill(-child.pid, "SIGKILL"); } catch { /* Process group already exited. */ }
       }
       if (abort?.aborted) reject(abort.reason);
-      else resolve({ exitCode, signal, stdout: Buffer.concat(stdout).toString(), stderr: Buffer.concat(stderr).toString(), truncated, timedOut });
+      else resolve({ exitCode: timedOut ? null : exitCode, signal, stdout: Buffer.concat(stdout).toString(), stderr: Buffer.concat(stderr).toString(), truncated, timedOut });
     });
   });
 }

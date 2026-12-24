@@ -8,6 +8,8 @@
     "./desktop-control": "./src/desktop-control.ts",
     "./config": "./src/config.ts",
     "./brain": "./src/brain.ts",
+    "./python": "./src/python.ts",
+    "./uv": "./src/uv.ts",
     "./spawn": "./src/spawn.ts",
     "./executors": "./src/executors.ts"
   },

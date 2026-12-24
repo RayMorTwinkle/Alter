@@ -97,7 +97,7 @@ export async function openAlter(
   const skills = openSkills(skillsDir, settingsDir, settings, now);
   await skills.refresh();
   if (plugins.some(plugin => plugin.capability.id === "brain")) throw new Error("Reserved capability: brain");
-  const brain = settingsDir && process.platform !== "win32"
+  const brain = settingsDir && (process.platform !== "win32" || process.env.ALTER_BASH_PATH)
     ? createBrainShell(resolve(settingsDir), skillsDir, timeZone, settings, skills, (): ConversationId => main.id,
       (): ReadonlyMap<string, CommandDeclaration> => capabilities.commands)
     : undefined;

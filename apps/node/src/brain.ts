@@ -184,7 +184,7 @@ function startBrain(dir: string, brain: Brain, runAsElectron = false) {
   const cwd = runtimeDir(dir, brain.runtimeVersion);
   const { entry } = manifest(readJson(path.join(cwd, ".brain-runtime.json")));
   const env: NodeJS.ProcessEnv = {};
-  for (const key of ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP", "USERPROFILE", "SystemRoot", "ComSpec", "APPDATA", "LOCALAPPDATA", "ELECTRON_RUN_AS_NODE"]) {
+  for (const key of ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP", "USERPROFILE", "SystemRoot", "ComSpec", "APPDATA", "LOCALAPPDATA", "ALTER_BASH_PATH", "ELECTRON_RUN_AS_NODE"]) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
   env.ALTER_PYTHON_PATH = brainPythonPath(dir, env);

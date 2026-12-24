@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { killTree } from "@alter/node/spawn";
-import type { Helper } from "./helper.ts";
+import { helperEnvironment, type Helper } from "./helper-environment.ts";
 
 export function createDevHelper(dir: string) {
   let running: { child: ChildProcess; exited: Promise<unknown> } | undefined;
@@ -28,8 +28,8 @@ export function createDevHelper(dir: string) {
       if (restart) await stop();
       if (running) return;
       const child = spawn(helper.program, [helper.script, "run"], { cwd: dir, windowsHide: true,
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", ALTER_NODE_HOME: dir, ALTER_DESKTOP_HELPER: "1", ALTER_DESKTOP_FOREGROUND: "1",
-          ALTER_NODE_PATH_PREFIX: helper.pathPrefix, ALTER_DESKTOP_PI: helper.piEntry },
+        env: { ...process.env, ...helperEnvironment(helper), ALTER_NODE_HOME: dir, ALTER_DESKTOP_HELPER: "1", ALTER_DESKTOP_FOREGROUND: "1",
+          ALTER_DESKTOP_ELECTRON: helper.program, ALTER_DESKTOP_PI: helper.piEntry },
         stdio: ["ignore", "inherit", "inherit", "ipc"] });
       const exited = once(child, "exit").catch(() => {}).finally(() => {
         if (running?.child === child) running = undefined;

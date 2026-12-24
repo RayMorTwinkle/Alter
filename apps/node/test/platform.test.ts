@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test, vi } from "vitest";
 import { configDir, directory, inside, loadConfig, lock, pair, taskDirectory } from "../src/config.ts";
+import { codexEnvironment } from "../src/adapters/codex.ts";
 import { commandCandidates, killTree, probeExec, spawnTree } from "../src/spawn.ts";
 import { desktopCandidates, dsh } from "../src/executor-plugins/dsh.ts";
 import { ExecutorRegistry, type DetectOptions } from "../src/executor-plugin.ts";
@@ -43,7 +44,7 @@ test("pair/status/roots through CLI, durable identity, mode and token secrecy", 
   if (process.platform !== "win32") expect(statSync(path.join(dir, "config.json")).mode & 0o777).toBe(0o600);
   else {
     const inspect = [
-      "$acl = Get-Acl -LiteralPath $env:ALTER_TEST_CONFIG",
+      "$acl = [IO.File]::GetAccessControl($env:ALTER_TEST_CONFIG)",
       "$rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])",
       "$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
       "[pscustomobject]@{ protected = $acl.AreAccessRulesProtected; count = $rules.Count; current = $rules[0].IdentityReference.Value -eq $sid; rights = $rules[0].FileSystemRights.ToString(); type = $rules[0].AccessControlType.ToString() } | ConvertTo-Json",
@@ -258,4 +259,11 @@ test("journal survives a torn tail, reports an interrupted host once and preserv
   expect(restarted.box.journals.get(id)).toHaveLength(2);
   const release = lock(f.dir, "run");
   try { expect(() => lock(f.dir, "run")).toThrow(); } finally { release(); }
+});
+
+test("standalone Codex uses its own Windows sandbox without inheriting the parent app package", () => {
+  const env = { CODEX_WINDOWS_REGISTERED_CORE: "1", CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY: "app", CODEX_HOME: "C:/本地 配置", CODEX_PERMISSION_PROFILE: "restricted" };
+  expect(codexEnvironment("D:/工具/codex.cmd", env, "win32")).toEqual({ CODEX_HOME: env.CODEX_HOME, CODEX_PERMISSION_PROFILE: "restricted" });
+  expect(codexEnvironment("C:/Program Files/WindowsApps/Codex/app/codex.exe", env, "win32")).toBe(env);
+  expect(codexEnvironment("/bin/codex", env, "darwin")).toBe(env);
 });

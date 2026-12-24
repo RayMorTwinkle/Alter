@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { Arch, build, Platform } from "electron-builder";
+import { prepareWindowsTools } from "./windows-tools.mjs";
 import { harnessPackages } from "./src/harnesses.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -34,7 +35,10 @@ if (windows) {
     "--no-save", "--package-lock=false", "--omit=dev", "--audit=false", "--fund=false", harnessPackages.pi], { stdio: "inherit" });
 }
 let uvBinary;
-if (!windows) {
+if (windows) {
+  await prepareWindowsTools(dist, true);
+  uvBinary = join(dist, "uv.exe");
+} else {
   try { uvBinary = process.env.ALTER_UV_PATH || execFileSync("which", ["uv"], { encoding: "utf8" }).trim(); } catch { /* checked below */ }
   if (!uvBinary || !existsSync(uvBinary)) throw new Error("打包 Alter 必须提供 uv 二进制。请安装 uv 或设置 ALTER_UV_PATH。节点运行时仍支持自动下载兜底。");
   execFileSync(uvBinary, ["--version"]);
@@ -74,7 +78,7 @@ await build({
     productName: "Alter",
     directories: { output: join(here, "release"), buildResources: join(here, "build") },
     extraResources: [{ from: join(dist, "alter-node.mjs"), to: "alter-node.mjs" },
-      ...(!windows ? [{ from: realpathSync(uvBinary), to: "uv" }] : []),
+      { from: realpathSync(uvBinary), to: windows ? "uv.exe" : "uv" },
       ...(windows ? ["icon.ico"] : ["trayTemplate.png", "trayTemplate@2x.png"]).map(file => ({ from: join(here, "build", file), to: file }))],
     // Reuse the Electron already installed for development instead of downloading it again.
     electronDist,
@@ -90,6 +94,8 @@ await build({
       hardenedRuntime: false, gatekeeperAssess: false, darkModeSupport: true },
     afterPack: context => {
       if (windows) {
+        cpSync(join(dist, "portable-git"), join(context.appOutDir, "resources/portable-git"), { recursive: true });
+        cpSync(join(dist, "npm"), join(context.appOutDir, "resources/npm"), { recursive: true });
         cpSync(pi, join(context.appOutDir, "resources/pi"), { recursive: true });
         return;
       }
